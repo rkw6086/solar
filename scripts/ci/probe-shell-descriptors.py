@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Small, read-only native shell probe using only synthetic startup files."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 COMMAND = "printf 'probe-stdout\\n'; printf 'probe-stderr\\n' >&2; exit 7"
 WRAPPERS = {
+    "baseline": COMMAND,
+    "direct-backups": "printf 'probe-stdout\\n' >&8; printf 'probe-stderr\\n' >&9; exit 7",
     "exec-close": "exec 1>&8 2>&9 8>&- 9>&-\n" + COMMAND,
     "command-exec-close": "command exec 1>&8 2>&9 8>&- 9>&-\n" + COMMAND,
+    "builtin-exec-close": "builtin exec 1>&8 2>&9 8>&- 9>&-\n" + COMMAND,
     "exec-split-close": "exec 1>&8 2>&9\nexec 8>&- 9>&-\n" + COMMAND,
     "block-close": "{\n" + COMMAND + "\n} 1>&8 2>&9 8>&- 9>&-",
     "block-keep": "{\n" + COMMAND + "\n} 1>&8 2>&9",
+    "block-close-inside": "{\nexec 8>&- 9>&-\n" + COMMAND + "\n} 1>&8 2>&9",
 }
 
 with tempfile.TemporaryDirectory(prefix="solar-fd-probe-") as root:
