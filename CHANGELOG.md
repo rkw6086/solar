@@ -5,6 +5,18 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+## [1.0.8]
+
+### Fixed
+
+- Fix "Solar could not prepare its updater" by passing the verified update manifest's endpoint to Tauri before restoring the update. Release and beta version checks, signature verification, and package validation remain enforced.
+- Record a safe error category when updater preparation fails, without logging request details or credentials.
+- Run a real updater construction, manifest restoration, and signature-verification regression test before signing Mac releases.
+
+### Updating
+
+- If an earlier build shows this updater error, install this release manually once. The affected updater cannot install its own repair. Existing Solar data is retained.
+
 ## [1.0.7]
 
 Share images and documents directly in your conversations with Sprites.
