@@ -296,9 +296,21 @@ impl ShellSession {
             // the user's command so they cannot defeat its own redirections.
             let wrapper = arguments[3].to_string_lossy();
             arguments[3] = match self.family {
-                ShellFamily::Posix => format!("command exec 1>&8 2>&9 8>&- 9>&-\n{wrapper}").into(),
-                ShellFamily::Zsh => format!("builtin exec 1>&8 2>&9 8>&- 9>&-\n{wrapper}").into(),
-                ShellFamily::Fish => format!("begin\n{wrapper}\nend 1>&8 2>&9 8>&- 9>&-").into(),
+                // Compound-command redirections keep their lifetime explicit
+                // across supported shells, including Apple's Bash 3.2.
+                // Disable terminal job control only for this bounded tool run,
+                // so descendants stay in its owned cancellation process group.
+                ShellFamily::Posix => {
+                    format!("{{\nset +m\n{wrapper}\n}} 1>&8 2>&9 8>&- 9>&-").into()
+                }
+                ShellFamily::Zsh => {
+                    format!("{{\nbuiltin unsetopt monitor\n{wrapper}\n}} 1>&8 2>&9 8>&- 9>&-")
+                        .into()
+                }
+                ShellFamily::Fish => format!(
+                    "begin\nbuiltin status job-control none\n{wrapper}\nend 1>&8 2>&9 8>&- 9>&-"
+                )
+                .into(),
             };
         }
         Ok(arguments)

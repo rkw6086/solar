@@ -819,6 +819,9 @@ fn macos_profile_for(scope: &Scope, browser: bool) -> Result<String, String> {
     // A literal rule permits that one vnode, never any descendant's contents.
     // See anthropics/sandbox-runtime's allow-read root-level deny regression.
     profile.push_str("(allow file-read* (literal \"/\"))\n");
+    // Apple's /bin/sh dispatcher reads this single OS selector before choosing
+    // its installed implementation. This does not grant the surrounding tree.
+    profile.push_str("(allow file-read-data file-read-metadata (literal \"/private/var/select/sh\"))\n(allow file-read-metadata (literal \"/private\") (literal \"/private/var\") (literal \"/private/var/select\"))\n");
     let mut ancestors = BTreeSet::from([PathBuf::from("/")]);
     for path in &scope.reads {
         profile.push_str(&format!(
@@ -1261,6 +1264,10 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
         assert!(profile.contains("(allow file-read* (literal \"/\"))"));
         assert!(!profile.contains("(allow file-read* (subpath \"/\"))"));
         assert!(!profile.contains("(allow file-read*)"));
+        assert!(profile.contains(
+            "(allow file-read-data file-read-metadata (literal \"/private/var/select/sh\"))"
+        ));
+        assert!(!profile.contains("(subpath \"/private/var\")"));
         assert!(profile.contains(
             "(allow file-read* file-map-executable process-exec (subpath \"/usr/bin\"))"
         ));

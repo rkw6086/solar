@@ -675,7 +675,7 @@ mod tests {
             // displays that first prompt; the requested command still needs its pipes.
             std::fs::write(
                 workspace.join(rc_file),
-                "export CAPTURE_MARKER=startup-loaded\ncd /\nexec >\"$HOME/startup-output\" 2>&1\n",
+                "export CAPTURE_MARKER=startup-loaded\nset -m\ncd /\nexec >\"$HOME/startup-output\" 2>&1\n",
             )
             .unwrap();
             let context = ToolContext {
@@ -706,7 +706,7 @@ mod tests {
                 async move { execute_with_session(&args, context, session).await.unwrap() }
             };
             let output = run(
-                "printf '%s|%s' \"$CAPTURE_MARKER\" \"$PWD\"; printf 'separate stderr' >&2; exit 7",
+                "case \"$-\" in *m*) exit 31;; esac; printf '%s|%s' \"$CAPTURE_MARKER\" \"$PWD\"; printf 'separate stderr' >&2; exit 7",
             )
             .await;
             let value: Value = serde_json::from_str(&output.content).unwrap();
