@@ -245,7 +245,7 @@ mod tests {
         std::fs::write(allowed.join("visible.txt"), "allowed project contents").unwrap();
         let project_link = workspace.join("project");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&allowed, &project_link).unwrap();
+        std::os::unix::fs::symlink(allowed.canonicalize().unwrap(), &project_link).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&denied, workspace.join("alias")).unwrap();
         let context = ToolContext {
@@ -475,7 +475,8 @@ mod tests {
                 )
                 .unwrap();
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(&bin, workspace.join("tools")).unwrap();
+                std::os::unix::fs::symlink(bin.canonicalize().unwrap(), workspace.join("tools"))
+                    .unwrap();
                 ToolContext {
                     orbit_id: name.into(),
                     data_directory: data,
@@ -881,7 +882,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let project_link = root.path().join("project");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(project.path(), &project_link).unwrap();
+        std::os::unix::fs::symlink(project.path().canonicalize().unwrap(), &project_link).unwrap();
         let context = ToolContext {
             orbit_id: "test".into(),
             workspace: root.path().into(),
@@ -959,7 +960,8 @@ mod tests {
         std::fs::write(hidden.join("secret"), "host-only-secret").unwrap();
         std::fs::write(data.join("metadata.db"), "private-app-metadata").unwrap();
         std::fs::write(shared.join("note"), "readable-shared").unwrap();
-        std::os::unix::fs::symlink(&shared, workspace.join("reference")).unwrap();
+        std::os::unix::fs::symlink(shared.canonicalize().unwrap(), workspace.join("reference"))
+            .unwrap();
         let context = ToolContext {
             orbit_id: "isolated".into(),
             data_directory: data.clone(),
