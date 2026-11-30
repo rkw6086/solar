@@ -27,6 +27,13 @@ def fixture_verify(data, signature):
 
 
 class SignedMetadataTests(unittest.TestCase):
+    def test_runtime_configuration_uses_the_committed_verification_key(self):
+        config = json.loads((REPO / "src-tauri/tauri.conf.json").read_text())
+        plugin = config["plugins"]["updater"]
+        self.assertEqual(plugin["pubkey"], (REPO / "resources/solar-update.pub").read_text().strip())
+        self.assertIs(plugin["requireSignedVersion"], True)
+        self.assertEqual(plugin["windows"]["installMode"], "passive")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

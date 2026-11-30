@@ -622,6 +622,16 @@ mod tests {
     }
 
     #[test]
+    fn updater_startup_configuration_and_manifest_key_agree() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let plugin = config["plugins"]["updater"].clone();
+        let _: tauri_plugin_updater::Config = serde_json::from_value(plugin.clone()).unwrap();
+        assert_eq!(plugin["pubkey"].as_str(), Some(PUBLIC_KEY.trim()));
+        assert_eq!(plugin["requireSignedVersion"].as_bool(), Some(true));
+    }
+
+    #[test]
     fn tauri_signed_metadata_verifies_and_tampering_is_rejected() {
         // Public-only fixture signed by a discarded, disposable test key.
         let data = include_bytes!("../test-data/update-fixture.json");
