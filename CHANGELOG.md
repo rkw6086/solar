@@ -5,7 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
-## [1.0.6]
+## [1.0.7]
 
 Share images and documents directly in your conversations with Sprites.
 
@@ -16,8 +16,11 @@ Share images and documents directly in your conversations with Sprites.
 
 ### Fixed
 
-- Identify Solar in remote logging requests so protected logging endpoints accept its diagnostics.
-- Restore captured stdout and stderr after shell startup so prompt plugins and startup-file redirections cannot hide a command's output from the Sprite. Keep the user's default shell, startup configuration, and workspace isolation.
+- Identify Solar and its version in remote logging requests, avoiding rejection of unidentified clients by the logging endpoint.
+- Allow the macOS runtime's required system reads so isolated shell commands can start instead of aborting with empty output.
+- Restore captured stdout and stderr after shell startup, including on macOS, when a startup file redirects output. Keep the account's default shell, the Sprite's startup configuration, and workspace isolation.
+- Resolve installed command paths correctly when PATH contains symlinked directories on macOS.
+- Stop background shell processes when a run is cancelled or times out.
 - Preserve shell command output between terminal title, hyperlink, and shell-integration control sequences instead of showing an empty output pane.
 - Report terminated shell processes as failures, with signal and output-size diagnostics that never log the command or its contents.
 - Fix Fish command execution and check real scoped shell output on macOS before packaging a release.
@@ -27,19 +30,23 @@ Share images and documents directly in your conversations with Sprites.
 ### Compatibility
 
 - Attach up to eight PNG, JPEG, GIF, WebP, PDF, or UTF-8 text/code files per message, up to 10 MiB each and 20 MiB combined. Extracted document text is limited to 256 KiB per message. PDFs need a readable text layer; image analysis needs a vision-capable model.
-- macOS requires Apple Silicon and macOS 14.2 or later. Windows and Linux packages remain previews; existing platform tool limitations are unchanged.
+- macOS requires Apple Silicon and macOS 14.2 or later. Windows and Linux packages remain previews. Windows installers are unsigned; workspace file tools and Sprite shell, browser, and local MCP processes remain unavailable on Windows. Linux requires Bubblewrap. Native screen/computer controls and notification audio remain macOS-only.
+
+## [1.0.6]
+
+- Not published: native macOS shell checks exposed output-capture problems and stopped the build. The fixes and attachment feature are included in 1.0.7; the original tag is retained unchanged.
 
 ## [1.0.5]
 
-- Not published: the build was stopped to include the confirmed shell startup output-capture fix in 1.0.6. The original tag is retained unchanged.
+- Not published: the build was stopped to include the confirmed shell startup output-capture fix in 1.0.7. The original tag is retained unchanged.
 
 ## [1.0.4]
 
-- Not published: the build was stopped to include the shell-output fixes in 1.0.6. The original tag is retained unchanged.
+- Not published: the build was stopped to include the shell-output fixes in 1.0.7. The original tag is retained unchanged.
 
 ## [1.0.3]
 
-- Not published: a case-insensitive filename collision prevented the Mac and Windows builds from compiling. The attachment feature ships in 1.0.6 instead; the original tag is retained unchanged.
+- Not published: a case-insensitive filename collision prevented the Mac and Windows builds from compiling. The attachment feature ships in 1.0.7 instead; the original tag is retained unchanged.
 
 ## [1.0.2]
 
