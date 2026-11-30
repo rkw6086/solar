@@ -55,9 +55,14 @@ async fn execute_with_session(
             .unwrap_or("."),
         context,
     )?;
-    let arguments = session.captured_arguments(command, &working_directory)?;
-    let mut cmd =
-        crate::shell_scope::captured_shell_command(session.executable(), &arguments, context)?;
+    let descriptors = session.capture_descriptors();
+    let arguments = session.captured_arguments(command, &working_directory, descriptors)?;
+    let mut cmd = crate::shell_scope::captured_shell_command(
+        session.executable(),
+        &arguments,
+        context,
+        descriptors,
+    )?;
     session.apply_environment(&mut cmd);
     cmd.current_dir(working_directory)
         .stdin(Stdio::null())
@@ -701,6 +706,10 @@ mod tests {
                     ],
                 )
                 .unwrap();
+                let (out, err) = session.capture_descriptors();
+                let command = command
+                    .replace("__CAPTURE_OUT_FD__", &out.to_string())
+                    .replace("__CAPTURE_ERR_FD__", &err.to_string());
                 let args = json!({"command":command,"workingDirectory":cwd});
                 let context = &context;
                 async move { execute_with_session(&args, context, session).await.unwrap() }
@@ -723,13 +732,14 @@ mod tests {
                     .contains("separate stderr"),
                 "{shell}: {value}"
             );
-            let output = run("printf 'intentional file' > deliberate.txt; printf visible; if ( : >&8 ) 2>/dev/null || ( : >&9 ) 2>/dev/null; then exit 31; fi").await;
+            let output = run("printf 'intentional file' > deliberate.txt; printf visible; if ( : >&__CAPTURE_OUT_FD__ ) 2>/dev/null || ( : >&__CAPTURE_ERR_FD__ ) 2>/dev/null; then exit 31; fi").await;
             let value: Value = serde_json::from_str(&output.content).unwrap();
             assert_eq!(value["stdout"], "visible", "{shell}: {value}");
             assert_ne!(
                 value["exitCode"], 31,
                 "Capture descriptors leaked to the user's command"
             );
+            assert_eq!(value["exitCode"], 0, "{shell}: {value}");
             assert_eq!(
                 std::fs::read_to_string(cwd.join("deliberate.txt")).unwrap(),
                 "intentional file"

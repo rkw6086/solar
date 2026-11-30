@@ -61,6 +61,7 @@ pub(crate) fn captured_shell_command(
     executable: &Path,
     arguments: &[OsString],
     context: &ToolContext,
+    descriptors: (u8, u8),
 ) -> Result<tokio::process::Command, String> {
     let executable = resolve_executable(executable)?;
     if files::denied(
@@ -72,10 +73,17 @@ pub(crate) fn captured_shell_command(
         return Err("The executable is inside an unassigned project".into());
     }
     let scope = scope(context, &executable, &[])?;
-    let launcher = resolve_executable(Path::new("/bin/sh"))?;
+    // macOS needs Bash's multi-digit redirection syntax for capture FDs 20/21;
+    // this noninteractive launcher does not replace the selected user shell.
+    let launcher = resolve_executable(Path::new(if cfg!(target_os = "macos") {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    }))?;
+    let (out, err) = descriptors;
     let mut wrapped = vec![
         OsString::from("-c"),
-        OsString::from("exec 8>&1 9>&2\nexec \"$@\""),
+        OsString::from(format!("exec {out}>&1 {err}>&2\nexec \"$@\"")),
         OsString::from("solar-capture"),
         executable.into_os_string(),
     ];

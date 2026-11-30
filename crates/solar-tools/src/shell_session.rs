@@ -247,22 +247,41 @@ impl ShellSession {
 
     #[cfg(test)]
     pub(crate) fn arguments(&self, script: &str, cwd: &Path) -> Result<Vec<OsString>, String> {
-        self.command_arguments(script, cwd, false)
+        self.command_arguments(script, cwd, None)
+    }
+
+    pub(crate) fn capture_descriptors(&self) -> (u8, u8) {
+        #[cfg(target_os = "macos")]
+        {
+            let executable = self
+                .executable
+                .canonicalize()
+                .unwrap_or_else(|_| self.executable.clone());
+            let selected_sh = (executable == Path::new("/bin/sh"))
+                .then(|| Path::new("/private/var/select/sh").canonicalize().ok())
+                .flatten();
+            macos_capture_descriptors(&executable, selected_sh.as_deref())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (8, 9)
+        }
     }
 
     pub(crate) fn captured_arguments(
         &self,
         script: &str,
         cwd: &Path,
+        descriptors: (u8, u8),
     ) -> Result<Vec<OsString>, String> {
-        self.command_arguments(script, cwd, true)
+        self.command_arguments(script, cwd, Some(descriptors))
     }
 
     fn command_arguments(
         &self,
         script: &str,
         cwd: &Path,
-        restore_pipes: bool,
+        restore_pipes: Option<(u8, u8)>,
     ) -> Result<Vec<OsString>, String> {
         if !cwd.is_absolute() {
             return Err("Shell working directory must be an absolute path".into());
@@ -291,7 +310,7 @@ impl ShellSession {
         arguments.push(cwd.as_os_str().to_owned());
         arguments.push(OsString::from(script));
         arguments.push(self.private_bin.as_os_str().to_owned());
-        if restore_pipes {
+        if let Some((out, err)) = restore_pipes {
             // Reserved only while startup files run; close both copies before
             // the user's command so they cannot defeat its own redirections.
             let wrapper = arguments[3].to_string_lossy();
@@ -301,14 +320,14 @@ impl ShellSession {
                 // Disable terminal job control only for this bounded tool run,
                 // so descendants stay in its owned cancellation process group.
                 ShellFamily::Posix => {
-                    format!("{{\nset +m\n{wrapper}\n}} 1>&8 2>&9 8>&- 9>&-").into()
+                    format!("{{\nset +m\n{wrapper}\n}} 1>&{out} 2>&{err} {out}>&- {err}>&-").into()
                 }
                 ShellFamily::Zsh => {
-                    format!("{{\nbuiltin unsetopt monitor\n{wrapper}\n}} 1>&8 2>&9 8>&- 9>&-")
+                    format!("{{\nbuiltin unsetopt monitor\n{wrapper}\n}} 1>&{out} 2>&{err} {out}>&- {err}>&-")
                         .into()
                 }
                 ShellFamily::Fish => format!(
-                    "begin\nbuiltin status job-control none\n{wrapper}\nend 1>&8 2>&9 8>&- 9>&-"
+                    "begin\nbuiltin status job-control none\n{wrapper}\nend 1>&{out} 2>&{err} {out}>&- {err}>&-"
                 )
                 .into(),
             };
@@ -335,6 +354,19 @@ impl ShellSession {
             workspace,
         )
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_capture_descriptors(executable: &Path, selected_sh: Option<&Path>) -> (u8, u8) {
+    // Apple's interactive login Bash closes inherited FDs 3 through 19.
+    // https://github.com/apple-oss-distributions/bash/blob/main/bash-3.2/shell.c#L557-L573
+    // Keep low descriptors for Dash and Zsh, which do not accept Bash's
+    // multi-digit descriptor-closing syntax. Apple's /bin/sh dispatcher uses
+    // Bash unless its OS selector points to the supported Dash or Zsh variant.
+    let uses_bash = executable.file_name().is_some_and(|name| name == "bash")
+        || (executable == Path::new("/bin/sh")
+            && !matches!(selected_sh, Some(path) if path == Path::new("/bin/dash") || path == Path::new("/bin/zsh")));
+    if uses_bash { (20, 21) } else { (8, 9) }
 }
 
 fn validate_shell_override(explicit: &str, context: &crate::ToolContext) -> Result<(), String> {
@@ -955,6 +987,36 @@ fn current_account() -> Option<Account> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_login_bash_uses_capture_descriptors_above_its_close_range() {
+        for executable in ["/bin/bash", "/opt/homebrew/bin/bash"] {
+            assert_eq!(
+                macos_capture_descriptors(Path::new(executable), None),
+                (20, 21)
+            );
+        }
+        assert_eq!(
+            macos_capture_descriptors(Path::new("/bin/sh"), None),
+            (20, 21)
+        );
+        assert_eq!(
+            macos_capture_descriptors(Path::new("/bin/sh"), Some(Path::new("/bin/bash"))),
+            (20, 21)
+        );
+        for executable in ["/bin/zsh", "/bin/dash", "/usr/local/bin/fish", "/bin/ksh"] {
+            assert_eq!(
+                macos_capture_descriptors(Path::new(executable), None),
+                (8, 9)
+            );
+        }
+        for selected in ["/bin/dash", "/bin/zsh"] {
+            assert_eq!(
+                macos_capture_descriptors(Path::new("/bin/sh"), Some(Path::new(selected))),
+                (8, 9)
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]
