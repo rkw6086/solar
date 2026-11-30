@@ -65,6 +65,10 @@ app="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/macos/Solar.app"
 [[ -x "$app/Contents/MacOS/solar-native-helper" ]] || fail 'Native helper missing from app bundle.'
 lipo "$app/Contents/MacOS/solar" -verify_arch arm64
 lipo "$app/Contents/MacOS/solar-native-helper" -verify_arch arm64
+# Build the real updater with a headless Tauri runtime and restore signed
+# package metadata before signing. This catches runtime configuration failures
+# which merely deserializing the plugin settings cannot detect.
+cargo test -p solar --lib updates::tests --locked -- --test-threads=1
 # Record identity in the unsigned bundle; packaging verifies it before signing.
 python3 - "$app/Contents/Info.plist" "$SOLAR_BUILD_CHANNEL" "$SOLAR_RELEASE_SHA" <<'IDENTITY'
 import pathlib, plistlib, sys

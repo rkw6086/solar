@@ -58,3 +58,4 @@ objc2-foundation = { version = "0.3", features = ["NSData"] }
 
 [dev-dependencies]
 tempfile = "3"
+tauri = { version = "2", default-features = false, features = ["test"] }

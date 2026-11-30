@@ -11,6 +11,10 @@ on:
         description: Run only the small native shell descriptor probe
         type: boolean
         default: false
+      updater_tests_only:
+        description: Run native updater construction and signature checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,12 +63,21 @@ jobs:
       - name: Check the macOS sandbox launcher
         run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/sh -c 'printf "sandbox stdout OK\n"; printf "sandbox stderr OK\n" >&2'
       - name: Check formatting and native shell capture
+        if: ${{ !inputs.updater_tests_only }}
         shell: bash
         run: |
           set -euo pipefail
           [[ ! -e "$CARGO_TARGET_DIR" ]] || { echo 'Clean build target already exists.' >&2; exit 1; }
           cargo fmt --all -- --check
           cargo test -p solar-tools --locked shell::tests -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-shell-tests.log"
+      - name: Check native updater construction and signatures
+        if: ${{ inputs.updater_tests_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          node crates/solar-tools/scripts/prepare-native.mjs
+          cargo test -p solar --lib updates::tests --locked -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-updater-tests.log"
       - name: Report shell crash summaries
         if: ${{ failure() }}
         run: |
@@ -84,7 +97,7 @@ jobs:
                       print(json.dumps({'report': report.name, 'process': value.get('procName'), 'exception': value.get('exception'), 'termination': value.get('termination'), 'applicationSpecificInformation': value.get('asi')}))
           PY
       - name: Build the application from clean release artifacts
-        if: ${{ !inputs.shell_tests_only }}
+        if: ${{ !inputs.shell_tests_only && !inputs.updater_tests_only }}
         shell: bash
         run: |
           set -euo pipefail

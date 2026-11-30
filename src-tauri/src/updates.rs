@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, State};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, Updater, UpdaterBuilder, UpdaterExt};
 
 const PUBLIC_KEY: &str = include_str!("../../resources/solar-update.pub");
 const MAX_MANIFEST: usize = 256 * 1024;
@@ -239,15 +239,15 @@ impl UpdateService {
             .map_err(|_| "The signed update information is not valid.")?;
         // Version policy above is Solar's; Tauri additionally binds the advertised
         // version to the package signature when restoring this verified manifest.
-        let update = app
-            .updater_builder()
-            .target(target()?)
-            .version_comparator(|_, _| true)
-            .build()
-            .map_err(|_| "Solar could not prepare its updater.")?
-            .restore_update(raw_json)
-            .map_err(|_| "Solar could not read this update package.")?
-            .ok_or("Solar could not prepare this update package.")?;
+        let update = prepare_updater(
+            app.updater_builder(),
+            &metadata_asset.browser_download_url,
+            target()?,
+        )
+        .map_err(|error| updater_setup_error("builder", &error))?
+        .restore_update(raw_json)
+        .map_err(|error| updater_setup_error("manifest", &error))?
+        .ok_or("Solar could not prepare this update package.")?;
         Ok(Some(Candidate {
             binding: Binding {
                 release_id: release.id,
@@ -409,6 +409,50 @@ impl UpdateService {
         // through Tauri, preserving the restart code during the normal exit hook.
         crate::desktop::restart_after_reset(app);
         Ok(())
+    }
+}
+
+fn prepare_updater(
+    builder: UpdaterBuilder,
+    verified_metadata_url: &str,
+    target: &str,
+) -> tauri_plugin_updater::Result<Updater> {
+    // Tauri requires an endpoint even when restore_update receives metadata
+    // which Solar has already downloaded and authenticated. Restore does not
+    // fetch it again; retain the exact URL validated against this release.
+    builder
+        .target(target)
+        .endpoints(vec![verified_metadata_url.parse()?])?
+        .version_comparator(|_, _| true)
+        .build()
+}
+
+fn updater_error_kind(error: &tauri_plugin_updater::Error) -> &'static str {
+    use tauri_plugin_updater::Error;
+    match error {
+        Error::EmptyEndpoints => "missing_endpoint",
+        Error::UnsupportedArch => "unsupported_architecture",
+        Error::UnsupportedOs => "unsupported_platform",
+        Error::FailedToDetermineExtractPath => "installation_path",
+        Error::UrlParse(_) | Error::InsecureTransportProtocol => "invalid_endpoint",
+        Error::Serialization(_) => "invalid_manifest",
+        Error::TargetNotFound(_) | Error::TargetsNotFound(_) => "missing_platform_package",
+        Error::Io(_) => "filesystem",
+        _ => "updater_error",
+    }
+}
+
+fn updater_setup_error(stage: &'static str, error: &tauri_plugin_updater::Error) -> String {
+    crate::remote_logging::event(
+        "error",
+        "updater_setup_failed",
+        "Solar could not prepare its updater",
+        serde_json::json!({ "stage": stage, "cause": updater_error_kind(error) }),
+    );
+    if stage == "manifest" {
+        "Solar could not read this update package.".into()
+    } else {
+        "Solar could not prepare its updater.".into()
     }
 }
 
@@ -629,6 +673,98 @@ mod tests {
         let _: tauri_plugin_updater::Config = serde_json::from_value(plugin.clone()).unwrap();
         assert_eq!(plugin["pubkey"].as_str(), Some(PUBLIC_KEY.trim()));
         assert_eq!(plugin["requireSignedVersion"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn an_authenticated_manifest_can_prepare_and_restore_the_real_updater_headlessly() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut context = mock_context(noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), config["plugins"]["updater"].clone());
+        let app = mock_builder()
+            .plugin(
+                tauri_plugin_updater::Builder::new()
+                    .pubkey(include_str!("../test-data/update-fixture.pub").trim())
+                    .build(),
+            )
+            .build(context)
+            .unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let executable = temporary.path().join("Solar.app/Contents/MacOS/solar");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"not executed").unwrap();
+
+        // This was the production failure: configuration deserializes, but
+        // constructing the updater still rejects its empty endpoint list.
+        assert!(matches!(
+            app.updater_builder().executable_path(&executable).build(),
+            Err(tauri_plugin_updater::Error::EmptyEndpoints)
+        ));
+
+        let metadata_url = "https://github.com/rkw6086/solar/releases/download/beta/Solar_Update_beta_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json";
+        for target in [
+            "darwin-aarch64",
+            "windows-x86_64",
+            "linux-x86_64",
+            "linux-x86_64-deb",
+        ] {
+            let raw_json = serde_json::json!({
+                "version": "1.0.0",
+                "notes": "Verified manifest fixture",
+                "platforms": {
+                    (target): {
+                        "url": "https://github.com/rkw6086/solar/releases/download/beta/fixture",
+                        "signature": include_str!("../test-data/update-fixture.sig").trim()
+                    }
+                }
+            });
+            let updater = prepare_updater(
+                app.updater_builder().executable_path(&executable),
+                metadata_url,
+                target,
+            )
+            .unwrap();
+            // Restoration is synchronous and makes no request to the endpoint.
+            // It preserves Tauri's target selection and signature-verification
+            // requirements rather than bypassing native update construction.
+            let update = updater.restore_update(raw_json.clone()).unwrap().unwrap();
+            assert_eq!(update.version, "1.0.0");
+            assert_eq!(update.target, target);
+            assert_eq!(update.raw_json, raw_json);
+            assert!(
+                update
+                    .verify(include_bytes!("../test-data/update-fixture.json"))
+                    .is_ok()
+            );
+            assert!(update.verify(b"unsigned package").is_err());
+        }
+    }
+
+    #[test]
+    fn updater_setup_diagnostics_classify_errors_without_their_payloads() {
+        use tauri_plugin_updater::Error;
+        assert_eq!(
+            updater_error_kind(&Error::EmptyEndpoints),
+            "missing_endpoint"
+        );
+        assert_eq!(
+            updater_error_kind(&Error::FailedToDetermineExtractPath),
+            "installation_path"
+        );
+        assert_eq!(
+            updater_error_kind(&Error::TargetNotFound("private diagnostic text".into())),
+            "missing_platform_package"
+        );
+        assert_eq!(
+            updater_error_kind(&Error::Network("private diagnostic text".into())),
+            "updater_error"
+        );
     }
 
     #[test]
