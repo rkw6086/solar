@@ -41,6 +41,8 @@ jobs:
         run: bash scripts/ci/setup-macos.sh
       - name: Install exact frontend dependencies
         run: corepack pnpm install --frozen-lockfile
+      - name: Check the macOS sandbox launcher
+        run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/sh -c 'printf "sandbox stdout OK\n"; printf "sandbox stderr OK\n" >&2'
       - name: Check formatting and native shell capture
         shell: bash
         run: |
@@ -48,6 +50,24 @@ jobs:
           [[ ! -e "$CARGO_TARGET_DIR" ]] || { echo 'Clean build target already exists.' >&2; exit 1; }
           cargo fmt --all -- --check
           cargo test -p solar-tools --locked shell::tests -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-shell-tests.log"
+      - name: Report shell crash summaries
+        if: ${{ failure() }}
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, time
+          for folder in (pathlib.Path.home() / 'Library/Logs/DiagnosticReports', pathlib.Path('/Library/Logs/DiagnosticReports')):
+              for report in folder.glob('*.ips'):
+                  if report.stat().st_mtime < time.time() - 1800:
+                      continue
+                  try:
+                      raw = report.read_text()
+                      _, end = json.JSONDecoder().raw_decode(raw)
+                      value = json.loads(raw[end:]) if raw[end:].strip() else json.loads(raw)
+                  except (ValueError, OSError):
+                      continue
+                  if value.get('procName') in ('sh', 'bash', 'zsh', 'sandbox-exec'):
+                      print(json.dumps({'report': report.name, 'process': value.get('procName'), 'exception': value.get('exception'), 'termination': value.get('termination'), 'applicationSpecificInformation': value.get('asi')}))
+          PY
       - name: Build the application from clean release artifacts
         if: ${{ !inputs.shell_tests_only }}
         shell: bash
