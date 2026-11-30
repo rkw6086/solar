@@ -547,6 +547,16 @@ pub(crate) async fn choose_chat_attachments(
                 .and_then(|name| name.to_str())
                 .ok_or("Choose a file with a readable filename.")?
                 .to_owned();
+            // Check before opening: opening a selected FIFO would otherwise
+            // wait for a writer and leave the file picker hold active.
+            if !fs::metadata(&path)
+                .map_err(|_| "The selected file could not be inspected.")?
+                .is_file()
+            {
+                return Err(
+                    "Choose regular files, not folders or special files, to attach to chat.".into(),
+                );
+            }
             let file =
                 fs::File::open(path).map_err(|_| "The selected file could not be opened.")?;
             if !file
