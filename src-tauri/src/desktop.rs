@@ -1300,6 +1300,7 @@ pub fn run() {
         )
         .setup(|app| {
             app.manage(crate::desktop_intro::IntroWindowState::default());
+            app.manage(crate::mcp_setup::ImportRegistry::default());
             app.manage(crate::desktop_chat::ChatPresence::default());
             app.manage(crate::desktop_popup::PopupDismissals::default());
             let home_dir = app.path().home_dir()?;
@@ -1639,6 +1640,11 @@ pub fn run() {
             start_screen_share,
             stop_screen_share,
             save_mcp_server,
+            crate::mcp_setup::list_mcp_import_sources,
+            crate::mcp_setup::choose_mcp_import_file,
+            crate::mcp_setup::preview_mcp_import,
+            crate::mcp_setup::import_mcp_servers,
+            crate::mcp_setup::save_mcp_json,
             connect_mcp,
             delete_mcp_server,
             open_launcher,

@@ -5,6 +5,11 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+### Added
+
+- Guided MCP setup with popular service presets, reviewed imports from Claude Desktop, Claude Code, Codex, Cursor, and selected JSON/TOML files, plus a syntax-aware JSON editor alongside the existing settings form.
+- Private credential prompts for imported environment-variable references. Imports preserve original files, skip existing server names, and wait for an explicit connection before running a server.
+
 ## [1.0.1]
 
 **Upgrading from 1.0.0:** Download and install this version once to enable in-app updates. Your Sprites, conversations, and settings are preserved.

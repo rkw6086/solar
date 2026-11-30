@@ -1,5 +1,7 @@
 mod attention;
 pub mod engine;
+#[cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
+mod mcp_setup;
 pub mod model;
 mod onboarding;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]

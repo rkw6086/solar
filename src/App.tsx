@@ -36,6 +36,7 @@ import { api, native } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { useSolar } from "./useSolar";
 import { useAppVersion } from "./useAppVersion";
+import { mcpConnectionSummary } from "./components/mcpPreview";
 import { useUpdates } from "./components/useUpdates";
 import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
 import { activeTask, errorText, isProviderConfigured } from "./types";
@@ -1093,7 +1094,7 @@ export function App() {
                   </Empty>
                 )}
                 <div className="section-heading section-spaced">
-                  <h2>MCP tool servers</h2>
+                  <h2>Extra tools · MCP</h2>
                   <button
                     className="button button-secondary button-small"
                     onClick={() => setDialog({ kind: "mcp" })}
@@ -1121,13 +1122,12 @@ export function App() {
                         </div>
                         <h3>{server.name}</h3>
                         <p>
-                          {server.transport === "http"
-                            ? server.url
-                            : `${server.command} ${(server.args ?? []).join(" ")}`}
+                          {mcpConnectionSummary(server)}
                         </p>
                         <div className="button-row">
                           <button
                             className="button button-secondary button-small"
+                            disabled={!server.enabled}
                             onClick={() =>
                               void action(
                                 "connect_mcp",

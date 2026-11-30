@@ -17,6 +17,7 @@
     "test:profiles": "node --test src/components/orbitProfile.test.mjs src/components/orbitIdentity.test.mjs",
     "test:tools": "node --test src/components/toolPresentation.test.mjs",
     "test:projects": "node --test src/projectLocation.test.mjs",
+    "test:mcp": "node --test src/components/mcp*.test.mjs",
     "test:release": "node --test scripts/release.test.mjs",
     "test:beta": "node --test scripts/beta.test.mjs",
     "version:check": "node scripts/release.mjs check",
@@ -27,7 +28,10 @@
     "test:github": "node --test scripts/github-build.test.mjs"
   },
   "dependencies": {
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lint": "6.9.8",
     "@tauri-apps/api": "^2.10.1",
+    "@uiw/react-codemirror": "4.25.13",
     "antd": "6.3.5",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

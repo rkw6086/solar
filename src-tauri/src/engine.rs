@@ -63,11 +63,11 @@ struct McpCredentials {
 #[serde(rename_all = "camelCase")]
 pub struct McpServerDraft {
     #[serde(flatten)]
-    server: McpServer,
-    env: Option<BTreeMap<String, String>>,
-    headers: Option<BTreeMap<String, String>>,
+    pub(crate) server: McpServer,
+    pub(crate) env: Option<BTreeMap<String, String>>,
+    pub(crate) headers: Option<BTreeMap<String, String>>,
     #[serde(default)]
-    clear_credentials: bool,
+    pub(crate) clear_credentials: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -942,6 +942,7 @@ impl Engine {
     pub async fn save_mcp_server(&self, draft: McpServerDraft) -> Result<McpServer, String> {
         let _operation = self.reset_operations.read().await;
         self.ensure_running()?;
+        crate::mcp_setup::validate_draft(&draft)?;
         let mut server = draft.server;
         if server.id.is_empty() {
             server.id = id();
@@ -981,10 +982,14 @@ impl Engine {
             if let Some(headers) = draft.headers {
                 secrets.headers = headers;
             }
-            self.providers.set_integration_secret(
-                &server.id,
-                &serde_json::to_string(&secrets).map_err(|e| e.to_string())?,
-            )?;
+            if secrets.env.is_empty() && secrets.headers.is_empty() {
+                self.providers.delete_integration_secret(&server.id)?;
+            } else {
+                self.providers.set_integration_secret(
+                    &server.id,
+                    &serde_json::to_string(&secrets).map_err(|e| e.to_string())?,
+                )?;
+            }
         }
         server.has_credentials = self.providers.integration_secret(&server.id)?.is_some();
         server.connected = false;

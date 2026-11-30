@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { reportDiagnostic } from "./diagnostics";
 import { orbitProfileNeedsGeneration } from "./components/orbitProfile";
 import { previewProjectLocation } from "./projectLocation";
+import { previewMcpJson } from "./components/mcpPreview";
 import type {
   AttentionItem,
   AttentionState,
@@ -412,6 +413,19 @@ async function previewCommand(
       savePreview();
       emitPreviewAttention();
       return preview.settings;
+    case "save_mcp_json": {
+      const existing = (preview.mcpServers ?? []).find(server => server.id === args.existingId);
+      const server = previewMcpJson(String(args.json ?? ""), existing,
+        typeof args.defaultName === "string" ? args.defaultName : undefined,
+        typeof args.enabled === "boolean" ? args.enabled : undefined);
+      preview.mcpServers = replaceById(preview.mcpServers ?? [], server);
+      savePreview();
+      return server;
+    }
+    case "list_mcp_import_sources":
+      return [];
+    case "choose_mcp_import_file":
+      return null;
     case "save_mcp_server": {
       const input = args.server as McpServer;
       const server: McpServer = {
