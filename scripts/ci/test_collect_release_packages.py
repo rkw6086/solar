@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release_packages import PackageError, package_names
+from release_packages import PackageError, payload_names
 
 SPEC = importlib.util.spec_from_file_location("collect_release_packages", Path(__file__).with_name("collect-release-packages.py"))
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -26,10 +26,10 @@ class CollectionTests(unittest.TestCase):
 
     def populate(self):
         identity = "beta_" + self.env["SOLAR_RELEASE_SHA"] if self.env["SOLAR_BUILD_CHANNEL"] == "beta" else self.env["SOLAR_RELEASE_VERSION"]
-        self.names = package_names(identity)
-        self.groups = (("macos", "aarch64-apple-darwin", True, self.names[:1]),
+        self.names = payload_names(identity)
+        self.groups = (("macos", "aarch64-apple-darwin", True, (self.names[0], self.names[4])),
                        ("windows", "x86_64-pc-windows-msvc", False, self.names[1:2]),
-                       ("linux", "x86_64-unknown-linux-gnu", False, self.names[2:]))
+                       ("linux", "x86_64-unknown-linux-gnu", False, self.names[2:4]))
         for folder, target, signed, packages in self.groups:
             directory = self.root / folder
             directory.mkdir(exist_ok=True)
@@ -48,7 +48,7 @@ class CollectionTests(unittest.TestCase):
     def test_complete_release_and_idempotent_retry(self):
         self.assertEqual(MODULE.collect(self.env), self.names)
         self.assertEqual(MODULE.collect(self.env), self.names)
-        self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 4)
+        self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 5)
         for name in self.names:
             self.assertTrue((self.root / name).is_file())
 

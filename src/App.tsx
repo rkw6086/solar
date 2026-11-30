@@ -36,6 +36,8 @@ import { api, native } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { useSolar } from "./useSolar";
 import { useAppVersion } from "./useAppVersion";
+import { useUpdates } from "./components/useUpdates";
+import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
 import { activeTask, errorText, isProviderConfigured } from "./types";
 import type {
   Conversation,
@@ -164,6 +166,8 @@ export function App() {
     action: () => Promise<unknown>;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const updatesBlocked = loading || Boolean(dialog) || Boolean(confirm) || busy || replayWelcome || !data.settings.onboardingComplete;
+  const updates = useUpdates(updatesBlocked);
   const importFile = useRef<HTMLInputElement>(null);
   const currentConversation = data.conversations.find(
     (conversation) => conversation.id === conversationId,
@@ -1419,6 +1423,9 @@ export function App() {
                     </button>
                   </SettingsRow>
                 </section>
+                <section className="settings-section" aria-label="Software updates">
+                  <UpdatesPanel updates={updates} />
+                </section>
                 <section className="settings-section">
                   <h2>About Solar</h2>
                   <SettingsRow
@@ -1604,6 +1611,7 @@ export function App() {
                 native tools run in the desktop application.
               </div>
             )}
+            <UpdatesPanel updates={updates} onReview={() => { setDialog(null); updates.review(); }} />
           </div>
         </Modal>
       )}
@@ -1639,6 +1647,7 @@ export function App() {
           </div>
         </Modal>
       )}
+      {!updatesBlocked && <UpdateDialog updates={updates} activeWork={running.length > 0} />}
     </div>
   );
 }

@@ -1293,6 +1293,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .pubkey(include_str!("../../resources/solar-update.pub").trim())
+                .build(),
+        )
         .setup(|app| {
             app.manage(crate::desktop_intro::IntroWindowState::default());
             app.manage(crate::desktop_chat::ChatPresence::default());
@@ -1312,6 +1317,7 @@ pub fn run() {
             );
             let mut events = engine.subscribe();
             app.manage(engine.clone());
+            crate::updates::setup(app.handle(), &engine);
             start_orbital_clock(app.handle().clone());
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1574,6 +1580,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            crate::updates::get_update_state,
+            crate::updates::check_for_updates,
+            crate::updates::install_update,
+            crate::updates::restart_after_update,
             crate::orbit_prompt::create_orbit,
             crate::orbit_prompt::update_orbit_profile,
             crate::orbit_prompt::set_orbit_avatar,

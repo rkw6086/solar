@@ -5,6 +5,11 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+### Added
+
+- Check for updates and install-and-restart controls in Settings and About Solar, with a popup when a new update is available. Tagged builds only offer greater versions; beta builds only offer a different source commit.
+- Signed updater metadata and packages on GitHub Releases, with download progress, channel checks, and protection against a release changing during download. Installation waits for active Sprite work to finish and preserves local data.
+
 ## [1.0.0]
 
 Solar's first major release brings together personalized Sprites, individual and group chats, shared projects, memories, routines, and animated desktop companions. Start with the [user guide](https://github.com/rkw6086/solar/wiki) for installation, setup, and everyday examples.

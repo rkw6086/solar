@@ -1,5 +1,6 @@
 """Exercise channel replacement and retention without network or real credentials."""
 import copy
+import base64
 from dataclasses import replace
 import hashlib
 import importlib.util
@@ -58,7 +59,7 @@ class FakeGitHub:
     def generated_release(self, draft=True):
         return {'id': 10, 'draft': draft, 'prerelease': False,
                 'tag_name': self.config.tag, 'target_commitish': self.config.commit,
-                'body': f'<!-- solar-release:v1 tag={self.config.tag} commit={self.config.commit} -->'}
+                'body': MODULE.release_body(self.config, '- Fixture release.')}
 
     def store(self, path, data=None, release_id=None):
         payload = path.read_bytes() if data is None else data
@@ -74,10 +75,11 @@ class FakeGitHub:
         return asset
 
     def add_release(self, tag, commit, channel='release', draft=False, data=b'old verified image'):
-        config = replace(self.config, tag=tag, commit=commit, channel=channel)
+        config = replace(self.config, tag=tag, commit=commit, channel=channel,
+                         version=tag if channel == 'release' else self.config.version)
         release = {'id': self.next_release, 'tag_name': tag, 'target_commitish': commit,
                    'draft': draft, 'prerelease': channel == 'beta',
-                   'body': MODULE.release_body(config, '- Test release.').replace('\n' + MODULE.PACKAGE_MARKER, '')}
+                   'body': MODULE.release_body(config, '- Test release.').replace('\n' + MODULE.PACKAGE_MARKER, '').replace('\n' + MODULE.manifest_marker('beta_' + commit if channel == 'beta' else tag), '')}
         self.next_release += 1
         self.releases[release['id']] = release
         self.tags[tag] = commit
@@ -194,6 +196,18 @@ class FakeGitHub:
 
 class PublishTests(unittest.TestCase):
     def setUp(self):
+        import signed_updates
+        def signature(data):
+            return base64.b64encode(b'untrusted comment: fixture\n' + hashlib.sha256(data).hexdigest().encode()).decode()
+        def verify(data, encoded):
+            if encoded.strip() != signature(data):
+                raise signed_updates.UpdateError('Invalid fixture signature')
+        for name, implementation in [('sign_file', lambda path, version: signature(path.read_bytes())),
+                                     ('verify_file', lambda path, encoded: verify(path.read_bytes(), encoded)),
+                                     ('verify_signature', verify)]:
+            active = patch.object(signed_updates, name, side_effect=implementation)
+            active.start()
+            self.addCleanup(active.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp.name)
         self.config = MODULE.Config('0.1.3', '0.1.3', self.directory,
@@ -207,7 +221,7 @@ class PublishTests(unittest.TestCase):
 
     def make_files(self, config, data=b'signed-and-notarized-test-image'):
         identity = 'beta_' + config.commit if config.channel == 'beta' else config.version
-        self.packages = [self.directory / name for name in MODULE.package_names(identity)]
+        self.packages = [self.directory / name for name in MODULE.payload_names(identity)]
         self.dmg = self.packages[0]
         for index, path in enumerate(self.packages):
             path.write_bytes(data + bytes([index]))
@@ -232,10 +246,10 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(url, 'https://github.com/rkw6086/solar/releases/tag/0.1.3')
         self.assertFalse(self.client.release['draft'])
         self.assertIn('- Signed macOS release.', self.client.release['body'])
-        self.assertEqual([a['name'] for a in self.client.stored], [path.name for path in self.packages] + ['SHA256SUMS'])
-        self.assertEqual([call[0] for call in self.mutations()], ['POST'] * 6 + ['PATCH'])
+        self.assertEqual(set(a['name'] for a in self.client.stored), {path.name for path in self.packages} | {'SHA256SUMS', *MODULE.update_names(self.config.version)})
+        self.assertEqual([call[0] for call in self.mutations()], ['POST'] * 9 + ['PATCH'])
         publication = self.client.events.index(('PATCH', '/releases/10'))
-        self.assertEqual(sum(kind == 'download' for kind, _ in self.client.events[:publication]), 5)
+        self.assertEqual(sum(kind == 'download' for kind, _ in self.client.events[:publication]), 8)
 
     def test_bad_local_checksum_never_calls_server(self):
         self.sums.write_text('0' * 64 + '  ' + self.dmg.name + '\n')
@@ -305,18 +319,18 @@ class PublishTests(unittest.TestCase):
         self.client.release = self.client.generated_release()
         self.client.store(self.dmg)
         self.publish()
-        self.assertEqual(len(self.client.stored), 5)
-        self.assertEqual(sum('/assets?' in path for _, path in self.mutations()), 4)
+        self.assertEqual(len(self.client.stored), 8)
+        self.assertEqual(sum('/assets?' in path for _, path in self.mutations()), 7)
 
     def test_lost_upload_response_resumes_existing_bytes(self):
         self.client.fail_upload_after_save = self.sums.name
         with self.assertRaises(MODULE.PublishError):
             self.publish()
         self.assertTrue(self.client.release['draft'])
-        self.assertEqual(len(self.client.stored), 5)
+        self.assertEqual(len(self.client.stored), 6)
         self.publish()
         self.assertFalse(self.client.release['draft'])
-        self.assertEqual(len(self.client.stored), 5)
+        self.assertEqual(len(self.client.stored), 8)
 
     def test_foreign_draft_remains_untouched(self):
         self.client.release = self.client.generated_release()
@@ -342,7 +356,8 @@ class PublishTests(unittest.TestCase):
 
     def test_completed_matching_release_is_idempotent(self):
         self.client.release = self.client.generated_release(draft=False)
-        for path in [*self.packages, self.sums]:
+        prepared = MODULE.create_update_files(self.config, MODULE.release_files(self.config), self.config.notes)
+        for path, _digest in prepared.values():
             self.client.store(path)
         self.publish()
         self.assertEqual(self.mutations(), [])
@@ -555,6 +570,7 @@ class PublishTests(unittest.TestCase):
     def test_config_requires_trusted_github_context(self):
         env = {'SOLAR_RELEASE_VERSION':'0.1.3', 'SOLAR_BUILD_CHANNEL':'release', 'SOLAR_RELEASE_SHA':'a'*40,
                'SOLAR_RELEASE_DIR':str(self.directory), 'GITHUB_SERVER_URL':'https://github.com',
+               'SOLAR_PUBLICATION_DATE':'2026-11-30T00:00:00Z',
                'GITHUB_REPOSITORY':'rkw6086/solar', 'GITHUB_TOKEN':'dummy-token',
                'GITHUB_EVENT_NAME':'push', 'GITHUB_REF':'refs/tags/0.1.3'}
         self.assertNotIn('dummy-token', repr(MODULE.Config.from_env(env)))

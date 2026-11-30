@@ -182,6 +182,7 @@ jobs:
           name: solar-macos
           path: |
             ${{ env.SOLAR_RELEASE_DIR }}/*.dmg
+            ${{ env.SOLAR_RELEASE_DIR }}/*.app.tar.gz
             ${{ env.SOLAR_RELEASE_DIR }}/SHA256SUMS
             ${{ env.SOLAR_RELEASE_DIR }}/BUILD-INFO.json
           if-no-files-found: error
@@ -241,6 +242,23 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Set up update-signing tools without credentials
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.17.0'
+      - name: Install pinned update signer and verifier
+        run: |
+          set -euo pipefail
+          solar_update_tools="$RUNNER_TEMP/solar-update-node-tools"
+          npm install --global --prefix "$solar_update_tools" corepack@0.36.0
+          export PATH="$solar_update_tools/bin:$PATH"
+          echo "$solar_update_tools/bin" >> "$GITHUB_PATH"
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y minisign
+          echo "SOLAR_PUBLICATION_DATE=$(git show -s --format=%cI "$SOLAR_RELEASE_SHA")" >> "$GITHUB_ENV"
+      - name: Verify updater signing with a disposable key
+        run: python3 -m unittest discover -s scripts/ci -p 'test_signed_updates.py'
       - name: Collect verified platform downloads
         env:
           GH_TOKEN: ${{ github.token }}
@@ -260,4 +278,6 @@ jobs:
       - name: Publish verified downloads and retire superseded releases
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          SOLAR_UPDATE_SIGNING_KEY: ${{ secrets.SOLAR_UPDATE_SIGNING_KEY }}
+          SOLAR_UPDATE_SIGNING_PASSWORD: ${{ secrets.SOLAR_UPDATE_SIGNING_PASSWORD }}
         run: python3 scripts/ci/publish-github-release.py

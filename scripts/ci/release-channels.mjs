@@ -17,12 +17,26 @@ export function packageNames(identity) {
     `Solar_${identity}_amd64.deb`, `Solar_${identity}_x86_64.AppImage`];
 }
 
+export function updateNames(identity) {
+  return [`Solar_Update_${identity}.json`, `Solar_Update_${identity}.sig`];
+}
+
+export function updateMarker(identity) {
+  const [manifest, signature] = updateNames(identity);
+  return `<!-- solar-update:v1 manifest=${manifest} signature=${signature} -->`;
+}
+
 export function completePackageInventory(current, identity, { allowLegacy = false } = {}) {
   const packages = packageNames(identity);
   const markerCount = (current?.body ?? '').split(PACKAGE_MARKER).length - 1;
   if (markerCount > 1) return false;
-  const legacy = allowLegacy && markerCount === 0 && current?.assets?.length === 2;
-  const names = new Set([...(legacy ? packages.slice(0, 1) : packages), 'SHA256SUMS']);
+  const updates = (current?.body ?? '').split('<!-- solar-update:').length - 1;
+  if (updates > 1) return false;
+  const legacy = allowLegacy && updates === 0;
+  if (!legacy && (updates !== 1 || !(current?.body ?? '').includes(updateMarker(identity)))) return false;
+  const macOnly = legacy && markerCount === 0 && current?.assets?.length === 2;
+  const names = new Set([...(macOnly ? packages.slice(0, 1) : packages),
+    ...(!legacy ? [`Solar_${identity}_aarch64.app.tar.gz`, ...updateNames(identity)] : []), 'SHA256SUMS']);
   return current?.assets?.length === names.size && current.assets.every((asset) =>
     names.delete(asset.name) && Number.isSafeInteger(asset.size) && asset.size > 0
     && asset.size <= (asset.name === 'SHA256SUMS' ? 4096 : 512 * 1024 * 1024))

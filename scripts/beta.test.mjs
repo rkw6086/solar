@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { previousBeta, betaNeedsBuild, betaNotes, packageNames, PACKAGE_MARKER } from './ci/release-channels.mjs';
+import { previousBeta, betaNeedsBuild, betaNotes, packageNames, updateNames, updateMarker, PACKAGE_MARKER } from './ci/release-channels.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 const currentBeta = (commit = SHA) => ({
   tag_name: 'beta', prerelease: true, draft: false, target_commitish: commit,
-  body: `Notes\n\n<!-- solar-beta:v1 commit=${commit} -->\n${PACKAGE_MARKER}`,
-  assets: [...packageNames(`beta_${commit}`).map(name => ({ name, size: 1234 })), { name: 'SHA256SUMS', size: 100 }],
+  body: `Notes\n\n<!-- solar-beta:v1 commit=${commit} -->\n${PACKAGE_MARKER}\n${updateMarker(`beta_${commit}`)}`,
+  assets: [...[...packageNames(`beta_${commit}`), `Solar_beta_${commit}_aarch64.app.tar.gz`, ...updateNames(`beta_${commit}`)].map(name => ({ name, size: 1234 })), { name: 'SHA256SUMS', size: 100 }],
 });
 
 test('only a complete owned same-source scheduled beta is skipped', () => {
@@ -47,6 +47,14 @@ test('notes use the published baseline, sanitize controls and bound long histori
 test('legacy macOS-only beta rebuilds to add the other platforms', () => {
   const beta = currentBeta();
   beta.body = beta.body.replace(`\n${PACKAGE_MARKER}`, '');
+  beta.body = beta.body.replace(`\n${updateMarker(`beta_${SHA}`)}`, '');
   beta.assets = [beta.assets[0], beta.assets.at(-1)];
+  assert.equal(betaNeedsBuild('schedule', beta, { commit: { sha: SHA } }, SHA), true);
+});
+
+test('legacy complete beta without signed updates is rebuilt once', () => {
+  const beta = currentBeta();
+  beta.body = beta.body.replace(`\n${updateMarker(`beta_${SHA}`)}`, '');
+  beta.assets = beta.assets.filter(asset => packageNames(`beta_${SHA}`).includes(asset.name) || asset.name === 'SHA256SUMS');
   assert.equal(betaNeedsBuild('schedule', beta, { commit: { sha: SHA } }, SHA), true);
 });

@@ -16,7 +16,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -26,10 +26,14 @@ solar-agent-core = { path = "../crates/solar-agent-core" }
 solar-providers = { path = "../crates/solar-providers" }
 solar-tools = { path = "../crates/solar-tools" }
 async-trait = "0.1"
+base64 = "0.22"
 cap-std = "4.0.3"
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 regex = "1"
+minisign-verify = "0.2.5"
+semver = "1"
+sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,6 +46,7 @@ url = "2"
 tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2.14.1", optional = true }
 croner = { version = "4.0.3", features = ["chrono"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

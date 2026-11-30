@@ -22,6 +22,15 @@ def package_names(identity):
     )
 
 
+def payload_names(identity):
+    """Installers plus the already signed/stapled macOS in-app update bundle."""
+    return (*package_names(identity), f"Solar_{identity}_aarch64.app.tar.gz")
+
+
+def update_names(identity):
+    return (f"Solar_Update_{identity}.json", f"Solar_Update_{identity}.sig")
+
+
 def regular_file(path: Path, limit=MAX_ASSET_BYTES):
     try:
         info = path.lstat()

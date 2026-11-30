@@ -14,7 +14,17 @@ The signed Mac release target is Apple Silicon macOS 14.2+. Native builds use Gi
 
 Stable and beta publication share one queue. Each build pins its source commit before signing. A staged replacement is downloaded and verified before the previous release is removed. Exactly one owned stable release and one rolling `beta` release are retained; numbered source tags remain immutable. Missing or unrecognized release data fails closed rather than deleting it.
 
-The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Every release includes a combined `SHA256SUMS` for all four packages. The publisher checks platform build metadata and each package checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
+The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Releases also include the signed-and-stapled Mac app in `Solar_IDENTITY_aarch64.app.tar.gz` for in-app updates, plus `Solar_Update_IDENTITY.json` and its `.sig` signature. A combined `SHA256SUMS` covers all installers, the Mac update archive, and both metadata files. The publisher checks platform build metadata, signatures, and every checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
+
+## In-app updates
+
+Solar's updater stays on the installed channel: tagged releases notify only for a higher Semantic Version tag, and beta releases notify only when the published beta has a different source commit. A rebuild of the same beta commit does not create another update notification. Development builds do not replace themselves with public releases.
+
+The release publisher signs every updater payload and the complete update manifest with the dedicated Solar update key. The manifest binds its channel, version, source commit, publication date, exact payload URLs, sizes, and hashes. The app verifies this signature before reading the update information, then verifies the downloaded payload again before installing. Tauri signatures also bind the application version to prevent relabeling an older signed payload as a newer one.
+
+Configure `SOLAR_UPDATE_SIGNING_KEY` and `SOLAR_UPDATE_SIGNING_PASSWORD` as GitHub Actions repository secrets. These are the Tauri updater's encoded private key and its password; the encoded public key is committed at `resources/solar-update.pub`. Keep an encrypted private backup. Do not rotate or discard this key without a migration plan for installed apps. The publisher installs its pinned signer and verifier before receiving the secrets; compile jobs never receive this key.
+
+The four platform entries are `darwin-aarch64` (the signed app archive), `windows-x86_64` (NSIS), `linux-x86_64` (AppImage), and `linux-x86_64-deb` (Debian package). The app chooses the entry matching its installation format. Existing releases without updater metadata remain valid downloads during the transition, but new publication requires the full signed update set. Existing Solar 1.0.0 installations need one manual installation of an updater-enabled build before in-app updates become available.
 
 ## Publish a stable version
 

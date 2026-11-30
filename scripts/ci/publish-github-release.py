@@ -18,11 +18,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from release_packages import PackageError, package_names, parse_checksums, regular_file
+from release_packages import PackageError, package_names, payload_names, update_names, parse_checksums, regular_file
+from signed_updates import (MAX_MANIFEST, MAX_SIGNATURE, UPDATE_MARKER, UpdateError,
+                            create_update_files, manifest_marker, validate_manifest)
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 MAX_ASSET_BYTES = 512 * 1024 * 1024
@@ -57,6 +60,7 @@ class Config:
     channel: str = "release"
     previous_beta: str | None = None
     previous_beta_release_id: int | None = None
+    pub_date: str = "1970-01-01T00:00:00Z"
 
     @classmethod
     def from_env(cls, env):
@@ -94,9 +98,16 @@ class Config:
             raise PublishError("Previous beta identity must be an exact commit.")
         if bool(previous) != bool(previous_id) or (previous_id and not re.fullmatch(r"[1-9][0-9]{0,18}", previous_id)):
             raise PublishError("Previous beta needs its exact source and release identity.")
+        pub_date = env.get("SOLAR_PUBLICATION_DATE", "")
+        try:
+            if datetime.fromisoformat(pub_date.replace("Z", "+00:00")).tzinfo is None:
+                raise ValueError()
+        except ValueError:
+            raise PublishError("Publication requires the validated source timestamp.") from None
         return cls(version, "beta" if channel == "beta" else version, directory,
                    "https://github.com", "rkw6086/solar", commit, token, notes, channel,
-                   previous, int(previous_id) if previous_id else None)
+                   previous, int(previous_id) if previous_id else None,
+                   pub_date)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -310,12 +321,17 @@ def file_digest(path):
 
 def release_files(config):
     identity = "beta_" + config.commit if config.channel == "beta" else config.version
-    names = package_names(identity)
+    names = payload_names(identity)
     paths = [config.directory / name for name in (*names, "SHA256SUMS")]
     try:
         for path in paths:
             regular_file(path, 4096 if path.name == "SHA256SUMS" else MAX_ASSET_BYTES)
-        hashes = parse_checksums(paths[-1].read_bytes(), names)
+        # A same-workspace retry can retain the signed metadata generated on
+        # its first attempt. Revalidate the payload subset before reusing it.
+        checksum_names = names
+        if all((config.directory / name).is_file() for name in update_names(identity)):
+            checksum_names = (*names, *update_names(identity))
+        hashes = parse_checksums(paths[-1].read_bytes(), checksum_names)
     except PackageError as error:
         raise PublishError(str(error)) from None
     files = {path.name: (path, file_digest(path)) for path in paths}
@@ -446,16 +462,25 @@ def remote_healthy(client, release, allow_legacy=True):
     channel, commit = identity
     tag = release["tag_name"]
     check_tag(client, tag, commit)
-    names = package_names("beta_" + commit if channel == "beta" else tag)
+    artifact_identity = "beta_" + commit if channel == "beta" else tag
+    names = package_names(artifact_identity)
     assets = release_assets(client, release)
     # Historical macOS-only releases remain valid retention targets. New
     # publication must always prove the complete four-platform-package set.
     markers = release.get("body", "").count(PACKAGE_MARKER)
     if markers > 1:
         raise PublishError("Published package inventory marker is ambiguous.")
-    expected = set(names)
-    if allow_legacy and markers == 0 and set(assets) == {names[0], "SHA256SUMS"}:
-        expected = {names[0]}
+    update_markers = UPDATE_MARKER.findall(release.get("body", ""))
+    if len(update_markers) > 1 or release.get("body", "").count("<!-- solar-update:") != len(update_markers):
+        raise PublishError("Published update inventory marker is ambiguous.")
+    expected = {*payload_names(artifact_identity), *update_names(artifact_identity)}
+    legacy = allow_legacy and not update_markers
+    if legacy:
+        expected = set(names)
+        if markers == 0 and set(assets) == {names[0], "SHA256SUMS"}:
+            expected = {names[0]}
+    elif update_markers != [update_names(artifact_identity)]:
+        raise PublishError("Published update inventory marker differs from its release.")
     if set(assets) != expected | {"SHA256SUMS"}:
         raise PublishError("Published replacement does not have its exact package inventory.")
     checksum = assets["SHA256SUMS"]
@@ -474,6 +499,26 @@ def remote_healthy(client, release, allow_legacy=True):
             raise PublishError("Replacement package size is invalid.")
         if not hmac.compare_digest(asset_digest(client, asset), hashes[name]):
             raise PublishError("Replacement remote package failed checksum verification.")
+    if not legacy:
+        manifest_name, signature_name = update_names(artifact_identity)
+        if assets[manifest_name]["size"] > MAX_MANIFEST or assets[signature_name]["size"] > MAX_SIGNATURE:
+            raise PublishError("Published update metadata exceeds its size limit.")
+        raw = client.download_bytes(assets[manifest_name]["browser_download_url"], MAX_MANIFEST)
+        try:
+            signature = client.download_bytes(assets[signature_name]["browser_download_url"], MAX_SIGNATURE).decode("ascii")
+        except UnicodeError:
+            raise PublishError("Published update signature is malformed.") from None
+        if (not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), hashes[manifest_name])
+                or not hmac.compare_digest(hashlib.sha256(signature.encode("ascii")).hexdigest(), hashes[signature_name])):
+            raise PublishError("Published update metadata changed during verification.")
+        try:
+            validate_manifest(raw, signature, channel=channel,
+                              version=tag if channel == "release" else None,
+                              commit=commit, identity=artifact_identity,
+                              asset_info={name: {"size": assets[name]["size"], "sha256": hashes[name]}
+                                          for name in payload_names(artifact_identity)})
+        except (UpdateError, ValueError, KeyError) as error:
+            raise PublishError("Published update metadata is invalid: " + str(error)) from None
     return assets
 
 
@@ -483,7 +528,8 @@ def release_body(config, notes):
     return (notes.strip() + "\n\nDownload the installer for your platform below. The macOS DMG is signed and notarized. "
             "Windows and Linux are previews with [platform limitations](https://github.com/rkw6086/solar/blob/main/docs/desktop-builds.md); "
             "the Windows installer is unsigned. Verify your download with SHA256SUMS.\n\n"
-            + f"Source commit: `{config.commit}`\n\n{marker}\n{PACKAGE_MARKER}")
+            + f"Source commit: `{config.commit}`\n\n{marker}\n{PACKAGE_MARKER}\n"
+            + manifest_marker("beta_" + config.commit if config.channel == "beta" else config.version))
 
 
 def draft_with_files(config, client, tag, body, files):
@@ -518,7 +564,8 @@ def delete_owned_release(client, release, before_delete=None):
             or current.get("draft") != release.get("draft")):
         raise PublishError("Release changed before retention; left unchanged.")
     channel, commit = identity
-    allowed = {"SHA256SUMS", *package_names("beta_" + commit if channel == "beta" else release["tag_name"])}
+    artifact_identity = "beta_" + commit if channel == "beta" else release["tag_name"]
+    allowed = {"SHA256SUMS", *payload_names(artifact_identity), *update_names(artifact_identity)}
     if not set(release_assets(client, current)) <= allowed:
         raise PublishError("Release has unrecognized attachments; retention stopped.")
     before_tag = client.request("GET", tag_path(release["tag_name"]), missing_ok=True)
@@ -777,6 +824,10 @@ def publish(config, client=None):
     notes = config.notes if config.channel == "beta" else stable_notes(config, client)
     if not notes or not notes.strip() or len(notes.encode("utf-8")) > 128 * 1024:
         raise PublishError("Nonempty bounded release notes are required.")
+    try:
+        files = create_update_files(config, files, notes)
+    except UpdateError as error:
+        raise PublishError(str(error)) from None
     if config.channel == "beta":
         publish_beta(config, client, files, notes)
     else:

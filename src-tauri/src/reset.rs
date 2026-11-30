@@ -94,6 +94,14 @@ pub async fn prepare_reset(engine: &Arc<Engine>, confirmed: bool) -> Result<(), 
     if !confirmed {
         return Err("Confirm Reset Solar before continuing.".into());
     }
+    let _maintenance = engine
+        .maintenance
+        .try_lock()
+        .map_err(|_| "Solar is already preparing an update or reset. Please wait.".to_owned())?;
+    // Share one reservation with updating, before changing reset state or data.
+    if engine.updating.load(Ordering::SeqCst) {
+        return Err("Finish installing the update and restart Solar before resetting.".into());
+    }
     check_root(&engine.data_dir)?;
     if read_marker(&engine.data_dir)?.is_some() {
         return Ok(());
@@ -188,6 +196,28 @@ fn remove_owned_entry(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::model::Project;
+
+    #[tokio::test]
+    async fn reset_cannot_queue_behind_an_update_and_erase_data_afterwards() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("solar");
+        let engine = Engine::open(root.clone()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let update = engine.maintenance.lock().await;
+        assert!(
+            prepare_reset(&engine, true)
+                .await
+                .unwrap_err()
+                .contains("update or reset")
+        );
+        assert!(!root.join(MARKER).exists());
+        assert!(!engine.resetting.load(Ordering::SeqCst));
+        drop(update);
+        engine.updating.store(true, Ordering::SeqCst);
+        assert!(prepare_reset(&engine, true).await.is_err());
+        assert!(!root.join(MARKER).exists());
+        assert_eq!(engine.bootstrap().unwrap().orbits.len(), 1);
+    }
 
     #[tokio::test]
     async fn reset_requires_confirmation_and_defers_erasure_until_restart() {

@@ -37,6 +37,9 @@ pub struct Engine {
     pub(crate) sharing_write: Mutex<()>,
     pub(crate) routine_write: Mutex<()>,
     pub(crate) resetting: std::sync::atomic::AtomicBool,
+    pub(crate) updating: std::sync::atomic::AtomicBool,
+    #[cfg_attr(not(any(feature = "desktop", test)), allow(dead_code))]
+    pub(crate) maintenance: tokio::sync::Mutex<()>,
     pub(crate) reset_operations: tokio::sync::RwLock<()>,
 }
 
@@ -138,6 +141,8 @@ impl Engine {
             sharing_write: Mutex::new(()),
             routine_write: Mutex::new(()),
             resetting: std::sync::atomic::AtomicBool::new(false),
+            updating: std::sync::atomic::AtomicBool::new(false),
+            maintenance: tokio::sync::Mutex::new(()),
             reset_operations: tokio::sync::RwLock::new(()),
         });
         engine.initialize_profile()?;
@@ -178,7 +183,9 @@ impl Engine {
         self.events.subscribe()
     }
     pub(crate) fn ensure_running(&self) -> Result<(), String> {
-        if self.resetting.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.updating.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("Solar is installing an update. Please wait for it to restart.".into())
+        } else if self.resetting.load(std::sync::atomic::Ordering::SeqCst) {
             Err("Solar is resetting. Wait for setup to restart.".into())
         } else {
             Ok(())

@@ -11,7 +11,7 @@ import re
 import shutil
 import tempfile
 
-from release_packages import MAX_CHECKSUM_BYTES, PackageError, package_names, parse_checksums, regular_file
+from release_packages import MAX_CHECKSUM_BYTES, PackageError, payload_names, parse_checksums, regular_file
 
 
 def digest(path):
@@ -45,11 +45,11 @@ def collect(env):
     if not root.is_absolute() or root.is_symlink() or not root.is_dir():
         raise PackageError("Use an absolute regular release directory.")
     identity = "beta_" + source if channel == "beta" else version
-    names = package_names(identity)
+    names = payload_names(identity)
     groups = (
-        ("macos", "aarch64-apple-darwin", True, names[:1]),
+        ("macos", "aarch64-apple-darwin", True, (names[0], names[4])),
         ("windows", "x86_64-pc-windows-msvc", False, names[1:2]),
-        ("linux", "x86_64-unknown-linux-gnu", False, names[2:]),
+        ("linux", "x86_64-unknown-linux-gnu", False, names[2:4]),
     )
     allowed = {"macos", "windows", "linux", "SHA256SUMS", *names}
     if {entry.name for entry in root.iterdir()} - allowed:

@@ -173,12 +173,20 @@ xcrun stapler validate "$dmg"
 hdiutil verify "$dmg" >/dev/null
 /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   "$SOLAR_DMG_PYTHON" -I scripts/ci/create-dmg.py --app "$app" --output "$dmg" --volume-name "$volume_name" --verify-signature --verify-only
-(cd "$SOLAR_RELEASE_DIR" && shasum -a 256 "$(basename "$dmg")" > SHA256SUMS)
-python3 - "$SOLAR_RELEASE_DIR/BUILD-INFO.json" "$version" "$SOLAR_RELEASE_SHA" "$channel" "$(basename "$dmg")" <<'IDENTITY'
+updater="$SOLAR_RELEASE_DIR/Solar_${artifact_version}_aarch64.app.tar.gz"
+# Archive only the final Developer ID signed and stapled app. BSD tar preserves
+# bundle symlinks, executable modes, and Apple's stapled notarization ticket.
+/usr/bin/tar -czf "$updater" -C "$(dirname "$app")" "$(basename "$app")"
+mkdir "$work/updater-check"
+/usr/bin/tar -xzf "$updater" -C "$work/updater-check"
+/usr/bin/codesign --verify --deep --strict "$work/updater-check/Solar.app"
+xcrun stapler validate "$work/updater-check/Solar.app"
+(cd "$SOLAR_RELEASE_DIR" && shasum -a 256 "$(basename "$dmg")" "$(basename "$updater")" > SHA256SUMS)
+python3 - "$SOLAR_RELEASE_DIR/BUILD-INFO.json" "$version" "$SOLAR_RELEASE_SHA" "$channel" "$(basename "$dmg")" "$(basename "$updater")" <<'IDENTITY'
 import json, pathlib, sys
 pathlib.Path(sys.argv[1]).write_text(json.dumps({
     'version': sys.argv[2], 'source': sys.argv[3], 'channel': sys.argv[4],
-    'target': 'aarch64-apple-darwin', 'signed': True, 'packages': [sys.argv[5]],
+    'target': 'aarch64-apple-darwin', 'signed': True, 'packages': sys.argv[5:],
 }, indent=2) + '\n')
 IDENTITY
 artifact_complete=true

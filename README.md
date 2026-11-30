@@ -71,6 +71,12 @@ While the Sprites are collapsed, each Sprite plays its own stable, synthesized f
 
 This build presents a Solar-owned overlay, including on Golden Gate. Apple's native [ActivityKit](https://developer.apple.com/documentation/activitykit) integration on macOS 27.3+ requires a separate WidgetKit extension; Solar does not currently ship that extension or control the system Dynamic Island.
 
+## Software updates
+
+Open **Settings → Software updates** or **About Solar** to check manually. Installed builds also check after setup and every six hours. A new update opens a popup when the launcher is visible; choose **Install & restart** or **Later**. Solar keeps your Sprites, conversations, and settings, and asks you to finish active tasks before installing.
+
+Updates stay on the installed channel. Tagged releases offer only a higher version; beta builds offer an update only when the published beta commit changes. Solar verifies signed release information and the download before installation. Source builds use Git instead. Existing installations without these controls need one manual installation of an updater-enabled build.
+
 ## Connections
 
 - **OpenAI-compatible and LiteLLM** connections accept a base URL, optional API key, and discovered or manually entered model IDs. Existing local model servers can use the same interface.

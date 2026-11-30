@@ -1,4 +1,7 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=SOLAR_BUILD_CHANNEL");
+    let channel = std::env::var("SOLAR_BUILD_CHANNEL").unwrap_or_else(|_| "development".into());
+    println!("cargo:rustc-env=SOLAR_BUILD_CHANNEL={channel}");
     println!("cargo:rerun-if-env-changed=SOLAR_SOURCE_COMMIT");
     println!("cargo:rerun-if-env-changed=SOLAR_SOURCE_MODIFIED");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

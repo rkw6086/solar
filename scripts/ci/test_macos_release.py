@@ -247,7 +247,7 @@ if failure.exists() and failure.read_text() == phase:
         identity = json.loads((self.root / 'artifacts/BUILD-INFO.json').read_text())
         self.assertEqual(identity, {'version': '0.1.0', 'source': 'a' * 40,
                                    'channel': 'release', 'target': 'aarch64-apple-darwin',
-                                   'signed': True, 'packages': ['Solar_0.1.0_aarch64.dmg']})
+                                   'signed': True, 'packages': ['Solar_0.1.0_aarch64.dmg', 'Solar_0.1.0_aarch64.app.tar.gz']})
         for secret in ('dummy-p12-password', self.env['APPLE_CERTIFICATE'], self.env['APPLE_API_KEY_P8']):
             self.assertNotIn(secret, result.stdout + result.stderr)
 

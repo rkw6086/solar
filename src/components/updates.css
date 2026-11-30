@@ -1,0 +1,32 @@
+.solar-updates-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  padding: 20px;
+  background: #1a2024;
+  border: 1px solid #2d363b;
+  border-radius: 9px;
+}
+.solar-updates-copy { flex: 1 1 230px; min-width: 0; }
+.solar-updates-copy > strong { display: block; margin-bottom: 5px; color: #e1e8e7; font-size: 12px; }
+.solar-update-channel { display: block; color: #a4b3b8; font-size: 11px; line-height: 1.6; }
+.solar-updates-copy > p { color: #b7c4c7; font-size: 11px; line-height: 1.7; margin: 8px 0 0; }
+.solar-update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.solar-update-progress { flex: 1 0 100%; display: grid; gap: 7px; font-size: 11px; color: #b7c4c7; }
+.solar-update-progress progress { width: 100%; height: 7px; accent-color: #e8aa62; border: 0; border-radius: 8px; overflow: hidden; }
+.solar-update-progress progress::-webkit-progress-bar { background: #313c40; border-radius: 8px; }
+.solar-update-progress progress::-webkit-progress-value { background: #e8aa62; border-radius: 8px; }
+.solar-update-dialog > p { color: #b7c4c7; line-height: 1.8; font-size: 12px; margin: 0 0 12px; }
+.solar-update-notes { margin: 20px 0; border: 1px solid #344147; border-radius: 8px; overflow: hidden; }
+.solar-update-notes > summary { cursor: pointer; padding: 12px 15px; color: #e1e8e7; font-size: 12px; font-weight: 600; }
+.solar-update-notes > div { max-height: 240px; overflow-y: auto; padding: 0 18px 16px; color: #b7c4c7; font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.solar-update-notes p { margin: 8px 0; }
+.solar-update-notes ul, .solar-update-notes ol { padding-left: 20px; }
+.solar-update-notes h1, .solar-update-notes h2, .solar-update-notes h3 { font-size: 13px; margin: 14px 0 6px; color: #e1e8e7; }
+.solar-update-notes a { color: #e8aa62; }
+.solar-update-dialog .solar-update-error { color: #f2a99e; }
+.solar-update-dialog .solar-update-installing { display: flex; align-items: center; gap: 9px; }
+.solar-update-dialog-actions { justify-content: flex-end; margin-top: 22px; }
+.solar-update-release-link { display: block; border: 0; background: none; color: #bdcacd; font-size: 11px; margin: 16px auto 0; padding: 5px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.solar-update-release-link:disabled { opacity: .5; cursor: default; }
