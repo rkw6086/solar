@@ -24,7 +24,7 @@ import { mergeChatMessages } from "./chatMessages";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolActivityPanel, ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
-import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachments";
+import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
 
 let presenceRevision = Date.now() * 1_000;
 const nextPresenceRevision = () => (presenceRevision = Math.max(presenceRevision + 1, Date.now() * 1_000));

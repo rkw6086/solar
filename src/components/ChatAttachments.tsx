@@ -3,7 +3,7 @@ import { FileText, ImageOff, LoaderCircle, X } from "lucide-react";
 import { api } from "../api";
 import type { ChatAttachment } from "../types";
 import { Modal } from "./Modal";
-import { attachmentSize } from "./chatAttachments";
+import { attachmentSize } from "./chatAttachmentFiles";
 import "./chatAttachments.css";
 
 function AttachmentCard({ attachment, conversationId, onRemove, disabled = false, draft = false }: {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attachmentSize, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, validateAttachmentSelection } from "./chatAttachments.ts";
+import { attachmentSize, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, validateAttachmentSelection } from "./chatAttachmentFiles.ts";
 
 test("attachment selection counts existing drafts and rejects empty or oversized files", () => {
   validateAttachmentSelection([{ name: "notes.txt", size: 20 }], [{ size: 30 }]);

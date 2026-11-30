@@ -5,7 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
-## [1.0.3]
+## [1.0.4]
 
 Share images and documents directly in your conversations with Sprites.
 
@@ -16,12 +16,17 @@ Share images and documents directly in your conversations with Sprites.
 
 ### Fixed
 
+- Remove a filename collision that prevented the Mac and Windows attachment builds from compiling.
 - Keep Sprite popup chats open while the native file picker is in use, and preserve drafts when an attachment or send fails.
 
 ### Compatibility
 
 - Attach up to eight PNG, JPEG, GIF, WebP, PDF, or UTF-8 text/code files per message, up to 10 MiB each and 20 MiB combined. Extracted document text is limited to 256 KiB per message. PDFs need a readable text layer; image analysis needs a vision-capable model.
 - macOS requires Apple Silicon and macOS 14.2 or later. Windows and Linux packages remain previews; existing platform tool limitations are unchanged.
+
+## [1.0.3]
+
+- Not published: a case-insensitive filename collision prevented the Mac and Windows builds from compiling. The attachment feature ships in 1.0.4 instead; the original tag is retained unchanged.
 
 ## [1.0.2]
 
