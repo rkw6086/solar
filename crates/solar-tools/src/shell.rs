@@ -55,8 +55,9 @@ async fn execute_with_session(
             .unwrap_or("."),
         context,
     )?;
-    let arguments = session.arguments(command, &working_directory)?;
-    let mut cmd = crate::shell_scope::command(session.executable(), &arguments, context, &[])?;
+    let arguments = session.captured_arguments(command, &working_directory)?;
+    let mut cmd =
+        crate::shell_scope::captured_shell_command(session.executable(), &arguments, context)?;
     session.apply_environment(&mut cmd);
     cmd.current_dir(working_directory)
         .stdin(Stdio::null())
@@ -90,8 +91,17 @@ async fn execute_with_session(
         let status = status.map_err(|e| e.to_string())?;
         let (stdout, out_truncated) = stdout?;
         let (stderr, err_truncated) = stderr?;
+        #[cfg(unix)]
+        let termination_signal = {
+            use std::os::unix::process::ExitStatusExt;
+            status.signal()
+        };
+        #[cfg(not(unix))]
+        let termination_signal: Option<i32> = None;
         Ok(ToolOutput::json(
-            json!({"exitCode":status.code(),"success":status.success(),"stdout":stdout,"stderr":stderr,"truncated":out_truncated || err_truncated}),
+            json!({"exitCode":status.code(),"success":status.success(),"terminationSignal":termination_signal,
+                "stdoutBytes":stdout.len(),"stderrBytes":stderr.len(),"stdout":stdout,"stderr":stderr,
+                "truncated":out_truncated || err_truncated}),
         ))
     };
     tokio::select! {
@@ -530,8 +540,8 @@ mod tests {
         assert_eq!(value["exitCode"], 0, "{value}");
         let expected = format!(
             "Authenticated Sprite A CLI\n{}\n{}\nprivate\n",
-            contexts[0].workspace.display(),
-            contexts[0].workspace.display()
+            contexts[0].workspace.canonicalize().unwrap().display(),
+            contexts[0].workspace.canonicalize().unwrap().display()
         );
         assert!(
             value["stdout"].as_str().unwrap().ends_with(&expected),
@@ -594,7 +604,10 @@ mod tests {
         assert_eq!(value["exitCode"], 0, "{value}");
         assert_eq!(
             value["stdout"],
-            format!("loaded|loaded|loaded|protected||{}", workspace.display())
+            format!(
+                "loaded|loaded|loaded|protected||{}",
+                workspace.canonicalize().unwrap().display()
+            )
         );
     }
 
@@ -634,6 +647,231 @@ mod tests {
                 .contains("timed out")
         );
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_redirects_cannot_swallow_command_output() {
+        let mut shells = vec![("/bin/bash", ".bashrc")];
+        if let Some(zsh) = [
+            "/bin/zsh",
+            "/usr/bin/zsh",
+            "/opt/homebrew/bin/zsh",
+            "/usr/local/bin/zsh",
+            "/home/linuxbrew/.linuxbrew/bin/zsh",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        {
+            shells.push((zsh, ".zshrc"));
+        }
+        for (shell, rc_file) in shells {
+            let root = tempfile::tempdir().unwrap();
+            let workspace = root.path().join("workspace");
+            let cwd = workspace.join("chosen directory");
+            std::fs::create_dir_all(&cwd).unwrap();
+            // Prompt plugins can divert streams until precmd. A -c shell never
+            // displays that first prompt; the requested command still needs its pipes.
+            std::fs::write(
+                workspace.join(rc_file),
+                "export CAPTURE_MARKER=startup-loaded\ncd /\nexec >\"$HOME/startup-output\" 2>&1\n",
+            )
+            .unwrap();
+            let context = ToolContext {
+                orbit_id: "capture-startup".into(),
+                workspace: workspace.clone(),
+                data_directory: root.path().join("data"),
+                allowed_roots: vec![],
+                mounts: vec![],
+                denied_roots: vec![],
+                allow_host_execution: true,
+                screen_share_allowed: false,
+                cancellation: Default::default(),
+                progress: None,
+            };
+            let run = |command: &str| {
+                let session = crate::shell_session::ShellSession::for_test(
+                    shell,
+                    &context.data_directory,
+                    &context.workspace,
+                    vec![
+                        ("PATH".into(), "/usr/bin:/bin".into()),
+                        ("TERM".into(), "dumb".into()),
+                    ],
+                )
+                .unwrap();
+                let args = json!({"command":command,"workingDirectory":cwd});
+                let context = &context;
+                async move { execute_with_session(&args, context, session).await.unwrap() }
+            };
+            let output = run(
+                "printf '%s|%s' \"$CAPTURE_MARKER\" \"$PWD\"; printf 'separate stderr' >&2; exit 7",
+            )
+            .await;
+            let value: Value = serde_json::from_str(&output.content).unwrap();
+            assert_eq!(value["exitCode"], 7, "{shell}: {value}");
+            assert_eq!(
+                value["stdout"],
+                format!("startup-loaded|{}", cwd.canonicalize().unwrap().display()),
+                "{shell}: {value}"
+            );
+            assert!(
+                value["stderr"]
+                    .as_str()
+                    .unwrap()
+                    .contains("separate stderr"),
+                "{shell}: {value}"
+            );
+            let output = run("printf 'intentional file' > deliberate.txt; printf visible; if ( : >&8 ) 2>/dev/null || ( : >&9 ) 2>/dev/null; then exit 31; fi").await;
+            let value: Value = serde_json::from_str(&output.content).unwrap();
+            assert_eq!(value["stdout"], "visible", "{shell}: {value}");
+            assert_ne!(
+                value["exitCode"], 31,
+                "Capture descriptors leaked to the user's command"
+            );
+            assert_eq!(
+                std::fs::read_to_string(cwd.join("deliberate.txt")).unwrap(),
+                "intentional file"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn captured_fish_preserves_startup_and_separate_streams() {
+        let fish = std::env::var_os("SOLAR_TEST_FISH")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                [
+                    "/usr/bin/fish",
+                    "/opt/homebrew/bin/fish",
+                    "/usr/local/bin/fish",
+                ]
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .find(|path| path.is_file())
+            });
+        let Some(fish) = fish else {
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let cwd = workspace.join("selected directory");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let context = ToolContext {
+            orbit_id: "capture-fish".into(),
+            workspace: workspace.clone(),
+            data_directory: root.path().join("data"),
+            allowed_roots: vec![],
+            mounts: vec![],
+            denied_roots: vec![],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let session = crate::shell_session::ShellSession::for_test(
+            fish.to_str().unwrap(),
+            &context.data_directory,
+            &context.workspace,
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("TERM".into(), "dumb".into()),
+            ],
+        )
+        .unwrap();
+        let config = context.data_directory.join("config/fish");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("config.fish"),
+            "set -gx CAPTURE_MARKER startup-loaded\ncd /\n",
+        )
+        .unwrap();
+        let output = execute_with_session(&json!({"command":"printf '%s|%s' \"$CAPTURE_MARKER\" \"$PWD\"; printf 'fish stderr' >&2; printf 'intentional file' > deliberate.txt; exit 7", "workingDirectory":cwd}), &context, session).await.unwrap();
+        let value: Value = serde_json::from_str(&output.content).unwrap();
+        assert_eq!(
+            value["stdout"],
+            format!("startup-loaded|{}", cwd.canonicalize().unwrap().display())
+        );
+        assert!(
+            value["stderr"].as_str().unwrap().contains("fish stderr"),
+            "{value}"
+        );
+        assert_eq!(value["exitCode"], 7, "{value}");
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("deliberate.txt")).unwrap(),
+            "intentional file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signal_termination_keeps_output_and_reports_safe_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let context = ToolContext {
+            orbit_id: "capture-signal".into(),
+            workspace: root.path().into(),
+            data_directory: root.path().into(),
+            allowed_roots: vec![],
+            mounts: vec![],
+            denied_roots: vec![],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let result = execute(&json!({"command":"printf before; kill -KILL $$"}), &context)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_str(&result.content).unwrap();
+        // Bubblewrap reports its child's signal as exit 128+signal. A wrapper
+        // that execs the child directly instead reports a signal ExitStatus.
+        assert!(
+            (value["exitCode"].is_null() && value["terminationSignal"] == libc::SIGKILL)
+                || (value["exitCode"] == 128 + libc::SIGKILL
+                    && value["terminationSignal"].is_null()),
+            "{value}"
+        );
+        assert_eq!(value["success"], false);
+        assert_eq!(value["stdout"], "before");
+        assert_eq!(value["stdoutBytes"], 6);
+        assert_eq!(
+            value["stderrBytes"].as_u64().unwrap(),
+            value["stderr"].as_str().unwrap().len() as u64
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_sh_captures_stdout_and_stderr_with_zero_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let context = ToolContext {
+            orbit_id: "plain-sh-capture".into(),
+            workspace: root.path().join("workspace"),
+            data_directory: root.path().join("data"),
+            allowed_roots: vec![],
+            mounts: vec![],
+            denied_roots: vec![],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        std::fs::create_dir_all(&context.workspace).unwrap();
+        let result = execute(&json!({"shell":"/bin/sh","command":"printf 'shell stdout OK\\n'; printf 'shell stderr OK\\n' >&2; exit 0"}), &context).await.unwrap();
+        let value: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(value["exitCode"], 0, "{value}");
+        assert_eq!(value["success"], true, "{value}");
+        assert!(value["terminationSignal"].is_null(), "{value}");
+        assert_eq!(value["stdout"], "shell stdout OK\n", "{value}");
+        assert!(
+            value["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("shell stderr OK\n"),
+            "{value}"
+        );
     }
 
     #[tokio::test]

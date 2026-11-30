@@ -217,13 +217,17 @@ impl Logger {
     }
 }
 
-fn http_client() -> Result<Client, reqwest::Error> {
+fn http_client_builder() -> reqwest::ClientBuilder {
     Client::builder()
+        .user_agent(concat!("Solar/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(5))
         // A redirect must never carry the ingestion credential elsewhere.
         .redirect(reqwest::redirect::Policy::none())
-        .build()
+}
+
+fn http_client() -> Result<Client, reqwest::Error> {
+    http_client_builder().build()
 }
 
 async fn worker(

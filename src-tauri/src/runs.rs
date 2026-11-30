@@ -47,6 +47,22 @@ struct ToolOutcome {
     level: &'static str,
     status: &'static str,
     exit_code: Option<i64>,
+    termination_signal: Option<i64>,
+    stdout_bytes: Option<u64>,
+    stderr_bytes: Option<u64>,
+    error_kind: Option<&'static str>,
+}
+
+impl ToolOutcome {
+    fn shell_diagnostics(&self) -> Value {
+        json!({
+            "exit_code":self.exit_code,
+            "termination_signal":self.termination_signal,
+            "stdout_bytes":self.stdout_bytes,
+            "stderr_bytes":self.stderr_bytes,
+            "error_kind":self.error_kind,
+        })
+    }
 }
 
 fn tool_outcome(name: &str, result: &Result<ToolOutput, String>, allowed: bool) -> ToolOutcome {
@@ -62,11 +78,43 @@ fn tool_outcome(name: &str, result: &Result<ToolOutput, String>, allowed: bool) 
         })
         .flatten();
     let exit_code = shell.as_ref().and_then(|value| value["exitCode"].as_i64());
+    let termination_signal = shell
+        .as_ref()
+        .and_then(|value| value["terminationSignal"].as_i64());
+    let count = |field: &str, text_field: &str| {
+        shell.as_ref().and_then(|value| {
+            value[field]
+                .as_u64()
+                .or_else(|| value[text_field].as_str().map(|text| text.len() as u64))
+        })
+    };
     let failed = result.is_err()
         || exit_code.is_some_and(|code| code != 0)
+        || termination_signal.is_some()
         || shell
             .as_ref()
             .is_some_and(|value| value["success"].as_bool() == Some(false));
+    let error_kind = (name == "shell_run" && (!allowed || failed)).then(|| {
+        if !allowed {
+            "denied"
+        } else if termination_signal.is_some() {
+            "signal"
+        } else if exit_code.is_some_and(|code| code != 0) {
+            "exit_status"
+        } else if let Err(error) = result {
+            if error.starts_with("Shell timed out") {
+                "timeout"
+            } else if error.starts_with("Shell cancelled") {
+                "cancelled"
+            } else if error.starts_with("Could not start shell") {
+                "spawn_error"
+            } else {
+                "tool_error"
+            }
+        } else {
+            "process_failed"
+        }
+    });
     ToolOutcome {
         level: if allowed && failed { "warn" } else { "info" },
         status: if !allowed {
@@ -77,6 +125,10 @@ fn tool_outcome(name: &str, result: &Result<ToolOutput, String>, allowed: bool) 
             "success"
         },
         exit_code,
+        termination_signal,
+        stdout_bytes: count("stdoutBytes", "stdout"),
+        stderr_bytes: count("stderrBytes", "stderr"),
+        error_kind,
     }
 }
 
@@ -258,7 +310,13 @@ impl ToolActivityRecord {
                 if let Ok(value) = serde_json::from_str::<Value>(&output.content) {
                     activity.exit_code = value["exitCode"].as_i64();
                     activity.truncated |= value["truncated"].as_bool().unwrap_or(false);
-                    if activity.exit_code.is_some_and(|code| code != 0) {
+                    let signal = value["terminationSignal"].as_i64();
+                    if allowed
+                        && !cancelled
+                        && (activity.exit_code.is_some_and(|code| code != 0)
+                            || value["success"].as_bool() == Some(false)
+                            || signal.is_some())
+                    {
                         activity.status = "failed".into();
                     }
                     if activity.output.is_empty() {
@@ -267,6 +325,19 @@ impl ToolActivityRecord {
                             value["stdout"].as_str().unwrap_or(""),
                             value["stderr"].as_str().unwrap_or("")
                         );
+                    }
+                    if let Some(signal) = signal {
+                        if !activity.output.is_empty() {
+                            activity.output.push('\n');
+                        }
+                        activity
+                            .output
+                            .push_str(&format!("Command terminated by signal {signal}."));
+                    } else if value["success"].as_bool() == Some(false)
+                        && activity.exit_code.is_none()
+                        && activity.output.is_empty()
+                    {
+                        activity.output = "The command did not report a successful exit.".into();
                     }
                 }
             }
@@ -1039,7 +1110,10 @@ impl Engine {
                             "duration_ms": started.elapsed().as_millis(),
                         });
                         if call.name == "shell_run" {
-                            details["exit_code"] = json!(outcome.exit_code);
+                            details
+                                .as_object_mut()
+                                .unwrap()
+                                .extend(outcome.shell_diagnostics().as_object().unwrap().clone());
                         }
                         task_event(
                             &ctx.task,
@@ -1945,6 +2019,60 @@ mod tests {
             (other.level, other.status, other.exit_code),
             ("info", "success", None)
         );
+    }
+
+    #[test]
+    fn shell_signal_diagnostics_and_activity_report_failure_without_logging_output() {
+        let result = Ok(ToolOutput::json(json!({
+            "exitCode":null,"success":false,"terminationSignal":9,
+            "stdoutBytes":0,"stderrBytes":0,"stdout":"","stderr":"","truncated":false,
+        })));
+        let outcome = tool_outcome("shell_run", &result, true);
+        assert_eq!((outcome.level, outcome.status), ("warn", "error"));
+        assert_eq!(
+            outcome.shell_diagnostics(),
+            json!({
+                "exit_code":null,"termination_signal":9,"stdout_bytes":0,"stderr_bytes":0,"error_kind":"signal",
+            })
+        );
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let ctx = activity_test_context(&engine);
+        let call = ToolCall {
+            id: "signal-call".into(),
+            name: "shell_run".into(),
+            arguments: json!({"command":"private command"}),
+        };
+        let mut activity = ToolActivityRecord::new(engine.clone(), &ctx, &call).unwrap();
+        activity.finish(&result, true, false).unwrap();
+        let messages = engine.messages(&ctx.conversation.id).unwrap();
+        let saved = messages[0].tool_activity.as_ref().unwrap();
+        assert_eq!(saved.status, "failed");
+        assert_eq!(saved.output, "Command terminated by signal 9.");
+        assert_eq!(saved.exit_code, None);
+        // No recorded diagnostic field includes private command or output text.
+        let private = Ok(ToolOutput::json(json!({"exitCode":1,"success":false,
+            "stdout":"private output", "stderr":"private secret"})));
+        let diagnostics = tool_outcome("shell_run", &private, true).shell_diagnostics();
+        assert_eq!(diagnostics["error_kind"], "exit_status");
+        assert!(!diagnostics.to_string().contains("private"));
+    }
+
+    #[test]
+    fn shell_diagnostic_error_categories_never_include_error_text() {
+        for (message, kind) in [
+            ("Shell timed out; private details", "timeout"),
+            ("Shell cancelled; private details", "cancelled"),
+            ("Could not start shell: private details", "spawn_error"),
+            ("private arbitrary transport failure", "tool_error"),
+        ] {
+            let diagnostics =
+                tool_outcome("shell_run", &Err(message.into()), true).shell_diagnostics();
+            assert_eq!(diagnostics["error_kind"], kind);
+            assert!(!diagnostics.to_string().contains("private"));
+            assert!(diagnostics["stdout_bytes"].is_null());
+        }
     }
 
     fn activity_test_context(engine: &Arc<Engine>) -> RunContext {

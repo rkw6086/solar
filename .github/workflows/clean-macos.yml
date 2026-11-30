@@ -2,6 +2,11 @@ name: Clean macOS build
 
 on:
   workflow_dispatch:
+    inputs:
+      shell_tests_only:
+        description: Run native shell diagnostics without building the app
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,11 +41,17 @@ jobs:
         run: bash scripts/ci/setup-macos.sh
       - name: Install exact frontend dependencies
         run: corepack pnpm install --frozen-lockfile
-      - name: Check formatting and build from an empty target directory
+      - name: Check formatting and native shell capture
         shell: bash
         run: |
           set -euo pipefail
           [[ ! -e "$CARGO_TARGET_DIR" ]] || { echo 'Clean build target already exists.' >&2; exit 1; }
           cargo fmt --all -- --check
+          cargo test -p solar-tools --locked shell::tests -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-shell-tests.log"
+      - name: Build the application from clean release artifacts
+        if: ${{ !inputs.shell_tests_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
           corepack pnpm tauri build --ci --target aarch64-apple-darwin --no-bundle -- --locked 2>&1 | tee "$RUNNER_TEMP/solar-clean-build.log"
           python3 scripts/ci/check-build-log.py "$RUNNER_TEMP/solar-clean-build.log"

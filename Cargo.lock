@@ -4508,7 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "solar"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4547,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "solar-agent-core"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -4558,7 +4558,7 @@ dependencies = [
 
 [[package]]
 name = "solar-providers"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4584,7 +4584,7 @@ dependencies = [
 
 [[package]]
 name = "solar-tools"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "base64 0.22.1",
  "cap-std",

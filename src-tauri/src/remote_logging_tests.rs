@@ -187,10 +187,9 @@ async fn server(statuses: Vec<u16>) -> (String, tokio::task::JoinHandle<Vec<(Str
 }
 
 fn test_client() -> Client {
-    Client::builder()
+    http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
-        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()
 }
@@ -211,6 +210,14 @@ async fn wire_format_matches_galaxy_and_retries_transient_failures_only() {
     assert_eq!(requests.len(), 2);
     for (headers, body) in &requests {
         assert!(headers.starts_with("POST /api/logs HTTP/1.1\r\n"));
+        assert_eq!(
+            headers.lines().find_map(|line| {
+                line.split_once(':')
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                    .map(|(_, value)| value.trim())
+            }),
+            Some(concat!("Solar/", env!("CARGO_PKG_VERSION")))
+        );
         assert!(
             headers
                 .to_lowercase()

@@ -245,7 +245,25 @@ impl ShellSession {
         &self.executable
     }
 
+    #[cfg(test)]
     pub(crate) fn arguments(&self, script: &str, cwd: &Path) -> Result<Vec<OsString>, String> {
+        self.command_arguments(script, cwd, false)
+    }
+
+    pub(crate) fn captured_arguments(
+        &self,
+        script: &str,
+        cwd: &Path,
+    ) -> Result<Vec<OsString>, String> {
+        self.command_arguments(script, cwd, true)
+    }
+
+    fn command_arguments(
+        &self,
+        script: &str,
+        cwd: &Path,
+        restore_pipes: bool,
+    ) -> Result<Vec<OsString>, String> {
         if !cwd.is_absolute() {
             return Err("Shell working directory must be an absolute path".into());
         }
@@ -266,13 +284,23 @@ impl ShellSession {
             }
             ShellFamily::Fish => {
                 arguments.push(OsString::from(
-                    "set -l __solar_command \"$argv[2]\"\nset -gx PATH \"$argv[3]\" $PATH\nbuiltin cd -- \"$argv[1]\"; or exit $status\nset -e argv\nbuiltin eval -- \"$__solar_command\"",
+                    "set -l __solar_command \"$argv[2]\"\nset -gx PATH \"$argv[3]\" $PATH\nbuiltin cd -- \"$argv[1]\"; or exit $status\nset -e argv\nbuiltin eval \"$__solar_command\"",
                 ));
             }
         }
         arguments.push(cwd.as_os_str().to_owned());
         arguments.push(OsString::from(script));
         arguments.push(self.private_bin.as_os_str().to_owned());
+        if restore_pipes {
+            // Reserved only while startup files run; close both copies before
+            // the user's command so they cannot defeat its own redirections.
+            let wrapper = arguments[3].to_string_lossy();
+            arguments[3] = match self.family {
+                ShellFamily::Posix => format!("command exec 1>&8 2>&9 8>&- 9>&-\n{wrapper}").into(),
+                ShellFamily::Zsh => format!("builtin exec 1>&8 2>&9 8>&- 9>&-\n{wrapper}").into(),
+                ShellFamily::Fish => format!("begin\n{wrapper}\nend 1>&8 2>&9 8>&- 9>&-").into(),
+            };
+        }
         Ok(arguments)
     }
 

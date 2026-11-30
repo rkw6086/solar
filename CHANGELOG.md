@@ -5,7 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
-## [1.0.5]
+## [1.0.6]
 
 Share images and documents directly in your conversations with Sprites.
 
@@ -16,7 +16,11 @@ Share images and documents directly in your conversations with Sprites.
 
 ### Fixed
 
+- Identify Solar in remote logging requests so protected logging endpoints accept its diagnostics.
+- Restore captured stdout and stderr after shell startup so prompt plugins and startup-file redirections cannot hide a command's output from the Sprite. Keep the user's default shell, startup configuration, and workspace isolation.
 - Preserve shell command output between terminal title, hyperlink, and shell-integration control sequences instead of showing an empty output pane.
+- Report terminated shell processes as failures, with signal and output-size diagnostics that never log the command or its contents.
+- Fix Fish command execution and check real scoped shell output on macOS before packaging a release.
 - Remove a filename collision that prevented the Mac and Windows attachment builds from compiling.
 - Keep Sprite popup chats open while the native file picker is in use, and preserve drafts when an attachment or send fails.
 
@@ -25,13 +29,17 @@ Share images and documents directly in your conversations with Sprites.
 - Attach up to eight PNG, JPEG, GIF, WebP, PDF, or UTF-8 text/code files per message, up to 10 MiB each and 20 MiB combined. Extracted document text is limited to 256 KiB per message. PDFs need a readable text layer; image analysis needs a vision-capable model.
 - macOS requires Apple Silicon and macOS 14.2 or later. Windows and Linux packages remain previews; existing platform tool limitations are unchanged.
 
+## [1.0.5]
+
+- Not published: the build was stopped to include the confirmed shell startup output-capture fix in 1.0.6. The original tag is retained unchanged.
+
 ## [1.0.4]
 
-- Not published: the build was stopped to include the shell-output fix in 1.0.5. The original tag is retained unchanged.
+- Not published: the build was stopped to include the shell-output fixes in 1.0.6. The original tag is retained unchanged.
 
 ## [1.0.3]
 
-- Not published: a case-insensitive filename collision prevented the Mac and Windows builds from compiling. The attachment feature ships in 1.0.5 instead; the original tag is retained unchanged.
+- Not published: a case-insensitive filename collision prevented the Mac and Windows builds from compiling. The attachment feature ships in 1.0.6 instead; the original tag is retained unchanged.
 
 ## [1.0.2]
 

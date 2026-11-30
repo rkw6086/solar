@@ -53,6 +53,9 @@ corepack pnpm run test:beta
 corepack pnpm run test:github
 corepack pnpm run test:chat
 cargo fmt --all -- --check
+# Exercise real scoped shells on macOS, including startup files that redirect
+# output, before building or signing the application.
+cargo test -p solar-tools --locked shell::tests -- --test-threads=1
 
 # Do not put any signing/notarization secrets in this step's environment.
 # The macOS-specific Tauri config bundles the Swift native helper automatically.

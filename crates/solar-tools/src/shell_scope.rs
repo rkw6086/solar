@@ -53,6 +53,36 @@ pub(crate) fn command(
     scoped_command(&executable, arguments, &scope, false)
 }
 
+/// Preserve the tool pipes before the user's interactive startup files run.
+/// This small launcher executes inside the same filesystem scope as the actual
+/// selected shell. Saving descriptors after exec avoids interfering with the
+/// process library's private spawn-error pipe in pre_exec.
+pub(crate) fn captured_shell_command(
+    executable: &Path,
+    arguments: &[OsString],
+    context: &ToolContext,
+) -> Result<tokio::process::Command, String> {
+    let executable = resolve_executable(executable)?;
+    if files::denied(
+        &executable
+            .canonicalize()
+            .map_err(|_| "Executable is unavailable")?,
+        context,
+    ) {
+        return Err("The executable is inside an unassigned project".into());
+    }
+    let scope = scope(context, &executable, &[])?;
+    let launcher = resolve_executable(Path::new("/bin/sh"))?;
+    let mut wrapped = vec![
+        OsString::from("-c"),
+        OsString::from("exec 8>&1 9>&2\nexec \"$@\""),
+        OsString::from("solar-capture"),
+        executable.into_os_string(),
+    ];
+    wrapped.extend_from_slice(arguments);
+    scoped_command(&launcher, &wrapped, &scope, false)
+}
+
 /// Validate literal absolute MCP path arguments before a server starts. The
 /// OS allowlist remains authoritative for paths assembled by server code.
 pub(crate) fn process_argument_path_allowed(
