@@ -48,6 +48,8 @@ tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2.14.1", optional = true }
 croner = { version = "4.0.3", features = ["chrono"] }
+pdf-extract = "=0.12.1"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -8,6 +8,7 @@ import {
   Expand,
   LoaderCircle,
   Monitor,
+  Paperclip,
   Settings2,
   ShieldCheck,
   Square,
@@ -17,11 +18,13 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, native } from "../api";
 import { activeTask, errorText, isProviderConfigured } from "../types";
-import type { Bootstrap, Conversation, Message } from "../types";
+import type { Bootstrap, ChatAttachment, Conversation, Message } from "../types";
 import { Planet } from "./Planet";
 import { mergeChatMessages } from "./chatMessages";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolActivityPanel, ToolApprovalDetails } from "./ToolActivityPanel";
+import { ChatAttachments } from "./ChatAttachments";
+import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachments";
 
 let presenceRevision = Date.now() * 1_000;
 const nextPresenceRevision = () => (presenceRevision = Math.max(presenceRevision + 1, Date.now() * 1_000));
@@ -46,6 +49,10 @@ export function Chat({
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [addingAttachments, setAddingAttachments] = useState(false);
+  const [removingAttachment, setRemovingAttachment] = useState<string | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -57,6 +64,16 @@ export function Chat({
   const headerDrag = useRef<{ x: number; y: number } | null>(null);
   const followMessages = useRef(true);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const activeConversation = useRef(conversation.id);
+  activeConversation.current = conversation.id;
+  const mounted = useRef(true);
+  const attachmentRequest = useRef(0);
+  const attachmentBusy = useRef(false);
+  const sendingRequest = useRef<string | null>(null);
+  const sendRevision = useRef(0);
+  const dragDepth = useRef(0);
+  const stagedAttachments = useRef<{ conversationId: string; items: ChatAttachment[] }>({ conversationId: conversation.id, items: [] });
   const currentRequest = useRef(0);
   const liveMessages = useRef(new Map<string, Message>());
   const orbit = data.orbits.find(
@@ -78,6 +95,19 @@ export function Chat({
     (provider) =>
       provider.id === orbit?.providerId && isProviderConfigured(provider),
   );
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      attachmentRequest.current += 1;
+      const staged = stagedAttachments.current;
+      if (sendingRequest.current === staged.conversationId) return;
+      staged.items.forEach(attachment => {
+        void api("discard_chat_attachment", { conversationId: staged.conversationId, attachmentId: attachment.id }).catch(() => {});
+      });
+    };
+  }, []);
 
   useEffect(() => {
     if (!native) return;
@@ -126,6 +156,25 @@ export function Chat({
   }
   useLayoutEffect(() => { scrollToLatest(); }, [messages, data.tasks, data.approvals]);
   useLayoutEffect(() => {
+    const staged = stagedAttachments.current;
+    if (staged.conversationId !== conversation.id) {
+      if (sendingRequest.current !== staged.conversationId) {
+        staged.items.forEach(attachment => {
+          void api("discard_chat_attachment", { conversationId: staged.conversationId, attachmentId: attachment.id }).catch(() => {});
+        });
+      }
+      stagedAttachments.current = { conversationId: conversation.id, items: [] };
+    }
+    attachmentRequest.current += 1;
+    attachmentBusy.current = false;
+    sendingRequest.current = null;
+    sendRevision.current += 1;
+    dragDepth.current = 0;
+    setAttachments([]);
+    setAddingAttachments(false);
+    setRemovingAttachment(null);
+    setDraggingFiles(false);
+    setSending(false);
     followMessages.current = true;
     liveMessages.current.clear();
     userScrollUntil.current = 0;
@@ -148,20 +197,111 @@ export function Chat({
   }, [conversation.id]);
 
   async function send() {
-    if (!draft.trim() || sending) return;
+    if ((!draft.trim() && !attachments.length) || sendingRequest.current === conversation.id || attachmentBusy.current || removingAttachment) return;
+    const conversationId = conversation.id;
     const content = draft.trim();
+    const attachmentIds = attachments.map(attachment => attachment.id);
+    const request = ++sendRevision.current;
+    sendingRequest.current = conversationId;
     setSending(true);
     setError("");
     try {
-      await api("send_message", { conversationId: conversation.id, content });
-      setDraft("");
-      const result = await api<Message[]>("get_messages", { conversationId: conversation.id });
-      setMessages(mergeChatMessages(result, liveMessages.current.values(), conversation.id));
+      await api("send_message", { conversationId, content, attachmentIds });
+      if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
+      setDraft(current => current.trim() === content ? "" : current);
+      stagedAttachments.current = { conversationId, items: [] };
+      setAttachments([]);
+      const result = await api<Message[]>("get_messages", { conversationId });
+      if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
+      setMessages(mergeChatMessages(result, liveMessages.current.values(), conversationId));
       textarea.current?.focus();
     } catch (failure) {
-      setError(errorText(failure));
+      if (mounted.current && activeConversation.current === conversationId && request === sendRevision.current) setError(errorText(failure));
     } finally {
-      setSending(false);
+      if (request === sendRevision.current) {
+        sendingRequest.current = null;
+        if (mounted.current && activeConversation.current === conversationId) setSending(false);
+      }
+    }
+  }
+
+  async function addFiles(files: File[]) {
+    if (!files.length) return;
+    if (attachmentBusy.current || sendingRequest.current === conversation.id) {
+      setError("Wait for the current attachments to finish before adding more.");
+      return;
+    }
+    const conversationId = conversation.id;
+    const request = ++attachmentRequest.current;
+    attachmentBusy.current = true;
+    setAddingAttachments(true);
+    setError("");
+    try {
+      validateAttachmentSelection(files, stagedAttachments.current.items);
+      const prepared = [];
+      for (const file of files) prepared.push(await readAttachmentFile(file));
+      if (!mounted.current || activeConversation.current !== conversationId || request !== attachmentRequest.current) return;
+      const added = await api<ChatAttachment[]>("stage_chat_attachments", { conversationId, files: prepared });
+      acceptAttachments(added, conversationId, request);
+    } catch (failure) {
+      if (mounted.current && activeConversation.current === conversationId && request === attachmentRequest.current) setError(errorText(failure));
+    } finally {
+      if (request === attachmentRequest.current) {
+        attachmentBusy.current = false;
+        if (mounted.current) setAddingAttachments(false);
+      }
+    }
+  }
+
+  function acceptAttachments(added: ChatAttachment[], conversationId: string, request: number) {
+    const discard = () => added.forEach(attachment => {
+      void api("discard_chat_attachment", { conversationId, attachmentId: attachment.id }).catch(() => {});
+    });
+    if (!mounted.current || activeConversation.current !== conversationId || request !== attachmentRequest.current) { discard(); return; }
+    try { validateAttachmentSelection(added, stagedAttachments.current.items); }
+    catch (failure) { discard(); throw failure; }
+    const items = [...stagedAttachments.current.items, ...added];
+    stagedAttachments.current = { conversationId, items };
+    setAttachments(items);
+    textarea.current?.focus();
+  }
+
+  async function chooseFiles() {
+    if (!native) { fileInput.current?.click(); return; }
+    if (attachmentBusy.current || sendingRequest.current === conversation.id) return;
+    const conversationId = conversation.id;
+    const request = ++attachmentRequest.current;
+    attachmentBusy.current = true;
+    setAddingAttachments(true);
+    setError("");
+    try {
+      // The native picker holds popup dismissal while its system dialog is open.
+      const added = await api<ChatAttachment[] | null>("choose_chat_attachments", { conversationId });
+      if (added) acceptAttachments(added, conversationId, request);
+    } catch (failure) {
+      if (mounted.current && activeConversation.current === conversationId && request === attachmentRequest.current) setError(errorText(failure));
+    } finally {
+      if (request === attachmentRequest.current) {
+        attachmentBusy.current = false;
+        if (mounted.current) setAddingAttachments(false);
+      }
+    }
+  }
+
+  async function removeAttachment(attachment: ChatAttachment) {
+    if (removingAttachment || sending || attachmentBusy.current) return;
+    const conversationId = conversation.id;
+    setRemovingAttachment(attachment.id);
+    try {
+      await api("discard_chat_attachment", { conversationId, attachmentId: attachment.id });
+      if (!mounted.current || activeConversation.current !== conversationId) return;
+      const items = stagedAttachments.current.items.filter(item => item.id !== attachment.id);
+      stagedAttachments.current = { conversationId, items };
+      setAttachments(items);
+    } catch (failure) {
+      if (mounted.current && activeConversation.current === conversationId) setError(errorText(failure));
+    } finally {
+      if (mounted.current && activeConversation.current === conversationId) setRemovingAttachment(null);
     }
   }
 
@@ -187,7 +327,25 @@ export function Chat({
   }
 
   return (
-    <section className={`chat-view ${compact ? "chat-compact" : ""}`}>
+    <section className={`chat-view ${compact ? "chat-compact" : ""}`}
+      onDragEnter={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault(); dragDepth.current += 1; setDraggingFiles(true);
+      }}
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault(); event.dataTransfer.dropEffect = addingAttachments || sending ? "none" : "copy";
+      }}
+      onDragLeave={event => {
+        event.preventDefault(); dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDraggingFiles(false);
+      }}
+      onDrop={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault(); dragDepth.current = 0; setDraggingFiles(false);
+        void addFiles([...event.dataTransfer.files]);
+      }}>
+      {draggingFiles && <div className="chat-drop-overlay"><Paperclip size={30} /><strong>Drop files into this chat</strong><span>Images, PDFs, text, and code files</span></div>}
       <header className={`chat-header ${compact ? "chat-drag-handle" : ""}`}
         onPointerDown={(event) => {
           if (!compact || !native || event.button !== 0 || (event.target as HTMLElement).closest("button,a,input,textarea,select")) return;
@@ -372,6 +530,7 @@ export function Chat({
                     })}
                   </time>
                 </header>
+                <ChatAttachments attachments={message.attachments ?? []} conversationId={conversation.id} />
                 <div className="markdown">
                   <ReactMarkdown
                     remarkPlugins={[remarkGfm]}
@@ -487,6 +646,12 @@ export function Chat({
             void send();
           }}
         >
+          <input ref={fileInput} className="chat-attachment-input" type="file" multiple aria-label="Choose files to attach"
+            disabled={sending || addingAttachments || !!removingAttachment}
+            onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ""; void addFiles(files); }} />
+          <ChatAttachments attachments={attachments} conversationId={conversation.id} draft disabled={sending || addingAttachments || !!removingAttachment}
+            onRemove={attachment => void removeAttachment(attachment)} />
+          {addingAttachments && <div className="chat-attachment-progress" role="status"><LoaderCircle size={13} className="spin" />Adding attachments…</div>}
           <textarea
             ref={textarea}
             rows={compact ? 2 : 3}
@@ -498,6 +663,11 @@ export function Chat({
             }
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
+            onPaste={event => {
+              const files = [...event.clipboardData.items].filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => !!file);
+              if (!files.length) return;
+              event.preventDefault(); void addFiles(files);
+            }}
             onKeyDown={(event) => {
               if (
                 event.key === "Enter" &&
@@ -511,6 +681,10 @@ export function Chat({
           />
           <div className="composer-actions">
             <div className="button-row">
+              <button type="button" className="composer-tool" disabled={sending || addingAttachments || !!removingAttachment}
+                title="Attach images, PDFs, text, or code · Up to 8 files, 10 MB each" aria-label="Attach images or files" onClick={() => void chooseFiles()}>
+                <Paperclip size={17} /><span>Attach files</span>
+              </button>
               <button
                 type="button"
                 className={`composer-tool ${sharing ? "active" : ""}`}
@@ -552,7 +726,7 @@ export function Chat({
               <button
                 type="submit"
                 className="send-button"
-                disabled={!draft.trim() || sending}
+                disabled={(!draft.trim() && !attachments.length) || sending || addingAttachments || !!removingAttachment}
                 aria-label="Send message"
               >
                 {sending ? (

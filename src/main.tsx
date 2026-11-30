@@ -12,6 +12,19 @@ const AttentionWidget = lazy(() => import("./AttentionWidget").then(module => ({
 
 function Root() {
   useEffect(installClickSounds, []);
+  useEffect(() => {
+    // A file dropped outside a chat must never navigate the app webview.
+    // Chat handlers still receive these events and stage supported files.
+    const keepFilesInApp = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    window.addEventListener("dragover", keepFilesInApp);
+    window.addEventListener("drop", keepFilesInApp);
+    return () => {
+      window.removeEventListener("dragover", keepFilesInApp);
+      window.removeEventListener("drop", keepFilesInApp);
+    };
+  }, []);
   const [route, setRoute] = useState(window.location.hash.slice(1));
   useEffect(() => {
     const update = () => setRoute(window.location.hash.slice(1));

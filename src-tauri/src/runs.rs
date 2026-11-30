@@ -198,6 +198,7 @@ impl ToolActivityRecord {
                 role: "tool".into(),
                 content: call.name.clone(),
                 created_at: now(),
+                attachments: Vec::new(),
                 tool_activity: Some(ToolActivity {
                     task_id: ctx.task.id.clone(),
                     call_id: call.id.clone(),
@@ -371,18 +372,46 @@ impl Engine {
         self.enqueue_message(conversation_id, content, true)
     }
 
+    pub fn send_message_with_attachments(
+        self: &Arc<Self>,
+        conversation_id: &str,
+        content: String,
+        attachment_ids: Vec<String>,
+    ) -> Result<Task, String> {
+        self.enqueue_message_with_attachments(conversation_id, content, true, attachment_ids)
+    }
+
     pub(crate) fn enqueue_message(
         self: &Arc<Self>,
         conversation_id: &str,
         content: String,
         allow_completion_routines: bool,
     ) -> Result<Task, String> {
+        self.enqueue_message_with_attachments(
+            conversation_id,
+            content,
+            allow_completion_routines,
+            Vec::new(),
+        )
+    }
+
+    fn enqueue_message_with_attachments(
+        self: &Arc<Self>,
+        conversation_id: &str,
+        content: String,
+        allow_completion_routines: bool,
+        attachment_ids: Vec<String>,
+    ) -> Result<Task, String> {
         // Resolve scheduling before saving the user message/task, so a missing
         // runtime cannot leave accepted work stranded in the queue.
         let runtime = background_runtime()?;
         let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
         self.ensure_running()?;
-        validate_text(&content, "Message", 64_000)?;
+        if attachment_ids.is_empty() || !content.trim().is_empty() {
+            validate_text(&content, "Message", 64_000)?;
+        } else if content.len() > 64_000 {
+            return Err("Message must contain at most 64000 bytes".into());
+        }
         let conversation: Conversation = self
             .store
             .get("conversations", conversation_id)?
@@ -402,7 +431,14 @@ impl Engine {
         if !orbit.enabled {
             return Err("This Sprite is disabled".into());
         }
-        let user_message = self.message(conversation_id, None, "user", content)?;
+        let attachment_guard = self
+            .attachment_write
+            .lock()
+            .map_err(|_| "Attachment storage is busy")?;
+        let attachments = self.attachments_for_send(conversation_id, &attachment_ids)?;
+        let user_message =
+            self.message_with_attachments(conversation_id, None, "user", content, attachments)?;
+        drop(attachment_guard);
         let task = Task {
             id: id(),
             conversation_id: conversation.id.clone(),
@@ -562,7 +598,7 @@ impl Engine {
             if message.role == "user" && !cancelled.contains(&message.id.as_str()) {
                 history.push(ConversationMessage {
                     role: MessageRole::User,
-                    content: MessageContent::Text(message.content),
+                    content: self.attachment_message_content(&message)?,
                 });
             }
             if reached {
@@ -1178,6 +1214,7 @@ impl Engine {
             role: "assistant".into(),
             content: String::new(),
             created_at: now(),
+            attachments: Vec::new(),
             tool_activity: None,
         };
         let mut last_save = Instant::now();

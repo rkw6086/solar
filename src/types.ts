@@ -65,6 +65,14 @@ export interface Conversation {
   createdAt: string;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: "image" | "text";
+}
+
 export interface Message {
   id: string;
   conversationId: string;
@@ -73,6 +81,7 @@ export interface Message {
   content: string;
   createdAt: string;
   toolActivity?: ToolActivity;
+  attachments?: ChatAttachment[];
 }
 
 export interface ToolFileDiff {

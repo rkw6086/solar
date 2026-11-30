@@ -312,11 +312,18 @@ fn get_messages(engine: AppState<'_>, conversation_id: String) -> Result<Vec<Mes
 }
 #[tauri::command]
 fn send_message(
+    window: tauri::WebviewWindow,
     engine: AppState<'_>,
     conversation_id: String,
     content: String,
+    attachment_ids: Option<Vec<String>>,
 ) -> Result<Task, String> {
-    engine.inner().send_message(&conversation_id, content)
+    crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
+    engine.inner().send_message_with_attachments(
+        &conversation_id,
+        content,
+        attachment_ids.unwrap_or_default(),
+    )
 }
 #[tauri::command]
 fn stop_task(engine: AppState<'_>, task_id: String) -> Result<(), String> {
@@ -815,6 +822,7 @@ pub(crate) fn open_orbit_chat(
     )
     .title(format!("{} · Solar", orbit.name))
     .incognito(true)
+    .disable_drag_drop_handler()
     .decorations(false)
     .visible(false)
     .transparent(true)
@@ -1626,6 +1634,10 @@ pub fn run() {
             create_conversation,
             get_messages,
             send_message,
+            crate::chat_attachments::stage_chat_attachments,
+            crate::chat_attachments::choose_chat_attachments,
+            crate::chat_attachments::get_chat_attachment_preview,
+            crate::chat_attachments::discard_chat_attachment,
             stop_task,
             resolve_approval,
             get_memories,

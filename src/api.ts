@@ -4,6 +4,7 @@ import { reportDiagnostic } from "./diagnostics";
 import { orbitProfileNeedsGeneration } from "./components/orbitProfile";
 import { previewProjectLocation } from "./projectLocation";
 import { previewMcpJson } from "./components/mcpPreview";
+import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
 import type {
   AttentionItem,
   AttentionState,
@@ -68,6 +69,7 @@ function readPreview(): PreviewState {
 }
 
 let preview = readPreview();
+const previewAttachments = new ChatAttachmentPreviewStore();
 let previewAttention: AttentionItem[] = [];
 
 function previewAttentionState(): AttentionState {
@@ -187,6 +189,7 @@ async function previewCommand(
     case "reset_solar":
       if (args.confirmed !== true) throw new Error("Confirm Reset Solar before continuing.");
       preview = initialPreview();
+      previewAttachments.clear();
       previewAttention = [];
       savePreview();
       emitPreviewAttention();
@@ -317,11 +320,17 @@ async function previewCommand(
       const conversation = preview.conversations.find(
         (item) => item.id === conversationId,
       );
+      if (!conversation) throw new Error("This conversation no longer exists.");
+      const attachmentIds = args.attachmentIds ?? [];
+      if (!Array.isArray(attachmentIds) || attachmentIds.some(id => typeof id !== "string")) throw new Error("Choose valid attachments before sending.");
+      if (!content.trim() && !attachmentIds.length) throw new Error("Write a message or attach a file.");
+      const attachments = previewAttachments.commit(conversationId, attachmentIds);
       preview.messages.push({
         id: crypto.randomUUID(),
         conversationId,
         role: "user",
         content,
+        attachments,
         createdAt: now(),
       });
       preview.messages.push({
@@ -336,6 +345,17 @@ async function previewCommand(
       savePreview();
       return;
     }
+    case "stage_chat_attachments": {
+      const conversationId = requiredString(args, "conversationId");
+      if (!preview.conversations.some(item => item.id === conversationId)) throw new Error("This conversation no longer exists.");
+      if (!Array.isArray(args.files) || args.files.some(file => !file || typeof file !== "object")) throw new Error("Choose files to attach.");
+      return previewAttachments.stage(conversationId, args.files as { name: string; dataBase64: string }[]);
+    }
+    case "get_chat_attachment_preview":
+      return previewAttachments.preview(requiredString(args, "conversationId"), requiredString(args, "attachmentId"));
+    case "discard_chat_attachment":
+      previewAttachments.discard(requiredString(args, "conversationId"), requiredString(args, "attachmentId"));
+      return;
     case "choose_project_directory":
       throw new Error("Folder selection is available in the desktop app. Paste a folder path to preview a project here.");
     case "choose_shared_directory":

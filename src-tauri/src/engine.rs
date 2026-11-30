@@ -36,6 +36,7 @@ pub struct Engine {
     pub(crate) workspace_write: Mutex<()>,
     pub(crate) sharing_write: Mutex<()>,
     pub(crate) routine_write: Mutex<()>,
+    pub(crate) attachment_write: Mutex<()>,
     pub(crate) resetting: std::sync::atomic::AtomicBool,
     pub(crate) updating: std::sync::atomic::AtomicBool,
     #[cfg_attr(not(any(feature = "desktop", test)), allow(dead_code))]
@@ -140,6 +141,7 @@ impl Engine {
             workspace_write: Mutex::new(()),
             sharing_write: Mutex::new(()),
             routine_write: Mutex::new(()),
+            attachment_write: Mutex::new(()),
             resetting: std::sync::atomic::AtomicBool::new(false),
             updating: std::sync::atomic::AtomicBool::new(false),
             maintenance: tokio::sync::Mutex::new(()),
@@ -405,6 +407,13 @@ impl Engine {
             .lock()
             .map_err(|_| "Sprite storage unavailable")?;
         self.orbit(orbit_id)?;
+        let private_chats: Vec<String> = self
+            .store
+            .list::<Conversation>("conversations")?
+            .into_iter()
+            .filter(|chat| chat.orbit_ids.len() == 1 && chat.orbit_ids[0] == orbit_id)
+            .map(|chat| chat.id)
+            .collect();
         self.invalidate_workspace_sessions();
         for task in self.store.list::<Task>("tasks")? {
             if task.orbit_id == orbit_id {
@@ -412,6 +421,9 @@ impl Engine {
             }
         }
         self.store.remove("orbits", orbit_id)?;
+        for conversation_id in private_chats {
+            self.clear_conversation_attachments(&conversation_id)?;
+        }
         let mut shares = self.shared_folders()?;
         for share in &mut shares {
             share.orbit_ids.retain(|id| id != orbit_id);
@@ -665,6 +677,17 @@ impl Engine {
         role: &str,
         content: String,
     ) -> Result<Message, String> {
+        self.message_with_attachments(conversation_id, orbit_id, role, content, Vec::new())
+    }
+
+    pub(crate) fn message_with_attachments(
+        &self,
+        conversation_id: &str,
+        orbit_id: Option<String>,
+        role: &str,
+        content: String,
+        attachments: Vec<ChatAttachment>,
+    ) -> Result<Message, String> {
         let message = Message {
             id: id(),
             conversation_id: conversation_id.into(),
@@ -672,6 +695,7 @@ impl Engine {
             role: role.into(),
             content,
             created_at: now(),
+            attachments,
             tool_activity: None,
         };
         self.store.save_message(&message)?;

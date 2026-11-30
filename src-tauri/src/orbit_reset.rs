@@ -72,7 +72,17 @@ impl Engine {
             .map_err(|_| "The Sprite is busy. Stop its work and try again.")?;
         self.ensure_running()?;
         self.orbit(orbit_id)?;
+        let private_chats: Vec<String> = self
+            .store
+            .list::<crate::model::Conversation>("conversations")?
+            .into_iter()
+            .filter(|chat| chat.orbit_ids.len() == 1 && chat.orbit_ids[0] == orbit_id)
+            .map(|chat| chat.id)
+            .collect();
         self.store.reset_orbit_data(orbit_id)?;
+        for conversation_id in private_chats {
+            self.clear_conversation_attachments(&conversation_id)?;
+        }
         self.clear_orbit_attention(orbit_id);
         self.changed();
         Ok(())
@@ -141,6 +151,7 @@ mod tests {
                     role: "assistant".into(),
                     content: id.into(),
                     created_at: now(),
+                    attachments: Vec::new(),
                     tool_activity: None,
                 })
                 .unwrap();

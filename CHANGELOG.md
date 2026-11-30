@@ -5,6 +5,24 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+## [1.0.3]
+
+Share images and documents directly in your conversations with Sprites.
+
+### Added
+
+- Attach images, PDFs, and text/code files in main and Sprite popup chats, with drag-and-drop, clipboard images, removable draft attachments, and image previews.
+- Pass image content to vision-capable models and extract document text locally. Attachments remain in private Solar storage and are retained with their conversation.
+
+### Fixed
+
+- Keep Sprite popup chats open while the native file picker is in use, and preserve drafts when an attachment or send fails.
+
+### Compatibility
+
+- Attach up to eight PNG, JPEG, GIF, WebP, PDF, or UTF-8 text/code files per message, up to 10 MiB each and 20 MiB combined. Extracted document text is limited to 256 KiB per message. PDFs need a readable text layer; image analysis needs a vision-capable model.
+- macOS requires Apple Silicon and macOS 14.2 or later. Windows and Linux packages remain previews; existing platform tool limitations are unchanged.
+
 ## [1.0.2]
 
 MCP setup is now easier for both guided setup and advanced configuration. Existing servers and saved credentials are retained when upgrading.

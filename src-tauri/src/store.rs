@@ -891,6 +891,7 @@ mod tests {
                     role: "user".into(),
                     content: "hello".into(),
                     created_at: now(),
+                    attachments: Vec::new(),
                     tool_activity: None,
                 })
                 .unwrap();
