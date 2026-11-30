@@ -531,33 +531,6 @@ mod tests {
         }
         let first = run(&args, &contexts[0], &environment).await.unwrap();
         let first_value: Value = serde_json::from_str(&first.content).unwrap();
-        if first_value["exitCode"] != 40 {
-            // Synthetic fixture paths only: distinguish lost PATH entries from
-            // a denied executable/shebang without logging any CLI credentials.
-            let diagnostic = run(&json!({"command":"printf 'PATH=%s\\n' \"$PATH\"; command -v glab; tools/glab auth status"}), &contexts[0], &environment).await.unwrap();
-            let mut canonical_environment = environment.clone();
-            canonical_environment[0].1 =
-                format!("{}:/usr/bin:/bin", bin.canonicalize().unwrap().display()).into();
-            let canonical = run(&args, &contexts[0], &canonical_environment)
-                .await
-                .unwrap();
-            let mut alias_environment = environment.clone();
-            alias_environment[0].1 = format!(
-                "{}:/usr/bin:/bin",
-                contexts[0]
-                    .workspace
-                    .canonicalize()
-                    .unwrap()
-                    .join("tools")
-                    .display()
-            )
-            .into();
-            let alias = run(&args, &contexts[0], &alias_environment).await.unwrap();
-            panic!(
-                "Expected the private CLI to request login; result={} diagnostic={} canonical_path={} workspace_alias={}",
-                first.content, diagnostic.content, canonical.content, alias.content
-            );
-        }
         assert_eq!(first_value["exitCode"], 40, "{}", first.content,);
         std::fs::write(
             contexts[0]

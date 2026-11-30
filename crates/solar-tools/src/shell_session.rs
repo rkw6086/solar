@@ -439,6 +439,16 @@ fn executable_path(
     let mut paths = vec![private_bin.to_path_buf()];
     if let Some(path) = environment_value(inherited, "PATH") {
         for path in std::env::split_paths(path).filter(|path| path.is_absolute()) {
+            // The filesystem scope grants canonical installed/shared targets.
+            // macOS executable lookup can reject a PATH directory alias such
+            // as /var even when the same executable is allowed by its real
+            // /private/var path. Resolve existing directories without adding
+            // any filesystem grant; retain missing entries for later installs.
+            let path = if path.is_dir() {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            };
             if seen.insert(path.clone()) {
                 paths.push(path);
             }
@@ -987,6 +997,33 @@ fn current_account() -> Option<Account> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_path_directory_aliases_use_the_existing_canonical_target() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("installed");
+        std::fs::create_dir(&installed).unwrap();
+        let alias = root.path().join("path-alias");
+        std::os::unix::fs::symlink(&installed, &alias).unwrap();
+        let missing = root.path().join("future-install");
+        let inherited = vec![(
+            "PATH".into(),
+            std::env::join_paths([&alias, &installed, &missing]).unwrap(),
+        )];
+        let path = executable_path(&inherited, &root.path().join("private-bin")).unwrap();
+        let paths = std::env::split_paths(&path).collect::<Vec<_>>();
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| **path == installed.canonicalize().unwrap())
+                .count(),
+            1
+        );
+        assert!(!paths.contains(&alias));
+        assert!(paths.contains(&missing));
+        assert_eq!(std::fs::read_link(alias).unwrap(), installed);
+    }
 
     #[test]
     fn macos_login_bash_uses_capture_descriptors_above_its_close_range() {
