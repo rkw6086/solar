@@ -5,10 +5,23 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+## [1.0.2]
+
+MCP setup is now easier for both guided setup and advanced configuration. Existing servers and saved credentials are retained when upgrading.
+
 ### Added
 
 - Guided MCP setup with popular service presets, reviewed imports from Claude Desktop, Claude Code, Codex, Cursor, and selected JSON/TOML files, plus a syntax-aware JSON editor alongside the existing settings form.
 - Private credential prompts for imported environment-variable references. Imports preserve original files, skip existing server names, and wait for an explicit connection before running a server.
+
+### Fixed
+
+- Preserve arguments, enabled state, and credential settings when switching between the MCP form and JSON editor; reject duplicate JSON fields instead of silently replacing them.
+- Support Cursor credential references and retain Solar's workspace placeholders when importing local servers.
+
+### Compatibility
+
+- macOS requires Apple Silicon and macOS 14.2 or later. Windows and Linux packages remain previews; local MCP processes remain unavailable on Windows until process isolation is supported.
 
 ## [1.0.1]
 
