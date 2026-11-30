@@ -20,7 +20,9 @@ const string = (value: unknown): string => typeof value === "string" ? value : "
 const compact = (value: unknown, limit = 180): string => cleanOutput(string(value)).replace(/\s+/g, " ").trim().slice(0, limit);
 export function cleanOutput(value: string): string {
   // Console styling and cursor controls are not meaningful in a plain-text transcript.
-  return value.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  // Stop at the first OSC terminator. A greedy match swallows ordinary output
+  // between separate ST-terminated title, hyperlink, or shell-integration codes.
+  return value.replace(/\x1b\][^\x07]*?(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 }
 function parse(value: string): unknown {
   try { return JSON.parse(value); } catch { return undefined; }

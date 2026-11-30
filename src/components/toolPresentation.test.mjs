@@ -149,6 +149,14 @@ test("terminal escape codes cannot disrupt a text output pane", () => {
   assert.equal(cleanOutput("step 1\rstep 2\r\n"), "step 1\nstep 2\n");
 });
 
+test("ST-terminated shell integration codes preserve the output between them", () => {
+  const output = "\u001b]133;A\u001b\\hello from the command\n\u001b]133;B\u001b\\";
+  assert.equal(cleanOutput(output), "hello from the command\n");
+  assert.equal(presentTool(message("shell_run", { command: "printf hello" }, output)).output, "hello from the command\n");
+  const linked = "\u001b]0;Terminal title\u001b\\Before \u001b]8;;https://example.test\u001b\\clickable text\u001b]8;;\u001b\\ after\n\u001b]133;D;0\u0007";
+  assert.equal(cleanOutput(linked), "Before clickable text after\n");
+});
+
 test("workspace link requests explain consent and do not display file payloads", () => {
   const request = presentApproval("pull_from_user_home", { links: [{ source: "~/.kube", destination: "~/.kube", directory: true }], notice: "Approve this link" });
   assert.equal(request.title, "Link items into the workspace");
