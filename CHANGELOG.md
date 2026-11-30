@@ -5,6 +5,10 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+## [1.0.1]
+
+**Upgrading from 1.0.0:** Download and install this version once to enable in-app updates. Your Sprites, conversations, and settings are preserved.
+
 ### Added
 
 - Check for updates and install-and-restart controls in Settings and About Solar, with a popup when a new update is available. Tagged builds only offer greater versions; beta builds only offer a different source commit.
