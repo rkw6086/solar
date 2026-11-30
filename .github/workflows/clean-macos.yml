@@ -7,6 +7,10 @@ on:
         description: Run native shell diagnostics without building the app
         type: boolean
         default: false
+      descriptor_probe_only:
+        description: Run only the small native shell descriptor probe
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +20,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  descriptor-probe:
+    if: ${{ inputs.descriptor_probe_only }}
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare native shell descriptor restoration
+        run: python3 scripts/ci/probe-shell-descriptors.py
   build:
+    if: ${{ !inputs.descriptor_probe_only }}
     runs-on: macos-15
     timeout-minutes: 90
     env:
