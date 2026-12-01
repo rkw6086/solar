@@ -688,7 +688,7 @@ mod tests {
         assert_ne!(home, orbit.workspace.as_os_str());
         assert_eq!(
             profile_directory(&orbit).unwrap(),
-            orbit.data_directory.join("browser")
+            orbit.data_directory.canonicalize().unwrap().join("browser")
         );
         assert!(!orbit.data_directory.join("config").exists());
         assert!(!orbit.data_directory.join("shell").exists());
