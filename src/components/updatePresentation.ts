@@ -11,6 +11,7 @@ export interface UpdateState {
   message?: string | null;
   updateId?: string | null;
   restartRequired: boolean;
+  manualRecovery?: boolean;
 }
 
 export function updateChannelLabel(channel: UpdateState["channel"]) {
@@ -44,6 +45,7 @@ export function shouldAnnounceUpdate(state: UpdateState, shown: ReadonlySet<stri
 }
 
 export function updateStatusText(state: UpdateState) {
+  if (state.manualRecovery) return state.message || "Reinstall Solar from Releases to restore the app. Your saved data is unchanged.";
   if (state.restartRequired && state.status === "installing") return "Restarting Solar…";
   switch (state.status) {
     case "checking": return "Checking for updates…";

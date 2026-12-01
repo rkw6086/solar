@@ -25,7 +25,12 @@ mod storage_root;
 pub mod store;
 mod tool_diffs;
 #[cfg(any(feature = "desktop", test))]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod update_lifecycle;
+#[cfg(any(feature = "desktop", test))]
 mod update_manifest;
+#[cfg(all(test, feature = "desktop"))]
+mod updater_install_tests;
 #[cfg(feature = "desktop")]
 mod updates;
 

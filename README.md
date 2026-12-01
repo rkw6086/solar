@@ -77,6 +77,8 @@ This build presents a Solar-owned overlay, including on Golden Gate. Apple's nat
 
 Open **Settings → Software updates** or **About Solar** to check manually. Installed builds also check after setup and every six hours. A new update opens a popup when the launcher is visible; choose **Install & restart** or **Later**. Solar keeps your Sprites, conversations, and settings, and asks you to finish active tasks before installing.
 
+The update panel shows the installed channel, version, and build commit. Checking for updates validates the signed release information; native installer setup is deferred until you choose to install. Solar pauses background work and holds ordinary Quit requests while replacing the app, then relaunches the updated copy.
+
 Updates stay on the installed channel. Tagged releases offer only a higher version; beta builds offer an update only when the published beta commit changes. Solar verifies signed release information and the download before installation. Source builds use Git instead. Existing installations without these controls need one manual installation of an updater-enabled build.
 
 ## Connections

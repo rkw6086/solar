@@ -88,6 +88,7 @@ jobs:
           cargo fmt --all -- --check
           node crates/solar-tools/scripts/prepare-native.mjs
           cargo test -p solar --lib updates::tests --locked -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-updater-tests.log"
+          cargo test -p solar --lib updater_install_tests --locked -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-updater-install-tests.log"
       - name: Check account environment and workspace defaults
         if: ${{ inputs.account_tests_only }}
         shell: bash

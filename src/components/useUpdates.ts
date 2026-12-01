@@ -116,7 +116,7 @@ export function useUpdates(blocked: boolean) {
 
   const install = useCallback(async () => {
     const current = stateRef.current;
-    if (!native || current.restartRequired || !current.updateId || ["checking", "downloading", "installing"].includes(current.status)) return;
+    if (!native || current.restartRequired || current.manualRecovery || !current.updateId || ["checking", "downloading", "installing"].includes(current.status)) return;
     const expected = ++generation.current;
     setState(value => ({ ...value, status: "downloading", progress: null, message: null }));
     try {
@@ -128,7 +128,7 @@ export function useUpdates(blocked: boolean) {
   }, []);
 
   const restart = useCallback(async () => {
-    if (!native || !stateRef.current.restartRequired || stateRef.current.status === "installing") return;
+    if (!native || !stateRef.current.restartRequired || stateRef.current.manualRecovery || stateRef.current.status === "installing") return;
     setState(value => ({ ...value, status: "installing", message: "Restarting Solar…" }));
     try {
       await api("restart_after_update");

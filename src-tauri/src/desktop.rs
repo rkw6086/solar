@@ -19,7 +19,6 @@ static EXPANDED: AtomicBool = AtomicBool::new(false);
 static SUN_REQUESTED: AtomicBool = AtomicBool::new(false);
 static LAUNCHER_OPEN: AtomicBool = AtomicBool::new(true);
 static COMPANIONS_HIDDEN: AtomicBool = AtomicBool::new(false);
-static QUITTING: AtomicBool = AtomicBool::new(false);
 static ANIMATING: AtomicBool = AtomicBool::new(false);
 static ANIMATION_EPOCH: AtomicU64 = AtomicU64::new(0);
 static SUN_DRAGGING: AtomicBool = AtomicBool::new(false);
@@ -111,7 +110,7 @@ fn start_orbital_clock(app: tauri::AppHandle) {
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             clock.tick().await;
-            if QUITTING.load(Ordering::SeqCst) {
+            if crate::update_lifecycle::is_quitting() {
                 return;
             }
             if !EXPANDED.load(Ordering::SeqCst)
@@ -1286,7 +1285,7 @@ pub(crate) fn ensure_sun(app: &tauri::AppHandle) -> Result<(), String> {
 pub(crate) fn restart_after_reset(app: &tauri::AppHandle) {
     // Reset already quiesced work. Preserve Tauri's restart exit code rather
     // than routing it through the ordinary quit-and-drain handler.
-    QUITTING.store(true, Ordering::SeqCst);
+    crate::update_lifecycle::begin_restart();
     app.request_restart();
 }
 
@@ -1679,22 +1678,26 @@ pub fn run() {
                 let _ = show_launcher(app);
             }
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if !QUITTING.swap(true, Ordering::SeqCst) {
-                    api.prevent_exit();
-                    let engine = app.state::<Arc<Engine>>().inner().clone();
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ =
-                            tokio::time::timeout(Duration::from_secs(5), engine.shutdown()).await;
-                        crate::remote_logging::event(
-                            "info",
-                            "app_stopped",
-                            "Solar shut down",
-                            serde_json::json!({}),
-                        );
-                        crate::remote_logging::flush(Duration::from_secs(2)).await;
-                        app.exit(0);
-                    });
+                match crate::update_lifecycle::request_quit() {
+                    crate::update_lifecycle::QuitAction::HoldForInstaller => api.prevent_exit(),
+                    crate::update_lifecycle::QuitAction::ExitNow => {}
+                    crate::update_lifecycle::QuitAction::StartDrain => {
+                        api.prevent_exit();
+                        let engine = app.state::<Arc<Engine>>().inner().clone();
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = tokio::time::timeout(Duration::from_secs(5), engine.shutdown())
+                                .await;
+                            crate::remote_logging::event(
+                                "info",
+                                "app_stopped",
+                                "Solar shut down",
+                                serde_json::json!({}),
+                            );
+                            crate::remote_logging::flush(Duration::from_secs(2)).await;
+                            app.exit(0);
+                        });
+                    }
                 }
             }
         });

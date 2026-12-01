@@ -56,7 +56,12 @@ impl Engine {
                 let Some(engine) = engine.upgrade() else {
                     break;
                 };
-                if engine.resetting.load(std::sync::atomic::Ordering::SeqCst) {
+                // Update/reset installation holds the writer until its native
+                // processes are quiesced. Do not restart a helper underneath it.
+                let Ok(_operation) = engine.reset_operations.try_read() else {
+                    continue;
+                };
+                if engine.ensure_running().is_err() {
                     continue;
                 }
                 let has_sharing = engine
@@ -103,11 +108,11 @@ impl Engine {
     }
 
     fn tick_routines(self: &Arc<Self>) -> Result<(), String> {
-        if self.resetting.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.ensure_running().is_err() {
             return Ok(());
         }
         for routine in self.store.list::<Routine>("routines")? {
-            if self.resetting.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.ensure_running().is_err() {
                 break;
             }
             if let Err(error) = self.tick_routine(&routine.id) {
@@ -480,6 +485,34 @@ mod tests {
                 .unwrap_err()
                 .contains("disabled")
         );
+    }
+
+    #[tokio::test]
+    async fn updating_pauses_due_routines_without_consuming_their_schedule() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut due = engine.save_routine(routine("due-during-update")).unwrap();
+        due.last_run_at = Some("2020-01-01T00:00:00Z".into());
+        engine.store.put("routines", &due.id, &due).unwrap();
+
+        engine
+            .updating
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.tick_routines().unwrap();
+        assert!(engine.store.list::<Task>("tasks").unwrap().is_empty());
+        let stored = engine
+            .store
+            .get::<Routine>("routines", &due.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.last_run_at, due.last_run_at);
+
+        engine
+            .updating
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        engine.tick_routines().unwrap();
+        assert_eq!(engine.store.list::<Task>("tasks").unwrap().len(), 1);
     }
 
     #[tokio::test]

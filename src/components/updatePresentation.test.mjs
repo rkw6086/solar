@@ -48,3 +48,11 @@ test("manual download fallback opens only Solar's public channel pages", () => {
     assert.equal(safeUpdateReleaseUrl(url), null);
   }
 });
+
+test("failed rollback explains restoration instead of suggesting a restart", () => {
+  const recovery = { ...available, status: "error", restartRequired: true, manualRecovery: true,
+    message: "Reinstall Solar from Releases to restore the app. Your saved data is unchanged." };
+  assert.equal(hasAvailableUpdate(recovery), true);
+  assert.equal(updateStatusText(recovery), recovery.message);
+  assert.doesNotMatch(updateStatusText({ ...recovery, message: undefined }), /restart/i);
+});

@@ -14,6 +14,9 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 ### Fixed
 
 - Return shell results promptly when a startup helper keeps an output pipe open after the command exits.
+- Check for updates without preparing the native installer first. Installer setup now happens when installing, with actionable errors and safe diagnostics.
+- Keep ordinary Quit requests and background helper polling from interrupting app replacement; resume normal operation after failures that happen before shutdown.
+- Verify signed macOS app replacement and relaunch in a disposable bundle before packaging releases.
 
 ## [1.0.8]
 

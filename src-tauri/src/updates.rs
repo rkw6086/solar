@@ -18,7 +18,6 @@ const MAX_MANIFEST: usize = 256 * 1024;
 const MAX_SIGNATURE: usize = 4096;
 const MAX_RELEASE: usize = 2 * 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateState {
@@ -34,6 +33,7 @@ pub(crate) struct UpdateState {
     message: Option<String>,
     update_id: Option<String>,
     restart_required: bool,
+    manual_recovery: bool,
 }
 
 impl UpdateState {
@@ -49,9 +49,23 @@ impl UpdateState {
             current_version: env!("CARGO_PKG_VERSION").into(),
             current_commit: commit.map(str::to_owned),
             version: None, commit: None, notes: None, release_url: None,
-            progress: None, update_id: None, restart_required: false,
+            progress: None, update_id: None, restart_required: false, manual_recovery: false,
             message: (!official).then(|| "Updates are available in installed release and beta builds. Source builds are updated with Git.".into()),
         }
+    }
+
+    fn offer(&mut self, candidate: &Candidate) {
+        self.status = "available".into();
+        self.version = Some(candidate.binding.version.clone());
+        self.commit = Some(candidate.binding.commit.clone());
+        self.notes = Some(candidate.notes.clone());
+        self.release_url = Some(candidate.release_url.clone());
+        self.update_id = Some(format!(
+            "{}:{}:{}",
+            self.channel, candidate.binding.version, candidate.binding.commit
+        ));
+        self.progress = None;
+        self.message = None;
     }
 }
 
@@ -75,7 +89,11 @@ struct Binding {
 #[derive(Clone)]
 struct Candidate {
     binding: Binding,
-    update: Update,
+    // Preserve the authenticated bytes for native preparation at install time.
+    // Checking availability must not depend on the current install location.
+    metadata: Arc<[u8]>,
+    metadata_url: String,
+    target: &'static str,
     notes: String,
     release_url: String,
 }
@@ -115,27 +133,30 @@ impl UpdateService {
             state.status = "checking".into();
             state.message = None;
         });
-        match self.discover(app).await {
+        match self.discover().await {
             Ok(Some(candidate)) => {
+                update_event(
+                    "info",
+                    "update_check_finished",
+                    "Update available",
+                    serde_json::json!({
+                        "status": "available", "channel": self.snapshot().channel,
+                        "version": candidate.binding.version, "source_commit": candidate.binding.commit,
+                    }),
+                );
                 *self
                     .candidate
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = Some(candidate.clone());
-                self.publish(app, |state| {
-                    state.status = "available".into();
-                    state.version = Some(candidate.binding.version.clone());
-                    state.commit = Some(candidate.binding.commit.clone());
-                    state.notes = Some(candidate.notes.clone());
-                    state.release_url = Some(candidate.release_url.clone());
-                    state.update_id = Some(format!(
-                        "{}:{}:{}",
-                        state.channel, candidate.binding.version, candidate.binding.commit
-                    ));
-                    state.progress = None;
-                    state.message = None;
-                })
+                self.publish(app, |state| state.offer(&candidate))
             }
             Ok(None) => {
+                update_event(
+                    "info",
+                    "update_check_finished",
+                    "Solar is up to date",
+                    serde_json::json!({ "status": "up_to_date", "channel": self.snapshot().channel }),
+                );
                 *self
                     .candidate
                     .lock()
@@ -151,23 +172,31 @@ impl UpdateService {
                     state.release_url = None;
                 })
             }
-            Err(message) => self.publish(app, |state| {
-                state.status = "error".into();
-                state.message = Some(message);
-                state.progress = None;
-                state.release_url = Some(
-                    if state.channel == "beta" {
-                        "https://github.com/rkw6086/solar/releases/tag/beta"
-                    } else {
-                        "https://github.com/rkw6086/solar/releases/latest"
-                    }
-                    .into(),
+            Err(message) => {
+                update_event(
+                    "error",
+                    "update_check_finished",
+                    "Update check failed",
+                    serde_json::json!({ "status": "failed", "channel": self.snapshot().channel }),
                 );
-            }),
+                self.publish(app, |state| {
+                    state.status = "error".into();
+                    state.message = Some(message);
+                    state.progress = None;
+                    state.release_url = Some(
+                        if state.channel == "beta" {
+                            "https://github.com/rkw6086/solar/releases/tag/beta"
+                        } else {
+                            "https://github.com/rkw6086/solar/releases/latest"
+                        }
+                        .into(),
+                    );
+                })
+            }
         }
     }
 
-    async fn discover(&self, app: &tauri::AppHandle) -> Result<Option<Candidate>, String> {
+    async fn discover(&self) -> Result<Option<Candidate>, String> {
         let state = self.snapshot();
         let endpoint = if state.channel == "beta" {
             "tags/beta"
@@ -220,50 +249,14 @@ impl UpdateService {
         {
             return Err("Update information changed during the check. Please check again.".into());
         }
-        verify_signature(&metadata, &signature, PUBLIC_KEY)?;
-        let document: Manifest = serde_json::from_slice(&metadata)
-            .map_err(|_| "The signed update information is not valid.")?;
-        let package = manifest::validate_manifest(&document, &release, &state.channel, target()?)?;
-        if !manifest::is_newer(
-            &state.channel,
-            &state.current_version,
-            state.current_commit.as_deref().unwrap_or(""),
-            &document.version,
-            &document.source_commit,
-        )? {
-            return Ok(None);
-        }
-        let package_asset =
-            manifest::asset(&release, package.url.rsplit('/').next().unwrap_or(""))?;
-        let raw_json = serde_json::from_slice(&metadata)
-            .map_err(|_| "The signed update information is not valid.")?;
-        // Version policy above is Solar's; Tauri additionally binds the advertised
-        // version to the package signature when restoring this verified manifest.
-        let update = prepare_updater(
-            app.updater_builder(),
-            &metadata_asset.browser_download_url,
+        candidate_from_signed_metadata(
+            &state,
+            &release,
+            metadata,
+            &signature,
+            PUBLIC_KEY,
             target()?,
         )
-        .map_err(|error| updater_setup_error("builder", &error))?
-        .restore_update(raw_json)
-        .map_err(|error| updater_setup_error("manifest", &error))?
-        .ok_or("Solar could not prepare this update package.")?;
-        Ok(Some(Candidate {
-            binding: Binding {
-                release_id: release.id,
-                asset_id: package_asset.id,
-                metadata_hash: format!("{:x}", Sha256::digest(&metadata)),
-                version: document.version.clone(),
-                commit: document.source_commit.clone(),
-                package,
-            },
-            update,
-            notes: document.notes,
-            release_url: format!(
-                "https://github.com/rkw6086/solar/releases/tag/{}",
-                release.tag_name
-            ),
-        }))
     }
 
     async fn install(
@@ -275,7 +268,9 @@ impl UpdateService {
         let Ok(_operation) = self.operation.try_lock() else {
             return self.snapshot();
         };
-        if self.snapshot().update_id.as_deref() != Some(update_id) {
+        if self.snapshot().manual_recovery
+            || self.snapshot().update_id.as_deref() != Some(update_id)
+        {
             return self.snapshot();
         }
         let candidate = self
@@ -289,12 +284,23 @@ impl UpdateService {
         let result = self.install_candidate(app, engine, candidate).await;
         match result {
             Ok(()) => self.snapshot(),
-            Err(message) => self.publish(app, |state| {
-                state.status = "error".into();
-                state.message = Some(message);
-                state.progress = None;
-                state.restart_required = engine.updating.load(Ordering::SeqCst);
-            }),
+            Err(message) => {
+                update_event(
+                    "error",
+                    "update_install_finished",
+                    "Update installation failed",
+                    serde_json::json!({
+                        "status": "failed", "restart_required": engine.updating.load(Ordering::SeqCst),
+                        "manual_recovery": self.snapshot().manual_recovery,
+                    }),
+                );
+                self.publish(app, |state| {
+                    state.status = "error".into();
+                    state.message = Some(message);
+                    state.progress = None;
+                    state.restart_required = engine.updating.load(Ordering::SeqCst);
+                })
+            }
         }
     }
 
@@ -309,11 +315,7 @@ impl UpdateService {
         })?;
         engine.ensure_running()?;
         // Task acceptance checks this same flag while holding the active-task lock.
-        engine
-            .updating
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map_err(|_| "Solar is already preparing an update.")?;
-        let updating = UpdatingGuard(engine);
+        let updating = UpdatingGuard::acquire(engine)?;
         let _operations = engine.reset_operations.try_write().map_err(
             |_| "Finish the current setup or connection request, then try installing again.",
         )?;
@@ -331,18 +333,30 @@ impl UpdateService {
         if engine.resetting.load(Ordering::SeqCst) {
             return Err("Finish resetting Solar before installing an update.".into());
         }
+        update_event(
+            "info",
+            "update_install_started",
+            "Update installation started",
+            serde_json::json!({
+                "version": candidate.binding.version, "source_commit": candidate.binding.commit,
+            }),
+        );
         self.publish(app, |state| {
             state.status = "downloading".into();
             state.progress = Some(0.0);
             state.message = None;
+            state.manual_recovery = false;
         });
         let current = self
-            .discover(app)
+            .discover()
             .await?
             .ok_or("The update is no longer available. Please check again.")?;
         if current.binding != candidate.binding {
             return Err("A newer update replaced this download. Check for updates again.".into());
         }
+        // Native installation is prepared only after the user chooses Install.
+        // A setup failure drops UpdatingGuard before any shutdown or mutation.
+        let update = prepare_candidate_update(app.updater_builder(), &candidate)?;
         let client = update_client()?;
         let response = client
             .get(&candidate.binding.package.url)
@@ -380,12 +394,11 @@ impl UpdateService {
             }
         }
         verify_payload(&bytes, &candidate.binding.package)?;
-        candidate
-            .update
+        update
             .verify(&bytes)
             .map_err(|_| "The update signature could not be verified. Nothing was installed.")?;
         let latest = self
-            .discover(app)
+            .discover()
             .await?
             .ok_or("The update is no longer available. Check again before installing.")?;
         if latest.binding != candidate.binding {
@@ -393,6 +406,7 @@ impl UpdateService {
                 "The release changed while downloading. Check again before installing.".into(),
             );
         }
+        let native_install = crate::update_lifecycle::try_begin_install()?;
         self.publish(app, |state| {
             state.status = "installing".into();
             state.progress = Some(1.0);
@@ -402,9 +416,31 @@ impl UpdateService {
         std::mem::forget(updating);
         tokio::time::timeout(Duration::from_secs(10), engine.shutdown()).await
             .map_err(|_| "Solar is still closing its tools. Please restart Solar and try the update again.")?;
-        tauri::async_runtime::spawn_blocking(move || candidate.update.install(&bytes)).await
-            .map_err(|_| "The installer stopped unexpectedly. Please restart Solar and try again.")?
-            .map_err(|_| "Solar could not replace this installation. Move Solar to Applications or use the download on Releases.")?;
+        let (installed, _native_install) = tauri::async_runtime::spawn_blocking(move || {
+            // This guard belongs to the actual installer, not its awaiting
+            // frontend request. Cancelling that request must not enable Quit
+            // while the application bundle is being replaced.
+            let installed = update.install(&bytes);
+            (installed, native_install)
+        })
+        .await
+        .map_err(|_| "The installer stopped unexpectedly. Please restart Solar and try again.")?;
+        if installed
+            .as_ref()
+            .err()
+            .is_some_and(requires_manual_recovery)
+        {
+            self.publish(app, |state| state.manual_recovery = true);
+        }
+        installed.map_err(installation_error)?;
+        update_event(
+            "info",
+            "update_install_finished",
+            "Update installed; restarting Solar",
+            serde_json::json!({
+                "status": "installed", "version": candidate.binding.version, "source_commit": candidate.binding.commit,
+            }),
+        );
         // Windows' installer exits this process itself. Other platforms restart
         // through Tauri, preserving the restart code during the normal exit hook.
         crate::desktop::restart_after_reset(app);
@@ -412,7 +448,98 @@ impl UpdateService {
     }
 }
 
-fn prepare_updater(
+// This pure boundary deliberately takes no app handle or native updater.
+fn candidate_from_signed_metadata(
+    state: &UpdateState,
+    release: &GithubRelease,
+    metadata: Vec<u8>,
+    signature: &[u8],
+    public_key: &str,
+    target: &'static str,
+) -> Result<Option<Candidate>, String> {
+    let (_, _, identity) = manifest::validate_release(release, &state.channel)?;
+    let (metadata_name, signature_name) = manifest::manifest_names(&identity);
+    let metadata_asset = manifest::asset(release, &metadata_name)?;
+    let signature_asset = manifest::asset(release, &signature_name)?;
+    if metadata.is_empty()
+        || metadata.len() > MAX_MANIFEST
+        || signature.is_empty()
+        || signature.len() > MAX_SIGNATURE
+        || metadata.len() as u64 != metadata_asset.size
+        || signature.len() as u64 != signature_asset.size
+    {
+        return Err("Update information changed during the check. Please check again.".into());
+    }
+    verify_signature(&metadata, signature, public_key)?;
+    let document: Manifest = serde_json::from_slice(&metadata)
+        .map_err(|_| "The signed update information is not valid.")?;
+    let package = manifest::validate_manifest(&document, release, &state.channel, target)?;
+    if !manifest::is_newer(
+        &state.channel,
+        &state.current_version,
+        state.current_commit.as_deref().unwrap_or(""),
+        &document.version,
+        &document.source_commit,
+    )? {
+        return Ok(None);
+    }
+    let package_asset = manifest::asset(release, package.url.rsplit('/').next().unwrap_or(""))?;
+    Ok(Some(Candidate {
+        binding: Binding {
+            release_id: release.id,
+            asset_id: package_asset.id,
+            metadata_hash: format!("{:x}", Sha256::digest(&metadata)),
+            version: document.version,
+            commit: document.source_commit,
+            package,
+        },
+        metadata: metadata.into(),
+        metadata_url: metadata_asset.browser_download_url.clone(),
+        target,
+        notes: document.notes,
+        release_url: format!(
+            "https://github.com/rkw6086/solar/releases/tag/{}",
+            release.tag_name
+        ),
+    }))
+}
+
+fn prepare_candidate_update(
+    builder: UpdaterBuilder,
+    candidate: &Candidate,
+) -> Result<Update, String> {
+    if format!("{:x}", Sha256::digest(&candidate.metadata)) != candidate.binding.metadata_hash {
+        return Err("The update information changed. Check for updates again.".into());
+    }
+    let raw_json = serde_json::from_slice(&candidate.metadata)
+        .map_err(|_| "The signed update information is not valid.")?;
+    let update = prepare_updater(builder, &candidate.metadata_url, candidate.target)
+        .map_err(|error| updater_setup_error("builder", &error))?
+        .restore_update(raw_json)
+        .map_err(|error| updater_setup_error("manifest", &error))?
+        .ok_or("The update changed before installation. Check for updates again.")?;
+    if update.version != candidate.binding.version
+        || update.target != candidate.target
+        || update.download_url.as_str() != candidate.binding.package.url
+        || update.signature != candidate.binding.package.signature
+    {
+        return Err(
+            "The update installer no longer matches the verified package. Check for updates again."
+                .into(),
+        );
+    }
+    update_event(
+        "info",
+        "updater_setup_finished",
+        "Update installer prepared",
+        serde_json::json!({
+            "target": candidate.target, "version": candidate.binding.version,
+        }),
+    );
+    Ok(update)
+}
+
+pub(crate) fn prepare_updater(
     builder: UpdaterBuilder,
     verified_metadata_url: &str,
     target: &str,
@@ -443,20 +570,77 @@ fn updater_error_kind(error: &tauri_plugin_updater::Error) -> &'static str {
 }
 
 fn updater_setup_error(stage: &'static str, error: &tauri_plugin_updater::Error) -> String {
-    crate::remote_logging::event(
+    let cause = updater_error_kind(error);
+    let io_kind = match error {
+        tauri_plugin_updater::Error::Io(error) => Some(format!("{:?}", error.kind())),
+        _ => None,
+    };
+    update_event(
         "error",
         "updater_setup_failed",
-        "Solar could not prepare its updater",
-        serde_json::json!({ "stage": stage, "cause": updater_error_kind(error) }),
+        "Update installer preparation failed",
+        serde_json::json!({ "stage": stage, "cause": cause, "io_kind": io_kind }),
     );
     if stage == "manifest" {
-        "Solar could not read this update package.".into()
-    } else {
-        "Solar could not prepare its updater.".into()
+        return "Solar could not read the signed installer information. Check for updates again."
+            .into();
+    }
+    match cause {
+        "filesystem" | "installation_path" => {
+            let location = if cfg!(target_os = "macos") { "directly from Applications" } else { "from its installed location" };
+            format!("Solar could not locate its installed app. Quit Solar completely, open it {location}, and try again. Your data has not changed.")
+        }
+        "unsupported_architecture" | "unsupported_platform" => "Automatic installation is not available for this computer. Open Releases to get the matching installer.".into(),
+        "invalid_endpoint" | "missing_endpoint" => "Solar could not configure the update installer. Check for updates again; if it persists, use the download on Releases. Your current app and data have not changed.".into(),
+        _ => "Solar could not start the update installer. Quit and reopen Solar, then try again. Your current app and data have not changed.".into(),
     }
 }
 
+fn installation_error(error: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error;
+    let cause = match &error {
+        Error::PreviousAppNotRestored(_) => "rollback_failed",
+        Error::TempDirNotOnSameMountPoint | Error::TempDirNotFound => "temporary_storage",
+        Error::BinaryNotFoundInArchive | Error::InvalidUpdaterFormat => "invalid_package",
+        Error::AuthenticationFailed => "authorization",
+        other => updater_error_kind(other),
+    };
+    update_event(
+        "error",
+        "updater_install_failed",
+        "Native update installation failed",
+        serde_json::json!({
+            "stage": "native_install", "cause": cause,
+        }),
+    );
+    if cause == "rollback_failed" {
+        "Solar could not restore its previous app after the update failed. Reinstall Solar from Releases before trying to restart. Your data folder has not been changed.".into()
+    } else {
+        "Solar could not replace this installation. Restart Solar and try again, or use the download on Releases. Your data folder has not been changed.".into()
+    }
+}
+
+fn requires_manual_recovery(error: &tauri_plugin_updater::Error) -> bool {
+    matches!(
+        error,
+        tauri_plugin_updater::Error::PreviousAppNotRestored(_)
+    )
+}
+
+fn update_event(level: &str, event: &str, message: &str, details: serde_json::Value) {
+    crate::remote_logging::event(level, event, message, details);
+}
+
 struct UpdatingGuard<'a>(&'a Engine);
+impl<'a> UpdatingGuard<'a> {
+    fn acquire(engine: &'a Engine) -> Result<Self, String> {
+        engine
+            .updating
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| "Solar is already preparing an update.".to_owned())?;
+        Ok(Self(engine))
+    }
+}
 impl Drop for UpdatingGuard<'_> {
     fn drop(&mut self) {
         self.0.updating.store(false, Ordering::SeqCst);
@@ -610,6 +794,9 @@ pub(crate) fn restart_after_update(
     updates: State<'_, Arc<UpdateService>>,
 ) -> Result<(), String> {
     require_main(&window)?;
+    if updates.snapshot().manual_recovery {
+        return Err("Reinstall Solar from Releases before restarting. Your data folder has not been changed.".into());
+    }
     if !updates.snapshot().restart_required {
         return Err("Solar does not need to restart for an update.".into());
     }
@@ -646,6 +833,184 @@ pub(crate) fn setup(app: &tauri::AppHandle, engine: &Arc<Engine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone)]
+    struct SignedFixture {
+        state: UpdateState,
+        release: GithubRelease,
+        metadata: Vec<u8>,
+        signature: Vec<u8>,
+        public_key: String,
+    }
+
+    fn signed_fixture() -> SignedFixture {
+        static FIXTURE: std::sync::OnceLock<SignedFixture> = std::sync::OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let commit = "a".repeat(40);
+            let identity = format!("beta_{commit}");
+            let package_bytes = include_bytes!("../test-data/update-fixture.json");
+            let package_signature = include_str!("../test-data/update-fixture.sig").trim();
+            let platforms = [
+                ("darwin-aarch64", "aarch64.app.tar.gz"),
+                ("windows-x86_64", "x64-setup.exe"),
+                ("linux-x86_64", "x86_64.AppImage"),
+                ("linux-x86_64-deb", "amd64.deb"),
+            ].map(|(target, suffix)| (target.into(), serde_json::json!({
+                "url": format!("https://github.com/rkw6086/solar/releases/download/beta/Solar_{identity}_{suffix}"),
+                "signature": package_signature,
+                "size": package_bytes.len(),
+                "sha256": format!("{:x}", Sha256::digest(package_bytes)),
+            }))).into_iter().collect::<serde_json::Map<String, serde_json::Value>>();
+            let metadata = serde_json::to_vec(&serde_json::json!({
+                "schema": 1, "channel": "beta", "version": "1.0.0",
+                "source_commit": commit, "artifact_identity": identity,
+                "pub_date": "2026-12-01T12:00:00Z", "notes": "New verified beta.",
+                "platforms": platforms,
+            })).unwrap();
+            let (public_key, signature) = crate::updater_install_tests::sign_fixture(&metadata, "1.0.0");
+            let (metadata_name, signature_name) = manifest::manifest_names(&identity);
+            let mut names = ["aarch64.dmg", "x64-setup.exe", "amd64.deb", "x86_64.AppImage", "aarch64.app.tar.gz"]
+                .map(|suffix| format!("Solar_{identity}_{suffix}")).to_vec();
+            names.extend(["SHA256SUMS".into(), metadata_name.clone(), signature_name.clone()]);
+            let assets = names.into_iter().enumerate().map(|(index, name)| {
+                let size = if name == metadata_name { metadata.len() } else if name == signature_name { signature.len() } else { package_bytes.len() };
+                crate::update_manifest::ReleaseAsset {
+                    id: index as u64 + 1, size: size as u64, state: "uploaded".into(),
+                    browser_download_url: format!("https://github.com/rkw6086/solar/releases/download/beta/{name}"),
+                    name, digest: None,
+                }
+            }).collect();
+            let release = GithubRelease {
+                id: 42, tag_name: "beta".into(), target_commitish: commit.clone(),
+                body: Some(format!("<!-- solar-beta:v1 commit={commit} -->\n<!-- solar-update:v1 manifest={metadata_name} signature={signature_name} -->")),
+                draft: false, prerelease: true, assets,
+            };
+            let mut state = UpdateState::initial();
+            state.channel = "beta".into();
+            state.current_version = "0.9.0".into();
+            state.current_commit = Some("b".repeat(40));
+            SignedFixture { state, release, metadata, signature: signature.into_bytes(), public_key }
+        }).clone()
+    }
+
+    fn mock_app(public_key: &str) -> tauri::App<tauri::test::MockRuntime> {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut context = mock_context(noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), config["plugins"]["updater"].clone());
+        mock_builder()
+            .plugin(
+                tauri_plugin_updater::Builder::new()
+                    .pubkey(public_key)
+                    .build(),
+            )
+            .build(context)
+            .unwrap()
+    }
+
+    #[test]
+    fn verified_update_is_available_without_preparing_a_native_installer() {
+        let fixture = signed_fixture();
+        let app = mock_app(&fixture.public_key);
+        assert!(matches!(
+            app.updater_builder().build(),
+            Err(tauri_plugin_updater::Error::EmptyEndpoints)
+        ));
+        let candidate = candidate_from_signed_metadata(
+            &fixture.state,
+            &fixture.release,
+            fixture.metadata.clone(),
+            &fixture.signature,
+            &fixture.public_key,
+            "darwin-aarch64",
+        )
+        .unwrap()
+        .unwrap();
+        let mut state = fixture.state;
+        state.offer(&candidate);
+        assert_eq!(state.status, "available");
+        assert_eq!(state.version.as_deref(), Some("1.0.0"));
+        assert_eq!(state.commit.as_deref(), Some("a".repeat(40).as_str()));
+        assert!(state.update_id.is_some());
+
+        // The same candidate prepares lazily when installation is requested.
+        let update = prepare_candidate_update(app.updater_builder(), &candidate).unwrap();
+        assert_eq!(update.target, "darwin-aarch64");
+        assert_eq!(update.download_url.as_str(), candidate.binding.package.url);
+        // Its package signature uses a different disposable key: successfully
+        // preparing signed metadata must not bypass package verification.
+        assert!(
+            update
+                .verify(include_bytes!("../test-data/update-fixture.json"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn availability_still_requires_authentic_unchanged_metadata() {
+        let fixture = signed_fixture();
+        let mut altered = fixture.metadata.clone();
+        altered[1] ^= 1;
+        assert!(
+            candidate_from_signed_metadata(
+                &fixture.state,
+                &fixture.release,
+                altered,
+                &fixture.signature,
+                &fixture.public_key,
+                "darwin-aarch64"
+            )
+            .is_err()
+        );
+        assert!(
+            candidate_from_signed_metadata(
+                &fixture.state,
+                &fixture.release,
+                fixture.metadata,
+                &fixture.signature,
+                PUBLIC_KEY,
+                "darwin-aarch64"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn installer_preparation_failure_leaves_current_engine_and_data_available() {
+        let fixture = signed_fixture();
+        let app = mock_app(&fixture.public_key);
+        let mut candidate = candidate_from_signed_metadata(
+            &fixture.state,
+            &fixture.release,
+            fixture.metadata,
+            &fixture.signature,
+            &fixture.public_key,
+            "darwin-aarch64",
+        )
+        .unwrap()
+        .unwrap();
+        // Force a native setup error without network, shutdown, or replacement.
+        candidate.metadata_url = "https://".into();
+        let directory = tempfile::tempdir().unwrap();
+        let canary = directory.path().join("user-content.txt");
+        std::fs::write(&canary, "keep my data").unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        let result = (|| {
+            let _updating = UpdatingGuard::acquire(&engine)?;
+            assert!(engine.ensure_running().is_err());
+            prepare_candidate_update(app.updater_builder(), &candidate)
+        })();
+        assert!(result.is_err());
+        assert!(engine.ensure_running().is_ok());
+        assert!(!engine.updating.load(Ordering::SeqCst));
+        assert_eq!(std::fs::read_to_string(canary).unwrap(), "keep my data");
+    }
+
     #[test]
     fn a_tampered_or_truncated_package_cannot_be_installed() {
         let bytes = b"downloaded updater fixture";
@@ -765,6 +1130,23 @@ mod tests {
             updater_error_kind(&Error::Network("private diagnostic text".into())),
             "updater_error"
         );
+        let message = updater_setup_error(
+            "builder",
+            &Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "private installation path and credential",
+            )),
+        );
+        assert!(message.contains("installed app"));
+        assert!(!message.contains("private installation"));
+        let message =
+            installation_error(Error::PreviousAppNotRestored("private-backup-path".into()));
+        assert!(message.contains("Reinstall Solar"));
+        assert!(!message.contains("private-backup-path"));
+        assert!(requires_manual_recovery(&Error::PreviousAppNotRestored(
+            "private-backup-path".into()
+        )));
+        assert!(!requires_manual_recovery(&Error::TempDirNotFound));
     }
 
     #[test]

@@ -72,6 +72,9 @@ lipo "$app/Contents/MacOS/solar-native-helper" -verify_arch arm64
 # package metadata before signing. This catches runtime configuration failures
 # which merely deserializing the plugin settings cannot detect.
 cargo test -p solar --lib updates::tests --locked -- --test-threads=1
+# Replace and relaunch a disposable signed fixture bundle through Tauri's real
+# macOS updater. The fixture never opens the installed Solar app or user data.
+cargo test -p solar --lib updater_install_tests --locked -- --test-threads=1
 # Record identity in the unsigned bundle; packaging verifies it before signing.
 python3 - "$app/Contents/Info.plist" "$SOLAR_BUILD_CHANNEL" "$SOLAR_RELEASE_SHA" <<'IDENTITY'
 import pathlib, plistlib, sys
