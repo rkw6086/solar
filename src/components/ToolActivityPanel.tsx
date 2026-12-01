@@ -85,7 +85,7 @@ export function ToolApprovalDetails({ name, args, servers = [] }: { name: string
       <p>{importReview.notice}</p>
       {importReview.links && <p><strong>Your approval is required for every request.</strong> These links give this Sprite access to the original items on your computer.</p>}
       <ul>{importReview.links?.map(link => <li key={link.destination}>
-        <strong>{link.source}</strong><span>{link.directory ? "Folder" : "File"} · {link.writable ? "Read & write · changes originals" : "Read-only"}</span><small>{link.destination}</small>
+        <strong>{link.source}</strong><span>{link.directory ? "Folder" : "File"} · {link.writable ? "Edits allowed · changes originals" : "Reference only · ask before changes"}</span><small>{link.destination}</small>
       </li>)}</ul>
       <ul>{importReview.files?.map(file => <li key={file.destination}>
         <strong>{file.source}</strong><span>{file.replace ? "Replace existing copy" : "New private copy"}{file.dependency ? " · linked dependency" : ""} · {(file.bytes / 1024).toFixed(1)} KB</span>

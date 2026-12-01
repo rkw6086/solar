@@ -16,7 +16,7 @@ const MAX_SEARCH_VISITS: usize = 4096;
 pub(crate) fn definition() -> ToolDefinition {
     tool_definition(
         "pull_from_user_home",
-        "Request specific files or folders from the user's home as live symlinks inside this Sprite's workspace. ALWAYS requires a separate user approval, including for trusted Sprites. Use search_user_home to discover names first. The review lists every link and access level. Sources stay on the user's computer; read-only is the default. Existing workspace files are never overwritten. Static shell source dependencies can be included without running profile code; absolute host paths in profiles are not rewritten.",
+        "Request specific files or folders from the user's home as live symlinks inside this Sprite's workspace. ALWAYS requires a separate user approval, including for trusted Sprites. Use search_user_home to discover names first. The review lists every link and editing preference. Sources stay on the user's computer; reference-only is the default preference. Existing workspace files are never overwritten. Static shell source dependencies can be included without running profile code; absolute host paths in profiles are not rewritten.",
         json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20},"includeDependencies":{"type":"boolean","default":true},"writable":{"type":"boolean","default":false}}),
         &["paths"],
     )
@@ -25,7 +25,7 @@ pub(crate) fn definition() -> ToolDefinition {
 pub(crate) fn search_definition() -> ToolDefinition {
     tool_definition(
         "search_user_home",
-        "Find files or folders by name or relative path in the user's home before requesting a workspace share. Reads metadata only, never file contents, and does not recurse through symlinks. Solar storage and inaccessible projects are excluded. A result is not a grant: use pull_from_user_home to request a live workspace link and wait for the user's required approval. Supports * and ? wildcards.",
+        "Find files or folders by name or relative path in the user's home before requesting a workspace shortcut. Reads metadata only, never file contents, and does not recurse through symlinks. Solar storage is excluded. Use pull_from_user_home to request a persistent workspace link and wait for the user's required approval before adding it. Supports * and ? wildcards.",
         json!({"query":{"type":"string","minLength":1,"maxLength":200},"path":{"type":"string","description":"Optional home-relative folder, for example .config or Documents"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}}),
         &["query"],
     )
@@ -365,7 +365,7 @@ impl HomeImportPlan {
             dependency,
         });
         if self.include_dependencies && metadata.is_file() && profile_file(source) {
-            self.warnings.insert("Linked profile contents are used as-is. Absolute host paths are not rewritten and may be blocked by workspace isolation.".into());
+            self.warnings.insert("Linked profile contents are used as-is. Absolute paths are not rewritten; local tools use your normal account access.".into());
             if metadata.len() > MAX_PROFILE as u64 {
                 self.warnings.insert(format!(
                     "{} is too large for automatic dependency discovery",

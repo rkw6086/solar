@@ -18,7 +18,7 @@ pub use home_import::{HomeImportPlan, search_user_home};
 pub use mcp::{McpConfig, McpServerInfo, McpTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub use shell_session::{OrbitShellSetup, orbit_shell_setup};
+pub use shell_session::{OrbitShellSetup, orbit_shell_setup, orbit_shell_setup_for_context};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -34,8 +34,28 @@ pub struct ToolDefinition {
     pub input_schema: Value,
 }
 
+/// Local authority selected by the host application. Workspace mode remains
+/// available for explicitly isolated workers; desktop Sprites use the account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LocalAccess {
+    #[default]
+    Workspace,
+    UserAccount,
+}
+
+impl LocalAccess {
+    pub fn uses_user_environment(self) -> bool {
+        self != Self::Workspace
+    }
+
+    pub fn has_user_file_access(self) -> bool {
+        self == Self::UserAccount
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ToolContext {
+    pub local_access: LocalAccess,
     pub orbit_id: String,
     /// Trusted Solar-owned Orbit directory, separate from its file-tool workspace.
     pub data_directory: PathBuf,

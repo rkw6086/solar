@@ -629,7 +629,7 @@ impl Engine {
                 self.project(project_id)?;
                 if !orbit.project_ids.contains(project_id) {
                     return Err(format!(
-                        "Grant {} access to this project before adding it to the conversation",
+                        "Add this project to {}’s context before selecting it for the conversation",
                         orbit.name
                     ));
                 }
@@ -896,7 +896,7 @@ impl Engine {
                 .project_ids
                 .contains(project_id)
             {
-                return Err("Grant the Sprite access to this project first".into());
+                return Err("Add this project to the Sprite’s context first".into());
             }
         }
         // These fields belong to the scheduler, not an editor or agent. Keep

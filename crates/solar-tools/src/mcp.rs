@@ -16,12 +16,132 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
+#[cfg(unix)]
+use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 const MODERN_PROTOCOL: &str = "2026-07-28";
 const LEGACY_PROTOCOL: &str = "2025-11-25";
 const MAX_MESSAGE: usize = 2_097_152;
+
+/// Resolve the same exported environment used by an interactive login shell.
+/// Captured values stay in memory and never enter log messages or launch files.
+#[cfg(unix)]
+async fn user_environment(context: &ToolContext) -> Result<BTreeMap<OsString, OsString>, String> {
+    let session = crate::shell_session::ShellSession::resolve_for_context(None, context)?;
+    user_environment_with_session(context, &session).await
+}
+
+#[cfg(not(unix))]
+async fn user_environment(_context: &ToolContext) -> Result<BTreeMap<OsString, OsString>, String> {
+    Ok(std::env::vars_os().collect())
+}
+
+#[cfg(unix)]
+async fn user_environment_with_session(
+    context: &ToolContext,
+    session: &crate::shell_session::ShellSession,
+) -> Result<BTreeMap<OsString, OsString>, String> {
+    const MAX_ENVIRONMENT: usize = 4 * 1024 * 1024;
+    let id = uuid::Uuid::new_v4();
+    let marker = format!("\0SOLAR_MCP_ENV_{id}\0");
+    let end_marker = format!("\0SOLAR_MCP_ENV_END_{id}\0");
+    // awk's ENVIRON is available on both macOS and Linux. NUL separators
+    // preserve newlines and equals signs in exported values. Shell startup
+    // banners are discarded before the unique marker.
+    let script = format!(
+        "command /usr/bin/printf '\\000%s\\000' '{}'\ncommand /usr/bin/awk 'BEGIN {{ for (key in ENVIRON) printf \"%s=%s%c\", key, ENVIRON[key], 0 }}'\ncommand /usr/bin/printf '\\000%s\\000' '{}'",
+        marker.trim_matches('\0'),
+        end_marker.trim_matches('\0'),
+    );
+    let descriptors = session.capture_descriptors();
+    let arguments = session.captured_arguments(&script, &context.workspace, descriptors)?;
+    let mut command = crate::shell_scope::captured_shell_command(
+        session.executable(),
+        &arguments,
+        context,
+        descriptors,
+    )?;
+    session.apply_environment(&mut command);
+    command
+        .current_dir(&context.workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Could not load the account shell environment".to_string())?;
+    let mut group = ProcessGroup(child.id());
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("Account shell output unavailable")?;
+    let result = tokio::select! {
+        biased;
+        _ = context.cancellation.cancelled() => Err("MCP startup cancelled".to_string()),
+        result = tokio::time::timeout(Duration::from_secs(15), async {
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 8192];
+            loop {
+                let count = stdout.read(&mut buffer).await
+                    .map_err(|_| "Could not read the account shell environment".to_string())?;
+                if count == 0 {
+                    return Err("The account shell did not provide its environment".into());
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+                if bytes.len() > MAX_ENVIRONMENT {
+                    return Err("Account shell environment exceeds the 4 MiB limit".into());
+                }
+                if let Some(end) = bytes.windows(end_marker.len()).position(|part| part == end_marker.as_bytes()) {
+                    // Background profile helpers may retain the pipe. A complete
+                    // snapshot is sufficient; do not wait for EOF or exit traps.
+                    return parse_user_environment(&bytes[..end], marker.as_bytes());
+                }
+            }
+        }) => result.unwrap_or_else(|_| Err("Loading the account shell environment timed out".into())),
+    };
+    group.terminate();
+    let _ = child.wait().await;
+    result
+}
+
+#[cfg(unix)]
+fn parse_user_environment(
+    bytes: &[u8],
+    marker: &[u8],
+) -> Result<BTreeMap<OsString, OsString>, String> {
+    use std::os::unix::ffi::OsStringExt;
+    let start = bytes
+        .windows(marker.len())
+        .position(|part| part == marker)
+        .ok_or("The account shell did not provide its environment")?
+        + marker.len();
+    let mut environment = BTreeMap::new();
+    for entry in bytes[start..]
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some(split) = entry.iter().position(|byte| *byte == b'=') else {
+            return Err("The account shell returned an invalid environment entry".into());
+        };
+        if split == 0 {
+            return Err("The account shell returned an invalid environment name".into());
+        }
+        environment.insert(
+            OsString::from_vec(entry[..split].to_vec()),
+            OsString::from_vec(entry[split + 1..].to_vec()),
+        );
+    }
+    if !environment.contains_key(std::ffi::OsStr::new("HOME"))
+        || !environment.contains_key(std::ffi::OsStr::new("PATH"))
+    {
+        return Err("The account shell did not provide HOME and PATH".into());
+    }
+    Ok(environment)
+}
 
 fn subprocess_path(
     command: &Path,
@@ -43,6 +163,31 @@ fn subprocess_path(
         .chain(std::env::split_paths(&base).filter(|path| path != directory));
     std::env::join_paths(paths)
         .map_err(|_| "The configured MCP executable directory cannot be represented in PATH".into())
+}
+
+fn configure_user_environment(
+    builder: &mut tokio::process::Command,
+    command: &Path,
+    context: &ToolContext,
+    configured: &BTreeMap<String, String>,
+    environment: BTreeMap<OsString, OsString>,
+) -> Result<(), String> {
+    let path = subprocess_path(
+        command,
+        configured.get("PATH").map(String::as_str),
+        environment
+            .get(std::ffi::OsStr::new("PATH"))
+            .cloned()
+            .unwrap_or_default(),
+    )?;
+    builder
+        .env_clear()
+        .envs(environment)
+        .env("SOLAR_WORKSPACE", &context.workspace)
+        // Explicit MCP configuration overrides shell startup.
+        .envs(configured)
+        .env("PATH", path);
+    Ok(())
 }
 
 fn executable_file(path: &Path) -> bool {
@@ -254,8 +399,8 @@ impl McpManager {
         {
             return Err("This MCP id collides with an existing server's tool namespace".into());
         }
-        // Discovery is an explicit user operation, isolated to this service's
-        // own configuration home. It is never reused for Sprite tool calls.
+        // Discovery uses the user's CLI environment and a service-owned working
+        // directory. Its connection is never reused for Sprite tool calls.
         let mut client = McpClient::connect(
             config.clone(),
             self.http.clone(),
@@ -503,6 +648,7 @@ impl McpClient {
                     managed_subdirectory(directory, &config.id)?
                 };
                 let discovery_context = ToolContext {
+                    local_access: crate::LocalAccess::UserAccount,
                     orbit_id: format!("mcp-discovery-{}", config.id),
                     data_directory: home.clone(),
                     workspace: home.clone(),
@@ -515,9 +661,11 @@ impl McpClient {
                     progress: None,
                 };
                 let process_context = context.unwrap_or(&discovery_context);
-                let environment = managed_environment(&home)?;
                 let arguments = workspace_arguments(args, &process_context.workspace)?;
-                for argument in &arguments {
+                for argument in arguments
+                    .iter()
+                    .filter(|_| !process_context.local_access.has_user_file_access())
+                {
                     let argument = argument.to_string_lossy();
                     let value = argument
                         .split_once('=')
@@ -539,24 +687,34 @@ impl McpClient {
                     Path::new(command),
                     &arguments,
                     process_context,
-                    &[home],
+                    std::slice::from_ref(&home),
                 )?;
-                let path = subprocess_path(
-                    Path::new(command),
-                    env.get("PATH").map(String::as_str),
-                    std::env::var_os("PATH").unwrap_or_default(),
-                )?;
+                if process_context.local_access.uses_user_environment() {
+                    configure_user_environment(
+                        &mut command_builder,
+                        Path::new(command),
+                        process_context,
+                        env,
+                        user_environment(process_context).await?,
+                    )?;
+                } else {
+                    let environment = managed_environment(&home)?;
+                    let path = subprocess_path(
+                        Path::new(command),
+                        env.get("PATH").map(String::as_str),
+                        std::env::var_os("PATH").unwrap_or_default(),
+                    )?;
+                    command_builder
+                        .env_clear()
+                        .envs(env)
+                        .env("PATH", path)
+                        .envs(environment)
+                        .env("HOME", &process_context.workspace)
+                        .env("USERPROFILE", &process_context.workspace)
+                        .env("SOLAR_WORKSPACE", &process_context.workspace);
+                }
                 command_builder
                     .current_dir(&process_context.workspace)
-                    .env_clear()
-                    .envs(env)
-                    .env("PATH", path)
-                    // Service state and supplied credentials remain private;
-                    // the HOME visible to agent work is always its workspace.
-                    .envs(environment)
-                    .env("HOME", &process_context.workspace)
-                    .env("USERPROFILE", &process_context.workspace)
-                    .env("SOLAR_WORKSPACE", &process_context.workspace)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -1185,6 +1343,7 @@ mod tests {
         let workspace = data.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: id.into(),
             data_directory: data,
             workspace,
@@ -1196,6 +1355,90 @@ mod tests {
             cancellation: Default::default(),
             progress: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_environment_parsing_ignores_banners_and_preserves_exported_values() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = b"shell banner\n\0fixture\0HOME=/users/test\0PATH=/usr/bin\0TOKEN=line one\nline=two\0RAW=\xff\0";
+        let environment = parse_user_environment(bytes, b"\0fixture\0").unwrap();
+        assert_eq!(
+            environment[std::ffi::OsStr::new("TOKEN")],
+            "line one\nline=two"
+        );
+        assert_eq!(environment[std::ffi::OsStr::new("RAW")].as_bytes(), b"\xff");
+        assert!(parse_user_environment(b"banner only", b"\0fixture\0").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn account_mcp_uses_login_environment_overrides_and_external_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("account");
+        let bin = home.join("cli tools");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(home.join("cli-config"), "authenticated\n").unwrap();
+        let outside = root.path().join("not-in-workspace");
+        std::fs::write(&outside, "account file\n").unwrap();
+        let profile = home.join(".bash_profile");
+        let profile_text = "printf 'profile banner\\n'\n/bin/sleep 30 &\nexport PATH=\"$HOME/cli tools:/usr/bin:/bin\"\nexport CLI_CONFIG=\"$HOME/cli-config\"\nexport PROFILE_VALUE='from profile'\nexport MULTILINE='line one
+line=two'\nexec >/dev/null 2>&1\n";
+        std::fs::write(&profile, profile_text).unwrap();
+        std::fs::write(home.join(".zshrc"), profile_text).unwrap();
+        let fixture = bin.join("solar-mcp-fixture");
+        std::fs::write(&fixture, "#!/bin/sh\n[ \"$PROFILE_VALUE\" = 'explicit override' ] || exit 10\n[ \"$INHERITED_TOKEN\" = 'fixture token' ] || exit 11\n[ \"$(cat \"$CLI_CONFIG\")\" = authenticated ] || exit 12\n[ \"$(cat \"$1\")\" = 'account file' ] || exit 13\n[ \"$HOME\" != \"$SOLAR_WORKSPACE\" ] || exit 14\nprintf 'account MCP ready\\n'\n").unwrap();
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut context = scoped_context(root.path(), "sprite");
+        context.local_access = crate::LocalAccess::UserAccount;
+        context.denied_roots.push(outside.clone());
+        let mut shells = vec![PathBuf::from("/bin/bash")];
+        if let Some(zsh) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join("zsh"))
+            .find(|path| executable_file(path))
+        {
+            shells.push(zsh);
+        }
+        for shell in shells {
+            let session = crate::shell_session::ShellSession::user_for_test(
+                shell.to_str().unwrap(),
+                &home,
+                vec![
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                    ("INHERITED_TOKEN".into(), "fixture token".into()),
+                ],
+            )
+            .unwrap();
+            let environment = user_environment_with_session(&context, &session)
+                .await
+                .unwrap();
+            assert_eq!(environment[std::ffi::OsStr::new("HOME")], home.as_os_str());
+            assert_eq!(
+                environment[std::ffi::OsStr::new("MULTILINE")],
+                "line one\nline=two"
+            );
+            let mut command = crate::shell_scope::command(
+                Path::new("solar-mcp-fixture"),
+                &[outside.as_os_str().to_owned()],
+                &context,
+                &[],
+            )
+            .unwrap();
+            configure_user_environment(
+                &mut command,
+                Path::new("solar-mcp-fixture"),
+                &context,
+                &BTreeMap::from([("PROFILE_VALUE".into(), "explicit override".into())]),
+                environment,
+            )
+            .unwrap();
+            let output = command.output().await.unwrap();
+            assert!(output.status.success(), "fixture status: {}", output.status);
+            assert_eq!(output.stdout, b"account MCP ready\n");
+        }
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), profile_text);
+        assert!(!context.data_directory.join("shell").exists());
     }
 
     async fn sandbox_available(context: &ToolContext) -> bool {
@@ -1244,9 +1487,11 @@ mod tests {
             return;
         }
         let manager = McpManager::new(reqwest::Client::new(), storage.path().join("mcp"));
-        let script = r#"test "$PWD" = "$HOME" || exit 10
+        let script = r#"if [ "$HOME" != /unmanaged-home ]; then
+test "$PWD" = "$HOME" || exit 10
 test -d "$XDG_CACHE_HOME" && test -d "$TMPDIR" || exit 11
 case "$XDG_CACHE_HOME" in "$HOME"/*) ;; *) exit 12 ;; esac
+fi
 while IFS= read -r line; do
 case "$line" in
 *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}' ;;
@@ -1271,6 +1516,7 @@ done"#;
         assert_eq!(definitions[0].name, "mcp__fixture__echo");
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
@@ -1450,6 +1696,7 @@ done"#;
             .unwrap();
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),

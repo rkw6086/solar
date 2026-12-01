@@ -24,7 +24,7 @@ The main desktop target is an **Apple Silicon Mac** running **macOS 14.2 or late
 
 You do not need Rust, Node.js, or Xcode to use the downloaded app. Those tools are only needed to build Solar from source. Intel Mac installers are not currently provided.
 
-Windows x64 and Linux x64 packages are also available as previews in new multi-platform builds. Older releases may contain only the Mac download. Windows installers are unsigned; workspace file tools and isolated shell, browser, and local MCP processes are not available on Windows yet. Linux process tools require Bubblewrap. Native screen/computer tools and notification audio currently require macOS. See [Windows and Linux builds](https://github.com/rkw6086/solar/blob/main/docs/desktop-builds.md) for the current limitations.
+Windows x64 and Linux x64 packages are also available as previews in new multi-platform builds. Older releases may contain only the Mac download. Windows installers are unsigned; file tools use your account access, while Windows CLI integration remains incomplete. Desktop process tools on macOS and Linux use your normal user environment. Native screen/computer tools and notification audio currently require macOS. See [Windows and Linux builds](https://github.com/rkw6086/solar/blob/main/docs/desktop-builds.md) for the current limitations.
 
 ### Install on a Mac
 
@@ -94,9 +94,9 @@ When you save, the selected model turns those details into the Sprite's working 
 
 You can edit a Sprite from its chat settings or by right-clicking its desktop planet. Changes to its name, role, personality, or tasks regenerate its instructions. Changing only its model, permissions, or project access does not. **Regenerate avatar** gives it a different face and planet appearance without changing its work or instructions.
 
-### 3. Choose its access
+### 3. Choose its context and approvals
 
-Give the Sprite access to the projects it needs and choose when it should ask for approval. Start with a focused task and a small amount of shared data; you can expand access later.
+Choose projects to include in the Sprite’s context and decide when tools should ask for approval. Local tools use your normal account permissions. Each Sprite keeps a separate working folder for new files and scratch work.
 
 If setup discovers familiar configuration folders such as `.config` or `.kube`, nothing is selected automatically. Choose only the items you want linked into all current and future Sprite workspaces. You can manage those choices later in **Projects → Shared folders**.
 
@@ -108,7 +108,7 @@ The left sidebar has **Direct messages** above **Groups**, with a divider betwee
 - Select a group to reopen that group's conversation.
 - Choose **New group** below the group list to create a group. Select at least two enabled Sprites, name the conversation, and choose a lead Sprite. You can also choose a shared project.
 
-The lead coordinates the group and can delegate work to its members. Adding a Sprite to a group does not bypass its project access or approval rules.
+The lead coordinates the group and can delegate work to its members. Group membership does not change tool-approval settings or which project memories belong in the conversation.
 
 Give requests enough context to be useful: the goal, relevant project or files, expected output, and any actions you want it to ask about first. You can watch its tool cards as it works and answer approval requests in the conversation.
 
@@ -144,16 +144,16 @@ Each Sprite has a short synthesized notification sound. Use **Settings → Atten
 
 ## Projects and shared folders
 
-These are two ways to make selected files available inside Sprite workspaces.
+Projects and shared folders add context and convenient shortcuts inside Sprite working folders. They do not limit the normal account access used by local tools.
 
 ### Projects
 
 1. Open **Projects** and add a project using the folder picker.
 2. Choose the folder containing your work. If it is inside a Git repository, Solar uses the repository root.
 3. Add helpful project context if you want.
-4. Open each relevant Sprite's settings and give it access to that project.
+4. Add the project to relevant Sprites’ settings to include it in their task context.
 
-The project's name comes from its root folder. Adding a project does not grant every Sprite access automatically. A Sprite can use an assigned project even when its direct chat has no selected project.
+The project's name comes from its root folder. Assignments control project context and workspace shortcuts. Local tools can also use an explicit path available to your account.
 
 Projects are linked into the Sprite workspace rather than copied. Git changes made through an authorized task affect the real project. Tool cards can show file diffs so you can review what changed.
 
@@ -163,16 +163,16 @@ Use **Projects → Shared folders → Share a folder** for reference material, c
 
 - Share with selected Sprites or all current and future Sprites.
 - Choose the location of the link inside their workspaces.
-- **Read-only** is the default.
-- Enabling editing means changes affect the original files on your computer.
+- The default reference-only preference asks the Sprite to request permission before changing originals.
+- Local tools still use your normal account permissions; a shortcut is not a filesystem sandbox.
 
 The links are live: they do not create independent backup copies. Existing private workspace files are not overwritten. If a location is already occupied, use another path, such as a folder under `shared/`.
 
-A shared configuration folder can contain credentials as well as preferences. Choose its audience and write access with that in mind.
+CLI tools already use your normal home, profiles, settings, and sign-ins. Configuration shortcuts are optional and do not create a separate CLI identity.
 
 ### Let a Sprite request a file
 
-You can ask a Sprite to find a file or configuration item in your home folder and request access to it. Home discovery searches names and relative paths without opening file contents. Adding the selected items as workspace links always requires your explicit approval, including in Trusted mode.
+You can ask a Sprite to find a file or configuration item in your home folder and add a workspace shortcut to it. Home discovery searches names and relative paths without opening file contents. Adding the selected items as workspace links always requires your explicit approval, including in Trusted mode.
 
 Review the source paths, workspace destinations, and read/write access before approving. Shell profiles may reference other files; Solar can include supported literal dependencies in the request. Dynamic includes may need a separate request.
 
@@ -183,10 +183,10 @@ Sprites can use tools for files, shell commands, web research, a dedicated brows
 | Approval setting | Behavior |
 | --- | --- |
 | **Ask** | Ask before each tool action. |
-| **Workspace** | Allow scoped workspace tools and ask before host execution. |
-| **Trusted** | Allow host tools automatically within their configured access. Home-file link requests still always require approval. |
+| **Balanced** | Allow routine file tools and ask before shell, browser, and connected tools. |
+| **Trusted** | Allow tools automatically. Creating persistent home-folder shortcuts still requires approval. |
 
-These settings do not make an unassigned project available, share the whole home folder, or replace macOS screen-sharing permission.
+These settings choose when actions need approval; local file access uses your account permissions. Project assignments select context and memories, and screen sharing still needs separate permission.
 
 Tool cards explain what is happening. Shell cards show the command, working folder, live output, and exit status. Web cards summarize searches and sources. MCP cards identify the service and command. File diffs are available for supported changes in accessible Git projects.
 
@@ -200,7 +200,7 @@ Control is limited to the shared display. You can stop sharing through Solar or 
 
 MCP connects Solar to additional tool services. Add a server in **Connections**, enable it, and connect it. Solar supports local stdio servers and remote Streamable HTTP services.
 
-For a local filesystem server's root-folder argument, use the literal `{workspace}` placeholder instead of your whole home folder. Solar substitutes the requesting Sprite's workspace. Remote services use their own authentication and access rules; the local filesystem boundary does not contain actions performed by a remote service.
+Use the literal `{workspace}` placeholder when a local MCP server should start in the requesting Sprite’s working folder. Local servers use your account environment and permissions; their explicit environment settings can override inherited values. Remote services use their own authentication and access rules.
 
 ## Memories and routines
 
@@ -260,7 +260,7 @@ Prefer Settings for everyday changes. If you edit TOML files directly, quit Sola
 - **Settings → Welcome experience → Replay welcome tour** shows setup again without wiping your data.
 - **Settings → Start over → Reset Solar** asks for confirmation, then clears Solar-managed data and credentials and restarts setup.
 
-Resetting Solar preserves original files in external projects and shared folders. It does not undo edits already made to those originals.
+Resetting Solar preserves original files in external projects and shared folders, along with your normal account’s CLI configuration and sign-ins. It does not undo edits already made to those originals.
 
 ## Troubleshooting
 
@@ -286,15 +286,13 @@ The sun snaps to the nearest display corner when you finish dragging. While expa
 
 ### A Sprite cannot see my project or file
 
-Check **Projects**, then that Sprite's project access. For another folder, add an appropriate shared-folder link or approve the Sprite's home-file request. Adding a project alone does not grant access to every Sprite. Ask the Sprite to use its workspace project path rather than a raw path outside its workspace.
+Local file tools use your account permissions. Check that the file exists and your account can read it. Relative paths start in the Sprite’s working folder; provide an absolute path when referring to another location. Project assignments and shared-folder links add convenient context and shortcuts.
 
-If a shared folder moved, was deleted, or now points somewhere else, fix its entry in **Projects → Shared folders**. Solar rejects changed link targets rather than silently broadening access.
+If a shared folder moved, was deleted, or now points somewhere else, fix its entry in **Projects → Shared folders**. A stale shortcut may need to be recreated, but explicit account-accessible paths remain usable.
 
 ### A command works in my Terminal but fails for a Sprite
 
-Sprites normally have separate configuration and CLI credentials. Open the Sprite's settings, choose **CLI sign-ins**, then **Open Sprite terminal** and sign in to the required tool there. Enter credentials in that terminal, not in chat.
-
-Alternatively, explicitly share the necessary configuration. A read-only configuration cannot save a new login; making it writable means the tool can change the original shared configuration. Startup files may reference additional files that also need to be linked.
+Commands use your normal home directory, login shell, startup files, and existing CLI credentials. Open **Sprite settings → Open terminal** to check the command from the Sprite’s working folder. If a command needs a particular project, give its path explicitly. No separate Sprite login is required; enter credentials in a terminal rather than chat if your normal account needs to sign in again.
 
 ### A model or connection returns an error
 

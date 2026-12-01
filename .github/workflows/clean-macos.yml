@@ -1,6 +1,12 @@
 name: Clean macOS build
 
 on:
+  workflow_call:
+    inputs:
+      account_tests_only:
+        description: Run native account environment and working-folder checks
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       shell_tests_only:
@@ -13,6 +19,10 @@ on:
         default: false
       updater_tests_only:
         description: Run native updater construction and signature checks
+        type: boolean
+        default: false
+      account_tests_only:
+        description: Run native account environment and working-folder checks
         type: boolean
         default: false
 
@@ -63,7 +73,7 @@ jobs:
       - name: Check the macOS sandbox launcher
         run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/sh -c 'printf "sandbox stdout OK\n"; printf "sandbox stderr OK\n" >&2'
       - name: Check formatting and native shell capture
-        if: ${{ !inputs.updater_tests_only }}
+        if: ${{ !inputs.updater_tests_only && !inputs.account_tests_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -71,13 +81,20 @@ jobs:
           cargo fmt --all -- --check
           cargo test -p solar-tools --locked shell::tests -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-shell-tests.log"
       - name: Check native updater construction and signatures
-        if: ${{ inputs.updater_tests_only }}
+        if: ${{ inputs.updater_tests_only && !inputs.account_tests_only }}
         shell: bash
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
           node crates/solar-tools/scripts/prepare-native.mjs
           cargo test -p solar --lib updates::tests --locked -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-updater-tests.log"
+      - name: Check account environment and workspace defaults
+        if: ${{ inputs.account_tests_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test -p solar-tools --lib --locked account_ -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-account-tests.log"
       - name: Report shell crash summaries
         if: ${{ failure() }}
         run: |
@@ -97,7 +114,7 @@ jobs:
                       print(json.dumps({'report': report.name, 'process': value.get('procName'), 'exception': value.get('exception'), 'termination': value.get('termination'), 'applicationSpecificInformation': value.get('asi')}))
           PY
       - name: Build the application from clean release artifacts
-        if: ${{ !inputs.shell_tests_only && !inputs.updater_tests_only }}
+        if: ${{ !inputs.shell_tests_only && !inputs.updater_tests_only && !inputs.account_tests_only }}
         shell: bash
         run: |
           set -euo pipefail

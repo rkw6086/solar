@@ -213,7 +213,7 @@ export function OrbitForm({
                 <option value="workspace">Ask before shell, browser, and connected tools</option>
                 <option value="trusted">Use available tools without asking</option>
               </select></label>
-            {data.projects.length > 0 && <fieldset className="project-checks"><legend>Project access</legend>
+            {data.projects.length > 0 && <fieldset className="project-checks"><legend>Project context</legend>
               {data.projects.map((project) => <label className="check-row" key={project.id}><input type="checkbox" disabled={busy}
                 checked={orbit.projectIds.includes(project.id)} onChange={(event) => update("projectIds", event.target.checked
                   ? [...orbit.projectIds, project.id] : orbit.projectIds.filter((value) => value !== project.id))} /><span>{project.name}</span></label>)}

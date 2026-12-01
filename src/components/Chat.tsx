@@ -741,7 +741,7 @@ export function Chat({
         <p className="composer-caption">
           {compact
             ? "Enter to send · Shift + Enter for a new line"
-            : "All tools are available. Your approval preferences and project access still apply. Verify important work."}
+            : "Tools use your account access. Your approval preferences still apply. Verify important work."}
         </p>
       </div>
       {settingsOpen && orbit && <OrbitSettingsPanel orbit={orbit} data={data}

@@ -823,7 +823,7 @@ export function App() {
                         </p>
                         <div className="tool-tags">
                           <span>All tools</span>
-                          <span>{orbit.autonomy === "ask" ? "Ask first" : orbit.autonomy === "trusted" ? "Trusted" : "Workspace"}</span>
+                          <span>{orbit.autonomy === "ask" ? "Ask first" : orbit.autonomy === "trusted" ? "Trusted" : "Balanced"}</span>
                         </div>
                         <div className="orbit-card-footer">
                           <button onClick={() => void startChat(orbit)}>

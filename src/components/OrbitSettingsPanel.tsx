@@ -12,6 +12,7 @@ import "./orbitSettings.css";
 interface OrbitCliSetup {
   shell: string;
   home: string;
+  workspace: string;
   configDirectory: string;
   command: string;
 }
@@ -110,7 +111,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
       await navigator.clipboard.writeText(cliSetup.command);
       if (cliRequest.current === request) setCliCopied(true);
     } catch {
-      if (cliRequest.current === request) setCliError("Could not copy automatically. Select the setup command below and copy it.");
+      if (cliRequest.current === request) setCliError("Could not copy automatically. Select the launch command below and copy it.");
     }
   }
   async function perform() {
@@ -129,28 +130,24 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
   }
   if (editing) return <OrbitForm data={data} existing={orbit}
     onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged("edit"); }} />;
-  if (cliVisible) return <Modal title={`${orbit.name}’s CLI sign-ins`}
-    subtitle="Set up command-line tools for this Sprite." onClose={closeCli} dismissible={!cliOpening}>
+  if (cliVisible) return <Modal title={`Terminal for ${orbit.name}`}
+    subtitle="Your usual shell, tools, and sign-ins." onClose={closeCli} dismissible={!cliOpening}>
     <div className="form-body orbit-cli-body">
-      <p className="orbit-cli-intro">This Sprite uses its workspace and the configuration you explicitly shared. You can ask it to find and request additional home files or profiles; adding live links always needs your approval.</p>
-      <ol className="orbit-cli-steps">
-        <li><strong>Open the Sprite’s terminal.</strong><span>It starts in this Sprite’s workspace, using the same private or explicitly shared configuration as its shell commands.</span></li>
-        <li><strong>Sign in to the tools it needs.</strong><span>For GitLab, run <code>glab auth login --git-protocol https --insecure-storage</code> and follow the prompts for your GitLab host. This uses HTTPS for Git and stores the login in the Sprite’s selected configuration instead of the system keychain. A writable shared configuration changes the original; a read-only one cannot save a new login. Enter credentials in the terminal, not in chat.</span></li>
-        <li><strong>Return to Solar.</strong><span>Close the terminal when you’re finished, then ask {orbit.name} to try again. Sign-ins stay separate unless you explicitly share their configuration.</span></li>
-      </ol>
-      {cliLoading && <p className="orbit-cli-loading" role="status"><LoaderCircle size={16} className="spin" />Preparing this Sprite’s terminal…</p>}
+      <p className="orbit-cli-intro">{orbit.name}’s shell commands use your normal account, shell profiles, installed tools, and existing logins automatically. There is no separate Sprite sign-in to set up.</p>
+      <p className="orbit-cli-intro">Open a terminal in this Sprite’s workspace to run a command yourself. Changes to tool settings or sign-ins here apply to your account.</p>
+      {cliLoading && <p className="orbit-cli-loading" role="status"><LoaderCircle size={16} className="spin" />Preparing your terminal…</p>}
       {cliError && <p className="form-error" role="alert">{cliError}</p>}
-      {cliOpened && <p className="orbit-cli-opened" role="status"><Check size={16} />Terminal opened. Complete the sign-in there, then return to Solar.</p>}
-      {!native && <p className="orbit-cli-preview">This is a browser preview. Open Solar’s desktop app to prepare an actual Sprite terminal.</p>}
+      {cliOpened && <p className="orbit-cli-opened" role="status"><Check size={16} />Terminal opened in this Sprite’s workspace.</p>}
+      {!native && <p className="orbit-cli-preview">This is a browser preview. Open Solar’s desktop app to launch your terminal.</p>}
+      {cliSetup && <dl className="orbit-settings-summary">
+        <div><dt>Shell</dt><dd>{cliSetup.shell}</dd></div>
+        <div><dt>Working folder</dt><dd>{cliSetup.workspace}</dd></div>
+        <div><dt>Account home</dt><dd>{cliSetup.home}</dd></div>
+      </dl>}
       {cliSetup && <details className="orbit-cli-details">
-        <summary>Folders and manual setup</summary>
-        <dl className="orbit-settings-summary">
-          <div><dt>Shell</dt><dd>{cliSetup.shell}</dd></div>
-          <div><dt>Home and workspace</dt><dd>{cliSetup.home}</dd></div>
-          <div><dt>Configuration</dt><dd>{cliSetup.configDirectory}</dd></div>
-        </dl>
-        <label className="orbit-cli-command-label" htmlFor="orbit-cli-command">{native ? "Run this in a terminal if it does not open automatically." : "Example setup command"}</label>
-        <textarea id="orbit-cli-command" className="orbit-cli-command" readOnly value={cliSetup.command} rows={5} spellCheck={false}
+        <summary>Manual launch command</summary>
+        <label className="orbit-cli-command-label" htmlFor="orbit-cli-command">{native ? "Run this in a terminal if it does not open automatically." : "Example launch command"}</label>
+        <textarea id="orbit-cli-command" className="orbit-cli-command" readOnly value={cliSetup.command} rows={3} spellCheck={false}
           onFocus={(event) => event.currentTarget.select()} />
         <button type="button" className="button button-quiet" onClick={() => void copyCli()}><Copy size={15} />{cliCopied ? "Copied" : "Copy command"}</button>
       </details>}
@@ -159,7 +156,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
       <button type="button" className="button button-quiet" disabled={cliOpening} onClick={closeCli}>Back to settings</button>
       {!cliSetup && !cliLoading && <button type="button" className="button button-secondary" onClick={() => void loadCli()}>Try again</button>}
       <button type="button" className="button button-primary" disabled={!native || !cliSetup || cliLoading || cliOpening} onClick={() => void openCli()}>
-        {cliOpening ? <LoaderCircle size={16} className="spin" /> : <Terminal size={16} />}{cliOpened ? "Open terminal again" : "Open Sprite terminal"}
+        {cliOpening ? <LoaderCircle size={16} className="spin" /> : <Terminal size={16} />}{cliOpened ? "Open terminal again" : "Open terminal"}
       </button>
     </footer>
   </Modal>;
@@ -167,7 +164,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
     onClose={() => { if (!busy) { setConfirm(null); setError(""); } }}>
     <div className="form-body">
       <p className="orbit-settings-confirm-copy">{confirm === "reset"
-        ? "This stops current work and clears this Sprite’s private conversations, saved memory, and activity. Its profile, model, project access, workspace files, and shared group conversations stay in place."
+        ? "This stops current work and clears this Sprite’s private conversations, saved memory, and activity. Its profile, model, project context, workspace files, and shared group conversations stay in place."
         : "This stops current work and removes this Sprite from your team. Its profile will no longer be available in Solar. Your project files are kept."}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
@@ -194,9 +191,9 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
       </dl>
       <button type="button" className="button button-primary" disabled={avatarBusy} onClick={() => setEditing(true)}><Settings2 size={16} />Edit Sprite</button>
       <div className="orbit-settings-data">
-        <h3>CLI sign-ins</h3>
-        <p>Give this Sprite its own sign-ins for command-line tools such as GitLab.</p>
-        <button type="button" className="button button-secondary" onClick={() => void loadCli()}><Terminal size={16} />Set up CLI sign-ins</button>
+        <h3>Terminal</h3>
+        <p>Use your normal shell, tools, and sign-ins from this Sprite’s workspace.</p>
+        <button type="button" className="button button-secondary" onClick={() => void loadCli()}><Terminal size={16} />Terminal options</button>
       </div>
       <div className="orbit-settings-data">
         <h3>Saved data</h3>

@@ -11,25 +11,25 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         definition(
             "files_list",
-            "List a directory inside this Sprite's workspace, including approved project/shared-folder links. Host paths outside the workspace are not accepted.",
+            "List a directory accessible to your user account. Relative paths start in this Sprite's workspace; explicit account paths and symlinks are supported, subject to OS permissions.",
             json!({"path":{"type":"string"}}),
             &[],
         ),
         definition(
             "files_read",
-            "Read a UTF-8 text file through this Sprite's workspace or approved workspace links. Output is limited to 1 MiB; unapproved symlink traversal is blocked.",
+            "Read a UTF-8 text file accessible to your user account, subject to OS permissions. Relative paths start in this Sprite's workspace; explicit account paths and symlinks are supported. Output is limited to 1 MiB.",
             json!({"path":{"type":"string"}}),
             &["path"],
         ),
         definition(
             "files_write",
-            "Atomically write a UTF-8 text file in the workspace or a writable approved link. Parent directories must exist. Read-only shares and unapproved symlinks are blocked.",
+            "Atomically write a UTF-8 text file with your user account's OS permissions. Create new files in this Sprite's workspace by default; use an explicit path when the task identifies another project or file. Relative paths start in the workspace, symlink targets are preserved, and parent directories must exist.",
             json!({"path":{"type":"string"},"content":{"type":"string"}}),
             &["path", "content"],
         ),
         definition(
             "files_search",
-            "Search text files recursively in an approved directory, returning bounded line matches. Symlink directories are skipped.",
+            "Search text files recursively in a directory accessible to your user account, returning bounded line matches. Relative paths start in this Sprite's workspace; explicit account paths are supported. Nested symlink directories are skipped to avoid loops.",
             json!({"path":{"type":"string"},"query":{"type":"string"}}),
             &["query"],
         ),
@@ -57,10 +57,11 @@ fn execute_sync(name: &str, args: &Value, context: &ToolContext) -> Result<ToolO
     let scope = resolve_scope(path, context)?;
     let relative = &scope.relative;
     let root = &scope.root;
+    let user_access = context.local_access.has_user_file_access();
     match name {
         "files_list" => {
             let mut entries = Vec::new();
-            let directory = open_relative_directory(root, relative)?;
+            let directory = open_scoped_directory(root, relative, user_access)?;
             for entry in directory
                 .read_dir(".")
                 .map_err(|e| e.to_string())?
@@ -86,10 +87,19 @@ fn execute_sync(name: &str, args: &Value, context: &ToolContext) -> Result<ToolO
                 } else {
                     None
                 };
-                if let Some(mount) = shared {
+                if let Some(mount) = shared.filter(|_| !user_access) {
                     validate_mount(context, mount)?;
                 }
-                entries.push(json!({"name":entry.file_name().to_string_lossy(),"directory":kind.is_dir() || shared.is_some_and(|mount| mount.target.is_dir()),"symlink":kind.is_symlink(),"shared":shared.is_some(),"writable":shared.map(|mount| mount.writable).unwrap_or(scope.writable)}));
+                let is_directory = kind.is_dir()
+                    || shared.is_some_and(|mount| mount.target.is_dir())
+                    || (user_access
+                        && kind.is_symlink()
+                        && scope
+                            .physical_root
+                            .join(relative)
+                            .join(entry.file_name())
+                            .is_dir());
+                entries.push(json!({"name":entry.file_name().to_string_lossy(),"directory":is_directory,"symlink":kind.is_symlink(),"shared":shared.is_some(),"writable":user_access || shared.map(|mount| mount.writable).unwrap_or(scope.writable)}));
             }
             entries.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_owned());
             Ok(ToolOutput::json(
@@ -97,7 +107,7 @@ fn execute_sync(name: &str, args: &Value, context: &ToolContext) -> Result<ToolO
             ))
         }
         "files_read" => {
-            let file = open_relative_file(root, relative)?;
+            let file = open_scoped_file(root, relative, user_access)?;
             let mut bytes = Vec::new();
             file.take((MAX_FILE + 1) as u64)
                 .read_to_end(&mut bytes)
@@ -135,7 +145,7 @@ fn execute_sync(name: &str, args: &Value, context: &ToolContext) -> Result<ToolO
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let directory = open_relative_directory(root, parent)?;
+            let directory = open_scoped_directory(root, parent, user_access)?;
             if directory
                 .symlink_metadata(filename)
                 .is_ok_and(|m| m.file_type().is_symlink())
@@ -145,12 +155,25 @@ fn execute_sync(name: &str, args: &Value, context: &ToolContext) -> Result<ToolO
                         .into(),
                 );
             }
+            let existing_permissions = if user_access {
+                match directory.symlink_metadata(filename) {
+                    Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+                    Ok(_) => return Err("File path is not a regular file".into()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.to_string()),
+                }
+            } else {
+                None
+            };
             let temporary = format!(".solar-{}.tmp", uuid::Uuid::new_v4());
             let mut options = cap_std::fs::OpenOptions::new();
             options.write(true).create_new(true);
             let result = (|| {
                 let mut file = directory.open_with(&temporary, &options)?;
                 file.write_all(content.as_bytes())?;
+                if let Some(permissions) = existing_permissions {
+                    file.set_permissions(permissions)?;
+                }
                 file.sync_all()?;
                 if context.cancellation.is_cancelled() {
                     return Err(std::io::Error::new(
@@ -206,7 +229,8 @@ fn search(
     if depth > 20 || *scanned >= 2_000 || matches.len() >= MAX_RESULTS {
         return Ok(());
     }
-    let directory = open_relative_directory(root, path)?;
+    let user_access = context.local_access.has_user_file_access();
+    let directory = open_scoped_directory(root, path, user_access)?;
     for entry in directory.read_dir(".").map_err(|e| e.to_string())? {
         if context.cancellation.is_cancelled() {
             return Err("Task cancelled".into());
@@ -237,7 +261,7 @@ fn search(
             )?;
         } else if file_type.is_file() {
             *scanned += 1;
-            let Ok(file) = open_relative_file(root, &child) else {
+            let Ok(file) = open_scoped_file(root, &child, user_access) else {
                 continue;
             };
             let mut bytes = Vec::new();
@@ -308,6 +332,9 @@ pub(crate) fn workspace_path(input: &str, context: &ToolContext) -> Result<PathB
 }
 
 pub(crate) fn denied(path: &Path, context: &ToolContext) -> bool {
+    if context.local_access.has_user_file_access() {
+        return false;
+    }
     context.denied_roots.iter().any(|root| {
         let root = root.canonicalize().unwrap_or_else(|_| root.clone());
         path.starts_with(root)
@@ -377,6 +404,9 @@ pub(crate) fn validate_mount(context: &ToolContext, mount: &WorkspaceMount) -> R
 }
 
 fn resolve_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, String> {
+    if context.local_access.has_user_file_access() {
+        return resolve_account_scope(input, context);
+    }
     let absolute = workspace_path(input, context)?;
     let workspace = context
         .workspace
@@ -462,10 +492,127 @@ fn resolve_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, Strin
     })
 }
 
+/// Account access uses the Sprite workspace only as the default working
+/// directory. Resolve OS symlinks before holding the parent directory so atomic
+/// writes update a link's target, rather than replacing the link itself.
+fn resolve_account_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, String> {
+    let input = Path::new(input);
+    let absolute = if input.is_absolute() {
+        input.to_owned()
+    } else {
+        context.workspace.join(input)
+    };
+    let absolute = account_path(&absolute, 0)?;
+    let (physical_root, relative) = if absolute.is_dir() {
+        (absolute, PathBuf::from("."))
+    } else {
+        (
+            absolute
+                .parent()
+                .ok_or("A file path is required")?
+                .to_owned(),
+            PathBuf::from(absolute.file_name().ok_or("A file path is required")?),
+        )
+    };
+    Ok(ScopedPath {
+        root: Dir::open_ambient_dir(&physical_root, cap_std::ambient_authority())
+            .map_err(|error| error.to_string())?,
+        relative,
+        logical_root: physical_root.clone(),
+        physical_root,
+        writable: true,
+    })
+}
+
+fn account_path(path: &Path, link_depth: usize) -> Result<PathBuf, String> {
+    if link_depth >= 40 {
+        return Err("Too many symbolic links in file path".into());
+    }
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A new file (including a dangling file link) is allowed only when
+            // its parent already exists. Preserve the OS's handling of '..'.
+            let parent = path.parent().ok_or("A file path is required")?;
+            let name = path.file_name().ok_or("A file path is required")?;
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    let target = std::fs::read_link(path).map_err(|error| error.to_string())?;
+                    let target = if target.is_absolute() {
+                        target
+                    } else {
+                        parent.join(target)
+                    };
+                    account_path(&target, link_depth + 1)
+                }
+                Ok(_) => Err(error.to_string()),
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(parent
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?
+                    .join(name)),
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn open_scoped_directory(root: &Dir, path: &Path, user_access: bool) -> Result<Dir, String> {
+    if user_access {
+        root.open_dir(path).map_err(|error| error.to_string())
+    } else {
+        open_relative_directory(root, path)
+    }
+}
+
+fn open_scoped_file(
+    root: &Dir,
+    path: &Path,
+    user_access: bool,
+) -> Result<cap_std::fs::File, String> {
+    // On Unix retain nonblocking regular-file validation even with account
+    // access, so an accidental FIFO/device path never stalls a tool call.
+    #[cfg(unix)]
+    {
+        let _ = user_access;
+        open_relative_file(root, path)
+    }
+    #[cfg(not(unix))]
+    {
+        if !user_access {
+            return open_relative_file(root, path);
+        }
+        if !root
+            .metadata(path)
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            return Err("File path is not a regular file".into());
+        }
+        let file = root.open(path).map_err(|error| error.to_string())?;
+        if !file
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            return Err("File path is not a regular file".into());
+        }
+        Ok(file)
+    }
+}
+
 pub(crate) fn working_directory(input: &str, context: &ToolContext) -> Result<PathBuf, String> {
     let scope = resolve_scope(input, context)?;
-    open_relative_directory(&scope.root, &scope.relative)?;
-    workspace_path(input, context)
+    open_scoped_directory(
+        &scope.root,
+        &scope.relative,
+        context.local_access.has_user_file_access(),
+    )?;
+    if context.local_access.has_user_file_access() {
+        Ok(scope.physical_root)
+    } else {
+        workspace_path(input, context)
+    }
 }
 
 pub(crate) fn workspace_executable(input: &str, context: &ToolContext) -> Result<(), String> {
@@ -587,6 +734,7 @@ mod tests {
     use super::*;
     fn context(root: &Path) -> ToolContext {
         ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "test".into(),
             workspace: root.into(),
             data_directory: root.into(),
@@ -599,6 +747,225 @@ mod tests {
             progress: None,
         }
     }
+    fn account_context(root: &Path) -> ToolContext {
+        let mut context = context(root);
+        context.local_access = crate::LocalAccess::UserAccount;
+        context
+    }
+
+    #[tokio::test]
+    async fn account_files_use_external_paths_and_keep_relative_creations_in_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let project = root.path().join("project");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        let external = project.join("note.txt");
+        std::fs::write(&external, "original").unwrap();
+        let mut context = account_context(&workspace);
+        context.denied_roots.push(project.clone());
+        context.mounts.push(WorkspaceMount {
+            path: workspace.join("old-readonly-share"),
+            target: project.clone(),
+            writable: false,
+        });
+        let read = execute("files_read", &json!({"path":external}), &context)
+            .await
+            .unwrap();
+        assert!(read.content.contains("original"));
+        execute(
+            "files_write",
+            &json!({"path":"../project/note.txt","content":"changed"}),
+            &context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&external).unwrap(), "changed");
+        execute(
+            "files_write",
+            &json!({"path":"created.txt","content":"workspace"}),
+            &context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("created.txt")).unwrap(),
+            "workspace"
+        );
+        assert!(!project.join("created.txt").exists());
+        assert!(!root.path().join("created.txt").exists());
+        assert_eq!(
+            working_directory(".", &context).unwrap(),
+            workspace.canonicalize().unwrap()
+        );
+        assert_eq!(
+            working_directory("../project", &context).unwrap(),
+            project.canonicalize().unwrap()
+        );
+        let listing = execute("files_list", &json!({"path":project}), &context)
+            .await
+            .unwrap();
+        assert!(listing.content.contains("note.txt"));
+        let search = execute(
+            "files_search",
+            &json!({"path":root.path(),"query":"changed"}),
+            &context,
+        )
+        .await
+        .unwrap();
+        assert!(search.content.contains("changed"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn account_files_follow_directory_and_file_links_without_replacing_them() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let workspace = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let target = external.path().join("note.txt");
+        std::fs::write(&target, "original").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(external.path(), workspace.path().join("project")).unwrap();
+        symlink("project/note.txt", workspace.path().join("note-link")).unwrap();
+        symlink("project/new.txt", workspace.path().join("new-link")).unwrap();
+        let context = account_context(workspace.path());
+        let read = execute("files_read", &json!({"path":"project/note.txt"}), &context)
+            .await
+            .unwrap();
+        assert!(read.content.contains("original"));
+        execute(
+            "files_write",
+            &json!({"path":"note-link","content":"updated"}),
+            &context,
+        )
+        .await
+        .unwrap();
+        execute(
+            "files_write",
+            &json!({"path":"new-link","content":"new target"}),
+            &context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "updated");
+        assert_eq!(
+            std::fs::read_to_string(external.path().join("new.txt")).unwrap(),
+            "new target"
+        );
+        assert!(
+            std::fs::symlink_metadata(workspace.path().join("note-link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::symlink_metadata(workspace.path().join("new-link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            working_directory("project", &context).unwrap(),
+            external.path().canonicalize().unwrap()
+        );
+        let listed: Value = serde_json::from_str(
+            &execute("files_list", &json!({}), &context)
+                .await
+                .unwrap()
+                .content,
+        )
+        .unwrap();
+        let directory = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "project")
+            .unwrap();
+        assert_eq!(directory["directory"], true);
+        assert_eq!(directory["symlink"], true);
+    }
+
+    #[tokio::test]
+    async fn account_files_preserve_size_and_cancellation_limits() {
+        let workspace = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let path = external.path().join("large.txt");
+        std::fs::write(&path, "x".repeat(MAX_FILE + 1)).unwrap();
+        let context = account_context(workspace.path());
+        let read: Value = serde_json::from_str(
+            &execute("files_read", &json!({"path":path}), &context)
+                .await
+                .unwrap()
+                .content,
+        )
+        .unwrap();
+        assert_eq!(read["truncated"], true);
+        assert_eq!(read["content"].as_str().unwrap().len(), MAX_FILE);
+        assert!(
+            execute(
+                "files_write",
+                &json!({"path":path,"content":"y".repeat(MAX_FILE + 1)}),
+                &context
+            )
+            .await
+            .unwrap_err()
+            .contains("1 MiB")
+        );
+        context.cancellation.cancel();
+        assert!(
+            execute(
+                "files_write",
+                &json!({"path":path,"content":"changed"}),
+                &context
+            )
+            .await
+            .unwrap_err()
+            .contains("cancelled")
+        );
+        assert_eq!(
+            std::fs::metadata(path).unwrap().len(),
+            (MAX_FILE + 1) as u64
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn account_files_reject_fifo_reads_and_writes() {
+        use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
+        let workspace = tempfile::tempdir().unwrap();
+        let fifo = workspace.path().join("pipe");
+        let encoded = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: encoded is a valid, NUL-terminated temporary fixture path.
+        assert_eq!(unsafe { libc::mkfifo(encoded.as_ptr(), 0o600) }, 0);
+        let context = account_context(workspace.path());
+        assert!(
+            execute("files_read", &json!({"path":"pipe"}), &context)
+                .await
+                .unwrap_err()
+                .contains("regular file")
+        );
+        assert!(
+            execute(
+                "files_write",
+                &json!({"path":"pipe","content":"changed"}),
+                &context
+            )
+            .await
+            .unwrap_err()
+            .contains("regular file")
+        );
+        assert!(
+            std::fs::symlink_metadata(fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+    }
+
     #[tokio::test]
     async fn file_write_read_and_traversal() {
         let root = tempfile::tempdir().unwrap();

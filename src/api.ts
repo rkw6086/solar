@@ -246,13 +246,14 @@ async function previewCommand(
       const base = `/Users/you/.solar/orbits/${folder}`;
       return {
         shell: "/bin/zsh",
-        home: `${base}/workspace`,
-        configDirectory: `${base}/config`,
-        command: `env -i HOME='${base}/workspace' XDG_CONFIG_HOME='${base}/config' PATH='/usr/bin:/bin:/usr/sbin:/sbin' /bin/zsh -i -l`,
+        home: "/Users/you",
+        workspace: `${base}/workspace`,
+        configDirectory: "/Users/you/.config",
+        command: `cd '${base}/workspace' && exec /bin/zsh -i -l`,
       };
     }
     case "open_orbit_cli_setup":
-      throw new Error("Sprite terminals are available in Solar’s desktop app. Open the desktop app to set up this Sprite’s CLI sign-ins.");
+      throw new Error("Open Solar’s desktop app to launch your terminal in this Sprite’s workspace.");
     case "reset_orbit": {
       if (args.confirmed !== true) throw new Error("Confirm before clearing this Sprite's saved data.");
       const privateIds = new Set(preview.conversations.filter((chat) => chat.orbitIds.length === 1 && chat.orbitIds[0] === args.orbitId).map((chat) => chat.id));

@@ -10,6 +10,11 @@ permissions:
   contents: read
 
 jobs:
+  account-environment:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/clean-macos.yml
+    with:
+      account_tests_only: true
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

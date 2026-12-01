@@ -68,6 +68,7 @@ impl Engine {
                     continue;
                 }
                 let context = solar_tools::ToolContext {
+                    local_access: solar_tools::LocalAccess::UserAccount,
                     orbit_id: String::new(),
                     data_directory: engine.data_dir.clone(),
                     workspace: engine.data_dir.clone(),
@@ -254,7 +255,7 @@ impl Engine {
         if let Some(project_id) = &routine.project_id {
             self.project(project_id)?;
             if !orbit.project_ids.contains(project_id) {
-                return Err("Grant the Sprite access to this project first".into());
+                return Err("Add this project to the Sprite’s context first".into());
             }
         }
         Ok(())
@@ -431,7 +432,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_run_accepts_paused_routines_and_revalidates_project_access() {
+    async fn manual_run_accepts_paused_routines_and_revalidates_project_context() {
         let root = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
@@ -459,7 +460,7 @@ mod tests {
             engine
                 .run_routine(&saved.id)
                 .unwrap_err()
-                .contains("access")
+                .contains("context")
         );
         assert_eq!(engine.store.list::<Task>("tasks").unwrap().len(), 1);
         assert_eq!(

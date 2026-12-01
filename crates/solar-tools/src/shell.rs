@@ -7,8 +7,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![definition(
         "shell_run",
-        "Run a bounded command in the user's default interactive/login shell. Filesystem access is limited to the Sprite workspace, explicitly shared/project link targets, private tool state, and read-only installed runtime files. Use workspace link paths, not raw host paths. Unassigned projects remain excluded, even within a shared parent. Missing setup can be searched/requested with pull_from_user_home; sharing always requires user approval. Host SSH agents are not inherited. Shell access cannot bypass the filesystem scope or start host apps outside it.",
-        json!({"command":{"type":"string"},"workingDirectory":{"type":"string","description":"A path inside the Sprite workspace, including approved project/shared-folder links. Raw host paths and parent traversal are rejected."},"shell":{"type":"string","description":"Optional absolute shell executable path. Omit to use the user's configured default shell; only override when a task specifically requires another shell."},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":300}}),
+        "Run a bounded command in the user's default interactive/login shell with their account's environment, installed tools, and CLI configuration. Normal account filesystem permissions apply. Commands start in the Sprite workspace so new files stay organized; use another workingDirectory when the task requires it. Existing tool approval, cancellation, and timeout controls still apply.",
+        json!({"command":{"type":"string"},"workingDirectory":{"type":"string","description":"Optional working folder, either an absolute path or relative to the Sprite workspace. Defaults to the Sprite workspace; keep new files there unless the task calls for another folder."},"shell":{"type":"string","description":"Optional absolute shell executable path. Omit to use the user's configured default shell; only override when a task specifically requires another shell."},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":300}}),
         &["command"],
     )]
 }
@@ -83,15 +83,30 @@ async fn execute_with_session(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Could not start shell: {e}"))?;
-    let _process_group = ProcessGroup(child.id());
+    let mut process_group = ProcessGroup(child.id());
     let stdout = child.stdout.take().ok_or("Missing shell stdout")?;
     let stderr = child.stderr.take().ok_or("Missing shell stderr")?;
+    let foreground_finished = crate::CancellationToken::new();
     // Readers are joined inside the same future so cancellation cannot detach them.
     let execution = async {
+        let wait = async {
+            let status = child.wait().await;
+            process_group.terminate();
+            foreground_finished.cancel();
+            status
+        };
         let (status, stdout, stderr) = tokio::join!(
-            child.wait(),
-            read_bounded(stdout, context.progress.as_ref()),
-            read_bounded(stderr, context.progress.as_ref()),
+            wait,
+            read_bounded(
+                stdout,
+                context.progress.as_ref(),
+                Some(&foreground_finished)
+            ),
+            read_bounded(
+                stderr,
+                context.progress.as_ref(),
+                Some(&foreground_finished)
+            ),
         );
         let status = status.map_err(|e| e.to_string())?;
         let (stdout, out_truncated) = stdout?;
@@ -190,15 +205,40 @@ fn publish_progress(
 async fn read_bounded(
     mut reader: impl AsyncRead + Unpin,
     progress: Option<&tokio::sync::watch::Sender<ToolProgress>>,
+    foreground_finished: Option<&crate::CancellationToken>,
 ) -> Result<(String, bool), String> {
     let mut bytes = Vec::new();
     let mut pending = Vec::new();
     let mut buffer = [0; 8192];
     let mut truncated = false;
+    let mut drain_deadline = None;
     loop {
-        let count = reader.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        let count = if let Some(deadline) = drain_deadline {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => {
+                    truncated = true;
+                    break;
+                }
+                count = reader.read(&mut buffer) => count,
+            }
+        } else if let Some(finished) = foreground_finished {
+            tokio::select! {
+                biased;
+                _ = finished.cancelled() => {
+                    // Account startup can detach helpers that retain pipe FDs.
+                    // Drain queued command output, but never wait indefinitely
+                    // for those unrelated sessions to close their copies.
+                    drain_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                    continue;
+                }
+                count = reader.read(&mut buffer) => count,
+            }
+        } else {
+            reader.read(&mut buffer).await
+        }
+        .map_err(|e| e.to_string())?;
         if count == 0 {
-            publish_progress(progress, &take_display_text(&mut pending, true), truncated);
             break;
         }
         let remaining = 65_536usize.saturating_sub(bytes.len());
@@ -213,6 +253,7 @@ async fn read_bounded(
         }
         // Keep draining after the display limit so a full pipe never deadlocks a process.
     }
+    publish_progress(progress, &take_display_text(&mut pending, true), truncated);
     Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
 
@@ -254,6 +295,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&denied, workspace.join("alias")).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "scoped-shell".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
@@ -327,6 +369,7 @@ mod tests {
         std::fs::create_dir(&denied).unwrap();
         std::fs::write(denied.join("private.txt"), "excluded project contents").unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "scoped-shell".into(),
             workspace,
             data_directory: root.path().join("data"),
@@ -367,6 +410,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         std::fs::create_dir(&denied).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "scoped-cancel".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
@@ -406,6 +450,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (progress, mut updates) = tokio::sync::watch::channel(ToolProgress::default());
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "stream-test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
@@ -447,13 +492,128 @@ mod tests {
             }
             writer.write_all(&vec![b'x'; 100_000]).await.unwrap();
         });
-        let (output, truncated) = read_bounded(reader, Some(&progress)).await.unwrap();
+        let (output, truncated) = read_bounded(reader, Some(&progress), None).await.unwrap();
         producer.await.unwrap();
         let latest = updates.borrow();
         assert!(latest.output.starts_with("🪐 é"));
         assert_eq!(latest.output, output);
         assert!(truncated && latest.truncated);
         assert_eq!(latest.output.len(), 65_536);
+    }
+
+    #[tokio::test]
+    async fn account_detached_profile_helpers_cannot_hold_completed_command_output_open() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, reader) = tokio::io::duplex(128);
+        let (progress, updates) = tokio::sync::watch::channel(ToolProgress::default());
+        let finished = crate::CancellationToken::new();
+        writer
+            .write_all("foreground output 🪐".as_bytes())
+            .await
+            .unwrap();
+        finished.cancel();
+        let started = std::time::Instant::now();
+        // The writer deliberately stays open, as a detached profile helper can.
+        let (output, truncated) = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_bounded(reader, Some(&progress), Some(&finished)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output, "foreground output 🪐");
+        assert!(truncated);
+        assert_eq!(updates.borrow().output, output);
+        assert!(updates.borrow().truncated);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(writer);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn user_shell_uses_account_startup_cli_config_and_external_working_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("account-home");
+        let config = home.join(".config/glab-cli");
+        let bin = home.join("bin");
+        let workspace = root.join("sprite/workspace");
+        let project = root.join("outside-workspace-project");
+        for path in [&config, &bin, &workspace, &project] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let configuration = config.join("config.yml");
+        std::fs::write(&configuration, "host: account-fixture.invalid\n").unwrap();
+        std::fs::set_permissions(&configuration, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let glab = bin.join("glab");
+        std::fs::write(&glab, "#!/bin/sh\n[ \"$GITLAB_TOKEN\" = synthetic-account-token ] || exit 41\n[ \"$GLAB_USE_KEYRING\" = account-setting ] || exit 42\n[ \"$ACCOUNT_STARTUP\" = loaded ] || exit 43\ncat \"$GLAB_CONFIG_DIR/config.yml\"\nprintf 'account CLI stderr\\n' >&2\n").unwrap();
+        std::fs::set_permissions(&glab, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = home.join(".bash_profile");
+        let profile_text = "export ACCOUNT_STARTUP=loaded\nexport PATH=\"$HOME/bin:$PATH\"\ncd /\n";
+        std::fs::write(&profile, profile_text).unwrap();
+        let context = ToolContext {
+            local_access: crate::LocalAccess::UserAccount,
+            orbit_id: "account-shell-test".into(),
+            data_directory: root.join("sprite"),
+            workspace,
+            allowed_roots: vec![],
+            mounts: vec![],
+            denied_roots: vec![],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let session = crate::shell_session::ShellSession::user_for_test(
+            "/bin/bash",
+            &home,
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("GITLAB_TOKEN".into(), "synthetic-account-token".into()),
+                ("GLAB_USE_KEYRING".into(), "account-setting".into()),
+                ("GLAB_CONFIG_DIR".into(), config.into_os_string()),
+            ],
+        )
+        .unwrap();
+        let output = execute_with_session(
+            &json!({"command":"glab auth status && printf '%s\\n%s\\n' \"$HOME\" \"$PWD\"", "workingDirectory":project}),
+            &context,
+            session,
+        ).await.unwrap();
+        let value: Value = serde_json::from_str(&output.content).unwrap();
+        assert_eq!(value["exitCode"], 0, "{value}");
+        let expected = format!(
+            "host: account-fixture.invalid\n{}\n{}\n",
+            home.display(),
+            project.display()
+        );
+        assert!(
+            value["stdout"].as_str().unwrap().ends_with(&expected),
+            "{value}"
+        );
+        assert!(
+            value["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("account CLI stderr"),
+            "{value}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&configuration).unwrap(),
+            "host: account-fixture.invalid\n"
+        );
+        assert_eq!(
+            std::fs::metadata(configuration)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o444
+        );
+        assert_eq!(std::fs::read_to_string(profile).unwrap(), profile_text);
+        assert!(!home.join(".ssh").exists());
+        assert!(!context.data_directory.join("shell").exists());
     }
 
     #[tokio::test]
@@ -483,6 +643,7 @@ mod tests {
                 std::os::unix::fs::symlink(bin.canonicalize().unwrap(), workspace.join("tools"))
                     .unwrap();
                 ToolContext {
+                    local_access: crate::LocalAccess::Workspace,
                     orbit_id: name.into(),
                     data_directory: data,
                     workspace: workspace.clone(),
@@ -585,6 +746,7 @@ mod tests {
             .replace('\'', "'\\''");
         std::fs::write(workspace.join(".zshrc"), format!("if cat '{secret}' 2>/dev/null; then export STARTUP_SCOPE=leaked; else export STARTUP_SCOPE=protected; fi\nexport PRIVATE_RC=loaded\ncd /\n")).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "private-zsh".into(),
             data_directory: data.clone(),
             workspace: workspace.clone(),
@@ -619,6 +781,7 @@ mod tests {
     async fn grants_output_and_timeout() {
         let root = tempfile::tempdir().unwrap();
         let mut ctx = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
@@ -682,6 +845,7 @@ mod tests {
             )
             .unwrap();
             let context = ToolContext {
+                local_access: crate::LocalAccess::Workspace,
                 orbit_id: "capture-startup".into(),
                 workspace: workspace.clone(),
                 data_directory: root.path().join("data"),
@@ -769,6 +933,7 @@ mod tests {
         let cwd = workspace.join("selected directory");
         std::fs::create_dir_all(&cwd).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "capture-fish".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
@@ -819,6 +984,7 @@ mod tests {
     async fn signal_termination_keeps_output_and_reports_safe_counts() {
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "capture-signal".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
@@ -856,6 +1022,7 @@ mod tests {
     async fn plain_sh_captures_stdout_and_stderr_with_zero_exit() {
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "plain-sh-capture".into(),
             workspace: root.path().join("workspace"),
             data_directory: root.path().join("data"),
@@ -892,6 +1059,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(project.path().canonicalize().unwrap(), &project_link).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
@@ -971,6 +1139,7 @@ mod tests {
         std::os::unix::fs::symlink(shared.canonicalize().unwrap(), workspace.join("reference"))
             .unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "isolated".into(),
             data_directory: data.clone(),
             workspace: workspace.clone(),
@@ -1051,6 +1220,7 @@ mod tests {
     async fn cancellation_stops_an_owned_process_group() {
         let root = tempfile::tempdir().unwrap();
         let ctx = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),

@@ -236,10 +236,11 @@ fn browser_flags(without_keychain: bool) -> Vec<&'static str> {
     flags
 }
 
-fn prepare_browser_credentials(directory: &Path, without_keychain: bool) -> Result<(), String> {
-    if !without_keychain {
-        return Ok(());
-    }
+fn prepare_browser_preferences(
+    directory: &Path,
+    workspace: &Path,
+    without_keychain: bool,
+) -> Result<(), String> {
     use cap_std::fs::{Dir, OpenOptions};
     use std::io::{Read, Write};
     let profile = managed_subdirectory(directory, "Default")?;
@@ -287,14 +288,28 @@ fn prepare_browser_credentials(directory: &Path, without_keychain: bool) -> Resu
     let settings = settings
         .as_object_mut()
         .ok_or("Solar browser preferences must be an object")?;
-    // Do not offer password/passkey storage in a profile with no secret-backed key.
-    for key in [
-        "credentials_enable_service",
-        "credentials_enable_passkeys",
-        "credentials_enable_automatic_passkey_upgrades",
-        "credentials_enable_autosignin",
-    ] {
-        settings.insert(key.into(), Value::Bool(false));
+    // Normal HOME locates account tools/settings; generated browser output
+    // still belongs in the Sprite's working folder, not the user's Downloads.
+    let workspace = workspace
+        .to_str()
+        .ok_or("Solar browser downloads require a UTF-8 workspace path")?;
+    for key in ["download", "savefile"] {
+        let preferences = settings.entry(key).or_insert_with(|| json!({}));
+        if !preferences.is_object() {
+            *preferences = json!({});
+        }
+        preferences["default_directory"] = json!(workspace);
+    }
+    if without_keychain {
+        // Do not offer password/passkey storage in a profile with no secret-backed key.
+        for key in [
+            "credentials_enable_service",
+            "credentials_enable_passkeys",
+            "credentials_enable_automatic_passkey_upgrades",
+            "credentials_enable_autosignin",
+        ] {
+            settings.insert(key.into(), Value::Bool(false));
+        }
     }
     let bytes =
         serde_json::to_vec(settings).map_err(|_| "Cannot prepare Solar browser preferences")?;
@@ -337,6 +352,25 @@ struct BrowserSession {
     _process_group: ProcessGroup,
 }
 
+fn configure_browser_environment(
+    command: &mut tokio::process::Command,
+    context: &ToolContext,
+) -> Result<(), String> {
+    if context.local_access.uses_user_environment() {
+        #[cfg(unix)]
+        crate::shell_session::ShellSession::resolve_for_context(None, context)?
+            .apply_environment(command);
+        // Other platforms inherit their account's environment by default.
+    } else {
+        command
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .envs(managed_environment(&context.data_directory)?)
+            .env("HOME", &context.workspace)
+            .env("USERPROFILE", &context.workspace);
+    }
+    Ok(())
+}
+
 impl BrowserSession {
     async fn launch(
         directory: &Path,
@@ -355,8 +389,7 @@ impl BrowserSession {
         generation: u64,
         executable: &Path,
     ) -> Result<Self, String> {
-        let environment = managed_environment(&context.data_directory)?;
-        prepare_browser_credentials(directory, cfg!(target_os = "macos"))?;
+        prepare_browser_preferences(directory, &context.workspace, cfg!(target_os = "macos"))?;
         let active_port = directory.join("DevToolsActivePort");
         let _ = tokio::fs::remove_file(&active_port).await;
         let mut arguments = vec![OsString::from(format!(
@@ -375,12 +408,9 @@ impl BrowserSession {
             context,
             &[directory.to_owned()],
         )?;
+        configure_browser_environment(&mut command, context)?;
         command
             .current_dir(&context.workspace)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .envs(environment)
-            .env("HOME", &context.workspace)
-            .env("USERPROFILE", &context.workspace)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -571,6 +601,7 @@ mod tests {
 
     fn context(root: &Path, id: &str) -> ToolContext {
         ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: id.into(),
             data_directory: root.into(),
             workspace: root.join("workspace"),
@@ -643,6 +674,95 @@ mod tests {
         assert_ne!(first_profile, second_profile);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn account_browser_retains_account_home_and_separate_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let mut orbit = context(root.path(), "first");
+        orbit.local_access = crate::LocalAccess::UserAccount;
+        let mut command = tokio::process::Command::new("browser-fixture");
+        configure_browser_environment(&mut command, &orbit).unwrap();
+        let environment: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
+        let home = environment[std::ffi::OsStr::new("HOME")].unwrap();
+        assert!(Path::new(home).is_absolute());
+        assert_ne!(home, orbit.workspace.as_os_str());
+        assert_eq!(
+            profile_directory(&orbit).unwrap(),
+            orbit.data_directory.join("browser")
+        );
+        assert!(!orbit.data_directory.join("config").exists());
+        assert!(!orbit.data_directory.join("shell").exists());
+        for name in ["SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "GLAB_CONFIG_DIR"] {
+            if let Some(inherited) = std::env::var_os(name) {
+                assert_eq!(
+                    environment[std::ffi::OsStr::new(name)],
+                    Some(inherited.as_os_str())
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn account_chromium_can_read_files_outside_the_workspace() {
+        let Some(executable) = std::env::var_os("SOLAR_TEST_BROWSER_EXECUTABLE") else {
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let mut orbit = context(&root.path().join("sprite"), "first");
+        orbit.local_access = crate::LocalAccess::UserAccount;
+        orbit.allow_host_execution = true;
+        std::fs::create_dir_all(&orbit.workspace).unwrap();
+        let outside = root.path().join("account-file.txt");
+        std::fs::write(&outside, "ACCOUNT-FILE-IS-READABLE").unwrap();
+        orbit.denied_roots.push(outside.clone());
+        let profile = profile_directory(&orbit).unwrap();
+        let scope = crate::shell_scope::fingerprint(&orbit).unwrap();
+        let mut browser =
+            BrowserSession::launch_executable(&profile, &orbit, scope, 0, Path::new(&executable))
+                .await
+                .unwrap();
+        let url = url::Url::from_file_path(&outside).unwrap();
+        browser
+            .call("Page.navigate", json!({"url":url.as_str()}))
+            .await
+            .unwrap();
+        browser.wait_for_document(None).await.unwrap();
+        let page = browser
+            .evaluate("document.body?.innerText || ''")
+            .await
+            .unwrap();
+        assert!(page.as_str().unwrap().contains("ACCOUNT-FILE-IS-READABLE"));
+        browser
+            .call(
+                "Page.navigate",
+                json!({"url":"data:text/html,<a id='download' download='solar-download.txt' href='data:application/octet-stream;base64,d29ya3NwYWNlIGZpbGU='>Download</a>"}),
+            )
+            .await
+            .unwrap();
+        browser.wait_for_document(None).await.unwrap();
+        browser
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression":"document.getElementById('download').click()",
+                    "userGesture":true,
+                }),
+            )
+            .await
+            .unwrap();
+        let downloaded = orbit.workspace.join("solar-download.txt");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if tokio::fs::read(&downloaded).await.ok().as_deref() == Some(b"workspace file") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn denied_browser_use_does_not_create_a_profile() {
         let root = tempfile::tempdir().unwrap();
@@ -701,6 +821,31 @@ mod tests {
 mod credential_tests {
     use super::*;
     #[test]
+    fn browser_downloads_and_saved_pages_default_to_the_sprite_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = managed_subdirectory(root.path(), "Default").unwrap();
+        std::fs::write(
+            profile.join("Preferences"),
+            r#"{"download":{"prompt_for_download":true,"default_directory":"/previous"},"theme":{"id":"keep"},"credentials_enable_service":true}"#,
+        ).unwrap();
+        let workspace = root.path().join("workspace");
+        prepare_browser_preferences(root.path(), &workspace, false).unwrap();
+        let settings: Value =
+            serde_json::from_slice(&std::fs::read(profile.join("Preferences")).unwrap()).unwrap();
+        assert_eq!(
+            settings["download"]["default_directory"],
+            workspace.to_str().unwrap()
+        );
+        assert_eq!(
+            settings["savefile"]["default_directory"],
+            workspace.to_str().unwrap()
+        );
+        assert_eq!(settings["download"]["prompt_for_download"], true);
+        assert_eq!(settings["theme"]["id"], "keep");
+        assert_eq!(settings["credentials_enable_service"], true);
+    }
+
+    #[test]
     fn keychain_free_browser_uses_only_private_preferences_and_keeps_other_settings() {
         let root = tempfile::tempdir().unwrap();
         let profile = managed_subdirectory(root.path(), "Default").unwrap();
@@ -709,7 +854,7 @@ mod credential_tests {
             r#"{"theme":{"id":"keep"},"credentials_enable_service":true}"#,
         )
         .unwrap();
-        prepare_browser_credentials(root.path(), true).unwrap();
+        prepare_browser_preferences(root.path(), &root.path().join("workspace"), true).unwrap();
         let settings: Value =
             serde_json::from_slice(&std::fs::read(profile.join("Preferences")).unwrap()).unwrap();
         assert_eq!(settings["theme"]["id"], "keep");
@@ -738,7 +883,9 @@ mod credential_tests {
         std::fs::write(outside.path(), "preserve").unwrap();
         let profile = managed_subdirectory(root.path(), "Default").unwrap();
         std::os::unix::fs::symlink(outside.path(), profile.join("Preferences")).unwrap();
-        assert!(prepare_browser_credentials(root.path(), true).is_err());
+        assert!(
+            prepare_browser_preferences(root.path(), &root.path().join("workspace"), true).is_err()
+        );
         assert_eq!(std::fs::read_to_string(outside.path()).unwrap(), "preserve");
     }
 }

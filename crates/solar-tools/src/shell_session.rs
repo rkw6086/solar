@@ -1,7 +1,5 @@
-//! Private Orbit shell identity and startup behavior.
-//!
-//! Orbits reuse installed executables, but their shell startup files and CLI
-//! credentials belong to their own workspace/configuration directories.
+//! Desktop shell sessions use the account's home, login shell, and environment.
+//! Explicit Workspace sessions retain their private startup and CLI configuration.
 
 use crate::{managed_directory, managed_environment, managed_subdirectory};
 use std::{
@@ -21,9 +19,10 @@ enum ShellFamily {
 #[derive(Clone, Debug)]
 struct Account {
     shell: PathBuf,
+    home: PathBuf,
 }
 
-/// A user-invoked terminal session with the same private environment as an Orbit.
+/// A terminal launcher for normal account access or explicit Workspace sessions.
 #[derive(Clone, Debug)]
 pub struct OrbitShellSetup {
     pub shell: PathBuf,
@@ -33,29 +32,51 @@ pub struct OrbitShellSetup {
 }
 
 pub fn orbit_shell_setup(
-    data_directory: &Path,
+    _data_directory: &Path,
     workspace: &Path,
 ) -> Result<OrbitShellSetup, String> {
-    setup_for_session(ShellSession::resolve(None, data_directory, workspace)?)
+    setup_for_session(ShellSession::resolve_user(None)?, workspace)
 }
 
-fn setup_for_session(session: ShellSession) -> Result<OrbitShellSetup, String> {
-    let assignments = session
-        .environment
-        .iter()
-        .map(|(key, value)| {
-            let mut assignment = key.clone();
-            assignment.push("=");
-            assignment.push(value);
-            shell_quote(&assignment)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let command = format!(
-        "cd -- {} && exec /usr/bin/env -i {} {} -i -l",
-        shell_quote(session.home.as_os_str())?,
-        assignments.join(" "),
-        shell_quote(session.executable.as_os_str())?,
-    );
+pub fn orbit_shell_setup_for_context(
+    context: &crate::ToolContext,
+) -> Result<OrbitShellSetup, String> {
+    setup_for_session(
+        ShellSession::resolve_for_context(None, context)?,
+        &context.workspace,
+    )
+}
+
+fn setup_for_session(
+    session: ShellSession,
+    working_directory: &Path,
+) -> Result<OrbitShellSetup, String> {
+    let command = if session.private_bin.is_none() {
+        // Terminal owns its environment and loads the account's startup files.
+        // Never write inherited tokens or other environment values to a launcher.
+        format!(
+            "cd -- {} && exec {} -i -l",
+            shell_quote(working_directory.as_os_str())?,
+            shell_quote(session.executable.as_os_str())?,
+        )
+    } else {
+        let assignments = session
+            .environment
+            .iter()
+            .map(|(key, value)| {
+                let mut assignment = key.clone();
+                assignment.push("=");
+                assignment.push(value);
+                shell_quote(&assignment)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        format!(
+            "cd -- {} && exec /usr/bin/env -i {} {} -i -l",
+            shell_quote(working_directory.as_os_str())?,
+            assignments.join(" "),
+            shell_quote(session.executable.as_os_str())?,
+        )
+    };
     Ok(OrbitShellSetup {
         shell: session.executable,
         home: session.home,
@@ -79,7 +100,8 @@ pub(crate) struct ShellSession {
     family: ShellFamily,
     home: PathBuf,
     config_directory: PathBuf,
-    private_bin: PathBuf,
+    // Account sessions keep the user's PATH and never create private wrappers.
+    private_bin: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
 }
 
@@ -88,10 +110,51 @@ impl ShellSession {
         explicit: Option<&str>,
         context: &crate::ToolContext,
     ) -> Result<Self, String> {
+        if context.local_access.uses_user_environment() {
+            return Self::resolve_user(explicit);
+        }
         if let Some(explicit) = explicit {
             validate_shell_override(explicit, context)?;
         }
         Self::resolve(explicit, &context.data_directory, &context.workspace)
+    }
+
+    fn resolve_user(explicit: Option<&str>) -> Result<Self, String> {
+        Self::from_user_snapshot(
+            explicit.map(Path::new),
+            current_account(),
+            std::env::vars_os().collect(),
+        )
+    }
+
+    fn from_user_snapshot(
+        explicit: Option<&Path>,
+        account: Option<Account>,
+        inherited: Vec<(OsString, OsString)>,
+    ) -> Result<Self, String> {
+        let (executable, family) = select_shell(explicit, account.as_ref(), &inherited)?;
+        let home = account
+            .as_ref()
+            .map(|account| account.home.clone())
+            .or_else(|| environment_value(&inherited, "HOME").map(PathBuf::from))
+            .or_else(|| environment_value(&inherited, "USERPROFILE").map(PathBuf::from))
+            .filter(|path| path.is_absolute() && path.is_dir())
+            .ok_or("The account home directory is unavailable")?;
+        let config_directory = environment_value(&inherited, "XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        let mut environment: BTreeMap<OsString, OsString> = inherited.into_iter().collect();
+        environment.insert("HOME".into(), home.as_os_str().to_owned());
+        environment.insert("SHELL".into(), executable.as_os_str().to_owned());
+        Ok(Self {
+            executable,
+            family,
+            home,
+            config_directory,
+            private_bin: None,
+            environment: environment.into_iter().collect(),
+        })
     }
 
     pub(crate) fn resolve(
@@ -115,21 +178,7 @@ impl ShellSession {
         data_directory: &Path,
         workspace: &Path,
     ) -> Result<Self, String> {
-        let (executable, family) = if let Some(path) = explicit {
-            let family = executable_family(path).ok_or(
-                "Shell must be an absolute executable path to bash, zsh, sh, dash, ksh, or fish",
-            )?;
-            (path.to_path_buf(), family)
-        } else {
-            account
-                .as_ref()
-                .map(|account| account.shell.as_path())
-                .into_iter()
-                .chain(environment_value(&inherited, "SHELL").map(Path::new))
-                .chain([Path::new("/bin/sh")])
-                .find_map(|path| executable_family(path).map(|family| (path.to_path_buf(), family)))
-                .ok_or("No supported shell is available")?
-        };
+        let (executable, family) = select_shell(explicit, account.as_ref(), &inherited)?;
         let home = managed_directory(workspace)?;
         let mut environment: BTreeMap<OsString, OsString> = managed_environment(data_directory)?
             .into_iter()
@@ -236,7 +285,7 @@ impl ShellSession {
             family,
             home,
             config_directory,
-            private_bin,
+            private_bin: Some(private_bin),
             environment: environment.into_iter().collect(),
         })
     }
@@ -288,28 +337,41 @@ impl ShellSession {
         }
         let mut arguments: Vec<OsString> =
             ["-i", "-l", "-c"].into_iter().map(OsString::from).collect();
+        let path_prefix = if self.private_bin.is_none() {
+            ""
+        } else if self.family == ShellFamily::Fish {
+            "set -gx PATH \"$argv[3]\" $PATH\n"
+        } else {
+            "PATH=\"$3:$PATH\"; export PATH\n"
+        };
         match self.family {
             ShellFamily::Posix => {
-                arguments.push(OsString::from(
-                    "__solar_command=\"$2\"\nPATH=\"$3:$PATH\"; export PATH\ncommand cd -- \"$1\" || exit\nset --\ncommand eval \"$__solar_command\"",
-                ));
+                arguments.push(OsString::from(format!(
+                    "__solar_command=\"$2\"\n{path_prefix}command cd -- \"$1\" || exit\nset --\ncommand eval \"$__solar_command\"",
+                )));
                 arguments.push(OsString::from("solar"));
             }
             ShellFamily::Zsh => {
-                arguments.push(OsString::from(
-                    "__solar_command=\"$2\"\nPATH=\"$3:$PATH\"; export PATH\nbuiltin cd -- \"$1\" || exit\nbuiltin set --\nbuiltin eval \"$__solar_command\"",
-                ));
+                arguments.push(OsString::from(format!(
+                    "__solar_command=\"$2\"\n{path_prefix}builtin cd -- \"$1\" || exit\nbuiltin set --\nbuiltin eval \"$__solar_command\"",
+                )));
                 arguments.push(OsString::from("solar"));
             }
             ShellFamily::Fish => {
-                arguments.push(OsString::from(
-                    "set -l __solar_command \"$argv[2]\"\nset -gx PATH \"$argv[3]\" $PATH\nbuiltin cd -- \"$argv[1]\"; or exit $status\nset -e argv\nbuiltin eval \"$__solar_command\"",
-                ));
+                arguments.push(OsString::from(format!(
+                    "set -l __solar_command \"$argv[2]\"\n{path_prefix}builtin cd -- \"$argv[1]\"; or exit $status\nset -e argv\nbuiltin eval \"$__solar_command\"",
+                )));
             }
         }
         arguments.push(cwd.as_os_str().to_owned());
         arguments.push(OsString::from(script));
-        arguments.push(self.private_bin.as_os_str().to_owned());
+        arguments.push(
+            self.private_bin
+                .as_deref()
+                .unwrap_or(Path::new(""))
+                .as_os_str()
+                .to_owned(),
+        );
         if let Some((out, err)) = restore_pipes {
             // Reserved only while startup files run; close both copies before
             // the user's command so they cannot defeat its own redirections.
@@ -352,6 +414,22 @@ impl ShellSession {
             inherited,
             data_directory,
             workspace,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn user_for_test(
+        shell: &str,
+        home: &Path,
+        inherited: Vec<(OsString, OsString)>,
+    ) -> Result<Self, String> {
+        Self::from_user_snapshot(
+            None,
+            Some(Account {
+                shell: PathBuf::from(shell),
+                home: home.to_owned(),
+            }),
+            inherited,
         )
     }
 }
@@ -928,6 +1006,26 @@ fn environment_value<'a>(environment: &'a [(OsString, OsString)], name: &str) ->
         .map(|(_, value)| value.as_os_str())
 }
 
+fn select_shell(
+    explicit: Option<&Path>,
+    account: Option<&Account>,
+    inherited: &[(OsString, OsString)],
+) -> Result<(PathBuf, ShellFamily), String> {
+    if let Some(path) = explicit {
+        let family = executable_family(path).ok_or(
+            "Shell must be an absolute executable path to bash, zsh, sh, dash, ksh, or fish",
+        )?;
+        return Ok((path.to_owned(), family));
+    }
+    account
+        .map(|account| account.shell.as_path())
+        .into_iter()
+        .chain(environment_value(inherited, "SHELL").map(Path::new))
+        .chain([Path::new("/bin/sh")])
+        .find_map(|path| executable_family(path).map(|family| (path.to_owned(), family)))
+        .ok_or_else(|| "No supported shell is available".into())
+}
+
 fn executable_family(path: &Path) -> Option<ShellFamily> {
     if !path.is_absolute() || !path.is_file() {
         return None;
@@ -979,12 +1077,14 @@ fn current_account() -> Option<Account> {
             return None;
         }
         let entry = unsafe { entry.assume_init() };
-        if entry.pw_shell.is_null() {
+        if entry.pw_shell.is_null() || entry.pw_dir.is_null() {
             return None;
         }
         let shell = unsafe { CStr::from_ptr(entry.pw_shell) };
+        let home = unsafe { CStr::from_ptr(entry.pw_dir) };
         return Some(Account {
             shell: PathBuf::from(OsStr::from_bytes(shell.to_bytes())),
+            home: PathBuf::from(OsStr::from_bytes(home.to_bytes())),
         });
     }
 }
@@ -1068,6 +1168,7 @@ mod tests {
         std::fs::write(&custom, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut context = crate::ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "override-test".into(),
             data_directory: root.path().join("data"),
             workspace: workspace.clone(),
@@ -1188,6 +1289,154 @@ mod tests {
     }
 
     #[test]
+    fn user_account_preserves_environment_and_never_initializes_private_configuration() {
+        let root = private_root();
+        let home = root.path().join("account home");
+        let workspace = root.path().join("sprite work");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        let shell = fake_shell(root.path(), "bash");
+        let config = home.join(".config");
+        std::fs::create_dir_all(config.join("glab-cli")).unwrap();
+        let profile = home.join(".bash_profile");
+        let git = home.join(".gitconfig");
+        let glab = config.join("glab-cli/config.yml");
+        for (path, contents) in [
+            (&profile, "# account startup stays unchanged\n"),
+            (&git, "[credential]\n helper = account-helper\n"),
+            (&glab, "host: account-fixture.invalid\n"),
+        ] {
+            std::fs::write(path, contents).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&profile, &git, &glab] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();
+            }
+        }
+        let before = [&profile, &git, &glab].map(|path| {
+            (
+                std::fs::read(path).unwrap(),
+                std::fs::metadata(path).unwrap(),
+            )
+        });
+        let inherited: Vec<(OsString, OsString)> = vec![
+            ("HOME".into(), "/different-app-home".into()),
+            ("PATH".into(), "/account/bin:/usr/bin:/bin".into()),
+            ("XDG_CONFIG_HOME".into(), config.as_os_str().to_owned()),
+            (
+                "GLAB_CONFIG_DIR".into(),
+                glab.parent().unwrap().as_os_str().to_owned(),
+            ),
+            ("GLAB_USE_KEYRING".into(), "true".into()),
+            ("GIT_CONFIG_GLOBAL".into(), git.as_os_str().to_owned()),
+            ("GIT_SSH_COMMAND".into(), "account-ssh-command".into()),
+            ("SSH_AUTH_SOCK".into(), "/account/agent.sock".into()),
+            ("GCM_CREDENTIAL_STORE".into(), "account-store".into()),
+            (
+                "GITLAB_TOKEN".into(),
+                "synthetic-token-not-for-launcher".into(),
+            ),
+        ];
+        let session =
+            ShellSession::user_for_test(shell.to_str().unwrap(), &home, inherited.clone()).unwrap();
+        assert_eq!(session.home, home);
+        assert_eq!(session.config_directory, config);
+        assert_eq!(session.executable, shell);
+        assert!(session.private_bin.is_none());
+        for (name, value) in &inherited {
+            if name != "HOME" {
+                assert_eq!(
+                    environment_value(&session.environment, name.to_str().unwrap()),
+                    Some(value.as_os_str()),
+                    "changed {name:?}"
+                );
+            }
+        }
+        assert_eq!(
+            environment_value(&session.environment, "HOME"),
+            Some(home.as_os_str())
+        );
+        assert!(!home.join(".ssh").exists());
+        assert!(!home.join(".zshrc").exists());
+        assert!(!workspace.join(".bash_profile").exists());
+        let arguments = session.arguments("printf account-ok", &workspace).unwrap();
+        assert!(!arguments[3].to_string_lossy().contains("PATH="));
+        let setup = setup_for_session(session, &workspace).unwrap();
+        assert!(setup.command.starts_with(&format!(
+            "cd -- {} && exec ",
+            shell_quote(workspace.as_os_str()).unwrap()
+        )));
+        assert!(!setup.command.contains("env -i"));
+        assert!(!setup.command.contains("GITLAB_TOKEN"));
+        assert!(!setup.command.contains("synthetic-token-not-for-launcher"));
+        for ((contents, metadata), path) in before.into_iter().zip([&profile, &git, &glab]) {
+            assert_eq!(std::fs::read(path).unwrap(), contents);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode(),
+                    metadata.permissions().mode()
+                );
+            }
+            #[cfg(not(unix))]
+            let _ = metadata;
+        }
+    }
+
+    #[test]
+    fn user_account_does_not_force_cli_configuration_or_keychain_settings() {
+        let root = private_root();
+        let shell = fake_shell(root.path(), "zsh");
+        let session =
+            ShellSession::user_for_test(shell.to_str().unwrap(), root.path(), vec![]).unwrap();
+        for name in [
+            "GLAB_CONFIG_DIR",
+            "GLAB_USE_KEYRING",
+            "GCM_CREDENTIAL_STORE",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_SSH_COMMAND",
+            "XDG_CONFIG_HOME",
+            "ZDOTDIR",
+        ] {
+            assert!(
+                environment_value(&session.environment, name).is_none(),
+                "forced {name}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_account_context_never_initializes_sprite_shell_state() {
+        let root = private_root();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let context = crate::ToolContext {
+            local_access: crate::LocalAccess::UserAccount,
+            orbit_id: "account-context".into(),
+            data_directory: root.path().join("private-data"),
+            workspace: workspace.clone(),
+            allowed_roots: vec![],
+            mounts: vec![],
+            denied_roots: vec![],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let session = ShellSession::resolve_for_context(None, &context).unwrap();
+        assert!(session.private_bin.is_none());
+        assert_eq!(session.home, current_account().unwrap().home);
+        assert!(!context.data_directory.exists());
+        assert_eq!(std::fs::read_dir(workspace).unwrap().count(), 0);
+    }
+
+    #[test]
     fn account_shell_precedes_environment_with_private_home() {
         let root = private_root();
         let account_shell = fake_shell(root.path(), "zsh");
@@ -1197,6 +1446,7 @@ mod tests {
             None,
             Some(Account {
                 shell: account_shell.clone(),
+                home: root.path().to_owned(),
             }),
             vec![
                 ("SHELL".into(), env_shell.into_os_string()),
@@ -1238,6 +1488,7 @@ mod tests {
             None,
             Some(Account {
                 shell: "/missing/shell".into(),
+                home: root.path().to_owned(),
             }),
             vec![("SHELL".into(), fish.clone().into_os_string())],
             root.path(),
@@ -1431,7 +1682,7 @@ mod tests {
             vec![("GLAB_TOKEN".into(), "do-not-copy".into())],
         )
         .unwrap();
-        let setup = setup_for_session(session).unwrap();
+        let setup = setup_for_session(session, &workspace).unwrap();
         assert_eq!(setup.home, workspace);
         assert_eq!(setup.config_directory, root.path().join("config"));
         assert!(setup.command.contains("exec /usr/bin/env -i "));

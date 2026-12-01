@@ -342,7 +342,7 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
 
       <footer className="onboarding-footer">
         <div className="onboarding-footer-left"><button type="button" className="button button-quiet" disabled={busy} onClick={() => void go(steps[Math.max(0, index - 1)])}><ArrowLeft size={15} />Back</button><span>{index} / {steps.length - 1}</span></div>
-        <div className="onboarding-footer-status">{error || fullscreenError ? <span role="alert">{error || fullscreenError}</span> : <span>{step === "workspace" && pendingHomeShares ? `${pendingHomeShares} selected ${pendingHomeShares === 1 ? "item" : "items"} will be shared read-only.` : "Your setup is saved as you go."}</span>}</div>
+        <div className="onboarding-footer-status">{error || fullscreenError ? <span role="alert">{error || fullscreenError}</span> : <span>{step === "workspace" && pendingHomeShares ? `${pendingHomeShares} selected ${pendingHomeShares === 1 ? "item" : "items"} will be linked as workspace references.` : "Your setup is saved as you go."}</span>}</div>
         <div className="onboarding-footer-right">
           {setupStep && <button type="button" className="button button-quiet" disabled={busy} onClick={() => void go(next)}>Do this later</button>}
           <button type="button" className="button button-primary" disabled={busy} onClick={() => void continueSetup()}>{busy ? <LoaderCircle size={15} className="spin" /> : null}{step === "ready" ? "Open Solar" : step === "workspace" && pendingHomeShares ? "Share & continue" : step === "desktop" ? "Make it yours" : "Continue"}<ArrowRight size={15} /></button>

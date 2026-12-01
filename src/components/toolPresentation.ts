@@ -143,7 +143,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     if (links) return { ...base, category: "files", title: "Link items into the workspace", summary: `${links.length} ${links.length === 1 ? "item" : "items"} · requires your approval` };
     // Keep older conversation entries readable after the move from copies to links.
     const count = Array.isArray(result.copied) ? result.copied.length : Array.isArray(args.files) ? args.files.length : undefined;
-    return { ...base, category: "files", title: "Request workspace access", summary: count === undefined ? "Ask to link selected home files or folders · approval always required" : `${count} ${count === 1 ? "file" : "files"} · previously imported copies` };
+    return { ...base, category: "files", title: "Add workspace shortcuts", summary: count === undefined ? "Ask to link selected home files or folders · approval always required" : `${count} ${count === 1 ? "file" : "files"} · previously imported copies` };
   }
   if (name === "search_user_home") {
     const count = Array.isArray(result.matches) ? result.matches.length : undefined;

@@ -7,6 +7,7 @@ use std::{fs::OpenOptions, io::Write, path::PathBuf};
 pub(crate) struct OrbitCliSetup {
     shell: String,
     home: String,
+    workspace: String,
     config_directory: String,
     command: String,
 }
@@ -17,14 +18,30 @@ fn prepare(engine: &Engine, orbit_id: &str) -> Result<(OrbitCliSetup, PathBuf), 
     let root = engine.store.orbit_dir(orbit_id)?;
     let workspace = engine.workspace(orbit_id)?;
     secure_directory(&workspace)?;
-    engine.sync_workspace(orbit_id)?;
-    let setup = solar_tools::orbit_shell_setup(&root, &workspace)?;
+    // Workspace links are conveniences in account mode; a stale shortcut must
+    // not prevent the user from opening their normal shell.
+    let mounts = engine.sync_workspace(orbit_id).unwrap_or_default();
+    let context = solar_tools::ToolContext {
+        local_access: solar_tools::LocalAccess::UserAccount,
+        orbit_id: orbit_id.into(),
+        data_directory: root.clone(),
+        workspace: workspace.clone(),
+        allowed_roots: vec![],
+        mounts,
+        denied_roots: vec![],
+        allow_host_execution: true,
+        screen_share_allowed: false,
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let setup = solar_tools::orbit_shell_setup_for_context(&context)?;
     let directory = root.join("shell");
     secure_directory(&directory)?;
     Ok((
         OrbitCliSetup {
             shell: setup.shell.to_string_lossy().into_owned(),
             home: setup.home.to_string_lossy().into_owned(),
+            workspace: workspace.to_string_lossy().into_owned(),
             config_directory: setup.config_directory.to_string_lossy().into_owned(),
             command: setup.command,
         },
@@ -126,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setup_uses_the_orbits_own_paths_and_never_adds_an_orbit() {
+    fn setup_uses_account_home_and_the_sprites_working_folder() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().into()).unwrap();
         assert!(describe(&engine, "missing").is_err());
@@ -134,14 +151,15 @@ mod tests {
         crate::test_support::add_assistant(&engine);
         let setup = describe(&engine, "assistant").unwrap();
         let root = engine.store.orbit_dir("assistant").unwrap();
-        assert_eq!(PathBuf::from(setup.home), root.join("workspace"));
-        let config = PathBuf::from(setup.config_directory);
-        assert_eq!(config, root.join("workspace/.config"));
-        assert_eq!(
-            config.canonicalize().unwrap(),
-            root.join("config").canonicalize().unwrap()
+        assert_eq!(PathBuf::from(setup.workspace), root.join("workspace"));
+        assert_ne!(PathBuf::from(setup.home), root.join("workspace"));
+        assert!(!PathBuf::from(setup.config_directory).starts_with(&root));
+        assert!(!setup.command.contains("env -i"));
+        assert!(
+            setup
+                .command
+                .contains(&root.join("workspace").to_string_lossy().to_string())
         );
-        assert!(setup.command.contains("env -i"));
         assert!(!setup.command.contains("glab auth login"));
     }
 

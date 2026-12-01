@@ -1,6 +1,5 @@
-//! Filesystem allowlist for every agent-owned local process. Approved links
-//! remain live; their canonical targets are the only non-runtime host trees
-//! visible to the child. This is not a network or native desktop sandbox.
+//! Local process launch policy. Desktop Sprites use the account's normal
+//! permissions; explicitly isolated workers retain the workspace allowlist.
 use crate::{ToolContext, files};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,10 +21,13 @@ struct Scope {
 
 pub(crate) fn fingerprint(context: &ToolContext) -> Result<String, String> {
     files::working_directory(".", context)?;
-    for mount in &context.mounts {
-        files::validate_mount(context, mount)?;
+    if !context.local_access.uses_user_environment() {
+        for mount in &context.mounts {
+            files::validate_mount(context, mount)?;
+        }
     }
     serde_json::to_string(&(
+        context.local_access.uses_user_environment(),
         &context.workspace,
         &context.data_directory,
         &context.mounts,
@@ -40,6 +42,11 @@ pub(crate) fn command(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
+    if context.local_access.uses_user_environment() {
+        let mut command = tokio::process::Command::new(executable);
+        command.args(arguments).current_dir(&context.workspace);
+        return Ok(command);
+    }
     let executable = resolve_executable(executable)?;
     if files::denied(
         &executable
@@ -64,15 +71,16 @@ pub(crate) fn captured_shell_command(
     descriptors: (u8, u8),
 ) -> Result<tokio::process::Command, String> {
     let executable = resolve_executable(executable)?;
-    if files::denied(
-        &executable
-            .canonicalize()
-            .map_err(|_| "Executable is unavailable")?,
-        context,
-    ) {
+    if !context.local_access.uses_user_environment()
+        && files::denied(
+            &executable
+                .canonicalize()
+                .map_err(|_| "Executable is unavailable")?,
+            context,
+        )
+    {
         return Err("The executable is inside an unassigned project".into());
     }
-    let scope = scope(context, &executable, &[])?;
     // macOS needs Bash's multi-digit redirection syntax for capture FDs 20/21;
     // this noninteractive launcher does not replace the selected user shell.
     let launcher = resolve_executable(Path::new(if cfg!(target_os = "macos") {
@@ -88,6 +96,12 @@ pub(crate) fn captured_shell_command(
         executable.into_os_string(),
     ];
     wrapped.extend_from_slice(arguments);
+    if context.local_access.uses_user_environment() {
+        let mut command = tokio::process::Command::new(launcher);
+        command.args(wrapped).current_dir(&context.workspace);
+        return Ok(command);
+    }
+    let scope = scope(context, Path::new(&wrapped[3]), &[])?;
     scoped_command(&launcher, &wrapped, &scope, false)
 }
 
@@ -99,6 +113,9 @@ pub(crate) fn process_argument_path_allowed(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<bool, String> {
+    if context.local_access.uses_user_environment() {
+        return Ok(true);
+    }
     if path
         .components()
         .any(|part| matches!(part, std::path::Component::ParentDir))
@@ -136,6 +153,9 @@ pub(crate) fn browser_command(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
+    if context.local_access.uses_user_environment() {
+        return command(executable, arguments, context, extra_writable);
+    }
     let executable = resolve_executable(executable)?;
     if files::denied(
         &executable
@@ -1034,6 +1054,7 @@ mod tests {
         let alias = root.path().join("zsh");
         std::os::unix::fs::symlink("/bin/sh", &alias).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "shell-alias-test".into(),
             data_directory: workspace.clone(),
             workspace,
@@ -1077,6 +1098,7 @@ mod tests {
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "runtime-test".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
@@ -1120,6 +1142,7 @@ mod tests {
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "paths".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
@@ -1208,6 +1231,7 @@ mod tests {
         let link = workspace.join("reference");
         std::os::unix::fs::symlink(&shared, &link).unwrap();
         let context = ToolContext {
+            local_access: crate::LocalAccess::Workspace,
             orbit_id: "browser-boundary".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),

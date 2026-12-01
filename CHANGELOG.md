@@ -5,6 +5,16 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+### Changed
+
+- Sprites use your normal account home, shell profiles, installed CLI tools, and existing sign-ins. Separate working folders remain the default for generated files, scratch output, and browser downloads.
+- Local file and process tools can use paths available to your account. Projects and shared folders provide context and workspace shortcuts, while tool approval and screen-sharing preferences still apply.
+- Sprite settings now explain account access and open a terminal in the Sprite’s working folder; separate CLI logins are no longer required.
+
+### Fixed
+
+- Return shell results promptly when a startup helper keeps an output pipe open after the command exits.
+
 ## [1.0.8]
 
 ### Fixed
