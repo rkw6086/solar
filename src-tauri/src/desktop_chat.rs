@@ -13,7 +13,7 @@ use tauri::{Manager, State};
 #[derive(Clone)]
 struct ActiveConversation {
     id: String,
-    orbit_ids: Vec<String>,
+    sprite_ids: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -77,14 +77,14 @@ pub(crate) fn set_active_chat(
                 .store
                 .get("conversations", &id)?
                 .ok_or("Conversation not found")?;
-            if let Some(orbit_id) = label.strip_prefix("chat-")
-                && !conversation.orbit_ids.iter().any(|id| id == orbit_id)
+            if let Some(sprite_id) = label.strip_prefix("chat-")
+                && !conversation.sprite_ids.iter().any(|id| id == sprite_id)
             {
                 return Err("This conversation does not belong to the chat window".into());
             }
             Ok(ActiveConversation {
                 id: conversation.id,
-                orbit_ids: conversation.orbit_ids,
+                sprite_ids: conversation.sprite_ids,
             })
         })
         .transpose()?;
@@ -106,7 +106,7 @@ fn displays_attention(
     if let Some(presence) = presence {
         return presence.conversation.as_ref().is_some_and(|conversation| {
             if item.conversation_id.is_empty() {
-                conversation.orbit_ids.contains(&item.orbit_id)
+                conversation.sprite_ids.contains(&item.sprite_id)
             } else {
                 conversation.id == item.conversation_id
             }
@@ -116,7 +116,7 @@ fn displays_attention(
     // A cleared presence is deliberately not treated as an opening popup.
     label
         .strip_prefix("chat-")
-        .is_some_and(|orbit_id| item.conversation_id.is_empty() && orbit_id == item.orbit_id)
+        .is_some_and(|sprite_id| item.conversation_id.is_empty() && sprite_id == item.sprite_id)
 }
 
 pub(crate) fn register_popup(app: &tauri::AppHandle, label: &str, conversation: &Conversation) {
@@ -127,7 +127,7 @@ pub(crate) fn register_popup(app: &tauri::AppHandle, label: &str, conversation: 
                 revision: 0,
                 conversation: Some(ActiveConversation {
                     id: conversation.id.clone(),
-                    orbit_ids: conversation.orbit_ids.clone(),
+                    sprite_ids: conversation.sprite_ids.clone(),
                 }),
             },
         );
@@ -170,14 +170,14 @@ mod tests {
     fn active(id: &str, orbits: &[&str]) -> ActiveConversation {
         ActiveConversation {
             id: id.into(),
-            orbit_ids: orbits.iter().map(|id| (*id).into()).collect(),
+            sprite_ids: orbits.iter().map(|id| (*id).into()).collect(),
         }
     }
 
     fn item(conversation: &str, orbit: &str) -> AttentionItem {
         AttentionItem {
             id: "alert".into(),
-            orbit_id: orbit.into(),
+            sprite_id: orbit.into(),
             task_id: "task".into(),
             conversation_id: conversation.into(),
             kind: "message".into(),

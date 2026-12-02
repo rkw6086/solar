@@ -87,11 +87,42 @@ function outcome(status: ToolActivity["status"], exitCode?: number): string {
   return exitCode !== undefined ? `Exit code ${exitCode}` : "Complete";
 }
 
+function memoryFailure(output: string): string | undefined {
+  const detail = compact(output.split("\n", 1)[0], 360);
+  if (/^memory (?:not found|no longer exists)/i.test(detail)) {
+    return "This Sprite couldn’t find the memory it tried to update. Search for an accessible memory first, or leave the memory ID blank to create one.";
+  }
+  if (/^(?:sprite|orbit) (?:not found|no longer exists)/i.test(detail)) {
+    return "Solar couldn’t find a selected Sprite. Check Your Sprites and choose an existing Sprite for this memory.";
+  }
+  if (/^project (?:not found|no longer exists)/i.test(detail)) {
+    return "Solar couldn’t find a selected project. Choose a project this Sprite can access.";
+  }
+  if (/^Invalid memory:/i.test(detail)) {
+    // Serde may quote an entire rejected value, including private memory text.
+    if (detail.includes("Use an array of IDs") || /did not match any variant.*Audience/.test(detail)) return "The memory audience must be a list of Sprite or project IDs.";
+    if (detail.includes("missing field `content`")) return "The memory text is missing. Include the text to save.";
+    if (detail.includes("unknown field")) return "The memory request included an unrecognized field. Use the fields in the memory tool’s instructions.";
+    return "Solar rejected the memory request’s format. Check the memory text, scope, and audience fields.";
+  }
+  if (!detail.startsWith("{") && !detail.startsWith("[") && /\bno such file\b/i.test(detail)) {
+    return "Solar reported a missing local file while opening local memory. Reopen Solar and retry.";
+  }
+  if (/^Memory scope must be/i.test(detail)) return "Choose a memory audience of Solar system, Sprites, or projects.";
+  // These are user-facing local errors with no user input interpolated.
+  if (/^(?:Memory scope (?:must be|and audience IDs)|Every project attached|Shared Sprite memories must|Delegated tasks may only save|Choose an accessible project ID|Choose Sprite sharing|Use project_list and pass|Memory must contain between|Missing query$)/.test(detail)) return detail;
+  return undefined;
+}
+
 function failureSummary(activity: ToolActivity): string | undefined {
   if (activity.status === "denied") return "This action wasn’t allowed. Nothing was run.";
   if (activity.status === "cancelled") return "Stopped before this action finished.";
   if (activity.status === "interrupted") return "This action was interrupted. Its result has not been confirmed.";
   if (activity.status !== "failed") return undefined;
+  if (activity.name === "memory_save" || activity.name === "memory_search") {
+    const detail = memoryFailure(activity.output);
+    if (detail) return detail;
+  }
   const text = activity.output.toLowerCase();
   if (/timed? out|timeout/.test(text)) return "The tool took too long to respond. The Sprite can retry.";
   if (/not found|no such file/.test(text)) return "The requested file or resource couldn’t be found.";
@@ -101,11 +132,39 @@ function failureSummary(activity: ToolActivity): string | undefined {
   return "This tool couldn’t finish. The Sprite can try another approach.";
 }
 
+function memoryAudience(value: Record<string, unknown>, saved: boolean): string {
+  const count = (...fields: unknown[]) => new Set(fields.flatMap(field =>
+    (Array.isArray(field) ? field : [field]).filter(id => typeof id === "string" && id.trim())
+  )).size;
+  const sprites = count(value.spriteIds, value.spriteId);
+  const projects = count(value.projectIds, value.projectId);
+  if (sprites && projects) return "";
+  if (sprites) return sprites === 1 ? "Private Sprite memory" : `Shared with ${sprites} Sprites`;
+  if (projects) return projects === 1 ? "Shared with one project" : `Shared with ${projects} projects`;
+  if (saved) {
+    // Empty audiences on a persisted record mean system-wide. Old cards may
+    // contain just an acknowledgement and provide no audience information.
+    const spriteIds = value.spriteIds;
+    const emptyLists = Array.isArray(spriteIds) && spriteIds.length === 0 &&
+      Array.isArray(value.projectIds) && value.projectIds.length === 0;
+    const emptyLegacyScope = value.spriteId === null && value.projectId === null;
+    if (string(value.id) && (emptyLists || emptyLegacyScope)) {
+      return "Solar system · All Sprites";
+    }
+    return "";
+  }
+  if (value.scope === "system") return "Solar system · All Sprites";
+  if (value.scope === "sprite") return "Sprite memory";
+  if (value.scope === "project") return "Project memory";
+  return "";
+}
+
 /** Deliberately projects useful labels from tool data instead of dumping payloads. */
 export function presentTool(message: Message, servers: McpServer[] = []): ToolPresentation {
   const activity = message.toolActivity ?? legacyActivity(message);
   const args = record(activity.arguments);
-  const result = record(parse(activity.output));
+  const parsed = parse(activity.output);
+  const result = record(parsed);
   const name = activity.name;
   const base: ToolPresentation = {
     category: "generic", title: "Tool activity", summary: name.replaceAll("_", " "), status: activity.status,
@@ -149,7 +208,21 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     const count = Array.isArray(result.matches) ? result.matches.length : undefined;
     return { ...base, category: "files", title: "Find files to request", summary: compact(args.query, 180) ? `Names matching “${compact(args.query, 180)}” · home directory` : "Look for file and folder names in your home directory", outcome: count !== undefined && activity.status === "completed" ? `${count} ${count === 1 ? "match" : "matches"}` : base.outcome };
   }
-  if (name.startsWith("memory_")) return { ...base, category: "memory", title: name === "memory_save" ? "Save a memory" : "Search memories", summary: args.query ? `“${compact(args.query)}”` : args.shared ? "Shared project memory" : "Private Sprite memory" };
+  if (name === "memory_save") {
+    const update = args.action === "update" || Boolean(string(args.memoryId).trim() || string(args.id).trim());
+    const create = args.action === "create" || (!update && typeof args.content === "string");
+    const title = update ? "Update a memory" : create ? "Create a memory" : "Save a memory";
+    const audience = activity.status === "completed" ? memoryAudience(result, true) : memoryAudience(args, false);
+    const summary = audience && activity.status !== "completed" ? `Requested audience · ${audience}` : audience;
+    return { ...base, category: "memory", title, summary: summary || "Saved memories" };
+  }
+  if (name === "memory_search") {
+    const query = compact(args.query);
+    const count = Array.isArray(parsed) ? parsed.length : result.count;
+    const counted = activity.status === "completed" && typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+    return { ...base, category: "memory", title: "Search memories", summary: query ? `“${query}”` : "Memories available to this Sprite",
+      outcome: counted ? `${count} ${count === 1 ? "match" : "matches"}` : base.outcome };
+  }
   if (name === "orbit_delegate") return { ...base, category: "team", title: "Ask a teammate", summary: compact(args.task, 240) || "Delegating a focused task" };
   if (name === "orbit_list") {
     const teammates = parse(activity.output);

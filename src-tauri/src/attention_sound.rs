@@ -9,10 +9,10 @@ const NOTE_COUNT: usize = 5;
 const NOTE_SPACING: f64 = 0.125;
 const NOTE_DURATION: f64 = 0.275;
 
-fn fingerprint(orbit_id: &str) -> u64 {
+fn fingerprint(sprite_id: &str) -> u64 {
     // Unlike DefaultHasher, this gives an Orbit the same voice across launches
     // and Rust versions. IDs, rather than editable display names, own the voice.
-    orbit_id.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+    sprite_id.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
@@ -27,10 +27,10 @@ fn volume(value: f32) -> f64 {
 
 /// Produce a little-endian, mono, 16-bit PCM WAV, including its RIFF header.
 /// Every input produces an 800 ms buffer; volume never changes its duration.
-pub fn synthesize_chime(orbit_id: &str, requested_volume: f32) -> Vec<u8> {
+pub fn synthesize_chime(sprite_id: &str, requested_volume: f32) -> Vec<u8> {
     let sample_count = (SAMPLE_RATE * DURATION_MS / 1000) as usize;
     let mut samples = vec![0.0_f64; sample_count];
-    let identity = fingerprint(orbit_id);
+    let identity = fingerprint(sprite_id);
     let gain = volume(requested_volume);
     let pentatonic = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21];
     let root = 60 + ((identity >> 32) % 5) as i32;
@@ -75,7 +75,7 @@ pub fn synthesize_chime(orbit_id: &str, requested_volume: f32) -> Vec<u8> {
 
 /// Play on the macOS main thread. The previous chime is replaced, never layered.
 #[cfg(all(feature = "desktop", target_os = "macos"))]
-pub fn play(orbit_id: &str, requested_volume: f32) -> Result<(), String> {
+pub fn play(sprite_id: &str, requested_volume: f32) -> Result<(), String> {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::NSSound;
     use objc2_foundation::NSData;
@@ -84,7 +84,7 @@ pub fn play(orbit_id: &str, requested_volume: f32) -> Result<(), String> {
     if volume(requested_volume) == 0.0 {
         return Ok(());
     }
-    let data = NSData::with_bytes(&synthesize_chime(orbit_id, requested_volume));
+    let data = NSData::with_bytes(&synthesize_chime(sprite_id, requested_volume));
     let sound = NSSound::initWithData(NSSound::alloc(), &data)
         .ok_or("macOS could not decode the attention chime")?;
     sound.setLoops(false);
@@ -128,11 +128,11 @@ pub fn stop() -> Result<(), String> {
 
 /// The synthesizer is portable; native output currently targets macOS.
 #[cfg(all(feature = "desktop", not(target_os = "macos")))]
-pub fn play(orbit_id: &str, requested_volume: f32) -> Result<(), String> {
+pub fn play(sprite_id: &str, requested_volume: f32) -> Result<(), String> {
     if volume(requested_volume) == 0.0 {
         return Ok(());
     }
-    let _ = synthesize_chime(orbit_id, requested_volume);
+    let _ = synthesize_chime(sprite_id, requested_volume);
     Err("Native attention sound playback is available on macOS".into())
 }
 
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn signature_is_stable_and_distinct_for_orbit_ids() {
+    fn signature_is_stable_and_distinct_for_sprite_ids() {
         let first = synthesize_chime("assistant", 0.4);
         assert_eq!(first, synthesize_chime("assistant", 0.4));
         assert_ne!(first, synthesize_chime("researcher", 0.4));

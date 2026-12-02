@@ -75,10 +75,10 @@ export function Chat({
   const dragDepth = useRef(0);
   const stagedAttachments = useRef<{ conversationId: string; items: ChatAttachment[] }>({ conversationId: conversation.id, items: [] });
   const orbit = data.orbits.find(
-    (item) => item.id === conversation.leadOrbitId,
+    (item) => item.id === conversation.leadSpriteId,
   );
   const team = data.orbits.filter((item) =>
-    conversation.orbitIds.includes(item.id),
+    conversation.spriteIds.includes(item.id),
   );
   const running = data.tasks.filter(
     (task) => task.conversationId === conversation.id && activeTask(task),
@@ -86,8 +86,8 @@ export function Chat({
   const approvals = data.approvals.filter((approval) =>
     running.some((task) => task.id === approval.taskId),
   );
-  const sharing = (data.sharingOrbitIds ?? []).includes(
-    conversation.leadOrbitId,
+  const sharing = (data.sharingSpriteIds ?? []).includes(
+    conversation.leadSpriteId,
   );
   const connected = data.providers.some(
     (provider) =>
@@ -293,7 +293,7 @@ export function Chat({
     setSharingBusy(true);
     try {
       await action(sharing ? "stop_screen_share" : "start_screen_share", {
-        orbitId: conversation.leadOrbitId,
+        spriteId: conversation.leadSpriteId,
       });
     } finally {
       setSharingBusy(false);
@@ -487,7 +487,7 @@ export function Chat({
               {running
                 .map(
                   (task) =>
-                    data.orbits.find((item) => item.id === task.orbitId)
+                    data.orbits.find((item) => item.id === task.spriteId)
                       ?.name ?? "Sprite",
                 )
                 .join(", ")}{" "}
@@ -500,7 +500,7 @@ export function Chat({
             <div className="approval-title">
               <ShieldCheck size={17} />
               <strong>
-                {data.orbits.find((item) => item.id === approval.orbitId)?.name}{" "}
+                {data.orbits.find((item) => item.id === approval.spriteId)?.name}{" "}
                 would like permission
               </strong>
             </div>

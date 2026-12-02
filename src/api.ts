@@ -6,6 +6,7 @@ import { previewProjectLocation } from "./projectLocation";
 import { previewMcpJson } from "./components/mcpPreview";
 import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
 import { isDirectThread } from "./components/conversationSidebar";
+import { previewKey, previewSchemaVersion, readPreviewStorage } from "./previewStorage";
 import type {
   AttentionItem,
   AttentionState,
@@ -21,7 +22,6 @@ import type {
 } from "./types";
 
 export const native = isTauri();
-const previewKey = "solar.preview.v1";
 const previewEvent = "solar-preview-change";
 
 interface PreviewState extends Bootstrap {
@@ -44,7 +44,7 @@ function initialPreview(): PreviewState {
     memories: [],
     messages: [],
     mcpServers: [],
-    sharingOrbitIds: [],
+    sharingSpriteIds: [],
     settings: {
       desktopEnabled: true,
       reducedMotion: false,
@@ -60,16 +60,15 @@ function initialPreview(): PreviewState {
 
 function readPreview(): PreviewState {
   try {
-    const stored = localStorage.getItem(previewKey);
-    if (stored)
-      return { ...initialPreview(), ...JSON.parse(stored) } as PreviewState;
+    const stored = readPreviewStorage(localStorage);
+    if (stored) return { ...initialPreview(), ...stored } as PreviewState;
   } catch {
     /* A blocked or unavailable localStorage still allows the preview to run. */
   }
   return initialPreview();
 }
 
-let preview = readPreview();
+let preview = native ? initialPreview() : readPreview();
 const previewAttachments = new ChatAttachmentPreviewStore();
 let previewAttention: AttentionItem[] = [];
 
@@ -92,7 +91,7 @@ function emitPreviewAttention() {
 
 function savePreview() {
   try {
-    localStorage.setItem(previewKey, JSON.stringify(preview));
+    localStorage.setItem(previewKey, JSON.stringify({ ...preview, schemaVersion: previewSchemaVersion }));
   } catch {
     /* Private browser sessions can disable storage. */
   }
@@ -157,9 +156,9 @@ async function previewCommand(
       return orbit;
     }
     case "set_orbit_avatar": {
-      const orbitId = requiredString(args, "orbitId");
+      const spriteId = requiredString(args, "spriteId");
       const avatarSeed = requiredString(args, "avatarSeed");
-      const existing = preview.orbits.find((item) => item.id === orbitId);
+      const existing = preview.orbits.find((item) => item.id === spriteId);
       if (!existing) throw new Error("This Sprite no longer exists.");
       if (!/^[a-zA-Z0-9_-]{1,80}$/.test(avatarSeed)) throw new Error("Invalid avatar seed");
       const orbit = { ...existing, avatarSeed };
@@ -203,14 +202,14 @@ async function previewCommand(
     case "attention_bounds":
       return;
     case "preview_attention": {
-      const orbit = preview.orbits.find((item) => item.id === args.orbitId && item.enabled);
+      const orbit = preview.orbits.find((item) => item.id === args.spriteId && item.enabled);
       if (!orbit) throw new Error("Choose an enabled Sprite to preview.");
       const conversation = preview.conversations.find((item) =>
         isDirectThread(item, orbit.id),
       );
       previewAttention.push({
         id: crypto.randomUUID(),
-        orbitId: orbit.id,
+        spriteId: orbit.id,
         taskId: "preview",
         conversationId: conversation?.id ?? "preview",
         kind: "message",
@@ -227,7 +226,7 @@ async function previewCommand(
       if (!item) throw new Error("This attention request is no longer waiting.");
       previewAttention = previewAttention.filter((attention) => attention.id !== item.id);
       emitPreviewAttention();
-      if (command === "open_attention") window.location.hash = `chat/${item.orbitId}`;
+      if (command === "open_attention") window.location.hash = `chat/${item.spriteId}`;
       else if (!previewAttention.length) window.location.hash = "";
       return;
     }
@@ -242,8 +241,8 @@ async function previewCommand(
       return orbit;
     }
     case "get_orbit_cli_setup": {
-      const orbitId = requiredString(args, "orbitId");
-      const orbit = preview.orbits.find((item) => item.id === orbitId);
+      const spriteId = requiredString(args, "spriteId");
+      const orbit = preview.orbits.find((item) => item.id === spriteId);
       if (!orbit) throw new Error("This Sprite no longer exists.");
       const folder = orbit.id.replace(/[^a-zA-Z0-9_-]/g, "_") || "orbit";
       const base = `/Users/you/.solar/orbits/${folder}`;
@@ -259,25 +258,25 @@ async function previewCommand(
       throw new Error("Open Solar’s desktop app to launch your terminal in this Sprite’s workspace.");
     case "reset_orbit": {
       if (args.confirmed !== true) throw new Error("Confirm before clearing this Sprite's saved data.");
-      const privateIds = new Set(preview.conversations.filter((chat) => chat.orbitIds.length === 1 && chat.orbitIds[0] === args.orbitId).map((chat) => chat.id));
+      const privateIds = new Set(preview.conversations.filter((chat) => chat.spriteIds.length === 1 && chat.spriteIds[0] === args.spriteId).map((chat) => chat.id));
       preview.conversations = preview.conversations.filter((chat) => !privateIds.has(chat.id));
       preview.messages = preview.messages.filter((message) => !privateIds.has(message.conversationId));
-      preview.memories = preview.memories.filter((memory) => memory.orbitId !== args.orbitId);
-      preview.tasks = preview.tasks.filter((task) => task.orbitId !== args.orbitId);
-      previewAttention = previewAttention.filter((item) => item.orbitId !== args.orbitId);
+      preview.memories = preview.memories.filter((memory) => memory.spriteId !== args.spriteId);
+      preview.tasks = preview.tasks.filter((task) => task.spriteId !== args.spriteId);
+      previewAttention = previewAttention.filter((item) => item.spriteId !== args.spriteId);
       savePreview();
       emitPreviewAttention();
       return;
     }
     case "delete_orbit":
       preview.memories = preview.memories.flatMap(memory => {
-        const ids = [...new Set([...(memory.orbitIds ?? []), ...(memory.orbitId ? [memory.orbitId] : [])])];
+        const ids = [...new Set([...(memory.spriteIds ?? []), ...(memory.spriteId ? [memory.spriteId] : [])])];
         if (!ids.includes(String(args.id))) return [memory];
         const remaining = ids.filter(id => id !== args.id);
-        return remaining.length ? [{ ...memory, orbitIds: remaining, orbitId: undefined }] : [];
+        return remaining.length ? [{ ...memory, spriteIds: remaining, spriteId: undefined }] : [];
       });
       preview.orbits = preview.orbits.filter((orbit) => orbit.id !== args.id);
-      previewAttention = previewAttention.filter((item) => item.orbitId !== args.id);
+      previewAttention = previewAttention.filter((item) => item.spriteId !== args.id);
       if ([`chat/${String(args.id)}`, `orbit/${String(args.id)}`].includes(window.location.hash.slice(1))) window.location.hash = "";
       savePreview();
       emitPreviewAttention();
@@ -309,7 +308,7 @@ async function previewCommand(
       savePreview();
       return;
     case "create_conversation": {
-      const ids = args.orbitIds as string[];
+      const ids = args.spriteIds as string[];
       if (ids.length === 1) {
         const existing = preview.conversations.find(item => isDirectThread(item, ids[0], args.projectId as string | undefined));
         if (existing) return existing;
@@ -345,7 +344,7 @@ async function previewCommand(
       preview.messages.push({
         id: crypto.randomUUID(),
         conversationId,
-        orbitId: conversation?.leadOrbitId,
+        spriteId: conversation?.leadSpriteId,
         role: "system",
         content:
           "UI preview — this message was saved locally. Open the native Solar app and connect a model to receive a real response.",
@@ -377,7 +376,7 @@ async function previewCommand(
       if (!folder.name.trim() || !folder.directory.trim()) throw new Error("Choose a folder and give it a name.");
       const mountPath = folder.mountPath.trim() || `shared/${folder.id}`;
       if (mountPath.startsWith("/") || mountPath.split(/[\\/]/).some(part => !part || part === "." || part === "..")) throw new Error("The workspace link must be a relative path without parent shortcuts.");
-      if (!folder.allSprites && !folder.orbitIds.length) throw new Error("Choose at least one Sprite, or share with all Sprites.");
+      if (!folder.allSprites && !folder.spriteIds.length) throw new Error("Choose at least one Sprite, or share with all Sprites.");
       const saved = { ...folder, name: folder.name.trim(), directory: folder.directory.trim(), mountPath };
       preview.sharedFolders = replaceById(preview.sharedFolders ?? [], saved);
       savePreview();
@@ -416,8 +415,8 @@ async function previewCommand(
       throw new Error("Run routines in the desktop app with a connected Sprite.");
     case "get_memories":
       return preview.memories.filter((memory) =>
-        args.orbitId
-          ? memory.orbitId === args.orbitId || memory.orbitIds?.includes(String(args.orbitId))
+        args.spriteId
+          ? memory.spriteId === args.spriteId || memory.spriteIds?.includes(String(args.spriteId))
           : args.projectId
             ? memory.projectId === args.projectId || memory.projectIds?.includes(String(args.projectId))
             : true,
@@ -482,7 +481,7 @@ async function previewCommand(
       return;
     case "save_position":
       preview.orbits = preview.orbits.map((orbit) =>
-        orbit.id === args.orbitId
+        orbit.id === args.spriteId
           ? { ...orbit, x: Number(args.x), y: Number(args.y) }
           : orbit,
       );
@@ -525,12 +524,12 @@ async function previewCommand(
     case "set_active_chat":
       return;
     case "open_orbit_chat":
-      window.location.hash = `chat/${String(args.orbitId)}`;
+      window.location.hash = `chat/${String(args.spriteId)}`;
       return;
     case "open_orbit_settings":
-      sessionStorage.setItem("solar.preview.edit-orbit", String(args.orbitId));
+      sessionStorage.setItem("solar.preview.edit-orbit", String(args.spriteId));
       window.location.hash = "";
-      window.dispatchEvent(new CustomEvent("solar-preview-edit-orbit", { detail: { orbitId: args.orbitId } }));
+      window.dispatchEvent(new CustomEvent("solar-preview-edit-orbit", { detail: { spriteId: args.spriteId } }));
       return;
     case "open_launcher":
       window.location.hash = "";

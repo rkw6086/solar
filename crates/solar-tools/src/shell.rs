@@ -296,7 +296,7 @@ mod tests {
         std::os::unix::fs::symlink(&denied, workspace.join("alias")).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "scoped-shell".into(),
+            sprite_id: "scoped-shell".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
             allowed_roots: vec![allowed.clone()],
@@ -370,7 +370,7 @@ mod tests {
         std::fs::write(denied.join("private.txt"), "excluded project contents").unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "scoped-shell".into(),
+            sprite_id: "scoped-shell".into(),
             workspace,
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -411,7 +411,7 @@ mod tests {
         std::fs::create_dir(&denied).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "scoped-cancel".into(),
+            sprite_id: "scoped-cancel".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -451,7 +451,7 @@ mod tests {
         let (progress, mut updates) = tokio::sync::watch::channel(ToolProgress::default());
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "stream-test".into(),
+            sprite_id: "stream-test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -554,7 +554,7 @@ mod tests {
         std::fs::write(&profile, profile_text).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::UserAccount,
-            orbit_id: "account-shell-test".into(),
+            sprite_id: "account-shell-test".into(),
             data_directory: root.join("sprite"),
             workspace,
             allowed_roots: vec![],
@@ -644,7 +644,7 @@ mod tests {
                     .unwrap();
                 ToolContext {
                     local_access: crate::LocalAccess::Workspace,
-                    orbit_id: name.into(),
+                    sprite_id: name.into(),
                     data_directory: data,
                     workspace: workspace.clone(),
                     allowed_roots: vec![],
@@ -747,7 +747,7 @@ mod tests {
         std::fs::write(workspace.join(".zshrc"), format!("if cat '{secret}' 2>/dev/null; then export STARTUP_SCOPE=leaked; else export STARTUP_SCOPE=protected; fi\nexport PRIVATE_RC=loaded\ncd /\n")).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "private-zsh".into(),
+            sprite_id: "private-zsh".into(),
             data_directory: data.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -782,7 +782,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut ctx = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "test".into(),
+            sprite_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -846,7 +846,7 @@ mod tests {
             .unwrap();
             let context = ToolContext {
                 local_access: crate::LocalAccess::Workspace,
-                orbit_id: "capture-startup".into(),
+                sprite_id: "capture-startup".into(),
                 workspace: workspace.clone(),
                 data_directory: root.path().join("data"),
                 allowed_roots: vec![],
@@ -934,7 +934,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "capture-fish".into(),
+            sprite_id: "capture-fish".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -985,7 +985,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "capture-signal".into(),
+            sprite_id: "capture-signal".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -1023,7 +1023,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "plain-sh-capture".into(),
+            sprite_id: "plain-sh-capture".into(),
             workspace: root.path().join("workspace"),
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -1060,7 +1060,7 @@ mod tests {
         std::os::unix::fs::symlink(project.path().canonicalize().unwrap(), &project_link).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "test".into(),
+            sprite_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![project.path().into()],
@@ -1140,7 +1140,7 @@ mod tests {
             .unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "isolated".into(),
+            sprite_id: "isolated".into(),
             data_directory: data.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![hidden.clone()],
@@ -1221,7 +1221,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let ctx = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "test".into(),
+            sprite_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],

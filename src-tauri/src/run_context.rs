@@ -88,7 +88,7 @@ impl Engine {
             && !progress.version.is_empty()
             && let Some(refined) = self.store.current_summary(
                 &ctx.conversation.id,
-                &ctx.task.orbit_id,
+                &ctx.task.sprite_id,
                 &progress.version,
             )?
         {
@@ -165,14 +165,14 @@ impl Engine {
                 return;
             }
             *active += 1;
-            *summary = Some((ctx.task.orbit_id.clone(), token.clone()));
+            *summary = Some((ctx.task.sprite_id.clone(), token.clone()));
         }
         let lease = ModelLease {
             engine: self.clone(),
             background_summary: true,
         };
         let work = ctx.refinement.take().expect("refinement was checked");
-        let (cid, oid) = (ctx.conversation.id.clone(), ctx.task.orbit_id.clone());
+        let (cid, oid) = (ctx.conversation.id.clone(), ctx.task.sprite_id.clone());
         let version = ctx.progress.version.clone();
         let engine = self.clone();
         tokio::spawn(async move {

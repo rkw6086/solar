@@ -735,7 +735,7 @@ mod tests {
     fn context(root: &Path) -> ToolContext {
         ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "test".into(),
+            sprite_id: "test".into(),
             workspace: root.into(),
             data_directory: root.into(),
             allowed_roots: vec![],

@@ -43,7 +43,7 @@ pub struct Project {
 
 /// An explicitly selected live link, available to all or selected Sprites.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedFolder {
     pub id: String,
     pub name: String,
@@ -52,7 +52,7 @@ pub struct SharedFolder {
     #[serde(default)]
     pub all_sprites: bool,
     #[serde(default)]
-    pub orbit_ids: Vec<String>,
+    pub sprite_ids: Vec<String>,
     #[serde(default)]
     pub writable: bool,
 }
@@ -62,8 +62,8 @@ pub struct SharedFolder {
 pub struct Conversation {
     pub id: String,
     pub title: String,
-    pub orbit_ids: Vec<String>,
-    pub lead_orbit_id: String,
+    pub sprite_ids: Vec<String>,
+    pub lead_sprite_id: String,
     pub project_id: Option<String>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,7 +94,7 @@ pub struct ChatAttachment {
 pub struct Message {
     pub id: String,
     pub conversation_id: String,
-    pub orbit_id: Option<String>,
+    pub sprite_id: Option<String>,
     pub role: String,
     pub content: String,
     pub created_at: String,
@@ -133,7 +133,7 @@ pub struct ToolActivity {
 pub struct Task {
     pub id: String,
     pub conversation_id: String,
-    pub orbit_id: String,
+    pub sprite_id: String,
     pub status: String,
     pub summary: String,
     pub error: Option<String>,
@@ -147,7 +147,7 @@ pub struct Task {
 pub struct Approval {
     pub id: String,
     pub task_id: String,
-    pub orbit_id: String,
+    pub sprite_id: String,
     pub tool: String,
     pub arguments: Value,
 }
@@ -156,7 +156,7 @@ pub struct Approval {
 #[serde(rename_all = "camelCase")]
 pub struct AttentionItem {
     pub id: String,
-    pub orbit_id: String,
+    pub sprite_id: String,
     pub task_id: String,
     pub conversation_id: String,
     pub kind: String,
@@ -165,23 +165,23 @@ pub struct AttentionItem {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Memory {
     pub id: String,
     #[serde(default)]
-    pub orbit_ids: Vec<String>,
+    pub sprite_ids: Vec<String>,
     #[serde(default)]
     pub project_ids: Vec<String>,
-    pub orbit_id: Option<String>,
+    pub sprite_id: Option<String>,
     pub project_id: Option<String>,
     pub content: String,
     pub created_at: String,
 }
 
 impl Memory {
-    pub fn orbit_ids(&self) -> Vec<String> {
-        let mut ids = self.orbit_ids.clone();
-        ids.extend(self.orbit_id.iter().cloned());
+    pub fn sprite_ids(&self) -> Vec<String> {
+        let mut ids = self.sprite_ids.clone();
+        ids.extend(self.sprite_id.iter().cloned());
         ids.sort();
         ids.dedup();
         ids
@@ -194,11 +194,11 @@ impl Memory {
         ids
     }
     pub fn is_system(&self) -> bool {
-        self.orbit_ids().is_empty() && self.project_ids().is_empty()
+        self.sprite_ids().is_empty() && self.project_ids().is_empty()
     }
-    pub fn visible_to(&self, orbit_id: &str, project_ids: &[String]) -> bool {
+    pub fn visible_to(&self, sprite_id: &str, project_ids: &[String]) -> bool {
         self.is_system()
-            || self.orbit_ids().iter().any(|id| id == orbit_id)
+            || self.sprite_ids().iter().any(|id| id == sprite_id)
             || self.project_ids().iter().any(|id| project_ids.contains(id))
     }
 }
@@ -211,7 +211,7 @@ pub struct Routine {
     pub title: String,
     #[serde(default)]
     pub cron: String,
-    pub orbit_id: String,
+    pub sprite_id: String,
     pub prompt: String,
     pub interval_minutes: u32,
     pub enabled: bool,
@@ -297,7 +297,7 @@ pub struct Bootstrap {
     pub approvals: Vec<Approval>,
     pub settings: Settings,
     pub mcp_servers: Vec<McpServer>,
-    pub sharing_orbit_ids: Vec<String>,
+    pub sharing_sprite_ids: Vec<String>,
     pub desktop_expanded: bool,
     pub attention_items: Vec<AttentionItem>,
 }

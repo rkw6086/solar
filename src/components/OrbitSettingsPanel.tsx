@@ -38,7 +38,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
     setAvatarUpdated(false);
     try {
       const nextSeed = generateOrbitAvatarSeed(avatarSeed || orbit.id, orbit.color);
-      const updated = await api<Orbit>("set_orbit_avatar", { orbitId: orbit.id, avatarSeed: nextSeed });
+      const updated = await api<Orbit>("set_orbit_avatar", { spriteId: orbit.id, avatarSeed: nextSeed });
       setAvatarSeed(updated.avatarSeed);
       setAvatarUpdated(true);
       onChanged("edit");
@@ -77,7 +77,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
     setCliCopied(false);
     setCliError("");
     try {
-      const setup = await api<OrbitCliSetup>("get_orbit_cli_setup", { orbitId: orbit.id });
+      const setup = await api<OrbitCliSetup>("get_orbit_cli_setup", { spriteId: orbit.id });
       if (cliRequest.current === request) setCliSetup(setup);
     } catch (reason) {
       if (cliRequest.current === request) setCliError(errorText(reason));
@@ -93,7 +93,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
     setCliOpened(false);
     setCliError("");
     try {
-      await api("open_orbit_cli_setup", { orbitId: orbit.id });
+      await api("open_orbit_cli_setup", { spriteId: orbit.id });
       if (cliRequest.current === request) setCliOpened(true);
     } catch (reason) {
       if (cliRequest.current === request) setCliError(errorText(reason));
@@ -119,7 +119,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
     setBusy(true);
     setError("");
     try {
-      if (confirm === "reset") await api("reset_orbit", { orbitId: orbit.id, confirmed: true });
+      if (confirm === "reset") await api("reset_orbit", { spriteId: orbit.id, confirmed: true });
       else await api("delete_orbit", { id: orbit.id });
       onChanged(confirm);
       onClose();

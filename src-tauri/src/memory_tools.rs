@@ -4,22 +4,83 @@ use crate::{
     model::{Memory, id, now},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use solar_agent_core::ToolDefinition;
 use solar_tools::ToolOutput;
+
+pub(super) fn save_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "memory_save".into(),
+        description: "Save a durable fact or preference. Create a private memory with {\"content\":\"…\"}. To edit, use the id returned by memory_search or memory_save as memoryId and send the replacement content. Omit sharing fields to keep the existing audience. Only change scope or audience when asked. Delegated tasks may save only private notes for themselves.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "content": {"type":"string","minLength":1,"maxLength":16000,"description":"Complete new or replacement memory text, up to 16,000 UTF-8 bytes."},
+                "memoryId": {"type":["string","null"],"description":"Existing memory id returned by search or save. Omit, use null, or leave blank to create."},
+                "scope": {"type":["string","null"],"enum":["system","sprite","project",null],"description":"system shares with every Sprite. sprite shares with selected Sprites. project shares with selected projects."},
+                "spriteIds": {"type":["array","null"],"items":{"type":"string"},"description":"Sprite IDs from orbit_list, including yourself. Omit to keep an existing Sprite audience. Defaults to yourself on creation."},
+                "projectIds": {"type":["array","null"],"items":{"type":"string"},"description":"Accessible project IDs from project_list. Omit to retain the current audience, use the conversation's project, or use the sole accessible project in a direct message."}
+            },
+            "required": ["content"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+pub(super) fn model_memory(memory: &Memory) -> Value {
+    json!({
+        "id": memory.id,
+        "spriteIds": memory.sprite_ids(),
+        "projectIds": memory.project_ids(),
+        "content": memory.content,
+        "createdAt": memory.created_at,
+    })
+}
+
+#[derive(PartialEq, Eq)]
+enum Scope {
+    System,
+    Sprite,
+    Project,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SaveMemoryArgs {
     content: String,
+    #[serde(alias = "id")]
     memory_id: Option<String>,
     scope: Option<String>,
-    #[serde(default)]
-    orbit_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "audience")]
+    sprite_ids: Vec<String>,
+    #[serde(default, deserialize_with = "audience")]
     project_ids: Vec<String>,
-    // Compatibility with existing agents: true means current project.
     shared: Option<bool>,
 }
+
+// Optional audience fields may arrive as null or an empty placeholder from a provider.
+// A nonempty audience must be an array of IDs.
+fn audience<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Audience {
+        Ids(Vec<String>),
+        Placeholder(String),
+    }
+    match Option::<Audience>::deserialize(input)? {
+        Some(Audience::Ids(ids)) => Ok(ids
+            .into_iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect()),
+        None => Ok(Vec::new()),
+        Some(Audience::Placeholder(blank)) if blank.trim().is_empty() => Ok(Vec::new()),
+        Some(Audience::Placeholder(_)) => Err(serde::de::Error::custom(
+            "Use an array of IDs for a memory audience",
+        )),
+    }
+}
+
 impl Engine {
     pub(super) fn memories_for_task(&self, ctx: &RunContext) -> Result<Vec<Memory>, String> {
         let projects: Vec<_> = self
@@ -34,7 +95,7 @@ impl Engine {
             .filter(|memory| {
                 ctx.ancestry
                     .iter()
-                    .all(|orbit_id| memory.visible_to(orbit_id, &projects))
+                    .all(|sprite_id| memory.visible_to(sprite_id, &projects))
             })
             .collect())
     }
@@ -46,86 +107,102 @@ impl Engine {
     ) -> Result<ToolOutput, String> {
         let args: SaveMemoryArgs =
             serde_json::from_value(value.clone()).map_err(|e| format!("Invalid memory: {e}"))?;
-        if (!args.orbit_ids.is_empty() && !args.project_ids.is_empty())
-            || (args.scope.as_deref() == Some("system")
-                && (!args.orbit_ids.is_empty() || !args.project_ids.is_empty()))
-            || (args.scope.as_deref() == Some("orbit") && !args.project_ids.is_empty())
-            || (args.scope.as_deref() == Some("project") && !args.orbit_ids.is_empty())
-        {
-            return Err("Memory scope and audience IDs must agree".into());
-        }
-        let mut memory = if let Some(memory_id) = &args.memory_id {
+        let memory_id = args
+            .memory_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let mut memory = if let Some(memory_id) = memory_id {
             self.memories_for_task(ctx)?
                 .into_iter()
-                .find(|memory| &memory.id == memory_id)
-                .ok_or("Memory not found or unavailable to this task")?
+                .find(|memory| memory.id == memory_id)
+                .ok_or("Memory not found or unavailable to this task. Use memory_search and pass a returned id as memoryId to update it. Omit memoryId to create a new memory.")?
         } else {
             Memory {
                 id: id(),
-                orbit_ids: vec![ctx.task.orbit_id.clone()],
+                sprite_ids: vec![ctx.task.sprite_id.clone()],
                 project_ids: vec![],
-                orbit_id: None,
+                sprite_id: None,
                 project_id: None,
                 content: String::new(),
                 created_at: now(),
             }
         };
-        let reassigned = args.scope.is_some()
-            || !args.orbit_ids.is_empty()
-            || !args.project_ids.is_empty()
-            || args.shared.is_some();
-        if reassigned {
-            let scope = args.scope.as_deref().unwrap_or(
-                if args.shared == Some(true) || !args.project_ids.is_empty() {
-                    "project"
-                } else {
-                    "orbit"
-                },
-            );
-            memory.orbit_id = None;
-            memory.project_id = None;
-            memory.orbit_ids.clear();
-            memory.project_ids.clear();
-            match scope {
-                "system" => {}
-                "orbit" => {
-                    memory.orbit_ids = if args.orbit_ids.is_empty() {
-                        vec![ctx.task.orbit_id.clone()]
-                    } else {
-                        args.orbit_ids
-                    }
-                }
-                "project" => {
-                    memory.project_ids = if args.project_ids.is_empty() {
-                        vec![
-                            ctx.conversation
-                                .project_id
-                                .clone()
-                                .ok_or("Choose an accessible project ID for this memory")?,
-                        ]
-                    } else {
-                        args.project_ids
-                    }
-                }
-                _ => return Err("Memory scope must be system, orbit, or project".into()),
-            }
-        }
         let projects: Vec<_> = self
             .accessible_projects(ctx)?
             .into_iter()
             .map(|p| p.id)
             .collect();
+        let scope = match args.scope.as_deref().map(str::trim) {
+            Some("sprite") => Some(Scope::Sprite),
+            Some("system") => Some(Scope::System),
+            Some("project") => Some(Scope::Project),
+            None | Some("") => {
+                if args.shared == Some(true) || !args.project_ids.is_empty() {
+                    Some(Scope::Project)
+                } else if !args.sprite_ids.is_empty() {
+                    Some(Scope::Sprite)
+                } else {
+                    None
+                }
+            }
+            _ => return Err("Memory scope must be system, sprite, or project".into()),
+        };
+        if (!args.sprite_ids.is_empty() && scope != Some(Scope::Sprite))
+            || (!args.project_ids.is_empty() && scope != Some(Scope::Project))
+        {
+            return Err("Memory scope and audience IDs must agree".into());
+        }
+        if let Some(scope) = scope {
+            let mut orbits = Vec::new();
+            let mut attached_projects = Vec::new();
+            match scope {
+                Scope::Sprite => {
+                    orbits = if args.sprite_ids.is_empty() {
+                        memory.sprite_ids()
+                    } else {
+                        args.sprite_ids
+                    };
+                    if orbits.is_empty() {
+                        orbits.push(ctx.task.sprite_id.clone());
+                    }
+                }
+                Scope::Project => {
+                    attached_projects = if args.project_ids.is_empty() {
+                        memory.project_ids()
+                    } else {
+                        args.project_ids
+                    };
+                    if attached_projects.is_empty() {
+                        let project = match (
+                            &ctx.conversation.project_id,
+                            ctx.conversation.sprite_ids.as_slice(),
+                            projects.as_slice(),
+                        ) {
+                            (Some(project), _, _) | (None, [_], [project]) => project,
+                            _ => return Err("Use project_list and pass the intended accessible project ID in projectIds".into()),
+                        };
+                        attached_projects.push(project.clone());
+                    }
+                }
+                Scope::System => {}
+            }
+            memory.sprite_ids = orbits;
+            memory.project_ids = attached_projects;
+            memory.sprite_id = None;
+            memory.project_id = None;
+        }
         if memory.project_ids().iter().any(|id| !projects.contains(id)) {
             return Err(
                 "Every project attached to this memory must be available to this task".into(),
             );
         }
-        let orbit_ids = memory.orbit_ids();
-        if !orbit_ids.is_empty() && !orbit_ids.contains(&ctx.task.orbit_id) {
+        let sprite_ids = memory.sprite_ids();
+        if !sprite_ids.is_empty() && !sprite_ids.contains(&ctx.task.sprite_id) {
             return Err("Shared Sprite memories must include the Sprite saving them".into());
         }
         if ctx.ancestry.len() > 1
-            && (orbit_ids != vec![ctx.task.orbit_id.clone()] || !memory.project_ids().is_empty())
+            && (sprite_ids != vec![ctx.task.sprite_id.clone()] || !memory.project_ids().is_empty())
         {
             return Err(
                 "Delegated tasks may only save private notes for the current Sprite".into(),
@@ -133,7 +210,7 @@ impl Engine {
         }
         memory.content = args.content;
         let saved = self.save_memory(memory)?;
-        super::output(serde_json::to_string(&saved).map_err(|e| e.to_string())?)
+        Ok(ToolOutput::json(model_memory(&saved)))
     }
 }
 
@@ -145,6 +222,19 @@ mod tests {
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
 
+    #[test]
+    fn model_records_expose_singular_recipients_as_a_list() {
+        let stored: Memory = serde_json::from_value(json!({
+            "id":"old", "spriteId":"assistant", "projectId":null, "content":"Stored fact", "createdAt":"then"
+        })).unwrap();
+        assert_eq!(
+            model_memory(&stored),
+            json!({
+                "id":"old", "spriteIds":["assistant"], "projectIds":[], "content":"Stored fact", "createdAt":"then"
+            })
+        );
+    }
+
     fn context(engine: &Arc<Engine>, orbit: &str) -> RunContext {
         let conversation = engine
             .create_conversation(vec![orbit.into()], orbit.into(), "Memory test".into(), None)
@@ -153,7 +243,7 @@ mod tests {
             task: Task {
                 id: id(),
                 conversation_id: conversation.id.clone(),
-                orbit_id: orbit.into(),
+                sprite_id: orbit.into(),
                 status: "running".into(),
                 summary: String::new(),
                 error: None,
@@ -171,6 +261,98 @@ mod tests {
             model_origin: None,
         }
     }
+    #[test]
+    fn create_accepts_optional_placeholders_and_updates_keep_the_original_audience() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut other = engine.orbit("assistant").unwrap();
+        other.id = "other".into();
+        engine.save_orbit(other).unwrap();
+        let ctx = context(&engine, "assistant");
+        let save = |args: Value| -> Value {
+            serde_json::from_str(&engine.save_task_memory(&ctx, &args).unwrap().content).unwrap()
+        };
+        let private = save(
+            json!({"id":"  ","content":"Private","scope":null,"spriteIds":null,"projectIds":"","shared":false}),
+        );
+        assert_eq!(private["spriteIds"], json!(["assistant"]));
+        assert!(private.get("orbitIds").is_none());
+        assert!(private.get("orbitId").is_none());
+        let global = save(json!({"content":"System","scope":"system","shared":true}));
+        let edited = save(
+            json!({"id":global["id"],"content":"Revised","scope":"","spriteIds":["  "],"projectIds":[],"shared":false}),
+        );
+        assert_eq!(edited["id"], global["id"]);
+        assert_eq!(edited["spriteIds"], json!([]));
+        assert_eq!(edited["projectIds"], json!([]));
+        let shared =
+            save(json!({"content":"Shared","scope":"sprite","spriteIds":["assistant","other"]}));
+        let edited = save(
+            json!({"memoryId":shared["id"],"content":"Still shared","scope":"sprite","spriteIds":[],"shared":false}),
+        );
+        assert_eq!(edited["spriteIds"], json!(["assistant", "other"]));
+        let before = engine.store.list::<Memory>("memories").unwrap().len();
+        let error = engine
+            .save_task_memory(&ctx, &json!({"id":"nonexistent","content":"Unexpected"}))
+            .unwrap_err();
+        assert!(error.contains("memory_search"));
+        assert_eq!(
+            engine.store.list::<Memory>("memories").unwrap().len(),
+            before
+        );
+        assert!(
+            engine
+                .save_task_memory(
+                    &ctx,
+                    &json!({"scope":"system","spriteIds":"assistant","content":"Unexpected"})
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn project_default_requires_an_unambiguous_direct_message() {
+        let root = tempfile::tempdir().unwrap();
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        for (id, directory) in [("one", one.path()), ("two", two.path())] {
+            engine
+                .save_project(Project {
+                    id: id.into(),
+                    name: id.into(),
+                    directory: directory.display().to_string(),
+                    description: String::new(),
+                })
+                .unwrap();
+        }
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.project_ids = vec!["one".into()];
+        engine.save_orbit(orbit.clone()).unwrap();
+        let ctx = context(&engine, "assistant");
+        let args = json!({"scope":"project","projectIds":null,"content":"Project fact"});
+        let saved: Memory =
+            serde_json::from_str(&engine.save_task_memory(&ctx, &args).unwrap().content).unwrap();
+        assert_eq!(saved.project_ids(), ["one"]);
+        orbit.project_ids.push("two".into());
+        engine.save_orbit(orbit).unwrap();
+        let error = engine.save_task_memory(&ctx, &args).unwrap_err();
+        assert!(error.contains("project_list"));
+        let edited: Memory = serde_json::from_str(
+            &engine
+                .save_task_memory(
+                    &ctx,
+                    &json!({"id":saved.id,"scope":"project","content":"Edited","projectIds":null}),
+                )
+                .unwrap()
+                .content,
+        )
+        .unwrap();
+        assert_eq!(edited.project_ids(), ["one"]);
+    }
+
     #[test]
     fn shared_memories_are_visible_updatable_and_scope_checked() {
         let root = tempfile::tempdir().unwrap();
@@ -211,11 +393,24 @@ mod tests {
                 .content,
             "Use concise, friendly explanations"
         );
-        engine.save_task_memory(&first, &json!({"scope":"orbit","orbitIds":["assistant","other"],"content":"Shared preference"})).unwrap();
-        engine
+        engine.save_task_memory(&first, &json!({"scope":"sprite","spriteIds":["assistant","other"],"content":"Shared preference"})).unwrap();
+        let private = engine
             .save_task_memory(&first, &json!({"content":"Private preference"}))
             .unwrap();
+        let private_record: Value = serde_json::from_str(&private.content).unwrap();
         assert_eq!(engine.memories_for_task(&second).unwrap().len(), 2);
+        let prompt = engine
+            .system_prompt(&engine.orbit("other").unwrap(), &second)
+            .unwrap();
+        let visible = json!({"memoryId":global.id,"content":"Use concise, friendly explanations"});
+        assert!(
+            prompt
+                .lines()
+                .any(|line| serde_json::from_str::<Value>(line)
+                    .is_ok_and(|record| record == visible))
+        );
+        assert!(!prompt.contains(private_record["id"].as_str().unwrap()));
+        assert!(!prompt.contains("Private preference"));
         engine
             .save_project(Project {
                 id: "secret".into(),
@@ -242,7 +437,7 @@ mod tests {
                 )
                 .is_err()
         );
-        assert!(engine.save_task_memory(&delegated, &json!({"scope":"orbit","orbitIds":["assistant","other"],"content":"Do not broaden"})).is_err());
+        assert!(engine.save_task_memory(&delegated, &json!({"scope":"sprite","spriteIds":["assistant","other"],"content":"Do not broaden"})).is_err());
     }
 
     #[test]
@@ -291,7 +486,7 @@ mod tests {
         engine
             .save_task_memory(
                 &parent,
-                &json!({"scope":"orbit","orbitIds":["assistant","other"],"content":"Joint fact"}),
+                &json!({"scope":"sprite","spriteIds":["assistant","other"],"content":"Joint fact"}),
             )
             .unwrap();
         let system: Memory = serde_json::from_str(

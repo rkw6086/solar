@@ -202,7 +202,7 @@ impl Engine {
             .store
             .get("conversations", conversation_id)?
             .ok_or("Conversation not found")?;
-        if conversation.orbit_ids.iter().any(|orbit| {
+        if conversation.sprite_ids.iter().any(|orbit| {
             self.resetting_orbits
                 .lock()
                 .map(|items| items.contains(orbit))
@@ -494,7 +494,7 @@ pub(crate) fn require_chat_window(
     let conversation = engine.attachment_conversation(conversation_id)?;
     if window.label() == "main"
         || conversation
-            .orbit_ids
+            .sprite_ids
             .iter()
             .any(|orbit| window.label() == format!("chat-{orbit}"))
     {
@@ -922,7 +922,7 @@ mod tests {
     #[test]
     fn older_text_messages_deserialize_without_attachments() {
         let message: Message = serde_json::from_value(serde_json::json!({
-            "id":"before", "conversationId":"chat", "orbitId":null,
+            "id":"before", "conversationId":"chat", "spriteId":null,
             "role":"user", "content":"An older message", "createdAt":"2026-11-30T00:00:00Z"
         }))
         .unwrap();

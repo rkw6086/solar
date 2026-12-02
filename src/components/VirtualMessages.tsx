@@ -79,7 +79,7 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
       const message = messages[item.index];
       return <div key={item.key} ref={list.measureElement} data-index={item.index}
         className="virtual-message-row" style={{ top: item.start }}>
-        <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.orbitId) ?? leadOrbit}
+        <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.spriteId) ?? leadOrbit}
           servers={servers} toolExpansion={toolExpansion.current} onError={onError} />
       </div>;
     })}

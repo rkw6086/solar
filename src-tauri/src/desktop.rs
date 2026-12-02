@@ -215,13 +215,13 @@ async fn get_bootstrap(engine: AppState<'_>) -> Result<Bootstrap, String> {
 #[tauri::command]
 fn get_orbit_cli_setup(
     engine: AppState<'_>,
-    orbit_id: String,
+    sprite_id: String,
 ) -> Result<crate::orbit_cli::OrbitCliSetup, String> {
-    crate::orbit_cli::describe(&engine, &orbit_id)
+    crate::orbit_cli::describe(&engine, &sprite_id)
 }
 #[tauri::command]
-async fn open_orbit_cli_setup(engine: AppState<'_>, orbit_id: String) -> Result<(), String> {
-    crate::orbit_cli::open(&engine, &orbit_id).await
+async fn open_orbit_cli_setup(engine: AppState<'_>, sprite_id: String) -> Result<(), String> {
+    crate::orbit_cli::open(&engine, &sprite_id).await
 }
 #[tauri::command]
 fn save_orbit(app: tauri::AppHandle, engine: AppState<'_>, orbit: Orbit) -> Result<Orbit, String> {
@@ -301,12 +301,12 @@ async fn save_project(engine: AppState<'_>, project: Project) -> Result<Project,
 #[tauri::command]
 fn create_conversation(
     engine: AppState<'_>,
-    orbit_ids: Vec<String>,
-    lead_orbit_id: String,
+    sprite_ids: Vec<String>,
+    lead_sprite_id: String,
     title: String,
     project_id: Option<String>,
 ) -> Result<Conversation, String> {
-    engine.create_conversation(orbit_ids, lead_orbit_id, title, project_id)
+    engine.create_conversation(sprite_ids, lead_sprite_id, title, project_id)
 }
 #[tauri::command]
 async fn get_messages(
@@ -344,10 +344,10 @@ fn resolve_approval(engine: AppState<'_>, id: String, allow: bool) -> Result<(),
 #[tauri::command]
 fn get_memories(
     engine: AppState<'_>,
-    orbit_id: Option<String>,
+    sprite_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<Vec<Memory>, String> {
-    engine.memories(orbit_id.as_deref(), project_id.as_deref())
+    engine.memories(sprite_id.as_deref(), project_id.as_deref())
 }
 #[tauri::command]
 fn save_memory(engine: AppState<'_>, memory: Memory) -> Result<Memory, String> {
@@ -403,14 +403,14 @@ fn run_routine(engine: AppState<'_>, id: String) -> Result<Conversation, String>
 async fn start_screen_share(
     window: tauri::WebviewWindow,
     engine: AppState<'_>,
-    orbit_id: String,
+    sprite_id: String,
 ) -> Result<(), String> {
     let _popup = crate::desktop_popup::hold(&window);
-    engine.start_screen_share(&orbit_id).await
+    engine.start_screen_share(&sprite_id).await
 }
 #[tauri::command]
-async fn stop_screen_share(engine: AppState<'_>, orbit_id: String) -> Result<(), String> {
-    engine.stop_screen_share(&orbit_id).await
+async fn stop_screen_share(engine: AppState<'_>, sprite_id: String) -> Result<(), String> {
+    engine.stop_screen_share(&sprite_id).await
 }
 #[tauri::command]
 async fn save_mcp_server(
@@ -435,14 +435,14 @@ fn open_launcher(app: tauri::AppHandle) -> Result<(), String> {
 fn open_orbit_settings(
     app: tauri::AppHandle,
     engine: AppState<'_>,
-    orbit_id: String,
+    sprite_id: String,
 ) -> Result<(), String> {
-    engine.orbit(&orbit_id)?;
+    engine.orbit(&sprite_id)?;
     show_launcher(&app)?;
     app.emit_to(
         "main",
         "solar://edit-orbit",
-        serde_json::json!({"orbitId":orbit_id}),
+        serde_json::json!({"spriteId":sprite_id}),
     )
     .map_err(|error| error.to_string())
 }
@@ -776,13 +776,13 @@ pub(crate) fn set_desktop_expanded(
 pub(crate) fn open_orbit_chat(
     app: tauri::AppHandle,
     engine: AppState<'_>,
-    orbit_id: String,
+    sprite_id: String,
 ) -> Result<(), String> {
-    let orbit = engine.orbit(&orbit_id)?;
+    let orbit = engine.orbit(&sprite_id)?;
     let direct_chat = || {
         engine.create_conversation(
-            vec![orbit_id.clone()],
-            orbit_id.clone(),
+            vec![sprite_id.clone()],
+            sprite_id.clone(),
             orbit.name.clone(),
             None,
         )
@@ -791,7 +791,7 @@ pub(crate) fn open_orbit_chat(
         let conversation = direct_chat()?;
         return open_full_chat(app, conversation.id);
     }
-    let label = format!("chat-{orbit_id}");
+    let label = format!("chat-{sprite_id}");
     if let Some(window) = app.get_webview_window(&label) {
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
@@ -799,7 +799,7 @@ pub(crate) fn open_orbit_chat(
         return Ok(());
     }
     let position = app
-        .get_webview_window(&format!("orbit-{orbit_id}"))
+        .get_webview_window(&format!("orbit-{sprite_id}"))
         .or_else(|| app.get_webview_window("sun"))
         .and_then(|w| Some((w.outer_position().ok()?, w.scale_factor().ok()?)))
         .map(|(p, s)| p.to_logical::<f64>(s));
@@ -808,7 +808,7 @@ pub(crate) fn open_orbit_chat(
     let mut builder = WebviewWindowBuilder::new(
         &app,
         &label,
-        WebviewUrl::App(format!("index.html#chat/{orbit_id}").into()),
+        WebviewUrl::App(format!("index.html#chat/{sprite_id}").into()),
     )
     .title(format!("{} · Solar", orbit.name))
     .incognito(true)

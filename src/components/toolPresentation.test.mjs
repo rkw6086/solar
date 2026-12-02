@@ -68,6 +68,67 @@ test("approvals retain exact shell command and useful context without JSON", () 
   assert.equal(view.directory, "/code");
 });
 
+test("memory saves show the stored audience, including updates that preserve it", () => {
+  const audiences = [
+    [{ spriteIds: [], projectIds: [] }, "Solar system · All Sprites"],
+    [{ spriteIds: ["private-sprite"], projectIds: [] }, "Private Sprite memory"],
+    [{ spriteIds: ["private-a", "private-b"], projectIds: [] }, "Shared with 2 Sprites"],
+    [{ spriteId: "private-sprite", spriteIds: ["private-sprite"] }, "Private Sprite memory"],
+    [{ spriteId: "private-a", spriteIds: ["private-a", "private-b"] }, "Shared with 2 Sprites"],
+    [{ projectId: "private-project" }, "Shared with one project"],
+    [{ projectIds: ["private-a", "private-b"] }, "Shared with 2 projects"],
+  ];
+  for (const [audience, summary] of audiences) {
+    const output = JSON.stringify({ id: "private-id", content: "private contents", ...audience });
+    const card = presentTool(message("memory_save", { action: "update", shared: true }, output));
+    assert.equal(card.title, "Update a memory");
+    assert.equal(card.summary, summary);
+    assert(!JSON.stringify(card).includes("private-"));
+    assert(!JSON.stringify(card).includes("private contents"));
+  }
+  assert.equal(presentTool(message("memory_save", { action: "create" }, '{"id":"a","spriteIds":["b"]}')).title, "Create a memory");
+  const legacy = presentTool(message("memory_save", {}, '{"saved":true}'));
+  assert.equal(legacy.title, "Save a memory");
+  assert.equal(legacy.summary, "Saved memories");
+  const pending = presentApproval("memory_save", { id: "old", scope: "sprite", content: "hidden" });
+  assert.equal(pending.title, "Update a memory");
+  assert.equal(pending.summary, "Requested audience · Sprite memory");
+});
+
+test("memory searches summarize the query and match count without revealing results", () => {
+  for (const count of [0, 1, 4]) {
+    for (const result of [{ count }, Array(count).fill({ content: "secret note" })]) {
+      const card = presentTool(message("memory_search", { query: "release process" }, JSON.stringify(result)));
+      assert.equal(card.summary, "“release process”");
+      assert.equal(card.outcome, count === 1 ? "1 match" : `${count} matches`);
+      assert(!JSON.stringify(card).includes("secret note"));
+    }
+  }
+  assert.equal(presentTool(message("memory_search", {}, '{"count":null}')).outcome, "Complete");
+});
+
+test("memory failures distinguish missing memories, Sprites, projects and filesystem errors", () => {
+  for (const [error, expected] of [
+    ["Memory not found or unavailable to this task", /leave the memory ID blank to create one/],
+    ["Memory not found or unavailable to this task. Use memory_search and pass a returned id as memoryId to update it.", /search for an accessible memory/i],
+    ["Sprite no longer exists", /choose an existing Sprite/],
+    ["Orbit not found", /choose an existing Sprite/],
+    ["Memory scope must be system, orbit, or project", /Solar system, Sprites, or projects/],
+    ["Project no longer exists", /choose a project/i],
+    ["No such file or directory: /private-path", /opening local memory/],
+    ["Delegated tasks may only save private notes for the current Sprite", /^Delegated tasks may only save/],
+  ]) {
+    const card = presentTool(message("memory_save", { content: "secret" }, error, "failed"));
+    assert.match(card.failure, expected);
+    assert(!JSON.stringify(card).includes("/private-path"));
+    assert(!JSON.stringify(card).includes("secret"));
+  }
+  const rejected = presentTool(message("memory_save", {}, 'Invalid memory: invalid type: string "secret note", expected a sequence', "failed"));
+  assert(!JSON.stringify(rejected).includes("secret note"));
+  const opaque = presentTool(message("memory_search", {}, '{"content":"secret note"}', "failed"));
+  assert(!JSON.stringify(opaque).includes("secret note"));
+});
+
 test("routine creation shows the task, timing, and enabled state without raw data", () => {
   const view = presentTool(message("routine_create", { prompt: "Review open issues", trigger: "interval", intervalMinutes: 30, enabled: true, projectId: "private-project-id" }, '{"internal":"do not display"}', "running"));
   assert.equal(view.category, "routine");

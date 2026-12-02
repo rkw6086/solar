@@ -1169,7 +1169,7 @@ mod tests {
         std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut context = crate::ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "override-test".into(),
+            sprite_id: "override-test".into(),
             data_directory: root.path().join("data"),
             workspace: workspace.clone(),
             allowed_roots: vec![external],
@@ -1418,7 +1418,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let context = crate::ToolContext {
             local_access: crate::LocalAccess::UserAccount,
-            orbit_id: "account-context".into(),
+            sprite_id: "account-context".into(),
             data_directory: root.path().join("private-data"),
             workspace: workspace.clone(),
             allowed_roots: vec![],

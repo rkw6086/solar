@@ -45,7 +45,7 @@ impl Engine {
             .into_iter()
             .filter(|chat| {
                 !chat.is_routine()
-                    && chat.orbit_ids.len() == 1
+                    && chat.sprite_ids.len() == 1
                     && chat.title.starts_with("Routine · ")
             })
             .collect();
@@ -62,7 +62,7 @@ impl Engine {
                     ),
                 ] {
                     let key = (
-                        routine.orbit_id.clone(),
+                        routine.sprite_id.clone(),
                         routine.project_id.clone(),
                         title,
                         routine.prompt.clone(),
@@ -81,7 +81,7 @@ impl Engine {
             // instructions and titles even after the user changes a routine.
             let owners = legacy
                 .iter()
-                .map(|chat| chat.orbit_ids[0].as_str())
+                .map(|chat| chat.sprite_ids[0].as_str())
                 .collect();
             self.store
                 .visit_routine_receipts(&owners, |owner, tool, output| {
@@ -96,13 +96,13 @@ impl Engine {
                                 .insert(id.to_owned());
                         }
                     } else if let Ok(routine) = serde_json::from_value::<Routine>(output)
-                        && routine.orbit_id == owner
+                        && routine.sprite_id == owner
                     {
                         index_definition(routine);
                     }
                 })?;
             for mut chat in legacy {
-                let owner = &chat.orbit_ids[0];
+                let owner = &chat.sprite_ids[0];
                 let mut candidates = launches.get(&(owner.clone(), chat.id.clone()));
                 if candidates.is_none()
                     && self.store.get::<Orbit>("orbits", owner)?.is_some()
@@ -170,7 +170,7 @@ impl Engine {
                 }
                 let context = solar_tools::ToolContext {
                     local_access: solar_tools::LocalAccess::UserAccount,
-                    orbit_id: String::new(),
+                    sprite_id: String::new(),
                     data_directory: engine.data_dir.clone(),
                     workspace: engine.data_dir.clone(),
                     allowed_roots: Vec::new(),
@@ -231,12 +231,12 @@ impl Engine {
         if !routine.enabled || routine.trigger == "completion" {
             return Ok(());
         }
-        if !self.orbit(&routine.orbit_id)?.enabled {
+        if !self.orbit(&routine.sprite_id)?.enabled {
             return Ok(());
         }
         self.validate_routine_target(&routine)?;
         let busy = self.store.list::<Task>("tasks")?.iter().any(|task| {
-            task.orbit_id == routine.orbit_id
+            task.sprite_id == routine.sprite_id
                 && ["queued", "running", "waiting"].contains(&task.status.as_str())
         });
         if busy {
@@ -280,13 +280,13 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn trigger_completion_routines(self: &Arc<Self>, orbit_id: &str) {
+    pub(crate) fn trigger_completion_routines(self: &Arc<Self>, sprite_id: &str) {
         let Ok(routines) = self.store.list::<Routine>("routines") else {
             return;
         };
         for routine in routines
             .into_iter()
-            .filter(|r| r.enabled && r.trigger == "completion" && r.orbit_id == orbit_id)
+            .filter(|r| r.enabled && r.trigger == "completion" && r.sprite_id == sprite_id)
         {
             if let Err(error) = self.launch_routine(&routine.id, true) {
                 eprintln!("Solar completion routine: {error}");
@@ -346,7 +346,7 @@ impl Engine {
     }
 
     fn validate_routine_target(&self, routine: &Routine) -> Result<(), String> {
-        let orbit = self.orbit(&routine.orbit_id)?;
+        let orbit = self.orbit(&routine.sprite_id)?;
         if !orbit.enabled {
             return Err("This Sprite is disabled".into());
         }
@@ -372,8 +372,8 @@ impl Engine {
         background_runtime()?;
         self.validate_routine_target(&routine)?;
         let conversation = self.create_conversation_with_routine(
-            vec![routine.orbit_id.clone()],
-            routine.orbit_id.clone(),
+            vec![routine.sprite_id.clone()],
+            routine.sprite_id.clone(),
             routine_thread_title(&routine),
             routine.project_id.clone(),
             Some(routine.id.clone()),
@@ -452,7 +452,7 @@ mod tests {
             title: String::new(),
             cron: String::new(),
             id: id.into(),
-            orbit_id: "assistant".into(),
+            sprite_id: "assistant".into(),
             prompt: "Summarize the latest changes.".into(),
             interval_minutes: 60,
             enabled: true,
@@ -706,7 +706,7 @@ mod tests {
                     "conversations",
                     id,
                     &serde_json::json!({
-                        "id":id, "title":title, "orbitIds":["assistant"], "leadOrbitId":"assistant",
+                        "id":id, "title":title, "spriteIds":["assistant"], "leadSpriteId":"assistant",
                         "createdAt":now(), "projectId":null
                     }),
                 )
@@ -763,7 +763,7 @@ mod tests {
         let engine = Engine::open(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
         let mut stale = routine("a-stale");
-        stale.orbit_id = "removed-orbit".into();
+        stale.sprite_id = "removed-orbit".into();
         stale.last_run_at = Some("2020-01-01T00:00:00Z".into());
         engine.store.put("routines", &stale.id, &stale).unwrap();
         let mut due = engine.save_routine(routine("z-due")).unwrap();
@@ -772,7 +772,7 @@ mod tests {
         engine.tick_routines().unwrap();
         let tasks = engine.store.list::<Task>("tasks").unwrap();
         assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].orbit_id, "assistant");
+        assert_eq!(tasks[0].sprite_id, "assistant");
         let stored = engine
             .store
             .get::<Routine>("routines", &due.id)

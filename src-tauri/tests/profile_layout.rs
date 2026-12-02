@@ -89,10 +89,10 @@ fn private_memory_is_in_the_orbit_database_and_survives_a_display_rename() {
     common::add_assistant(&engine);
     engine
         .save_memory(Memory {
-            orbit_ids: Vec::new(),
+            sprite_ids: Vec::new(),
             project_ids: Vec::new(),
             id: "private-note".into(),
-            orbit_id: Some("assistant".into()),
+            sprite_id: Some("assistant".into()),
             project_id: None,
             content: "The user prefers short updates".into(),
             created_at: String::new(),
@@ -187,4 +187,106 @@ fn regenerated_avatar_round_trips_through_toml_and_profile_export() {
         reopened.orbit(&imported.id).unwrap().avatar_seed.as_deref(),
         Some("my-fresh-avatar")
     );
+}
+
+// An older installation may need both migrations on the same startup. Its only
+// evidence for a deleted routine may be a tool receipt in a Sprite's private DB.
+#[test]
+fn installed_profile_reopens_an_archived_routine_thread_and_its_private_memory() {
+    use rusqlite::{Connection, params};
+    use serde_json::{Value, json};
+
+    let profile = tempfile::tempdir().unwrap();
+    let engine = Engine::open(profile.path().into()).unwrap();
+    common::add_assistant(&engine);
+    engine
+        .save_memory(Memory {
+            id: "memo".into(),
+            sprite_ids: vec!["assistant".into()],
+            project_ids: Vec::new(),
+            sprite_id: None,
+            project_id: None,
+            content: "Keep the printed checklist.".into(),
+            created_at: String::new(),
+        })
+        .unwrap();
+    drop(engine);
+
+    let config = profile.path().join("config.toml");
+    let mut master: toml::Value = toml::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    master["version"] = toml::Value::Integer(1);
+    fs::write(config, toml::to_string_pretty(&master).unwrap()).unwrap();
+    let main = Connection::open(profile.path().join("solar.sqlite")).unwrap();
+    let private = Connection::open(profile.path().join("orbits/sol/orbit.sqlite")).unwrap();
+    for db in [&main, &private] {
+        db.execute_batch("ALTER TABLE model_contexts RENAME COLUMN sprite_id TO orbit_id; PRAGMA user_version=1;").unwrap();
+    }
+    main.execute(
+        "DELETE FROM documents WHERE kind='meta' AND id='routine_thread_ids_v1'",
+        [],
+    )
+    .unwrap();
+    let created_at = "2026-11-01T09:00:00Z";
+    let conversation = json!({"id":"archived","title":"Routine · Old checklist","orbitIds":["assistant"],"leadOrbitId":"assistant","createdAt":created_at});
+    main.execute(
+        "INSERT INTO documents(kind,id,data,updated_at) VALUES('conversations','archived',?,?)",
+        params![conversation.to_string(), created_at],
+    )
+    .unwrap();
+    private.execute(
+        "UPDATE documents SET data=json_remove(json_set(data,'$.orbitId','assistant','$.orbitIds',json_array('assistant')),'$.spriteId','$.spriteIds') WHERE kind='memories' AND id='memo'",
+        [],
+    ).unwrap();
+    let prompt = "Review the checklist and retain literal text orbitId.";
+    let receipt = json!({"id":"deleted-schedule","title":"Old checklist","orbitId":"assistant","prompt":prompt,"intervalMinutes":1440,"enabled":false,"trigger":"interval"});
+    let archived_rows = [
+        json!({"id":"first","conversationId":"archived","orbitId":null,"role":"user","content":prompt,"createdAt":created_at}),
+        json!({"id":"receipt","conversationId":"archived","orbitId":"assistant","role":"tool","content":"routine_create","createdAt":created_at,
+            "toolActivity":{"taskId":"task","callId":"call","name":"routine_create","status":"completed","arguments":{},"output":receipt.to_string(),"truncated":false}}),
+    ];
+    for row in archived_rows {
+        private
+            .execute(
+                "INSERT INTO messages(id,conversation_id,data,created_at) VALUES(?,'archived',?,?)",
+                params![row["id"].as_str().unwrap(), row.to_string(), created_at],
+            )
+            .unwrap();
+    }
+    drop(private);
+    drop(main);
+
+    for pass in 0..2 {
+        let engine = Engine::open(profile.path().into()).unwrap();
+        let state = engine.bootstrap().unwrap();
+        assert_eq!(state.conversations.len(), 1);
+        let chat = &state.conversations[0];
+        assert_eq!(chat.sprite_ids, ["assistant"]);
+        assert_eq!(chat.lead_sprite_id, "assistant");
+        assert_eq!(chat.routine_id.as_deref(), Some("deleted-schedule"));
+        assert!(
+            state.routines.is_empty(),
+            "opening history must not restore a deleted schedule"
+        );
+        let archive = engine.messages(&chat.id).unwrap();
+        assert_eq!(archive.len(), 2);
+        assert_eq!(archive[0].content, prompt);
+        assert_eq!(archive[1].sprite_id.as_deref(), Some("assistant"));
+        let details: Value =
+            serde_json::from_str(&archive[1].tool_activity.as_ref().unwrap().output).unwrap();
+        assert_eq!(details["spriteId"], "assistant");
+        assert!(details.get("orbitId").is_none());
+
+        let mut memories = engine.memories(Some("assistant"), None).unwrap();
+        assert_eq!(memories.len(), 1);
+        let mut memory = memories.pop().unwrap();
+        assert_eq!(memory.id, "memo");
+        assert_eq!(memory.sprite_ids(), ["assistant"]);
+        if pass == 0 {
+            assert_eq!(memory.content, "Keep the printed checklist.");
+            memory.content = "Use the updated checklist.".into();
+            engine.save_memory(memory).unwrap();
+        } else {
+            assert_eq!(memory.content, "Use the updated checklist.");
+        }
+    }
 }

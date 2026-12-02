@@ -39,7 +39,7 @@ function Root() {
   const surface = type === "attention" ? (
     <AttentionWidget />
   ) : widget ? (
-    <DesktopWidget type={type as "sun" | "orbit" | "chat"} orbitId={id} />
+    <DesktopWidget type={type as "sun" | "orbit" | "chat"} spriteId={id} />
   ) : (
     <App />
   );

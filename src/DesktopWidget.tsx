@@ -48,10 +48,10 @@ function useCharacterDrag() {
 
 export function DesktopWidget({
   type,
-  orbitId,
+  spriteId,
 }: {
   type: "sun" | "orbit" | "chat";
-  orbitId?: string;
+  spriteId?: string;
 }) {
   const { data, loading, error } = useSolar();
   const [expanded, setExpanded] = useState(false);
@@ -67,13 +67,13 @@ export function DesktopWidget({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [browsingThreads, setBrowsingThreads] = useState(false);
   const closeThreads = useCallback(() => setBrowsingThreads(false), []);
-  const threadScope = useMemo(() => ({ orbitId: orbitId ?? "" }), [orbitId]);
+  const threadScope = useMemo(() => ({ spriteId: spriteId ?? "" }), [spriteId]);
   const openingConversation = useRef<{
-    orbitId: string;
+    spriteId: string;
     promise: Promise<Conversation>;
   } | null>(null);
   const drag = useCharacterDrag();
-  const orbit = data.orbits.find((item) => item.id === orbitId);
+  const orbit = data.orbits.find((item) => item.id === spriteId);
   const visibleCount = data.orbits.filter(item => item.enabled).length;
   const planetSize = visibleCount > 36 ? 56 : visibleCount > 18 ? 72 : 88;
   const sunAntic = useSunAntics(type === "sun" && !expanded, Boolean(data.settings.reducedMotion));
@@ -129,21 +129,21 @@ export function DesktopWidget({
   }, [data.desktopExpanded]);
 
   useEffect(() => {
-    if (type !== "chat" || !orbitId || loading) return;
+    if (type !== "chat" || !spriteId || loading) return;
     let current = true;
     const existing = (selectedThreadId && data.conversations.find(
-      item => item.id === selectedThreadId && item.orbitIds.includes(orbitId),
-    )) || data.conversations.find(item => isDirectThread(item, orbitId));
+      item => item.id === selectedThreadId && item.spriteIds.includes(spriteId),
+    )) || data.conversations.find(item => isDirectThread(item, spriteId));
     if (existing) {
       setConversation(existing);
       return;
     }
-    if (openingConversation.current?.orbitId !== orbitId) {
+    if (openingConversation.current?.spriteId !== spriteId) {
       openingConversation.current = {
-        orbitId,
+        spriteId,
         promise: api<Conversation>("create_conversation", {
-          orbitIds: [orbitId],
-          leadOrbitId: orbitId,
+          spriteIds: [spriteId],
+          leadSpriteId: spriteId,
           title: orbit?.name ?? "Sprite",
           projectId: undefined,
         }),
@@ -159,7 +159,7 @@ export function DesktopWidget({
     return () => {
       current = false;
     };
-  }, [type, orbitId, loading, orbit?.name, data.conversations, selectedThreadId]);
+  }, [type, spriteId, loading, orbit?.name, data.conversations, selectedThreadId]);
 
   function toggle(keyboard = false) {
     if (!keyboard && !drag.wasClick()) return;
@@ -274,24 +274,24 @@ export function DesktopWidget({
       </button>
     );
   const busy = data.tasks.some(
-    (task) => task.orbitId === orbit.id && activeTask(task),
+    (task) => task.spriteId === orbit.id && activeTask(task),
   );
   const needsAttention =
-    Boolean(data.attentionItems?.some((item) => item.orbitId === orbit.id)) ||
-    data.approvals.some((approval) => approval.orbitId === orbit.id);
+    Boolean(data.attentionItems?.some((item) => item.spriteId === orbit.id)) ||
+    data.approvals.some((approval) => approval.spriteId === orbit.id);
   return (
     <div className={`orbit-widget ${needsAttention ? "needs-attention" : ""}`} onPointerEnter={() => interaction(true)} onPointerLeave={() => interaction(false)} onPointerMove={() => interaction()}>
       <button
         className="character-button"
         aria-label={`Chat with ${orbit.name}${needsAttention ? ", needs your attention" : ""}`}
         onClick={() => {
-          void api("open_orbit_chat", { orbitId: orbit.id }).catch((reason) =>
+          void api("open_orbit_chat", { spriteId: orbit.id }).catch((reason) =>
             setFailure(errorText(reason)),
           );
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          void api("open_orbit_settings", { orbitId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
+          void api("open_orbit_settings", { spriteId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
         }}
       >
         <Planet color={orbit.color} size={planetSize} name={orbit.name} identity={orbit.avatarSeed || orbit.id} busy={busy} />

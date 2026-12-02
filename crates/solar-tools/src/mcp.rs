@@ -359,12 +359,12 @@ impl McpManager {
         }
     }
 
-    async fn disconnect_orbit(&self, orbit_id: &str) {
+    async fn disconnect_orbit(&self, sprite_id: &str) {
         let stale = {
             let mut clients = self.scoped.lock().await;
             let keys: Vec<_> = clients
                 .keys()
-                .filter(|(id, _)| id == orbit_id)
+                .filter(|(id, _)| id == sprite_id)
                 .cloned()
                 .collect();
             keys.into_iter()
@@ -467,12 +467,12 @@ impl McpManager {
         let fingerprint = match crate::shell_scope::fingerprint(context) {
             Ok(value) => value,
             Err(error) => {
-                self.disconnect_orbit(&context.orbit_id).await;
+                self.disconnect_orbit(&context.sprite_id).await;
                 return Err(error);
             }
         };
         let generation = self.generation.load(Ordering::SeqCst);
-        let key = (context.orbit_id.clone(), config.id.clone());
+        let key = (context.sprite_id.clone(), config.id.clone());
         let mut clients = self.scoped.lock().await;
         if clients
             .get(&key)
@@ -531,7 +531,7 @@ impl McpManager {
             drop(client);
             let selected = if local {
                 if !context.allow_host_execution {
-                    self.disconnect_orbit(&context.orbit_id).await;
+                    self.disconnect_orbit(&context.sprite_id).await;
                     return Err(
                         "Local MCP executables require an explicit host-execution grant".into(),
                     );
@@ -649,7 +649,7 @@ impl McpClient {
                 };
                 let discovery_context = ToolContext {
                     local_access: crate::LocalAccess::UserAccount,
-                    orbit_id: format!("mcp-discovery-{}", config.id),
+                    sprite_id: format!("mcp-discovery-{}", config.id),
                     data_directory: home.clone(),
                     workspace: home.clone(),
                     allowed_roots: vec![],
@@ -1344,7 +1344,7 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: id.into(),
+            sprite_id: id.into(),
             data_directory: data,
             workspace,
             allowed_roots: vec![],
@@ -1517,7 +1517,7 @@ done"#;
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "test".into(),
+            sprite_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -1697,7 +1697,7 @@ done"#;
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "test".into(),
+            sprite_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],

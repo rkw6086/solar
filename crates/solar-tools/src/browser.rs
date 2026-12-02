@@ -93,45 +93,49 @@ impl BrowserManager {
         context: &ToolContext,
     ) -> Result<ToolOutput, String> {
         if context.cancellation.is_cancelled() {
-            self.sessions.remove(&context.orbit_id);
+            self.sessions.remove(&context.sprite_id);
             return Err("Browser tool cancelled".into());
         }
         if !context.allow_host_execution {
-            self.sessions.remove(&context.orbit_id);
+            self.sessions.remove(&context.sprite_id);
             return Err("Browser automation launches a host browser and requires this Sprite's explicit host-execution grant".into());
         }
         let scope = match crate::shell_scope::fingerprint(context) {
             Ok(scope) => scope,
             Err(error) => {
-                self.sessions.remove(&context.orbit_id);
+                self.sessions.remove(&context.sprite_id);
                 return Err(error);
             }
         };
         let generation = self.generation.load(Ordering::SeqCst);
         let directory = profile_directory(context)?;
-        if self.sessions.get(&context.orbit_id).is_some_and(|session| {
-            session.directory != directory
-                || session.scope != scope
-                || session.generation != generation
-        }) {
-            self.sessions.remove(&context.orbit_id);
+        if self
+            .sessions
+            .get(&context.sprite_id)
+            .is_some_and(|session| {
+                session.directory != directory
+                    || session.scope != scope
+                    || session.generation != generation
+            })
+        {
+            self.sessions.remove(&context.sprite_id);
         }
-        if !self.sessions.contains_key(&context.orbit_id) {
+        if !self.sessions.contains_key(&context.sprite_id) {
             let session = tokio::select! {
                 _ = context.cancellation.cancelled() => return Err("Browser tool cancelled".into()),
                 session = BrowserSession::launch(&directory, context, scope, generation) => session?,
             };
-            self.sessions.insert(context.orbit_id.clone(), session);
+            self.sessions.insert(context.sprite_id.clone(), session);
         }
         if generation != self.generation.load(Ordering::SeqCst) {
-            self.sessions.remove(&context.orbit_id);
+            self.sessions.remove(&context.sprite_id);
             return Err(
                 "Workspace access changed while the browser was starting; retry the tool".into(),
             );
         }
         let session = self
             .sessions
-            .get_mut(&context.orbit_id)
+            .get_mut(&context.sprite_id)
             .ok_or("Browser session unavailable")?;
         let result = tokio::select! {
             biased;
@@ -209,7 +213,7 @@ impl BrowserManager {
         }} => result,
         };
         if context.cancellation.is_cancelled() {
-            self.sessions.remove(&context.orbit_id);
+            self.sessions.remove(&context.sprite_id);
         }
         result
     }
@@ -602,7 +606,7 @@ mod tests {
     fn context(root: &Path, id: &str) -> ToolContext {
         ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: id.into(),
+            sprite_id: id.into(),
             data_directory: root.into(),
             workspace: root.join("workspace"),
             allowed_roots: Vec::new(),

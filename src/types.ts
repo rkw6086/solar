@@ -43,7 +43,7 @@ export interface SharedFolder {
   directory: string;
   mountPath: string;
   allSprites: boolean;
-  orbitIds: string[];
+  spriteIds: string[];
   writable: boolean;
 }
 
@@ -59,8 +59,8 @@ export interface HomeShareCandidate {
 export interface Conversation {
   id: string;
   title: string;
-  orbitIds: string[];
-  leadOrbitId: string;
+  spriteIds: string[];
+  leadSpriteId: string;
   projectId?: string;
   createdAt: string;
   routineId?: string;
@@ -78,7 +78,7 @@ export interface ChatAttachment {
 export interface Message {
   id: string;
   conversationId: string;
-  orbitId?: string;
+  spriteId?: string;
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   createdAt: string;
@@ -107,7 +107,7 @@ export interface ToolActivity {
 export interface Task {
   id: string;
   conversationId: string;
-  orbitId: string;
+  spriteId: string;
   status: string;
   summary: string;
   error?: string;
@@ -117,14 +117,14 @@ export interface Task {
 export interface Approval {
   id: string;
   taskId: string;
-  orbitId: string;
+  spriteId: string;
   tool: string;
   arguments: unknown;
 }
 
 export interface AttentionItem {
   id: string;
-  orbitId: string;
+  spriteId: string;
   taskId: string;
   conversationId: string;
   kind: "approval" | "failed" | "message";
@@ -142,9 +142,9 @@ export interface AttentionState {
 
 export interface Memory {
   id: string;
-  orbitIds?: string[];
+  spriteIds?: string[];
   projectIds?: string[];
-  orbitId?: string;
+  spriteId?: string;
   projectId?: string;
   content: string;
   createdAt: string;
@@ -154,7 +154,7 @@ export interface Routine {
   id: string;
   title?: string;
   cron?: string;
-  orbitId: string;
+  spriteId: string;
   prompt: string;
   intervalMinutes: number;
   enabled: boolean;
@@ -199,7 +199,7 @@ export interface Bootstrap {
   approvals: Approval[];
   settings: Settings;
   mcpServers?: McpServer[];
-  sharingOrbitIds?: string[];
+  sharingSpriteIds?: string[];
   desktopExpanded?: boolean;
   attentionItems?: AttentionItem[];
 }

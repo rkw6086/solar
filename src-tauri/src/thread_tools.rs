@@ -200,9 +200,9 @@ fn read_context(
     const PAGE: usize = 12;
     const EXCERPT: usize = 2000;
     let shared = conversation
-        .orbit_ids
+        .sprite_ids
         .iter()
-        .any(|id| id != &conversation.lead_orbit_id);
+        .any(|id| id != &conversation.lead_sprite_id);
     let items = thread_items(conversation, context, shared);
     if let Some(id) = &args.message_id {
         if args.before.is_some() {
@@ -266,13 +266,13 @@ impl Engine {
         // audience must be allowed to see the thread, including delegated work.
         let visible = |c: &Conversation| {
             ctx.conversation
-                .orbit_ids
+                .sprite_ids
                 .iter()
                 .chain(&ctx.ancestry)
-                .all(|id| c.orbit_ids.contains(id))
+                .all(|id| c.sprite_ids.contains(id))
                 && c.project_id.as_ref().is_none_or(|id| {
                     projects.iter().any(|p| p.id == *id)
-                        && ctx.conversation.orbit_ids.iter().all(|member_id| {
+                        && ctx.conversation.sprite_ids.iter().all(|member_id| {
                             members
                                 .iter()
                                 .any(|m| &m.id == member_id && m.project_ids.contains(id))
@@ -298,7 +298,7 @@ impl Engine {
                 });
                 let end = args.offset.saturating_add(PAGE);
                 let page: Vec<_> = threads.iter().skip(args.offset).take(PAGE).map(|c| {
-                    let kind = if c.is_routine() { "routine" } else if c.orbit_ids.len() > 1 { "group" } else { "direct" };
+                    let kind = if c.is_routine() { "routine" } else if c.sprite_ids.len() > 1 { "group" } else { "direct" };
                     json!({"conversationId":c.id,"title":c.title,"kind":kind,"routineId":c.routine_id,"createdAt":c.created_at})
                 }).collect();
                 Ok(ToolOutput::json(
@@ -314,7 +314,7 @@ impl Engine {
                     .ok_or("Thread not found or unavailable to this conversation")?;
                 let context = self
                     .store
-                    .model_context(&conversation.id, &conversation.lead_orbit_id)?;
+                    .model_context(&conversation.id, &conversation.lead_sprite_id)?;
                 read_context(&conversation, &context, &args)
             }
             _ => Err("Unknown thread tool".into()),
@@ -344,8 +344,8 @@ mod tests {
         let conversation = Conversation {
             id: "group".into(),
             title: "Group".into(),
-            orbit_ids: vec!["a".into(), "b".into()],
-            lead_orbit_id: "a".into(),
+            sprite_ids: vec!["a".into(), "b".into()],
+            lead_sprite_id: "a".into(),
             project_id: None,
             created_at: String::new(),
             routine_id: None,

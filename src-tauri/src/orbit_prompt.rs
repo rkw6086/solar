@@ -408,15 +408,15 @@ pub(crate) async fn update_orbit_profile(
 pub(crate) async fn set_orbit_avatar(
     window: tauri::WebviewWindow,
     engine: tauri::State<'_, Arc<Engine>>,
-    orbit_id: String,
+    sprite_id: String,
     avatar_seed: String,
 ) -> Result<Orbit, String> {
-    if window.label() != "main" && window.label() != format!("chat-{orbit_id}") {
+    if window.label() != "main" && window.label() != format!("chat-{sprite_id}") {
         return Err("Change this Sprite’s avatar in its chat or the main Solar window.".into());
     }
     let _popup = crate::desktop_popup::hold(&window);
     let _reset_guard = engine.reset_operations.read().await;
-    engine.set_orbit_avatar(&orbit_id, avatar_seed)
+    engine.set_orbit_avatar(&sprite_id, avatar_seed)
 }
 
 #[cfg(feature = "desktop")]

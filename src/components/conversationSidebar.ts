@@ -16,16 +16,16 @@ export function isRoutineRun(thread: Conversation): boolean {
   return Boolean(thread.routineRun || thread.routineId);
 }
 
-export function isDirectThread(thread: Conversation, orbitId: string, projectId?: string): boolean {
+export function isDirectThread(thread: Conversation, spriteId: string, projectId?: string): boolean {
   return !isRoutineRun(thread) && (thread.projectId || undefined) === (projectId || undefined)
-    && thread.orbitIds.length > 0 && thread.orbitIds.every(id => id === orbitId);
+    && thread.spriteIds.length > 0 && thread.spriteIds.every(id => id === spriteId);
 }
 
-export type ThreadScope = { orbitId: string } | { routineId: string };
+export type ThreadScope = { spriteId: string } | { routineId: string };
 
 export function associatedThreads(conversations: Conversation[], scope: ThreadScope): Conversation[] {
-  return conversations.filter(thread => "orbitId" in scope
-    ? thread.orbitIds.includes(scope.orbitId)
+  return conversations.filter(thread => "spriteId" in scope
+    ? thread.spriteIds.includes(scope.spriteId)
     : thread.routineId === scope.routineId
   ).sort(newestFirst);
 }
@@ -40,7 +40,7 @@ export function conversationSidebar(orbits: Orbit[], conversations: Conversation
   const directByOrbit = new Map<string, Conversation>();
   const groups: Conversation[] = [];
   for (const conversation of uniqueConversations.values()) {
-    const participants = [...new Set(conversation.orbitIds)];
+    const participants = [...new Set(conversation.spriteIds)];
     if (participants.length > 1) groups.push(conversation);
     else if (participants.length === 1 && isDirectThread(conversation, participants[0]) && !directByOrbit.has(participants[0])) {
       directByOrbit.set(participants[0], conversation);

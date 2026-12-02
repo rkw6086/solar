@@ -53,7 +53,7 @@ import type {
 import { Planet } from "./components/Planet";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { memoryOrbitIds, memoryProjectIds, memoryScope } from "./components/memoryScope";
+import { memorySpriteIds, memoryProjectIds, memoryScope } from "./components/memoryScope";
 import { OrbitSettingsPanel } from "./components/OrbitSettingsPanel";
 import { SharedFoldersPanel } from "./components/SharedFoldersPanel";
 import { SolarSystem } from "./components/SolarSystem";
@@ -86,7 +86,7 @@ type Page =
 const Onboarding = lazy(() => import("./onboarding/Onboarding").then(({ Onboarding }) => ({ default: Onboarding })));
 type Dialog =
   | { kind: "orbit"; value?: Orbit }
-  | { kind: "orbit-settings"; orbitId: string }
+  | { kind: "orbit-settings"; spriteId: string }
   | { kind: "provider"; value?: Provider }
   | { kind: "project"; value?: Project }
   | { kind: "routine"; value?: Routine }
@@ -153,13 +153,13 @@ export function App() {
   const appVersion = useAppVersion();
   const [page, setPage] = useState<Page>("home");
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [threadBrowserOrbitId, setThreadBrowserOrbitId] = useState<string | null>(null);
+  const [threadBrowserSpriteId, setThreadBrowserSpriteId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [requestedOrbitSettings, setRequestedOrbitSettings] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [search, setSearch] = useState("");
-  const [previewOrbitId, setPreviewOrbitId] = useState("");
+  const [previewSpriteId, setPreviewSpriteId] = useState("");
   const [replayWelcome, setReplayWelcome] = useState(false);
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memoryOwner, setMemoryOwner] = useState("");
@@ -181,12 +181,12 @@ export function App() {
   const running = data.tasks.filter(activeTask);
   const sidebarChats = useMemo(() => conversationSidebar(data.orbits, data.conversations), [data.orbits, data.conversations]);
   const canCreateGroup = data.orbits.filter(orbit => orbit.enabled).length >= 2;
-  const currentParticipants = [...new Set(currentConversation?.orbitIds ?? [])];
+  const currentParticipants = [...new Set(currentConversation?.spriteIds ?? [])];
   const selectedDirectOrbit = page === "chat"
     ? sidebarChats.directMessages.find(item => item.conversation?.id === conversationId)?.orbit.id
     : undefined;
   const currentThreadOrbit = data.orbits.find(orbit => orbit.id === (
-    threadBrowserOrbitId && currentParticipants.includes(threadBrowserOrbitId) ? threadBrowserOrbitId : currentConversation?.leadOrbitId
+    threadBrowserSpriteId && currentParticipants.includes(threadBrowserSpriteId) ? threadBrowserSpriteId : currentConversation?.leadSpriteId
   ));
   const pendingLoginKey = Object.entries(logins)
     .filter(([, value]) => value.pending)
@@ -217,14 +217,14 @@ export function App() {
 
   useEffect(() => {
     if (!native) {
-      const pendingOrbitId = sessionStorage.getItem("solar.preview.edit-orbit");
-      if (pendingOrbitId) {
+      const pendingSpriteId = sessionStorage.getItem("solar.preview.edit-orbit");
+      if (pendingSpriteId) {
         sessionStorage.removeItem("solar.preview.edit-orbit");
-        setRequestedOrbitSettings(pendingOrbitId);
+        setRequestedOrbitSettings(pendingSpriteId);
       }
       const previewEdit = (event: Event) => {
         sessionStorage.removeItem("solar.preview.edit-orbit");
-        setRequestedOrbitSettings((event as CustomEvent<{ orbitId: string }>).detail.orbitId);
+        setRequestedOrbitSettings((event as CustomEvent<{ spriteId: string }>).detail.spriteId);
         void refresh();
       };
       window.addEventListener("solar-preview-edit-orbit", previewEdit);
@@ -232,8 +232,8 @@ export function App() {
     }
     let disposed = false;
     let cleanup: (() => void) | undefined;
-    void listen<{ orbitId: string }>("solar://edit-orbit", ({ payload }) => {
-      setRequestedOrbitSettings(payload.orbitId);
+    void listen<{ spriteId: string }>("solar://edit-orbit", ({ payload }) => {
+      setRequestedOrbitSettings(payload.spriteId);
       void refresh();
     }).then((unlisten) => {
       if (disposed) unlisten();
@@ -247,7 +247,7 @@ export function App() {
     if (!data.orbits.some((orbit) => orbit.id === requestedOrbitSettings)) return;
     setPage("orbits");
     setConversationId(null);
-    setDialog({ kind: "orbit-settings", orbitId: requestedOrbitSettings });
+    setDialog({ kind: "orbit-settings", spriteId: requestedOrbitSettings });
     setRequestedOrbitSettings(null);
   }, [requestedOrbitSettings, data.orbits]);
 
@@ -329,8 +329,8 @@ export function App() {
     setConversationId(conversation.id);
   }
   function browseSpriteThreads(orbit: Orbit) {
-    setThreadBrowserOrbitId(orbit.id);
-    setDialog({ kind: "threads", title: `${orbit.name}’s threads`, scope: { orbitId: orbit.id } });
+    setThreadBrowserSpriteId(orbit.id);
+    setDialog({ kind: "threads", title: `${orbit.name}’s threads`, scope: { spriteId: orbit.id } });
   }
   async function action(
     command: string,
@@ -354,8 +354,8 @@ export function App() {
       const conversation =
         previous ??
         (await api<Conversation>("create_conversation", {
-          orbitIds: [orbit.id],
-          leadOrbitId: orbit.id,
+          spriteIds: [orbit.id],
+          leadSpriteId: orbit.id,
           title: orbit.name,
           projectId: undefined,
         }));
@@ -487,7 +487,7 @@ export function App() {
                 >
                   <Planet identity={orbit.avatarSeed || orbit.id} color={orbit.color} name={orbit.name} size={32} />
                   <span className="sidebar-chat-name">{orbit.name}</span>
-                  <span aria-hidden="true" className={`tiny-dot ${running.some(task => task.orbitId === orbit.id) ? "working" : ""}`} />
+                  <span aria-hidden="true" className={`tiny-dot ${running.some(task => task.spriteId === orbit.id) ? "working" : ""}`} />
                 </button>
               ))}
             </nav>
@@ -748,7 +748,7 @@ export function App() {
                 <div className="orbit-grid">
                   {filteredOrbits.map((orbit) => {
                     const isWorking = running.some(
-                      (task) => task.orbitId === orbit.id,
+                      (task) => task.spriteId === orbit.id,
                     );
                     const isConnected = data.providers.some(
                       (provider) =>
@@ -1208,7 +1208,7 @@ export function App() {
                 <div className="filter-bar"><div className="search-input"><Search size={15} /><input placeholder="Search memories…" aria-label="Search memories" value={search} onChange={event => setSearch(event.target.value)} /></div>
                   <select value={memoryOwner} onChange={event => setMemoryOwner(event.target.value)} aria-label="Filter memories">
                     <option value="">All memories</option><option value="system">Solar System</option>
-                    <optgroup label="Sprites">{data.orbits.map(orbit => <option key={orbit.id} value={`orbit:${orbit.id}`}>{orbit.name}</option>)}</optgroup>
+                    <optgroup label="Sprites">{data.orbits.map(orbit => <option key={orbit.id} value={`sprite:${orbit.id}`}>{orbit.name}</option>)}</optgroup>
                     <optgroup label="Projects">{data.projects.map(project => <option key={project.id} value={`project:${project.id}`}>{project.name}</option>)}</optgroup>
                   </select>
                 </div>
@@ -1217,9 +1217,9 @@ export function App() {
                   if (!memoryOwner) return true;
                   if (memoryOwner === "system") return memoryScope(memory) === "system";
                   const [kind, owner] = memoryOwner.split(":");
-                  return kind === "orbit" ? memoryOrbitIds(memory).includes(owner) : memoryProjectIds(memory).includes(owner);
+                  return kind === "sprite" ? memorySpriteIds(memory).includes(owner) : memoryProjectIds(memory).includes(owner);
                 }).map(memory => <article className="surface-card memory-card" key={memory.id}>
-                  <div className="surface-card-title"><span className="memory-owner"><Users size={13} />{memoryScope(memory) === "system" ? "Solar System" : memoryScope(memory) === "orbit" ? memoryOrbitIds(memory).map(orbitName).join(", ") : memoryProjectIds(memory).map(id => data.projects.find(project => project.id === id)?.name ?? "Project").join(", ")}</span>
+                  <div className="surface-card-title"><span className="memory-owner"><Users size={13} />{memoryScope(memory) === "system" ? "Solar System" : memoryScope(memory) === "sprite" ? memorySpriteIds(memory).map(orbitName).join(", ") : memoryProjectIds(memory).map(id => data.projects.find(project => project.id === id)?.name ?? "Project").join(", ")}</span>
                     <button className="icon-button" aria-label="Edit memory" onClick={() => setDialog({ kind: "memory", value: memory })}><Settings2 size={14} /></button>
                     <button className="icon-button" aria-label="Delete memory" onClick={() => setConfirm({ title: "Forget this memory?", description: "This removes the shared memory for everyone attached to it. Conversation messages remain.", action: () => api("delete_memory", { id: memory.id }) })}><Trash2 size={14} /></button>
                   </div><div className="memory-content"><ReactMarkdown remarkPlugins={[remarkGfm]}>{memory.content}</ReactMarkdown></div><time>{new Date(memory.createdAt).toLocaleDateString()}</time>
@@ -1231,8 +1231,8 @@ export function App() {
                 <PageHeading title="Routines" description="Ask a Sprite in chat to set up a routine. Manage its schedule here." />
                 <div className="notice page-notice"><Clock3 size={18} /><p>Routines run while Solar is open and your computer is awake, within the Sprite’s existing permissions. Schedules use this computer’s local time.</p></div>
                 {data.routines.length ? <div className="routine-list">{data.routines.map(routine => <article className="surface-card routine-card" key={routine.id}>
-                  <Planet identity={data.orbits.find(orbit => orbit.id === routine.orbitId)?.avatarSeed || routine.orbitId} color={data.orbits.find(orbit => orbit.id === routine.orbitId)?.color} size={52} />
-                  <details className="routine-details"><summary><strong>{routine.title || routine.prompt.split("\n")[0]}</strong><span className="subtle-label">{orbitName(routine.orbitId)} · {routine.trigger === "cron" ? "Scheduled" : routine.trigger === "folder" ? "When project files change" : routine.trigger === "completion" ? "After task completion" : `Every ${routine.intervalMinutes} minutes`}</span></summary>
+                  <Planet identity={data.orbits.find(orbit => orbit.id === routine.spriteId)?.avatarSeed || routine.spriteId} color={data.orbits.find(orbit => orbit.id === routine.spriteId)?.color} size={52} />
+                  <details className="routine-details"><summary><strong>{routine.title || routine.prompt.split("\n")[0]}</strong><span className="subtle-label">{orbitName(routine.spriteId)} · {routine.trigger === "cron" ? "Scheduled" : routine.trigger === "folder" ? "When project files change" : routine.trigger === "completion" ? "After task completion" : `Every ${routine.intervalMinutes} minutes`}</span></summary>
                     <div className="routine-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{routine.prompt}</ReactMarkdown></div>
                     {routine.projectId && <p className="subtle-label">Project: {data.projects.find(project => project.id === routine.projectId)?.name ?? "Unavailable"}</p>}
                     {routine.lastRunAt && <p className="subtle-label">Last run: {new Date(routine.lastRunAt).toLocaleString()}</p>}
@@ -1331,8 +1331,8 @@ export function App() {
                     <div className="attention-preview-control">
                       <select
                         aria-label="Sprite to preview"
-                        value={data.orbits.some((orbit) => orbit.id === previewOrbitId && orbit.enabled) ? previewOrbitId : data.orbits.find((orbit) => orbit.enabled)?.id ?? ""}
-                        onChange={(event) => setPreviewOrbitId(event.target.value)}
+                        value={data.orbits.some((orbit) => orbit.id === previewSpriteId && orbit.enabled) ? previewSpriteId : data.orbits.find((orbit) => orbit.enabled)?.id ?? ""}
+                        onChange={(event) => setPreviewSpriteId(event.target.value)}
                         disabled={!data.orbits.some((orbit) => orbit.enabled)}
                       >
                         {data.orbits.filter((orbit) => orbit.enabled).map((orbit) => (
@@ -1343,8 +1343,8 @@ export function App() {
                         className="button button-secondary"
                         disabled={!data.orbits.some((orbit) => orbit.enabled)}
                         onClick={() => {
-                          const orbit = data.orbits.find((item) => item.id === previewOrbitId && item.enabled) ?? data.orbits.find((item) => item.enabled);
-                          if (orbit) void action("preview_attention", { orbitId: orbit.id });
+                          const orbit = data.orbits.find((item) => item.id === previewSpriteId && item.enabled) ?? data.orbits.find((item) => item.enabled);
+                          if (orbit) void action("preview_attention", { spriteId: orbit.id });
                         }}
                       >
                         <Bell size={14} /> Preview
@@ -1517,7 +1517,7 @@ export function App() {
         />
       )}
       {dialog?.kind === "orbit-settings" && (() => {
-        const orbit = data.orbits.find((item) => item.id === dialog.orbitId);
+        const orbit = data.orbits.find((item) => item.id === dialog.spriteId);
         return orbit ? <OrbitSettingsPanel key={orbit.id} orbit={orbit} data={data}
           onClose={() => setDialog(null)} onChanged={(change) => { if (change !== "edit") setDialog(null); void refresh(); }} /> : null;
       })()}

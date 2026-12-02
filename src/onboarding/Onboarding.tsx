@@ -52,7 +52,7 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
 }) {
   const [step, setStep] = useState<Step>(() => validStep(initialStep ?? data.settings.onboardingStep));
   const [editor, setEditor] = useState<Editor | null>(null);
-  const [selectedOrbitId, setSelectedOrbitId] = useState(data.orbits.find((orbit) => orbit.enabled)?.id ?? "");
+  const [selectedSpriteId, setSelectedSpriteId] = useState(data.orbits.find((orbit) => orbit.enabled)?.id ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [effectsBusy, setEffectsBusy] = useState(false);
@@ -73,7 +73,7 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
   const reducedMotion = Boolean(data.settings.reducedMotion);
   const index = steps.indexOf(step);
   const enabledOrbits = data.orbits.filter((orbit) => orbit.enabled);
-  const selectedOrbit = enabledOrbits.find((orbit) => orbit.id === selectedOrbitId) ?? enabledOrbits[0];
+  const selectedOrbit = enabledOrbits.find((orbit) => orbit.id === selectedSpriteId) ?? enabledOrbits[0];
   const pendingIds = Object.keys(loginPending).filter((id) => loginPending[id]).sort().join(",");
 
   useEffect(() => () => stopSoundEffects(), []);
@@ -317,7 +317,7 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
             {selectedOrbit ? <>
               <div className="onboarding-orbit-showcase" style={{ "--onboarding-orbit-color": selectedOrbit.color } as CSSProperties}><Planet identity={selectedOrbit.avatarSeed || selectedOrbit.id} color={selectedOrbit.color} name={selectedOrbit.name} size={114} /></div>
               <h2>{selectedOrbit.name}</h2><p>{selectedOrbit.role}</p>
-              <label className="field"><span>Your Sprites</span><select aria-label="Choose a Sprite to edit" value={selectedOrbit.id} onChange={(event) => setSelectedOrbitId(event.target.value)}>{enabledOrbits.map((orbit) => <option value={orbit.id} key={orbit.id}>{orbit.name} · {orbit.role}</option>)}</select></label>
+              <label className="field"><span>Your Sprites</span><select aria-label="Choose a Sprite to edit" value={selectedOrbit.id} onChange={(event) => setSelectedSpriteId(event.target.value)}>{enabledOrbits.map((orbit) => <option value={orbit.id} key={orbit.id}>{orbit.name} · {orbit.role}</option>)}</select></label>
               <button type="button" className="button button-primary" onClick={editFirstOrbit}><Settings2 size={15} />Shape this Sprite</button>
               <small>{selectedOrbit.providerId && selectedOrbit.model ? `Assigned model: ${selectedOrbit.model}` : "Choose a connection and model in their profile."}</small>
             </> : <><Planet sun color="#edb56d" name="Solar" size={100} /><h2>A teammate of your own</h2><p>Choose who joins your Solar system. No Sprites are created for you.</p><button type="button" className="button button-primary" onClick={() => setEditor({ kind: "orbit" })}><Plus size={15} />{data.orbits.length ? "Create a Sprite" : "Create your first Sprite"}</button></>}

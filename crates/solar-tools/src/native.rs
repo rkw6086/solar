@@ -110,18 +110,26 @@ impl NativeBridge {
     }
 
     #[cfg(target_os = "macos")]
-    pub async fn start_share(&mut self, orbit_id: &str) -> Result<ToolOutput, String> {
-        if self.owner.as_deref().is_some_and(|owner| owner != orbit_id) {
+    pub async fn start_share(&mut self, sprite_id: &str) -> Result<ToolOutput, String> {
+        if self
+            .owner
+            .as_deref()
+            .is_some_and(|owner| owner != sprite_id)
+        {
             return Err("Another Sprite owns the active screen-sharing session. Stop it before sharing with this Sprite.".into());
         }
         let result = self.request("share_start", json!({})).await?;
-        self.owner = Some(orbit_id.into());
+        self.owner = Some(sprite_id.into());
         Ok(ToolOutput::json(result))
     }
 
     #[cfg(target_os = "macos")]
-    pub async fn stop_share(&mut self, orbit_id: &str) -> Result<(), String> {
-        if self.owner.as_deref().is_some_and(|owner| owner != orbit_id) {
+    pub async fn stop_share(&mut self, sprite_id: &str) -> Result<(), String> {
+        if self
+            .owner
+            .as_deref()
+            .is_some_and(|owner| owner != sprite_id)
+        {
             return Err("Screen sharing belongs to another Sprite".into());
         }
         self.owner = None;
@@ -139,7 +147,7 @@ impl NativeBridge {
         context: &ToolContext,
     ) -> Result<ToolOutput, String> {
         if name != "native_permissions"
-            && (!context.screen_share_allowed || self.owner.as_deref() != Some(&context.orbit_id))
+            && (!context.screen_share_allowed || self.owner.as_deref() != Some(&context.sprite_id))
         {
             return Err("The user must explicitly share a screen with this Sprite before native observation or control".into());
         }

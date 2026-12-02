@@ -148,7 +148,7 @@ pub(crate) fn open_attention(
         .find(|item| item.id == id)
         .ok_or("This update has already been dismissed")?;
     if item.conversation_id.is_empty() {
-        crate::desktop::open_orbit_chat(app.clone(), engine.clone(), item.orbit_id)?;
+        crate::desktop::open_orbit_chat(app.clone(), engine.clone(), item.sprite_id)?;
     } else {
         crate::desktop::open_full_chat(app.clone(), item.conversation_id)?;
     }
@@ -163,15 +163,15 @@ pub(crate) fn open_attention(
 pub(crate) fn preview_attention(
     app: tauri::AppHandle,
     engine: State<'_, Arc<Engine>>,
-    orbit_id: String,
+    sprite_id: String,
 ) -> Result<(), String> {
-    let orbit = engine.orbit(&orbit_id)?;
+    let orbit = engine.orbit(&sprite_id)?;
     if !orbit.enabled {
         return Err("Choose an enabled Sprite to preview".into());
     }
     engine.request_attention(AttentionItem {
         id: format!("preview:{}", crate::model::id()),
-        orbit_id,
+        sprite_id,
         task_id: String::new(),
         conversation_id: String::new(),
         kind: "message".into(),
@@ -317,7 +317,7 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
             if last.is_none_or(|time| time.elapsed() >= Duration::from_millis(1000)) {
                 *last = Some(Instant::now());
                 if let Err(error) =
-                    crate::attention_sound::play(&current.orbit_id, settings.attention_volume)
+                    crate::attention_sound::play(&current.sprite_id, settings.attention_volume)
                 {
                     eprintln!("Could not play Sprite attention sound: {error}");
                 }
@@ -352,7 +352,7 @@ mod tests {
     fn item(id: &str, conversation: &str, kind: &str) -> AttentionItem {
         AttentionItem {
             id: id.into(),
-            orbit_id: "assistant".into(),
+            sprite_id: "assistant".into(),
             task_id: "task".into(),
             conversation_id: conversation.into(),
             kind: kind.into(),
@@ -373,7 +373,7 @@ mod tests {
                 Approval {
                     id: "approval".into(),
                     task_id: "task".into(),
-                    orbit_id: "assistant".into(),
+                    sprite_id: "assistant".into(),
                     tool: "shell_run".into(),
                     arguments: serde_json::json!({}),
                 },

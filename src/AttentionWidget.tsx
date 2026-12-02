@@ -146,7 +146,7 @@ export function AttentionWidget() {
       <div className="attention-load-error" role="status">{failure}</div>
     ) : null;
   }
-  const orbit = data.orbits.find((item) => item.id === displayed.orbitId);
+  const orbit = data.orbits.find((item) => item.id === displayed.spriteId);
   const name = orbit?.name ?? "Your Sprite";
   const color = orbit?.color ?? "#e8aa62";
   const remaining = Math.max(0, state.items.length - 1);

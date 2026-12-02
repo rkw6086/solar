@@ -38,7 +38,7 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose 
       {visible.length === 0 && <p className="muted">{search ? "No threads match your search." : routineHistory ? "No linked runs yet." : "No threads yet."}</p>}
       <ul className="thread-browser-list">{visible.map(thread => {
         const isRun = isRoutineRun(thread);
-        const group = new Set(thread.orbitIds).size > 1;
+        const group = new Set(thread.spriteIds).size > 1;
         const project = data.projects.find(item => item.id === thread.projectId);
         const Icon = isRun ? Clock3 : group ? Users : project ? Folder : MessageCircle;
         const created = Date.parse(thread.createdAt);

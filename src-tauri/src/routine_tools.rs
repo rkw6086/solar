@@ -130,7 +130,7 @@ fn direct_task(ctx: &RunContext) -> Result<(), String> {
 }
 
 fn visible_routine(routine: &Routine, ctx: &RunContext, projects: &[String]) -> bool {
-    routine.orbit_id == ctx.task.orbit_id
+    routine.sprite_id == ctx.task.sprite_id
         && routine
             .project_id
             .as_ref()
@@ -149,7 +149,7 @@ fn routine_view(routine: &Routine) -> Value {
     // scheduler state, not useful context for the model or user.
     json!({
         "id": routine.id,
-        "orbitId": routine.orbit_id,
+        "spriteId": routine.sprite_id,
         "title": routine.title,
         "cron": routine.cron,
         "prompt": routine.prompt,
@@ -197,7 +197,7 @@ impl Engine {
                     title: args.title,
                     cron: args.cron,
                     id: String::new(),
-                    orbit_id: ctx.task.orbit_id.clone(),
+                    sprite_id: ctx.task.sprite_id.clone(),
                     prompt: args.prompt,
                     trigger: args.trigger,
                     interval_minutes: args.interval_minutes,
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn creation_rejects_owner_and_scheduler_state_injection() {
         for (key, value) in [
-            ("orbitId", json!("someone-else")),
+            ("spriteId", json!("someone-else")),
             ("id", json!("existing-routine")),
             ("lastRunAt", json!("1970-01-01T00:00:00Z")),
             ("observedSignature", json!("fake")),

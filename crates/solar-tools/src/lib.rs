@@ -56,7 +56,7 @@ impl LocalAccess {
 #[derive(Clone, Debug)]
 pub struct ToolContext {
     pub local_access: LocalAccess,
-    pub orbit_id: String,
+    pub sprite_id: String,
     /// Trusted Solar-owned Orbit directory, separate from its file-tool workspace.
     pub data_directory: PathBuf,
     pub workspace: PathBuf,
@@ -267,11 +267,11 @@ impl ToolBroker {
             mcp.invalidate_before(generation).await;
         }
     }
-    pub async fn start_screen_share(&self, orbit_id: &str) -> Result<ToolOutput, String> {
-        self.native.lock().await.start_share(orbit_id).await
+    pub async fn start_screen_share(&self, sprite_id: &str) -> Result<ToolOutput, String> {
+        self.native.lock().await.start_share(sprite_id).await
     }
-    pub async fn stop_screen_share(&self, orbit_id: &str) -> Result<(), String> {
-        self.native.lock().await.stop_share(orbit_id).await
+    pub async fn stop_screen_share(&self, sprite_id: &str) -> Result<(), String> {
+        self.native.lock().await.stop_share(sprite_id).await
     }
 
     pub async fn shutdown(&self) {

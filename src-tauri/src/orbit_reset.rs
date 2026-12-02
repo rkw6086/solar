@@ -3,25 +3,25 @@ use std::{sync::Arc, time::Duration};
 
 struct ResetGuard<'a> {
     engine: &'a Engine,
-    orbit_id: String,
+    sprite_id: String,
 }
 
 impl Drop for ResetGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut resetting) = self.engine.resetting_orbits.lock() {
-            resetting.remove(&self.orbit_id);
+            resetting.remove(&self.sprite_id);
         }
     }
 }
 
 impl Engine {
-    pub async fn reset_orbit_data(&self, orbit_id: &str, confirmed: bool) -> Result<(), String> {
+    pub async fn reset_orbit_data(&self, sprite_id: &str, confirmed: bool) -> Result<(), String> {
         if !confirmed {
             return Err("Confirm clearing this Sprite's conversations and memory first.".into());
         }
         let _reset = self.reset_operations.read().await;
         self.ensure_running()?;
-        self.orbit(orbit_id)?;
+        self.orbit(sprite_id)?;
         // Match enqueue's lock order so no accepted message slips into reset.
         {
             let _active = self.active.lock().map_err(|_| "Task state unavailable")?;
@@ -29,20 +29,20 @@ impl Engine {
                 .resetting_orbits
                 .lock()
                 .map_err(|_| "Sprite reset state unavailable")?;
-            if !resetting.insert(orbit_id.to_owned()) {
+            if !resetting.insert(sprite_id.to_owned()) {
                 return Err("This Sprite is already clearing its saved data.".into());
             }
         }
         let _guard = ResetGuard {
             engine: self,
-            orbit_id: orbit_id.to_owned(),
+            sprite_id: sprite_id.to_owned(),
         };
-        self.cancel_summary(Some(orbit_id));
+        self.cancel_summary(Some(sprite_id));
         let tasks: Vec<Task> = self
             .store
             .list::<Task>("tasks")?
             .into_iter()
-            .filter(|task| task.orbit_id == orbit_id)
+            .filter(|task| task.sprite_id == sprite_id)
             .collect();
         for task in &tasks {
             self.stop_task(&task.id)?;
@@ -65,26 +65,26 @@ impl Engine {
             .orbit_locks
             .lock()
             .map_err(|_| "Sprite lock unavailable")?
-            .entry(orbit_id.into())
+            .entry(sprite_id.into())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone();
         let _orbit = tokio::time::timeout(Duration::from_secs(10), lock.lock_owned())
             .await
             .map_err(|_| "The Sprite is busy. Stop its work and try again.")?;
         self.ensure_running()?;
-        self.orbit(orbit_id)?;
+        self.orbit(sprite_id)?;
         let private_chats: Vec<String> = self
             .store
             .list::<crate::model::Conversation>("conversations")?
             .into_iter()
-            .filter(|chat| chat.orbit_ids.len() == 1 && chat.orbit_ids[0] == orbit_id)
+            .filter(|chat| chat.sprite_ids.len() == 1 && chat.sprite_ids[0] == sprite_id)
             .map(|chat| chat.id)
             .collect();
-        self.store.reset_orbit_data(orbit_id)?;
+        self.store.reset_orbit_data(sprite_id)?;
         for conversation_id in private_chats {
             self.clear_conversation_attachments(&conversation_id)?;
         }
-        self.clear_orbit_attention(orbit_id);
+        self.clear_orbit_attention(sprite_id);
         self.changed();
         Ok(())
     }
@@ -95,13 +95,13 @@ impl Engine {
 pub(crate) async fn reset_orbit(
     window: tauri::WebviewWindow,
     engine: tauri::State<'_, Arc<Engine>>,
-    orbit_id: String,
+    sprite_id: String,
     confirmed: bool,
 ) -> Result<(), String> {
-    if window.label() != "main" && window.label() != format!("chat-{orbit_id}") {
+    if window.label() != "main" && window.label() != format!("chat-{sprite_id}") {
         return Err("Open this Sprite's chat or Solar settings to clear its data.".into());
     }
-    engine.reset_orbit_data(&orbit_id, confirmed).await
+    engine.reset_orbit_data(&sprite_id, confirmed).await
 }
 
 #[cfg(test)]
@@ -148,7 +148,7 @@ mod tests {
                 .save_message(&Message {
                     id: id.into(),
                     conversation_id: chat.id.clone(),
-                    orbit_id: Some("assistant".into()),
+                    sprite_id: Some("assistant".into()),
                     role: "assistant".into(),
                     content: id.into(),
                     created_at: now(),
@@ -160,10 +160,10 @@ mod tests {
         for owner in ["assistant", "other"] {
             engine
                 .save_memory(Memory {
-                    orbit_ids: Vec::new(),
+                    sprite_ids: Vec::new(),
                     project_ids: Vec::new(),
                     id: format!("memory-{owner}"),
-                    orbit_id: Some(owner.into()),
+                    sprite_id: Some(owner.into()),
                     project_id: None,
                     content: "Remember this".into(),
                     created_at: now(),

@@ -62,7 +62,7 @@ impl Engine {
                 .attention
                 .lock()
                 .map_err(|_| "Attention state unavailable")?;
-            if !self.orbit(&item.orbit_id)?.enabled {
+            if !self.orbit(&item.sprite_id)?.enabled {
                 return Ok(());
             }
             queue.push(item)
@@ -98,11 +98,11 @@ impl Engine {
         }
     }
 
-    pub(crate) fn clear_orbit_attention(&self, orbit_id: &str) {
+    pub(crate) fn clear_orbit_attention(&self, sprite_id: &str) {
         let removed = self
             .attention
             .lock()
-            .map(|mut queue| queue.retain(|item| item.orbit_id != orbit_id))
+            .map(|mut queue| queue.retain(|item| item.sprite_id != sprite_id))
             .unwrap_or(false);
         if removed {
             self.attention_changed();
@@ -122,7 +122,7 @@ mod tests {
     fn item(id: &str, kind: &str) -> AttentionItem {
         AttentionItem {
             id: id.into(),
-            orbit_id: "assistant".into(),
+            sprite_id: "assistant".into(),
             task_id: "task".into(),
             conversation_id: "chat".into(),
             kind: kind.into(),
@@ -186,7 +186,7 @@ mod tests {
         let approval = Approval {
             id: "a".into(),
             task_id: "task".into(),
-            orbit_id: "assistant".into(),
+            sprite_id: "assistant".into(),
             tool: "shell_run".into(),
             arguments: serde_json::json!({}),
         };

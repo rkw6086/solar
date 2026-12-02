@@ -21,7 +21,7 @@ import type {
 } from "../types";
 import { Modal } from "./Modal";
 const CronEditor = lazy(() => import("./CronEditor").then(module => ({ default: module.CronEditor })));
-import { memoryOrbitIds, memoryProjectIds, memoryScope } from "./memoryScope";
+import { memorySpriteIds, memoryProjectIds, memoryScope } from "./memoryScope";
 import { Planet } from "./Planet";
 import { ModelPicker } from "./ModelPicker";
 import { OrbitProgress } from "./OrbitProgress";
@@ -444,8 +444,8 @@ export function GroupForm({
             const conversation = await api<Conversation>(
               "create_conversation",
               {
-                orbitIds: participants,
-                leadOrbitId: lead,
+                spriteIds: participants,
+                leadSpriteId: lead,
                 title: title || "Team conversation",
                 projectId: projectId || undefined,
               },
@@ -674,34 +674,34 @@ export function ProjectForm({
 export function MemoryForm({ data, existing, onClose, onSaved }: {
   data: Bootstrap; existing?: Memory; onClose: () => void; onSaved: () => void;
 }) {
-  const [scope, setScope] = useState<"system" | "orbit" | "project">(existing ? memoryScope(existing) : "system");
-  const [orbitIds, setOrbitIds] = useState(existing ? memoryOrbitIds(existing) : []);
+  const [scope, setScope] = useState<"system" | "sprite" | "project">(existing ? memoryScope(existing) : "system");
+  const [spriteIds, setSpriteIds] = useState(existing ? memorySpriteIds(existing) : []);
   const [projectIds, setProjectIds] = useState(existing ? memoryProjectIds(existing) : []);
   const [content, setContent] = useState(existing?.content ?? "");
   const status = useSubmit(onSaved);
-  const choices = scope === "orbit" ? data.orbits : data.projects;
-  const selected = scope === "orbit" ? orbitIds : projectIds;
+  const choices = scope === "sprite" ? data.orbits : data.projects;
+  const selected = scope === "sprite" ? spriteIds : projectIds;
   function toggle(value: string) {
     const next = selected.includes(value) ? selected.filter(item => item !== value) : [...selected, value];
-    if (scope === "orbit") setOrbitIds(next); else setProjectIds(next);
+    if (scope === "sprite") setSpriteIds(next); else setProjectIds(next);
   }
   return <Modal title={existing ? "Edit memory" : "Something worth remembering"}
     subtitle="Share a fact with the whole Solar System, selected Sprites, or selected projects."
     onClose={onClose} dismissible={!status.busy}>
     <form onSubmit={event => { event.preventDefault(); void status.submit(async () => {
-      if (scope !== "system" && !selected.length) throw new Error(`Choose at least one ${scope === "orbit" ? "Sprite" : "project"}.`);
+      if (scope !== "system" && !selected.length) throw new Error(`Choose at least one ${scope === "sprite" ? "Sprite" : "project"}.`);
       return api("save_memory", { memory: { id: existing?.id ?? id(), content,
         createdAt: existing?.createdAt ?? new Date().toISOString(),
-        orbitIds: scope === "orbit" ? orbitIds : [], projectIds: scope === "project" ? projectIds : [],
-        orbitId: null, projectId: null } });
+        spriteIds: scope === "sprite" ? spriteIds : [], projectIds: scope === "project" ? projectIds : [],
+        spriteId: null, projectId: null } });
     }); }}>
       <div className="form-body">
         <label className="field"><span>Share with</span><select aria-label="Share with" value={scope} onChange={event => setScope(event.target.value as typeof scope)}>
-          <option value="system">Entire Solar System</option><option value="orbit">Selected Sprites</option><option value="project">Selected projects</option>
-        </select><small>{scope === "system" ? "Every Sprite can see and update this memory." : scope === "orbit" ? "Choose one or more Sprites that should share this memory." : "Sprites can use this memory when they have access to one of these projects."}</small></label>
-        {scope !== "system" && <fieldset className="memory-share-options"><legend>{scope === "orbit" ? "Sprites" : "Projects"}</legend>
+          <option value="system">Entire Solar System</option><option value="sprite">Selected Sprites</option><option value="project">Selected projects</option>
+        </select><small>{scope === "system" ? "Every Sprite can see and update this memory." : scope === "sprite" ? "Choose one or more Sprites that should share this memory." : "Sprites can use this memory when they have access to one of these projects."}</small></label>
+        {scope !== "system" && <fieldset className="memory-share-options"><legend>{scope === "sprite" ? "Sprites" : "Projects"}</legend>
           {choices.map(choice => <label className="check-row" key={choice.id}><input type="checkbox" checked={selected.includes(choice.id)} onChange={() => toggle(choice.id)} /><span>{choice.name}</span></label>)}
-          {!choices.length && <p className="subtle-label">Add {scope === "orbit" ? "a Sprite" : "a project"} first, or share with the entire Solar System.</p>}
+          {!choices.length && <p className="subtle-label">Add {scope === "sprite" ? "a Sprite" : "a project"} first, or share with the entire Solar System.</p>}
         </fieldset>}
         <label className="field"><span>Memory</span><textarea required maxLength={16000} rows={6} value={content} onChange={event => setContent(event.target.value)} placeholder="Preferences, decisions, context, or a useful fact." /></label>
       </div><FormFooter {...status} label="Save memory" onClose={onClose} />

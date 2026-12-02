@@ -3,7 +3,7 @@ import test from "node:test";
 import { associatedThreads, conversationSidebar } from "./conversationSidebar.ts";
 
 const orbit = (id, name = id) => ({ id, name });
-const conversation = (id, orbitIds, createdAt = "2026-11-21T12:00:00Z") => ({ id, orbitIds, createdAt, title: id });
+const conversation = (id, spriteIds, createdAt = "2026-11-21T12:00:00Z") => ({ id, spriteIds, createdAt, title: id });
 
 test("direct messages list every Sprite and select its most recent direct conversation", () => {
   const orbits = [orbit("c", "Zora"), orbit("b", "Nova"), orbit("a", "Aster")];
@@ -74,7 +74,7 @@ test("routine, project and group threads stay discoverable without replacing a S
     conversation("gary-direct", ["gary"], "2026-11-25"),
   ];
   assert.equal(conversationSidebar([orbit("halo")], rows).directMessages[0].conversation.id, "direct");
-  assert.deepEqual(associatedThreads(rows, { orbitId: "halo" }).map(row => row.id),
+  assert.deepEqual(associatedThreads(rows, { spriteId: "halo" }).map(row => row.id),
     ["last-run", "first-run", "meeting", "unlinked-run", "project", "direct"]);
   assert.deepEqual(associatedThreads(rows, { routineId: "deploy" }).map(row => row.id), ["last-run", "first-run"]);
 });

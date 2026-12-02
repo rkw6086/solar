@@ -1055,7 +1055,7 @@ mod tests {
         std::os::unix::fs::symlink("/bin/sh", &alias).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "shell-alias-test".into(),
+            sprite_id: "shell-alias-test".into(),
             data_directory: workspace.clone(),
             workspace,
             allowed_roots: vec![],
@@ -1099,7 +1099,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "runtime-test".into(),
+            sprite_id: "runtime-test".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -1143,7 +1143,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "paths".into(),
+            sprite_id: "paths".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -1232,7 +1232,7 @@ mod tests {
         std::os::unix::fs::symlink(&shared, &link).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            orbit_id: "browser-boundary".into(),
+            sprite_id: "browser-boundary".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],

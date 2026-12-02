@@ -37,7 +37,7 @@ struct MasterConfig {
 impl Default for MasterConfig {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             settings: Settings::default(),
             providers: vec![],
             projects: vec![],
@@ -146,12 +146,16 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
 }
 
 fn write_toml(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let text = toml::to_string_pretty(value)
+        .map_err(|e| format!("Cannot encode {}: {e}", path.display()))?;
+    write_config_text(path, &text)
+}
+
+fn write_config_text(path: &Path, text: &str) -> Result<(), String> {
     secure_file(path)?;
     if path.try_exists().map_err(|e| e.to_string())? {
         let _: toml::Value = read_toml(path)?;
     }
-    let text = toml::to_string_pretty(value)
-        .map_err(|e| format!("Cannot encode {}: {e}", path.display()))?;
     let temporary = path.with_file_name(format!(".config-{}.tmp", crate::model::id()));
     let result = (|| {
         let mut options = fs::OpenOptions::new();
@@ -180,8 +184,62 @@ fn write_toml(path: &Path, value: &impl Serialize) -> Result<(), String> {
     result
 }
 
+// Locate old fields by their TOML parse spans. Replacing only those spans keeps table
+// order, comments, unrelated hand-edited settings and occurrences inside quoted text.
+fn upgrade_master_text(text: &str) -> Result<Option<String>, String> {
+    type Fields = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Stored {
+        version: Option<toml::Spanned<u32>>,
+        shared_folders: Vec<Fields>,
+        routines: Vec<Fields>,
+    }
+    let stored: Stored =
+        toml::from_str(text).map_err(|e| format!("Invalid master config.toml: {e}"))?;
+    let version = stored.version.as_ref().map(|v| *v.get_ref()).unwrap_or(1);
+    if !matches!(version, 1 | 2) {
+        return Err("Unsupported Solar config.toml version".into());
+    }
+    let mut edits = Vec::new();
+    for (rows, old, new) in [
+        (&stored.shared_folders, "orbitIds", "spriteIds"),
+        (&stored.routines, "orbitId", "spriteId"),
+    ] {
+        for row in rows {
+            if let Some(key) = row.keys().find(|k| k.get_ref() == old) {
+                if version == 2 {
+                    return Err(format!(
+                        "Version 2 master config.toml uses {new}. Replace the obsolete {old} field."
+                    ));
+                }
+                if row.keys().any(|k| k.get_ref() == new) {
+                    return Err(format!("Conflicting {old} and {new} in master config.toml"));
+                }
+                edits.push((key.span(), new));
+            }
+        }
+    }
+    if version == 1 {
+        if let Some(v) = stored.version {
+            edits.push((v.span(), "2"));
+        } else {
+            edits.push((0..0, "version = 2\n"));
+        }
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    edits.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    let mut updated = text.to_owned();
+    for (span, replacement) in edits {
+        updated.replace_range(span, replacement);
+    }
+    Ok(Some(updated))
+}
+
 fn validate_master(master: &MasterConfig) -> Result<(), String> {
-    if master.version != 1 {
+    if master.version != 2 {
         return Err("Unsupported Solar config.toml version".into());
     }
     let settings = &master.settings;
@@ -256,8 +314,16 @@ impl ProfileConfig {
         secure_directory(&root.join("orbits"))?;
         let path = root.join("config.toml");
         let exists = path.try_exists().map_err(|e| e.to_string())?;
+        let mut migrated_text = None;
         let master: MasterConfig = if exists {
-            read_toml(&path)?
+            secure_file(&path)?;
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let upgraded = upgrade_master_text(&text)?;
+            let config = toml::from_str(upgraded.as_deref().unwrap_or(&text))
+                .map_err(|e| format!("Invalid Solar configuration {}: {e}", path.display()))?;
+            migrated_text = upgraded.map(|updated| (text, updated));
+            config
         } else {
             MasterConfig::default()
         };
@@ -338,7 +404,16 @@ impl ProfileConfig {
                 return Err(format!("Invalid or duplicate {kind} id in config.toml"));
             }
         }
-        if !exists {
+        if let Some((original, updated)) = migrated_text {
+            let current = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            if current == original {
+                write_config_text(&path, &updated)?;
+            } else if current != updated {
+                return Err(
+                    "Master config.toml changed during startup. Restart Solar to reload it.".into(),
+                );
+            }
+        } else if !exists {
             write_toml(&path, &master)?;
         }
         Ok(Self {
@@ -483,7 +558,7 @@ impl ProfileConfig {
         Err("Cannot allocate a Sprite data directory".into())
     }
 
-    fn check_external_edits(&self, orbit_id: Option<&str>) -> Result<(), String> {
+    fn check_external_edits(&self, sprite_id: Option<&str>) -> Result<(), String> {
         let disk: MasterConfig = read_toml(&self.root.join("config.toml"))?;
         validate_master(&disk)?;
         if serde_json::to_value(&disk).map_err(|e| e.to_string())?
@@ -491,7 +566,7 @@ impl ProfileConfig {
         {
             return Err("config.toml changed outside Solar. Restart Solar to reload it before saving settings.".into());
         }
-        if let Some(id) = orbit_id
+        if let Some(id) = sprite_id
             && let Some(previous) = self.profiles.get(id)
         {
             let disk: OrbitConfig = read_toml(&self.orbit_dir(id)?.join("config.toml"))?;
