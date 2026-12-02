@@ -63,6 +63,8 @@ export interface Conversation {
   leadOrbitId: string;
   projectId?: string;
   createdAt: string;
+  routineId?: string;
+  routineRun?: boolean;
 }
 
 export interface ChatAttachment {

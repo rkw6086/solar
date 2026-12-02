@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationSidebar } from "./conversationSidebar.ts";
+import { associatedThreads, conversationSidebar } from "./conversationSidebar.ts";
 
 const orbit = (id, name = id) => ({ id, name });
 const conversation = (id, orbitIds, createdAt = "2026-11-21T12:00:00Z") => ({ id, orbitIds, createdAt, title: id });
@@ -61,4 +61,20 @@ test("empty workspaces stay empty and large teams are never truncated", () => {
   assert.deepEqual(rows.map(item => item.orbit.name), Array.from({ length: 18 }, (_, index) => `Sprite ${index}`));
   const ties = conversationSidebar([orbit("z", "nova"), orbit("a", "Nova")], []).directMessages;
   assert.deepEqual(ties.map(item => item.orbit.id), ["a", "z"]);
+});
+
+test("routine, project and group threads stay discoverable without replacing a Sprite’s DM", () => {
+  const rows = [
+    conversation("direct", ["halo"], "2026-11-19"),
+    { ...conversation("project", ["halo"], "2026-11-20"), projectId: "docs" },
+    { ...conversation("last-run", ["halo"], "2026-11-24"), routineId: "deploy", routineRun: true },
+    { ...conversation("first-run", ["halo"], "2026-11-23"), routineId: "deploy", routineRun: true },
+    { ...conversation("unlinked-run", ["halo"], "2026-11-21"), routineRun: true },
+    conversation("meeting", ["gary", "halo"], "2026-11-22"),
+    conversation("gary-direct", ["gary"], "2026-11-25"),
+  ];
+  assert.equal(conversationSidebar([orbit("halo")], rows).directMessages[0].conversation.id, "direct");
+  assert.deepEqual(associatedThreads(rows, { orbitId: "halo" }).map(row => row.id),
+    ["last-run", "first-run", "meeting", "unlinked-run", "project", "direct"]);
+  assert.deepEqual(associatedThreads(rows, { routineId: "deploy" }).map(row => row.id), ["last-run", "first-run"]);
 });

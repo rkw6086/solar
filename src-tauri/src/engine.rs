@@ -148,6 +148,7 @@ impl Engine {
             reset_operations: tokio::sync::RwLock::new(()),
         });
         engine.initialize_profile()?;
+        engine.link_legacy_routine_threads()?;
         engine.recover()?;
         Ok(engine)
     }
@@ -216,13 +217,17 @@ impl Engine {
             projects: self.store.list("projects")?,
             shared_folders: self.store.list("shared_folders")?,
             conversations: self.store.list("conversations")?,
-            routines: self.store.list("routines")?,
-            tasks: self
+            routines: self
                 .store
-                .list::<Task>("tasks")?
+                .list::<Routine>("routines")?
                 .into_iter()
-                .take(100)
+                .map(|mut routine| {
+                    // The folder watcher snapshot is only used by the scheduler.
+                    routine.observed_signature = None;
+                    routine
+                })
                 .collect(),
+            tasks: self.store.recent_tasks(100)?,
             approvals: self
                 .approvals
                 .lock()
@@ -611,6 +616,17 @@ impl Engine {
         title: String,
         project_id: Option<String>,
     ) -> Result<Conversation, String> {
+        self.create_conversation_with_routine(orbit_ids, lead_orbit_id, title, project_id, None)
+    }
+
+    pub(crate) fn create_conversation_with_routine(
+        &self,
+        orbit_ids: Vec<String>,
+        lead_orbit_id: String,
+        title: String,
+        project_id: Option<String>,
+        routine_id: Option<String>,
+    ) -> Result<Conversation, String> {
         self.ensure_running()?;
         let _lock = self
             .conversation_creation
@@ -636,16 +652,12 @@ impl Engine {
             }
         }
         if orbit_ids.len() == 1
-            && !title.starts_with("Routine ·")
+            && routine_id.is_none()
             && let Some(existing) = self
                 .store
                 .list::<Conversation>("conversations")?
                 .into_iter()
-                .find(|c| {
-                    c.orbit_ids == orbit_ids
-                        && c.project_id == project_id
-                        && !c.title.starts_with("Routine ·")
-                })
+                .find(|c| c.orbit_ids == orbit_ids && c.project_id == project_id && !c.is_routine())
         {
             return Ok(existing);
         }
@@ -660,6 +672,8 @@ impl Engine {
             lead_orbit_id,
             project_id,
             created_at: now(),
+            routine_run: routine_id.is_some(),
+            routine_id,
         };
         self.store
             .put("conversations", &conversation.id, &conversation)?;

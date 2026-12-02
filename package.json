@@ -31,6 +31,7 @@
   "dependencies": {
     "@codemirror/lang-json": "6.0.2",
     "@codemirror/lint": "6.9.8",
+    "@tanstack/react-virtual": "3.14.31",
     "@tauri-apps/api": "^2.10.1",
     "@uiw/react-codemirror": "4.25.13",
     "antd": "6.3.5",

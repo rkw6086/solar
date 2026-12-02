@@ -66,6 +66,17 @@ pub struct Conversation {
     pub lead_orbit_id: String,
     pub project_id: Option<String>,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
+    // Older routine threads can be identified even when the routine was renamed or deleted.
+    #[serde(default)]
+    pub routine_run: bool,
+}
+
+impl Conversation {
+    pub(crate) fn is_routine(&self) -> bool {
+        self.routine_run || self.routine_id.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -206,8 +206,11 @@ pub(crate) fn cancel_orbit_chat_dismissal(window: &tauri::WebviewWindow) {
 }
 
 #[tauri::command]
-fn get_bootstrap(engine: AppState<'_>) -> Result<Bootstrap, String> {
-    engine.bootstrap()
+async fn get_bootstrap(engine: AppState<'_>) -> Result<Bootstrap, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.bootstrap())
+        .await
+        .map_err(|_| "Could not load Solar workspace".to_string())?
 }
 #[tauri::command]
 fn get_orbit_cli_setup(
@@ -306,8 +309,14 @@ fn create_conversation(
     engine.create_conversation(orbit_ids, lead_orbit_id, title, project_id)
 }
 #[tauri::command]
-fn get_messages(engine: AppState<'_>, conversation_id: String) -> Result<Vec<Message>, String> {
-    engine.messages(&conversation_id)
+async fn get_messages(
+    engine: AppState<'_>,
+    conversation_id: String,
+) -> Result<Vec<Message>, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.messages(&conversation_id))
+        .await
+        .map_err(|_| "Could not load conversation messages".to_string())?
 }
 #[tauri::command]
 fn send_message(
@@ -770,21 +779,16 @@ pub(crate) fn open_orbit_chat(
     orbit_id: String,
 ) -> Result<(), String> {
     let orbit = engine.orbit(&orbit_id)?;
+    let direct_chat = || {
+        engine.create_conversation(
+            vec![orbit_id.clone()],
+            orbit_id.clone(),
+            orbit.name.clone(),
+            None,
+        )
+    };
     if launcher_open(&app) {
-        let conversation = engine
-            .bootstrap()?
-            .conversations
-            .into_iter()
-            .find(|c| c.orbit_ids.len() == 1 && c.orbit_ids[0] == orbit_id)
-            .map(Ok)
-            .unwrap_or_else(|| {
-                engine.create_conversation(
-                    vec![orbit_id.clone()],
-                    orbit_id.clone(),
-                    orbit.name.clone(),
-                    None,
-                )
-            })?;
+        let conversation = direct_chat()?;
         return open_full_chat(app, conversation.id);
     }
     let label = format!("chat-{orbit_id}");
@@ -799,20 +803,7 @@ pub(crate) fn open_orbit_chat(
         .or_else(|| app.get_webview_window("sun"))
         .and_then(|w| Some((w.outer_position().ok()?, w.scale_factor().ok()?)))
         .map(|(p, s)| p.to_logical::<f64>(s));
-    let conversation = engine
-        .bootstrap()?
-        .conversations
-        .into_iter()
-        .find(|c| c.orbit_ids.len() == 1 && c.orbit_ids[0] == orbit_id)
-        .map(Ok)
-        .unwrap_or_else(|| {
-            engine.create_conversation(
-                vec![orbit_id.clone()],
-                orbit_id.clone(),
-                orbit.name.clone(),
-                None,
-            )
-        })?;
+    let conversation = direct_chat()?;
     crate::desktop_chat::register_popup(&app, &label, &conversation);
     let mut builder = WebviewWindowBuilder::new(
         &app,
@@ -1348,6 +1339,7 @@ pub fn run() {
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             let _ = app_handle.emit("solar://state", ());
+                            let _ = app_handle.emit("solar://messages-invalidated", ());
                             crate::desktop_attention::refresh(&app_handle);
                         }
                         Err(_) => break,

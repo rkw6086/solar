@@ -11,3 +11,8 @@ test("new streamed messages are appended without duplicate IDs", () => {
 test("late events from a previous conversation never cross into the next chat", () => {
   assert.deepEqual(mergeChatMessages([message("1", "new", "next")], [message("2", "old", "chat")], "next"), [message("1", "new", "next")]);
 });
+test("a reply missing from a recovery snapshot stays before newer persisted messages", () => {
+  const reply = { ...message("reply", "streamed"), createdAt: "2026-11-19T00:00:01Z" };
+  const later = { ...message("tool", "result"), createdAt: "2026-11-19T00:00:02Z" };
+  assert.deepEqual(mergeChatMessages([later], [reply], "chat"), [reply, later]);
+});

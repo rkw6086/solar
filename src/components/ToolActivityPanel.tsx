@@ -21,10 +21,10 @@ function FileDiff({ diff }: { diff: ToolFileDiff }) {
   </details>;
 }
 
-export function ToolActivityPanel({ message, servers = [] }: { message: Message; servers?: McpServer[] }) {
+export function ToolActivityPanel({ message, servers = [], expansion }: { message: Message; servers?: McpServer[]; expansion?: Map<string, boolean> }) {
   const view = presentTool(message, servers);
   const running = view.status === "running";
-  const [open, setOpen] = useState(view.category === "shell" || view.diffs.length > 0);
+  const [open, setOpen] = useState(() => expansion?.get(message.id) ?? (view.category === "shell" || view.diffs.length > 0));
   const [following, setFollowing] = useState(true);
   const output = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
@@ -40,7 +40,11 @@ export function ToolActivityPanel({ message, servers = [] }: { message: Message;
     if (output.current) output.current.scrollTop = output.current.scrollHeight;
   }
   return <details className={`tool-activity tool-${view.category} tool-status-${view.status}`} open={open}
-    onToggle={(event) => setOpen(event.currentTarget.open)}>
+    onToggle={(event) => {
+      const expanded = event.currentTarget.open;
+      expansion?.set(message.id, expanded);
+      setOpen(expanded);
+    }}>
     <summary>
       <span className="tool-kind-icon"><Icon size={16} /></span>
       <span className="tool-heading"><strong>{view.title}{view.diffs.length > 0 && <em className="tool-file-count">{view.diffs.length} {view.diffs.length === 1 ? "file changed" : "files changed"}</em>}</strong><span>{view.summary}</span></span>
@@ -50,7 +54,7 @@ export function ToolActivityPanel({ message, servers = [] }: { message: Message;
       </span>
       <ChevronDown className="tool-chevron" size={14} />
     </summary>
-    <div className="tool-activity-body">
+    {open && <div className="tool-activity-body">
       {view.command && <pre className="tool-command" aria-label="Shell command"><code>{view.command}</code></pre>}
       {view.directory && <p className="tool-directory"><span>Working folder</span>{view.directory}</p>}
       {hasOutput ? <div className="tool-output-region">
@@ -66,7 +70,7 @@ export function ToolActivityPanel({ message, servers = [] }: { message: Message;
       {view.failure && <p className="tool-failure">{view.failure}</p>}
       {view.truncated && <p className="tool-note">Output was shortened to keep this conversation responsive.</p>}
       {view.diffs.length > 0 && <section className="tool-diffs" aria-label="File changes"><h4>File changes <span>observed during this tool</span></h4>{view.diffs.map((diff, index) => <FileDiff key={`${diff.path}-${index}`} diff={diff} />)}</section>}
-    </div>
+    </div>}
   </details>;
 }
 

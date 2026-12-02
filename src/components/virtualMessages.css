@@ -1,0 +1,10 @@
+.virtual-message-list {
+  position: relative;
+  overflow-anchor: none;
+}
+
+.virtual-message-row {
+  display: flow-root;
+  position: absolute;
+  inset: 0 0 auto;
+}

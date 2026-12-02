@@ -5,6 +5,7 @@ import { orbitProfileNeedsGeneration } from "./components/orbitProfile";
 import { previewProjectLocation } from "./projectLocation";
 import { previewMcpJson } from "./components/mcpPreview";
 import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
+import { isDirectThread } from "./components/conversationSidebar";
 import type {
   AttentionItem,
   AttentionState,
@@ -168,8 +169,10 @@ async function previewCommand(
     }
     case "cancel_orbit_prompt_analysis":
       return;
-    case "get_bootstrap":
-      return { ...structuredClone(preview), attentionItems: structuredClone(previewAttention) };
+    case "get_bootstrap": {
+      const { messages: _messages, memories: _memories, ...bootstrap } = preview;
+      return structuredClone({ ...bootstrap, attentionItems: previewAttention });
+    }
     case "save_onboarding_progress": {
       const step = requiredString(args, "step");
       if (!["birth", "welcome", "team", "desktop", "connection", "orbit", "workspace", "ready"].includes(step)) throw new Error("Unknown welcome step");
@@ -203,7 +206,7 @@ async function previewCommand(
       const orbit = preview.orbits.find((item) => item.id === args.orbitId && item.enabled);
       if (!orbit) throw new Error("Choose an enabled Sprite to preview.");
       const conversation = preview.conversations.find((item) =>
-        item.orbitIds.length === 1 && item.orbitIds[0] === orbit.id,
+        isDirectThread(item, orbit.id),
       );
       previewAttention.push({
         id: crypto.randomUUID(),
@@ -306,6 +309,11 @@ async function previewCommand(
       savePreview();
       return;
     case "create_conversation": {
+      const ids = args.orbitIds as string[];
+      if (ids.length === 1) {
+        const existing = preview.conversations.find(item => isDirectThread(item, ids[0], args.projectId as string | undefined));
+        if (existing) return existing;
+      }
       const conversation = {
         ...args,
         id: crypto.randomUUID(),
@@ -561,14 +569,23 @@ export async function subscribe(onChange: () => void): Promise<() => void> {
     window.addEventListener(previewEvent, onChange);
     return () => window.removeEventListener(previewEvent, onChange);
   }
+  // One action can change the task, attention and approval state together.
+  // Chat owns message events, which do not change anything in Bootstrap.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const invalidate = () => {
+    if (timer !== undefined) return;
+    timer = setTimeout(() => { timer = undefined; onChange(); }, 40);
+  };
   const cleanup = await Promise.all(
     [
       "solar://state",
-      "solar://message",
       "solar://task",
       "solar://approval",
       "solar://attention",
-    ].map((event) => listen(event, onChange)),
+    ].map((event) => listen(event, invalidate)),
   );
-  return () => cleanup.forEach((unlisten) => unlisten());
+  return () => {
+    clearTimeout(timer);
+    cleanup.forEach((unlisten) => unlisten());
+  };
 }

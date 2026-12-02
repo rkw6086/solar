@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
 import {
   ArrowLeft,
   ArrowUp,
   Check,
   Expand,
+  History,
   LoaderCircle,
   Monitor,
   Paperclip,
@@ -14,15 +14,14 @@ import {
   Square,
   Users,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api, native } from "../api";
 import { activeTask, errorText, isProviderConfigured } from "../types";
-import type { Bootstrap, ChatAttachment, Conversation, Message } from "../types";
+import type { Bootstrap, ChatAttachment, Conversation } from "../types";
 import { Planet } from "./Planet";
-import { mergeChatMessages } from "./chatMessages";
+import { useConversationMessages } from "./useConversationMessages";
+import { VirtualMessages } from "./VirtualMessages";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
-import { ToolActivityPanel, ToolApprovalDetails } from "./ToolActivityPanel";
+import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
 
@@ -37,6 +36,7 @@ export function Chat({
   onExpand,
   onConnections,
   onOrbitChanged,
+  onBrowseThreads,
 }: {
   conversation: Conversation;
   data: Bootstrap;
@@ -45,9 +45,9 @@ export function Chat({
   onExpand?: () => void;
   onConnections?: () => void;
   onOrbitChanged?: () => void;
+  onBrowseThreads?: () => void;
 }) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
+  const [hasDraft, setHasDraft] = useState(false);
   const [sending, setSending] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [addingAttachments, setAddingAttachments] = useState(false);
@@ -56,7 +56,7 @@ export function Chat({
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const bottom = useRef<HTMLDivElement>(null);
+  const { messages, keys } = useConversationMessages(conversation.id, setError);
   const messagePane = useRef<HTMLDivElement>(null);
   const messageContent = useRef<HTMLDivElement>(null);
   const userScrollUntil = useRef(0);
@@ -74,8 +74,6 @@ export function Chat({
   const sendRevision = useRef(0);
   const dragDepth = useRef(0);
   const stagedAttachments = useRef<{ conversationId: string; items: ChatAttachment[] }>({ conversationId: conversation.id, items: [] });
-  const currentRequest = useRef(0);
-  const liveMessages = useRef(new Map<string, Message>());
   const orbit = data.orbits.find(
     (item) => item.id === conversation.leadOrbitId,
   );
@@ -123,33 +121,6 @@ export function Chat({
     };
   }, [conversation.id]);
 
-  useEffect(() => {
-    const sequence = ++currentRequest.current;
-    void api<Message[]>("get_messages", { conversationId: conversation.id })
-      .then((result) => {
-        if (sequence === currentRequest.current) {
-          setMessages(mergeChatMessages(result, liveMessages.current.values(), conversation.id));
-        }
-      })
-      .catch((failure) => {
-        if (sequence === currentRequest.current) setError(errorText(failure));
-      });
-  }, [conversation.id, data]);
-
-  useEffect(() => {
-    if (!native) return;
-    let disposed = false;
-    let cleanup: (() => void) | undefined;
-    void listen<Message>("solar://message", ({ payload }) => {
-      if (disposed || payload.conversationId !== conversation.id) return;
-      liveMessages.current.set(payload.id, payload);
-      setMessages(current => current.some(message => message.id === payload.id)
-        ? current.map(message => message.id === payload.id ? payload : message)
-        : [...current, payload]);
-    }).then(unlisten => { if (disposed) unlisten(); else cleanup = unlisten; }).catch(() => {});
-    return () => { disposed = true; cleanup?.(); };
-  }, [conversation.id]);
-
   function scrollToLatest() {
     const pane = messagePane.current;
     if (pane && followMessages.current) pane.scrollTop = pane.scrollHeight;
@@ -176,7 +147,6 @@ export function Chat({
     setDraggingFiles(false);
     setSending(false);
     followMessages.current = true;
-    liveMessages.current.clear();
     userScrollUntil.current = 0;
     setDraft("");
     setError("");
@@ -196,10 +166,17 @@ export function Chat({
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [conversation.id]);
 
+  // Let the textarea handle keystrokes locally. React only needs to know
+  // whether the send button can be enabled.
+  function setDraft(value: string) {
+    if (textarea.current) textarea.current.value = value;
+    setHasDraft(Boolean(value.trim()));
+  }
+
   async function send() {
-    if ((!draft.trim() && !attachments.length) || sendingRequest.current === conversation.id || attachmentBusy.current || removingAttachment) return;
+    const content = textarea.current?.value.trim() ?? "";
+    if ((!content && !attachments.length) || sendingRequest.current === conversation.id || attachmentBusy.current || removingAttachment) return;
     const conversationId = conversation.id;
-    const content = draft.trim();
     const attachmentIds = attachments.map(attachment => attachment.id);
     const request = ++sendRevision.current;
     sendingRequest.current = conversationId;
@@ -208,12 +185,9 @@ export function Chat({
     try {
       await api("send_message", { conversationId, content, attachmentIds });
       if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
-      setDraft(current => current.trim() === content ? "" : current);
+      if (textarea.current?.value.trim() === content) setDraft("");
       stagedAttachments.current = { conversationId, items: [] };
       setAttachments([]);
-      const result = await api<Message[]>("get_messages", { conversationId });
-      if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
-      setMessages(mergeChatMessages(result, liveMessages.current.values(), conversationId));
       textarea.current?.focus();
     } catch (failure) {
       if (mounted.current && activeConversation.current === conversationId && request === sendRevision.current) setError(errorText(failure));
@@ -389,6 +363,8 @@ export function Chat({
               : (orbit?.role ?? "Sprite conversation")}
           </p>
         </div>
+        {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
+          title="Browse threads" aria-label="Browse threads"><History size={16} /><span>Threads</span></button>}
         {orbit && <button
           type="button"
           className="icon-button"
@@ -422,6 +398,13 @@ export function Chat({
           if (event.deltaY < 0) followMessages.current = false;
         }}
         onKeyDown={(event) => {
+          if (event.target === event.currentTarget && (event.key === "Home" || event.key === "End")) {
+            event.preventDefault();
+            followMessages.current = event.key === "End";
+            userScrollUntil.current = Date.now() + 500;
+            event.currentTarget.scrollTop = followMessages.current ? event.currentTarget.scrollHeight : 0;
+            return;
+          }
           if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
             userScrollUntil.current = Date.now() + 500;
             followMessages.current = false;
@@ -493,69 +476,10 @@ export function Chat({
             </div>
           </div>
         )}
-        {messages.map((message) => {
-          const author =
-            data.orbits.find((item) => item.id === message.orbitId) ?? orbit;
-          if (message.role === "tool")
-            return <ToolActivityPanel key={message.id} message={message} servers={data.mcpServers} />;
-          if (message.role === "system")
-            return (
-              <div className="system-message" key={message.id}>
-                {message.content}
-              </div>
-            );
-          return (
-            <article
-              className={`message message-${message.role}`}
-              key={message.id}
-            >
-              <div className="message-avatar">
-                {message.role === "assistant" ? (
-                  <Planet color={author?.color} name={author?.name} identity={author?.avatarSeed || author?.id} size={34} />
-                ) : (
-                  <span>You</span>
-                )}
-              </div>
-              <div className="message-body">
-                <header>
-                  <strong>
-                    {message.role === "assistant"
-                      ? (author?.name ?? "Sprite")
-                      : "You"}
-                  </strong>
-                  <time>
-                    {new Date(message.createdAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </time>
-                </header>
-                <ChatAttachments attachments={message.attachments ?? []} conversationId={conversation.id} />
-                <div className="markdown">
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    components={{
-                      a: (props) => (
-                        <a
-                          {...props}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          onClick={(event) => {
-                            if (!native || !props.href) return;
-                            event.preventDefault();
-                            void api("open_external_url", { url: props.href }).catch((failure) => setError(errorText(failure)));
-                          }}
-                        />
-                      ),
-                    }}
-                  >
-                    {message.content}
-                  </ReactMarkdown>
-                </div>
-              </div>
-            </article>
-          );
-        })}
+        {messages.length > 0 && <VirtualMessages key={conversation.id}
+          messages={messages} keys={keys} scrollPane={messagePane}
+          orbits={data.orbits} leadOrbit={orbit} servers={data.mcpServers}
+          onError={setError} />}
         {running.length > 0 && (
           <div className="thinking-indicator">
             <LoaderCircle size={14} className="spin" />
@@ -607,7 +531,6 @@ export function Chat({
             </div>
           </div>
         ))}
-        <div ref={bottom} />
         </div>
       </div>
       <div className="composer-region">
@@ -661,8 +584,10 @@ export function Chat({
                 ? "Tell your team what you have in mind…"
                 : `Message ${orbit?.name ?? "your Sprite"}…`
             }
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={event => {
+              const filled = Boolean(event.target.value.trim());
+              if (filled !== hasDraft) setHasDraft(filled);
+            }}
             onPaste={event => {
               const files = [...event.clipboardData.items].filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => !!file);
               if (!files.length) return;
@@ -726,7 +651,7 @@ export function Chat({
               <button
                 type="submit"
                 className="send-button"
-                disabled={(!draft.trim() && !attachments.length) || sending || addingAttachments || !!removingAttachment}
+                disabled={(!hasDraft && !attachments.length) || sending || addingAttachments || !!removingAttachment}
                 aria-label="Send message"
               >
                 {sending ? (

@@ -155,6 +155,13 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     const teammates = parse(activity.output);
     return { ...base, category: "team", title: "Find teammates", summary: Array.isArray(teammates) ? `${teammates.length} ${teammates.length === 1 ? "Sprite" : "Sprites"} available` : "Check the Solar team" };
   }
+  if (name === "thread_list") {
+    const count = Array.isArray(result.threads) ? result.threads.length : undefined;
+    return { ...base, category: "team", title: "Find threads", summary: count === undefined ? "Look up this Sprite’s conversations" : `${count} ${count === 1 ? "thread" : "threads"} on this page` };
+  }
+  if (name === "thread_read") {
+    return { ...base, category: "team", title: "Read a thread", summary: compact(result.title) || "Review earlier messages" };
+  }
   if (name === "routine_list") {
     const parsed = parse(activity.output);
     const routines = Array.isArray(parsed) ? parsed : Array.isArray(result.routines) ? result.routines : undefined;

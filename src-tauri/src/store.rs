@@ -1,5 +1,5 @@
 use crate::{
-    model::{Message, now},
+    model::{Message, Task, now},
     profile_config::{CONFIG_KINDS, ProfileConfig, secure_directory, secure_file},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -57,6 +57,7 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
          CREATE TABLE IF NOT EXISTS documents (
              kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
              updated_at TEXT NOT NULL, PRIMARY KEY(kind,id));
+         CREATE INDEX IF NOT EXISTS tasks_recent ON documents(updated_at DESC,id) WHERE kind='tasks';
          CREATE TABLE IF NOT EXISTS messages (
              id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, data TEXT NOT NULL,
              created_at TEXT NOT NULL);
@@ -514,6 +515,20 @@ impl Store {
             .collect()
     }
 
+    pub fn recent_tasks(&self, limit: usize) -> Result<Vec<Task>, String> {
+        let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let mut statement = state.main.prepare(
+            "SELECT data FROM documents WHERE kind='tasks' ORDER BY updated_at DESC,id LIMIT ?1",
+        ).map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([limit], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        })
+        .collect()
+    }
+
     pub fn remove(&self, kind: &str, id: &str) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         state.detach_memory_audience(kind, id)?;
@@ -553,6 +568,117 @@ impl Store {
             serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
         })
         .collect()
+    }
+
+    pub(crate) fn visit_routine_receipts(
+        &self,
+        orbit_ids: &HashSet<&str>,
+        mut visit: impl FnMut(String, String, Value),
+    ) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owners = state.orbit_ids();
+        for owner in std::iter::once(None).chain(
+            owners
+                .iter()
+                .filter(|id| orbit_ids.contains(id.as_str()))
+                .map(|id| Some(id.as_str())),
+        ) {
+            let mut statement = state.connection(owner)?.prepare(
+                "SELECT json_extract(data,'$.orbitId'), json_extract(data,'$.toolActivity.name'),
+                        json_extract(data,'$.toolActivity.output') FROM messages
+                 WHERE json_extract(data,'$.role')='tool'
+                   AND json_extract(data,'$.toolActivity.name') IN ('routine_run','routine_create','routine_update')
+                   AND json_extract(data,'$.toolActivity.status')='completed'
+                   AND json_type(data,'$.orbitId')='text'
+                   AND json_type(data,'$.toolActivity.output')='text'
+                   AND length(json_extract(data,'$.toolActivity.output'))<=65536"
+            ).map_err(|e| e.to_string())?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (orbit_id, tool, output) = row.map_err(|e| e.to_string())?;
+                if orbit_ids.contains(orbit_id.as_str())
+                    && let Ok(value) = serde_json::from_str(&output)
+                {
+                    visit(orbit_id, tool, value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn first_message_text(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<String>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(conversation_id)?;
+        state.connection(owner.as_deref())?.query_row(
+            "SELECT CASE WHEN json_extract(data,'$.role') = 'user' THEN json_extract(data,'$.content') END
+             FROM messages WHERE conversation_id=?1 ORDER BY created_at,rowid LIMIT 1",
+            [conversation_id],
+            |row| row.get(0),
+        ).optional().map(Option::flatten).map_err(|e| e.to_string())
+    }
+
+    /// Read a bounded page without loading historical tool outputs or file diffs.
+    pub fn thread_excerpts(
+        &self,
+        conversation_id: &str,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, Value)>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(conversation_id)?;
+        let mut stmt = state.connection(owner.as_deref())?.prepare(
+            "SELECT rowid, json_object(
+                'id', id, 'role', json_extract(data,'$.role'), 'orbitId', json_extract(data,'$.orbitId'),
+                'createdAt', created_at, 'text', substr(json_extract(data,'$.content'),1,2000),
+                'truncated', json(CASE WHEN length(json_extract(data,'$.content'))>2000 THEN 'true' ELSE 'false' END),
+                'attachments', json_extract(data,'$.attachments'),
+                'toolStatus', json_extract(data,'$.toolActivity.status'))
+             FROM messages WHERE conversation_id=?1 AND rowid<?2 ORDER BY rowid DESC LIMIT ?3"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![conversation_id, before.unwrap_or(i64::MAX), limit],
+                |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            let (cursor, data) = row.map_err(|e| e.to_string())?;
+            Ok((
+                cursor,
+                serde_json::from_str(&data).map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect()
+    }
+
+    pub fn thread_message_text(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        offset: u32,
+    ) -> Result<Option<(String, u64)>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(conversation_id)?;
+        state.connection(owner.as_deref())?.query_row(
+            "SELECT substr(body,?3,8000),length(body) FROM (
+                 SELECT json_extract(data,'$.content') ||
+                     coalesce(char(10) || nullif(json_extract(data,'$.toolActivity.output'),''),'') AS body
+                 FROM messages WHERE conversation_id=?1 AND id=?2
+             )",
+            params![conversation_id, message_id, u64::from(offset) + 1],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional().map_err(|e| e.to_string())
     }
 
     pub fn matching_memories(

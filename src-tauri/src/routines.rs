@@ -1,10 +1,11 @@
 use crate::{
     engine::{Engine, background_runtime, validate_id},
-    model::{Conversation, Routine, Task, now},
+    model::{Conversation, Orbit, Routine, Task, now},
 };
 use chrono::{Local, Utc};
 use std::str::FromStr;
 use std::{
+    collections::{HashMap, HashSet},
     path::Path,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -33,6 +34,101 @@ fn cron_due(
 }
 
 impl Engine {
+    pub(crate) fn link_legacy_routine_threads(&self) -> Result<(), String> {
+        const MARKER: &str = "routine_thread_ids_v1";
+        if self.store.get::<bool>("meta", MARKER)? == Some(true) {
+            return Ok(());
+        }
+        let legacy: Vec<_> = self
+            .store
+            .list::<Conversation>("conversations")?
+            .into_iter()
+            .filter(|chat| {
+                !chat.is_routine()
+                    && chat.orbit_ids.len() == 1
+                    && chat.title.starts_with("Routine · ")
+            })
+            .collect();
+        let mut updates = Vec::new();
+        if !legacy.is_empty() {
+            let mut definitions = HashMap::new();
+            let mut launches = HashMap::new();
+            let mut index_definition = |routine: Routine| {
+                for title in [
+                    routine_thread_title(&routine),
+                    format!(
+                        "Routine · {}",
+                        routine.prompt.chars().take(45).collect::<String>()
+                    ),
+                ] {
+                    let key = (
+                        routine.orbit_id.clone(),
+                        routine.project_id.clone(),
+                        title,
+                        routine.prompt.clone(),
+                    );
+                    definitions
+                        .entry(key)
+                        .or_insert_with(HashSet::new)
+                        .insert(routine.id.clone());
+                }
+            };
+            for routine in self.store.list("routines")? {
+                index_definition(routine);
+            }
+            // Older versions recorded the routine ID on successful tool calls. A run
+            // receipt names its exact thread; create/update receipts preserve earlier
+            // instructions and titles even after the user changes a routine.
+            let owners = legacy
+                .iter()
+                .map(|chat| chat.orbit_ids[0].as_str())
+                .collect();
+            self.store
+                .visit_routine_receipts(&owners, |owner, tool, output| {
+                    if tool == "routine_run" {
+                        if let (Some(chat), Some(id)) = (
+                            output["conversationId"].as_str(),
+                            output["routineId"].as_str(),
+                        ) {
+                            launches
+                                .entry((owner, chat.to_owned()))
+                                .or_insert_with(HashSet::new)
+                                .insert(id.to_owned());
+                        }
+                    } else if let Ok(routine) = serde_json::from_value::<Routine>(output)
+                        && routine.orbit_id == owner
+                    {
+                        index_definition(routine);
+                    }
+                })?;
+            for mut chat in legacy {
+                let owner = &chat.orbit_ids[0];
+                let mut candidates = launches.get(&(owner.clone(), chat.id.clone()));
+                if candidates.is_none()
+                    && self.store.get::<Orbit>("orbits", owner)?.is_some()
+                    && let Some(prompt) = self.store.first_message_text(&chat.id)?
+                {
+                    candidates = definitions.get(&(
+                        owner.clone(),
+                        chat.project_id.clone(),
+                        chat.title.clone(),
+                        prompt,
+                    ));
+                }
+                chat.routine_run = true;
+                if let Some(ids) = candidates
+                    && ids.len() == 1
+                {
+                    chat.routine_id = ids.iter().next().cloned();
+                }
+                let value = serde_json::to_value(&chat).map_err(|e| e.to_string())?;
+                updates.push(("conversations", chat.id, value));
+            }
+        }
+        updates.push(("meta", MARKER.to_owned(), true.into()));
+        self.store.put_batch(updates)
+    }
+
     pub fn start_routines(self: &Arc<Self>) -> Result<(), String> {
         let runtime = background_runtime()?;
         let engine = Arc::downgrade(self);
@@ -275,14 +371,12 @@ impl Engine {
         self.ensure_running()?;
         background_runtime()?;
         self.validate_routine_target(&routine)?;
-        let conversation = self.create_conversation(
+        let conversation = self.create_conversation_with_routine(
             vec![routine.orbit_id.clone()],
             routine.orbit_id.clone(),
-            format!(
-                "Routine · {}",
-                routine.title.chars().take(80).collect::<String>()
-            ),
+            routine_thread_title(&routine),
             routine.project_id.clone(),
+            Some(routine.id.clone()),
         )?;
         self.enqueue_message(&conversation.id, routine.prompt.clone(), false)?;
         routine.last_run_at = Some(now());
@@ -290,6 +384,13 @@ impl Engine {
         self.changed();
         Ok(conversation)
     }
+}
+
+fn routine_thread_title(routine: &Routine) -> String {
+    format!(
+        "Routine · {}",
+        routine.title.chars().take(80).collect::<String>()
+    )
 }
 
 fn directory_signature(path: &Path) -> Result<String, String> {
@@ -513,6 +614,147 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         engine.tick_routines().unwrap();
         assert_eq!(engine.store.list::<Task>("tasks").unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn each_run_keeps_its_routine_id_across_renames_and_dm_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let direct = || {
+            engine
+                .create_conversation(
+                    vec!["assistant".into()],
+                    "assistant".into(),
+                    "Routine · Halo".into(),
+                    None,
+                )
+                .unwrap()
+        };
+        let dm = direct();
+        let mut routine = engine.save_routine(routine("daily")).unwrap();
+        let first = engine.run_routine(&routine.id).unwrap();
+        routine.title = "Renamed schedule".into();
+        engine.save_routine(routine.clone()).unwrap();
+        let second = engine.run_routine(&routine.id).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.title, second.title);
+        for run in [first, second] {
+            let stored: Conversation = engine.store.get("conversations", &run.id).unwrap().unwrap();
+            assert!(stored.is_routine());
+            assert_eq!(stored.routine_id.as_deref(), Some("daily"));
+            assert_ne!(stored.id, dm.id);
+        }
+        assert!(!dm.is_routine());
+        assert_eq!(direct().id, dm.id);
+    }
+
+    #[test]
+    fn opening_old_profile_links_only_unambiguous_routine_threads() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut old = routine("unique");
+        old.title = "Daily review".into();
+        engine.save_routine(old.clone()).unwrap();
+        let mut duplicate = old.clone();
+        duplicate.title = "Duplicated".into();
+        duplicate.id = "first".into();
+        duplicate.prompt = "Review another thing".into();
+        engine.save_routine(duplicate.clone()).unwrap();
+        duplicate.id = "second".into();
+        engine.save_routine(duplicate.clone()).unwrap();
+        let mut earlier = old.clone();
+        earlier.title = "Morning review".into();
+        earlier.prompt = "Old instructions".into();
+
+        for (id, title, prompt) in [
+            (
+                "unique-run",
+                "Routine · Daily review".to_string(),
+                old.prompt.as_str(),
+            ),
+            (
+                "old-format-run",
+                format!("Routine · {}", old.prompt),
+                old.prompt.as_str(),
+            ),
+            (
+                "ambiguous-run",
+                "Routine · Duplicated".to_string(),
+                duplicate.prompt.as_str(),
+            ),
+            (
+                "mismatched-run",
+                "Routine · Daily review".to_string(),
+                "Different initial instruction",
+            ),
+            (
+                "edited-run",
+                routine_thread_title(&earlier),
+                earlier.prompt.as_str(),
+            ),
+            (
+                "receipt-run",
+                "Routine · Deleted schedule".to_string(),
+                "Even older instructions",
+            ),
+        ] {
+            engine
+                .store
+                .put(
+                    "conversations",
+                    id,
+                    &serde_json::json!({
+                        "id":id, "title":title, "orbitIds":["assistant"], "leadOrbitId":"assistant",
+                        "createdAt":now(), "projectId":null
+                    }),
+                )
+                .unwrap();
+            engine.message(id, None, "user", prompt.into()).unwrap();
+        }
+        for (tool, result) in [
+            ("routine_create", serde_json::to_value(earlier).unwrap()),
+            (
+                "routine_run",
+                serde_json::json!({"routineId":"deleted", "conversationId":"receipt-run"}),
+            ),
+        ] {
+            let mut receipt = engine
+                .message("unique-run", Some("assistant".into()), "tool", tool.into())
+                .unwrap();
+            receipt.tool_activity = Some(crate::model::ToolActivity {
+                name: tool.into(),
+                status: "completed".into(),
+                output: result.to_string(),
+                task_id: "task".into(),
+                call_id: tool.into(),
+                arguments: serde_json::json!({}),
+                truncated: false,
+                exit_code: None,
+                diffs: vec![],
+            });
+            engine.store.save_message(&receipt).unwrap();
+        }
+        engine
+            .store
+            .remove("meta", "routine_thread_ids_v1")
+            .unwrap();
+        drop(engine);
+        let reopened = Engine::open(root.path().into()).unwrap();
+        for chat in reopened
+            .store
+            .list::<Conversation>("conversations")
+            .unwrap()
+        {
+            assert!(chat.is_routine());
+            let expected = match chat.id.as_str() {
+                "unique-run" | "old-format-run" | "edited-run" => Some("unique"),
+                "receipt-run" => Some("deleted"),
+                _ => None,
+            };
+            assert_eq!(chat.routine_id.as_deref(), expected);
+        }
     }
 
     #[tokio::test]

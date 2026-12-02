@@ -5,6 +5,9 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Open a Sprite’s threads from its chat, or open a routine’s run history to revisit the conversation for a specific execution. Sprites can look up their own earlier conversations.
+- Long chats render the visible messages and a small scroll buffer. Streaming no longer reloads the whole workspace for every message update.
+
 ## [1.0.9]
 
 More reliable updates and access to the CLI tools you already use.

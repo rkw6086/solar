@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Activity,
@@ -14,6 +14,7 @@ import {
   FileJson,
   Folder,
   Globe2,
+  History,
   Layers3,
   LoaderCircle,
   LockKeyhole,
@@ -59,6 +60,8 @@ import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
 import { conversationSidebar } from "./components/conversationSidebar";
+import { ThreadBrowser } from "./components/ThreadBrowser";
+import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
 import {
   GroupForm,
@@ -87,6 +90,7 @@ type Dialog =
   | { kind: "provider"; value?: Provider }
   | { kind: "project"; value?: Project }
   | { kind: "routine"; value?: Routine }
+  | { kind: "threads"; scope: ThreadScope; title: string }
   | { kind: "mcp"; value?: McpServer }
   | { kind: "group" | "help" }
   | { kind: "memory"; value?: Memory }
@@ -149,6 +153,7 @@ export function App() {
   const appVersion = useAppVersion();
   const [page, setPage] = useState<Page>("home");
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [threadBrowserOrbitId, setThreadBrowserOrbitId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [requestedOrbitSettings, setRequestedOrbitSettings] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -174,10 +179,15 @@ export function App() {
     (conversation) => conversation.id === conversationId,
   );
   const running = data.tasks.filter(activeTask);
-  const sidebarChats = conversationSidebar(data.orbits, data.conversations);
+  const sidebarChats = useMemo(() => conversationSidebar(data.orbits, data.conversations), [data.orbits, data.conversations]);
   const canCreateGroup = data.orbits.filter(orbit => orbit.enabled).length >= 2;
   const currentParticipants = [...new Set(currentConversation?.orbitIds ?? [])];
-  const selectedDirectOrbit = page === "chat" && currentParticipants.length === 1 ? currentParticipants[0] : undefined;
+  const selectedDirectOrbit = page === "chat"
+    ? sidebarChats.directMessages.find(item => item.conversation?.id === conversationId)?.orbit.id
+    : undefined;
+  const currentThreadOrbit = data.orbits.find(orbit => orbit.id === (
+    threadBrowserOrbitId && currentParticipants.includes(threadBrowserOrbitId) ? threadBrowserOrbitId : currentConversation?.leadOrbitId
+  ));
   const pendingLoginKey = Object.entries(logins)
     .filter(([, value]) => value.pending)
     .map(([providerId]) => providerId)
@@ -311,6 +321,17 @@ export function App() {
     setConversationId(null);
     setSearch("");
   }
+  const closeDialog = useCallback(() => setDialog(null), []);
+  function openThread(conversation: Conversation) {
+    setDialog(null);
+    setPage("chat");
+    setSearch("");
+    setConversationId(conversation.id);
+  }
+  function browseSpriteThreads(orbit: Orbit) {
+    setThreadBrowserOrbitId(orbit.id);
+    setDialog({ kind: "threads", title: `${orbit.name}’s threads`, scope: { orbitId: orbit.id } });
+  }
   async function action(
     command: string,
     args: Record<string, unknown> = {},
@@ -329,7 +350,7 @@ export function App() {
   }
   async function startChat(orbit: Orbit) {
     try {
-      const previous = selectedDirectOrbit === orbit.id ? currentConversation : sidebarChats.directMessages.find(item => item.orbit.id === orbit.id)?.conversation;
+      const previous = sidebarChats.directMessages.find(item => item.orbit.id === orbit.id)?.conversation;
       const conversation =
         previous ??
         (await api<Conversation>("create_conversation", {
@@ -338,9 +359,8 @@ export function App() {
           title: orbit.name,
           projectId: undefined,
         }));
-      setPage("chat");
-      setConversationId(conversation.id);
-      await refresh();
+      if (!previous) await refresh();
+      openThread(conversation);
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -825,11 +845,14 @@ export function App() {
                           <span>All tools</span>
                           <span>{orbit.autonomy === "ask" ? "Ask first" : orbit.autonomy === "trusted" ? "Trusted" : "Balanced"}</span>
                         </div>
-                        <div className="orbit-card-footer">
+                        <div className="orbit-card-footer thread-card-actions">
                           <button onClick={() => void startChat(orbit)}>
                             <MessageCircle size={15} />
                             Chat with {orbit.name}
                             <ArrowRight size={14} />
+                          </button>
+                          <button onClick={() => browseSpriteThreads(orbit)} aria-label={`Browse ${orbit.name}’s threads`}>
+                            <History size={15} /> Threads
                           </button>
                         </div>
                       </article>
@@ -872,6 +895,7 @@ export function App() {
                 onBack={() => go("home")}
                 onConnections={() => go("connections")}
                 onOrbitChanged={() => { go("home"); void refresh(); }}
+                onBrowseThreads={currentThreadOrbit ? () => browseSpriteThreads(currentThreadOrbit) : undefined}
               />
             ) : (
               <div className="page-content">
@@ -1212,8 +1236,14 @@ export function App() {
                     <div className="routine-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{routine.prompt}</ReactMarkdown></div>
                     {routine.projectId && <p className="subtle-label">Project: {data.projects.find(project => project.id === routine.projectId)?.name ?? "Unavailable"}</p>}
                     {routine.lastRunAt && <p className="subtle-label">Last run: {new Date(routine.lastRunAt).toLocaleString()}</p>}
-                    <div className="button-row"><button className="button button-secondary" onClick={() => void action("run_routine", { id: routine.id })}>Run now</button><button className="button button-quiet" onClick={() => setConfirm({ title: `Delete ${routine.title || "this routine"}?`, description: "Stop future scheduled runs. Running work will continue.", action: () => api("delete_routine", { id: routine.id }) })}>Delete</button></div>
+                    <div className="button-row"><button className="button button-secondary" onClick={async () => {
+                      const thread = await action("run_routine", { id: routine.id }) as Conversation | undefined;
+                      if (thread) openThread(thread);
+                    }}>Run now</button><button className="button button-quiet" onClick={() => setConfirm({ title: `Delete ${routine.title || "this routine"}?`, description: "Stop future scheduled runs. Running work will continue.", action: () => api("delete_routine", { id: routine.id }) })}>Delete</button></div>
                   </details>
+                  <button className="button button-quiet" aria-label={`Run history for ${routine.title || "routine"}`} onClick={() => setDialog({
+                    kind: "threads", title: `${routine.title || "Routine"} run history`, scope: { routineId: routine.id },
+                  })}><History size={15} /> Run history</button>
                   <button className={`switch ${routine.enabled ? "on" : ""}`} role="switch" aria-checked={routine.enabled} aria-label={`Enable ${routine.title || "routine"}`} onClick={() => void action("save_routine", { routine: { ...routine, enabled: !routine.enabled } })}><span /></button>
                   <button className="icon-button" aria-label="Edit routine schedule" onClick={() => setDialog({ kind: "routine", value: routine })}><Settings2 size={16} /></button>
                 </article>)}</div> : <Empty icon={<Clock3 size={29} />} title="Helpful habits start with a conversation">Ask a Sprite something like “Check my project every weekday at 9 AM.” It will create the routine and choose a clear title and instructions.</Empty>}
@@ -1514,6 +1544,10 @@ export function App() {
           onSaved={saved}
         />
       )}
+      {dialog?.kind === "threads" && <ThreadBrowser
+        data={data} scope={dialog.scope} title={dialog.title} selectedId={conversationId}
+        onOpen={openThread} onClose={closeDialog}
+      />}
       {dialog?.kind === "mcp" && (
         <McpForm
           existing={dialog.value}

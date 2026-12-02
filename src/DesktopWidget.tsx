@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { LoaderCircle, Sun } from "lucide-react";
@@ -8,6 +8,8 @@ import { activeTask, errorText } from "./types";
 import type { Conversation } from "./types";
 import { Planet } from "./components/Planet";
 import { Chat } from "./components/Chat";
+import { isDirectThread } from "./components/conversationSidebar";
+import { ThreadBrowser } from "./components/ThreadBrowser";
 import { SunVisitors, useSunAntics } from "./components/SunVisitors";
 
 function useCharacterDrag() {
@@ -62,6 +64,10 @@ export function DesktopWidget({
   const [popupOrigin, setPopupOrigin] = useState({ x: 206, y: 216 });
   const lastInteraction = useRef(0);
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [browsingThreads, setBrowsingThreads] = useState(false);
+  const closeThreads = useCallback(() => setBrowsingThreads(false), []);
+  const threadScope = useMemo(() => ({ orbitId: orbitId ?? "" }), [orbitId]);
   const openingConversation = useRef<{
     orbitId: string;
     promise: Promise<Conversation>;
@@ -125,9 +131,9 @@ export function DesktopWidget({
   useEffect(() => {
     if (type !== "chat" || !orbitId || loading) return;
     let current = true;
-    const existing = data.conversations.find(
-      (item) => item.orbitIds.length === 1 && item.orbitIds[0] === orbitId,
-    );
+    const existing = (selectedThreadId && data.conversations.find(
+      item => item.id === selectedThreadId && item.orbitIds.includes(orbitId),
+    )) || data.conversations.find(item => isDirectThread(item, orbitId));
     if (existing) {
       setConversation(existing);
       return;
@@ -153,7 +159,7 @@ export function DesktopWidget({
     return () => {
       current = false;
     };
-  }, [type, orbitId, loading, orbit?.name, data.conversations]);
+  }, [type, orbitId, loading, orbit?.name, data.conversations, selectedThreadId]);
 
   function toggle(keyboard = false) {
     if (!keyboard && !drag.wasClick()) return;
@@ -209,10 +215,12 @@ export function DesktopWidget({
       <div className="floating-chat">
         {conversation ? (
           <Chat
+            key={conversation.id}
             conversation={conversation}
             data={data}
             compact
-            onOrbitChanged={() => { openingConversation.current = null; setConversation(null); }}
+            onBrowseThreads={() => setBrowsingThreads(true)}
+            onOrbitChanged={() => { openingConversation.current = null; setSelectedThreadId(null); setConversation(null); }}
             onExpand={() =>
               void api("open_full_chat", {
                 conversationId: conversation.id,
@@ -226,6 +234,9 @@ export function DesktopWidget({
           </div>
         )}
         {failure && conversation && <p className="widget-error">{failure}</p>}
+        {browsingThreads && orbit && <ThreadBrowser data={data} scope={threadScope}
+          title={`${orbit.name}’s threads`} selectedId={conversation?.id} onClose={closeThreads}
+          onOpen={thread => { setConversation(thread); setSelectedThreadId(thread.id); closeThreads(); }} />}
       </div>
       </div>
     );

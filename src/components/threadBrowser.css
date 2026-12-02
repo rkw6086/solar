@@ -1,0 +1,20 @@
+.thread-browser { padding: 15px 20px 20px; }
+.thread-browser .field { margin-bottom: 12px; }
+.thread-browser-list { list-style: none; margin: 0; padding: 0; }
+.thread-choice {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  border-radius: 6px; padding: 9px 10px; text-align: left; color: inherit; background: transparent;
+}
+.thread-choice:hover, .thread-choice[aria-current] { background: #313636; }
+.thread-choice > svg { color: #a7b5b6; flex-shrink: 0; }
+.thread-choice > span { flex: 1; min-width: 0; }
+.thread-choice strong, .thread-choice small { display: block; overflow-wrap: anywhere; }
+.thread-choice strong { font-size: 13px; font-weight: 550; }
+.thread-choice small, .thread-pages span { font-size: 11px; color: #a6b4bc; }
+.thread-choice small { margin-top: 4px; }
+.thread-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.thread-card-actions { display: flex; }
+.thread-card-actions button { flex: 1; }
+.thread-card-actions button + button { border-left: 1px solid #2d3438; }
+.chat-threads-button { flex-shrink: 0; }
+.chat-compact .chat-threads-button span { display: none; }
