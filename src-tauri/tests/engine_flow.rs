@@ -500,7 +500,19 @@ async fn normal_entrypoint_waits_for_approval_executes_tool_and_preserves_follow
     }
     engine.dismiss_attention(&alert.id).unwrap();
     assert!(engine.attention_items().unwrap().is_empty());
-    assert_eq!(engine.bootstrap().unwrap().approvals.len(), 1);
+    // Start and finish the real HTTP requests on a running clock. Only the
+    // user's time away from this pending approval needs to be simulated.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(61 * 60)).await;
+    tokio::time::resume();
+    let pending = engine.bootstrap().unwrap();
+    assert!(pending.approvals.iter().any(|item| item.id == approval.id));
+    assert!(
+        pending
+            .tasks
+            .iter()
+            .any(|task| task.id == first.id && task.status == "waiting")
+    );
     assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
     engine.resolve_approval(&approval.id, true).unwrap();
     finished(&engine, &first.id).await;
@@ -518,7 +530,9 @@ async fn normal_entrypoint_waits_for_approval_executes_tool_and_preserves_follow
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_memory")
+            .any(|m| m["role"] == "tool"
+                && m["tool_call_id"] == "call_memory"
+                && m["content"].to_string().contains("The demo color is blue"))
     );
     assert!(requests[2].to_string().contains("What color?"));
     assert!(requests[2].to_string().contains("Saved the color."));

@@ -4,11 +4,30 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+const MAX_SHELL_TIMEOUT_SECONDS: u64 = 3_600;
+
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![definition(
         "shell_run",
         "Run a bounded command in the user's default interactive/login shell with their account's environment, installed tools, and CLI configuration. Normal account filesystem permissions apply. Commands start in the Sprite workspace so new files stay organized; use another workingDirectory when the task requires it. Existing tool approval, cancellation, and timeout controls still apply.",
-        json!({"command":{"type":"string"},"workingDirectory":{"type":"string","description":"Optional working folder, either an absolute path or relative to the Sprite workspace. Defaults to the Sprite workspace; keep new files there unless the task calls for another folder."},"shell":{"type":"string","description":"Optional absolute shell executable path. Omit to use the user's configured default shell; only override when a task specifically requires another shell."},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":300}}),
+        json!({
+            "command": {"type": "string"},
+            "workingDirectory": {
+                "type": "string",
+                "description": "Optional working folder, either an absolute path or relative to the Sprite workspace. Defaults to the Sprite workspace; keep new files there unless the task calls for another folder."
+            },
+            "shell": {
+                "type": "string",
+                "description": "Optional absolute shell executable path. Omit to use the user's configured default shell; only override when a task specifically requires another shell."
+            },
+            "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_SHELL_TIMEOUT_SECONDS,
+                "default": MAX_SHELL_TIMEOUT_SECONDS,
+                "description": "Optional wall-clock limit in seconds. Omit for the full hour or choose a shorter deadline."
+            }
+        }),
         &["command"],
     )]
 }
@@ -39,12 +58,14 @@ async fn execute_with_session(
         return Err("Shell requires an explicit host-execution grant for this Sprite".into());
     }
     let command = required_str(args, "command")?;
-    let timeout = Duration::from_secs(
-        args.get("timeoutSeconds")
-            .and_then(Value::as_u64)
-            .unwrap_or(60)
-            .clamp(1, 300),
-    );
+    let timeout_seconds = match args.get("timeoutSeconds") {
+        None | Some(Value::Null) => MAX_SHELL_TIMEOUT_SECONDS,
+        Some(value) => value
+            .as_u64()
+            .ok_or("timeoutSeconds must be a whole number of seconds")?
+            .clamp(1, MAX_SHELL_TIMEOUT_SECONDS),
+    };
+    let timeout = Duration::from_secs(timeout_seconds);
     let working_directory = crate::files::working_directory(
         args.get("workingDirectory")
             .map(|path| {
@@ -127,7 +148,7 @@ async fn execute_with_session(
     tokio::select! {
         biased;
         _ = context.cancellation.cancelled() => Err("Shell cancelled; owned process group terminated".into()),
-        result = tokio::time::timeout(timeout, execution) => result.map_err(|_| "Shell timed out; owned process group terminated".to_owned())?,
+        result = tokio::time::timeout(timeout, execution) => result.map_err(|_| format!("Shell timed out after {timeout_seconds}s. The command was stopped."))?,
     }
 }
 
@@ -800,6 +821,15 @@ mod tests {
         );
         ctx.allow_host_execution = true;
         assert!(
+            execute(
+                &json!({"command":"printf hello","timeoutSeconds":"soon"}),
+                &ctx
+            )
+            .await
+            .unwrap_err()
+            .contains("whole number")
+        );
+        assert!(
             execute(&json!({"command":"printf hello"}), &ctx)
                 .await
                 .unwrap()
@@ -814,6 +844,71 @@ mod tests {
                 .contains("timed out")
         );
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn long_running_shell_can_finish_cancel_or_time_out_at_one_hour() {
+        use futures::FutureExt;
+
+        let schema = &definitions()[0].input_schema["properties"]["timeoutSeconds"];
+        assert_eq!(schema["default"], 3_600);
+        assert_eq!(schema["maximum"], 3_600);
+
+        for requested in [None, Some(1_800), Some(7_200)] {
+            let root = tempfile::tempdir().unwrap();
+            let (progress, mut updates) = tokio::sync::watch::channel(ToolProgress::default());
+            let context = ToolContext {
+                local_access: crate::LocalAccess::Workspace,
+                sprite_id: "long-shell".into(),
+                workspace: root.path().into(),
+                data_directory: root.path().into(),
+                allowed_roots: vec![],
+                mounts: vec![],
+                denied_roots: vec![],
+                allow_host_execution: true,
+                screen_share_allowed: false,
+                cancellation: Default::default(),
+                progress: Some(progress),
+            };
+            let mut args = json!({"command":"printf ready; while [ ! -f finish ]; do sleep 0.05; done; printf done"});
+            if let Some(seconds) = requested {
+                args["timeoutSeconds"] = json!(seconds);
+            }
+            let execution = execute(&args, &context);
+            tokio::pin!(execution);
+            tokio::select! {
+                result = &mut execution => panic!("command finished before ready: {result:?}"),
+                result = tokio::time::timeout(Duration::from_secs(10),
+                    updates.wait_for(|update| update.output.contains("ready"))) => result.unwrap().map(drop).unwrap(),
+            }
+
+            // Gate the real child on a file while advancing only its Tokio deadline.
+            tokio::time::pause();
+            let elapsed = requested.unwrap_or(3_600).min(3_600) - 10;
+            tokio::time::advance(Duration::from_secs(elapsed)).await;
+            assert!(execution.as_mut().now_or_never().is_none());
+            match requested {
+                None => {
+                    tokio::time::resume();
+                    std::fs::write(root.path().join("finish"), b"").unwrap();
+                    let output = execution.await.unwrap();
+                    let value: Value = serde_json::from_str(&output.content).unwrap();
+                    assert_eq!(value["exitCode"], 0);
+                    assert_eq!(value["stdout"], "readydone");
+                }
+                Some(1_800) => {
+                    context.cancellation.cancel();
+                    assert!(execution.await.unwrap_err().contains("cancelled"));
+                    tokio::time::resume();
+                }
+                _ => {
+                    tokio::time::advance(Duration::from_secs(11)).await;
+                    assert!(execution.await.unwrap_err().contains("timed out"));
+                    tokio::time::resume();
+                }
+            }
+        }
     }
 
     #[cfg(unix)]

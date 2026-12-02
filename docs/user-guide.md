@@ -294,6 +294,8 @@ If a shared folder moved, was deleted, or now points somewhere else, fix its ent
 
 ### A command works in my Terminal but fails for a Sprite
 
+Solar gives each shell command up to one hour from launch, even if it prints nothing for a while. A Sprite can request a shorter timeout for a quick check. Use the chat’s stop control to cancel a running task.
+
 Commands use your normal home directory, login shell, startup files, and existing CLI credentials. Open **Sprite settings → Open terminal** to check the command from the Sprite’s working folder. If a command needs a particular project, give its path explicitly. No separate Sprite login is required; enter credentials in a terminal rather than chat if your normal account needs to sign in again.
 
 ### A model or connection returns an error

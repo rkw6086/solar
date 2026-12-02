@@ -175,7 +175,7 @@ Tauri cache/log paths also point beneath `~/.solar`. Launcher and widget webview
 
 Scheduled, folder-change, and task-completion routines run while Solar is running and the computer is awake. Missed scheduled occurrences coalesce into one due run. Folder polling checks nested paths, skips symlinks, and supports up to 50,000 entries per watched project.
 
-Tasks have a 30-minute deadline, bounded model turns and retries, and a configurable model concurrency limit. A computer-sharing session has one owner. Cancelled or interrupted tools receive explicit transcript results. Application restart marks interrupted tasks for review and preserves their history without replaying external actions.
+Each shell command gets up to one hour of execution time. A Sprite can request a shorter deadline with `timeoutSeconds`. Approval waits and earlier commands leave the next command its full budget. A chat task can span multiple commands. Solar bounds each model request, the number of model turns and retries, and the number of concurrent model calls. A computer-sharing session has one owner. Cancelled or interrupted tools receive explicit transcript results. Application restart marks interrupted tasks for review and preserves their history without replaying external actions.
 
 Sprite exports use versioned JSON. Imports receive a fresh identity, require new provider/project assignments, and start in Ask mode.
 

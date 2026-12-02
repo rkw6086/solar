@@ -859,15 +859,9 @@ impl Engine {
             std::mem::take(&mut ctx.history),
             if ctx.ancestry.len() > 1 { 16 } else { 32 },
         )?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30 * 60),
-            self.clone().drive_steps(ctx, &mut run),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            ctx.token.cancel();
-            Err("Task reached its 30-minute limit. Review progress and send another request to continue.".into())
-        });
+        // Commands and model requests have their own deadlines. Waiting for an
+        // approval or finishing a previous command must not consume the next one's time.
+        let result = self.clone().drive_steps(ctx, &mut run).await;
         if let Err(error) = &result {
             // Close unfinished tool calls without replaying a host action. Rig owns
             // the transcript and call protocol; Solar owns stop/restart policy.
@@ -1363,6 +1357,9 @@ impl Engine {
             .map(|t| t.name.clone())
             .collect::<BTreeSet<_>>();
         let (cancel, control) = turn_control();
+        // A stream of keepalives can keep the idle timer fresh without ever completing.
+        let response_limit = tokio::time::sleep(Duration::from_secs(60 * 60));
+        tokio::pin!(response_limit);
         let starting = runtime.start_turn(request, control);
         let mut stream = tokio::select! {
             _ = ctx.token.cancelled() => return Err(AgentError::new(AgentErrorKind::Cancelled, "Cancelled")),
@@ -1384,13 +1381,14 @@ impl Engine {
             tool_activity: None,
         };
         let mut last_save = Instant::now();
-        loop {
+        let exceeded_response_limit = loop {
             let item = tokio::select! {
-                _ = ctx.token.cancelled() => { let _ = cancel.send(TurnCommand::Cancel).await; break; }
+                _ = ctx.token.cancelled() => { let _ = cancel.try_send(TurnCommand::Cancel); break false; }
+                _ = &mut response_limit => { let _ = cancel.try_send(TurnCommand::Cancel); break true; }
                 item = tokio::time::timeout(Duration::from_secs(90), stream.next()) => item.map_err(|_| transport_error("Model stream stopped responding for 90 seconds"))?,
             };
             let Some(item) = item else {
-                break;
+                break false;
             };
             match item? {
                 AgentEvent::TextDelta { text: delta } => {
@@ -1421,13 +1419,19 @@ impl Engine {
                 }
                 _ => {}
             }
-        }
+        };
         if !text.is_empty() {
             self.store.save_message(&message).map_err(app_error)?;
             content.push(ContentPart::Text(text));
         }
         if ctx.token.is_cancelled() {
             return Err(AgentError::new(AgentErrorKind::Cancelled, "Cancelled"));
+        }
+        if exceeded_response_limit {
+            return Err(AgentError::new(
+                AgentErrorKind::Provider,
+                "The model did not finish its response within one hour.",
+            ));
         }
         let stop_reason = stop
             .ok_or_else(|| transport_error("The model stream ended without a completion event"))?;
@@ -1758,13 +1762,11 @@ impl Engine {
         call: &ToolCall,
         activity: &mut ToolActivityRecord,
     ) -> Result<ToolOutput, String> {
-        let (progress, updates) = tokio::sync::watch::channel(ToolProgress::default());
+        let (progress, mut updates) = tokio::sync::watch::channel(ToolProgress::default());
         let execution = self.execute_tool(ctx, call, Some(progress));
         tokio::pin!(execution);
         let mut tick = tokio::time::interval(Duration::from_millis(120));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut saved_bytes = 0;
-        let mut saved_truncated = false;
         loop {
             tokio::select! {
                 result = &mut execution => {
@@ -1773,10 +1775,8 @@ impl Engine {
                     return result;
                 }
                 _ = tick.tick() => {
-                    let latest = updates.borrow().clone();
-                    if latest.output.len() != saved_bytes || latest.truncated != saved_truncated {
-                        saved_bytes = latest.output.len();
-                        saved_truncated = latest.truncated;
+                    if updates.has_changed().unwrap_or(false) {
+                        let latest = updates.borrow_and_update().clone();
                         activity.progress(latest)?;
                     }
                 }
@@ -2198,6 +2198,49 @@ mod tests {
             progress: Default::default(),
             model_origin: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keepalives_cannot_hold_a_model_slot_indefinitely() {
+        struct HeartbeatProvider(RuntimeDescriptor);
+
+        #[async_trait::async_trait]
+        impl AgentRuntime for HeartbeatProvider {
+            fn descriptor(&self) -> &RuntimeDescriptor {
+                &self.0
+            }
+
+            async fn start_turn(
+                &self,
+                _: TurnRequest,
+                _: TurnControl,
+            ) -> Result<AgentEventStream, AgentError> {
+                Ok(Box::pin(futures::stream::unfold((), |_| async {
+                    tokio::time::sleep(Duration::from_secs(45)).await;
+                    Some((Ok(AgentEvent::KeepAlive), ()))
+                })))
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let ctx = activity_test_context(&engine);
+        let runtime = Arc::new(HeartbeatProvider(RuntimeDescriptor {
+            id: "heartbeat".into(),
+            display_name: "Heartbeat".into(),
+            kind: RuntimeKind::Provider,
+            capabilities: RuntimeCapabilities::provider(),
+        }));
+        let started = tokio::time::Instant::now();
+        let error = engine
+            .model_turn(&ctx, runtime, TurnRequest::new("fixture", vec![]))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("within one hour"));
+        assert!(!error.recoverable);
+        assert_eq!(started.elapsed(), Duration::from_secs(3_600));
+        assert_eq!(*engine.model_active.lock().unwrap(), 0);
     }
 
     #[cfg(unix)]
