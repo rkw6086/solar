@@ -166,6 +166,8 @@ mod tests {
             history: vec![],
             token: CancellationToken::new(),
             user_message_id: None,
+            refinement: None,
+            progress: Default::default(),
             model_origin: None,
         }
     }

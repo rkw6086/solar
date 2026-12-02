@@ -14,6 +14,10 @@ use std::{
 
 pub struct Store(Mutex<StoreState>);
 
+#[path = "store_context.rs"]
+mod context;
+pub(crate) use context::ModelContext;
+
 struct StoreState {
     main: Connection,
     profile: Option<ProfileConfig>,
@@ -66,6 +70,7 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
          PRAGMA user_version=1;",
         )
         .map_err(|e| e.to_string())?;
+    context::initialize(&connection)?;
     Ok(connection)
 }
 
@@ -358,11 +363,13 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        Ok(Self(Mutex::new(StoreState {
+        let mut state = StoreState {
             main: open_connection(path, false)?,
             profile: None,
             orbit_dbs: BTreeMap::new(),
-        })))
+        };
+        context::import_pending_inputs(&mut state)?;
+        Ok(Self(Mutex::new(state)))
     }
 
     /// Open the current ~/.solar-style layout. This does not import legacy app
@@ -384,8 +391,9 @@ impl Store {
         state.profile = Some(ProfileConfig::open(root, locations)?);
         state.sync_configuration()?;
         for owner in state.orbit_ids() {
-            state.connection(Some(&owner))?;
+            context::retire_finished_journals(&mut state, &owner)?;
         }
+        context::import_pending_inputs(&mut state)?;
         Ok(Self(Mutex::new(state)))
     }
 
@@ -534,7 +542,11 @@ impl Store {
         state.detach_memory_audience(kind, id)?;
         if CONFIG_KINDS.contains(&kind) && state.profile.is_some() {
             state.profile.as_mut().unwrap().remove(kind, id)?;
-            return state.sync_configuration();
+            state.sync_configuration()?;
+            if kind == "orbits" {
+                context::clear_sprite(&mut state, id)?;
+            }
+            return Ok(());
         }
         remove_document(&mut state.main, kind, id)?;
         if private_kind(kind) {
@@ -546,12 +558,42 @@ impl Store {
     }
 
     pub fn save_message(&self, message: &Message) -> Result<(), String> {
+        self.persist_message(message, false)
+    }
+
+    pub(crate) fn save_user_input(&self, message: &Message) -> Result<(), String> {
+        if message.role != "user" {
+            return Err("Only user requests may enter the model input queue".into());
+        }
+        self.persist_message(message, true)
+    }
+
+    fn persist_message(&self, message: &Message, enqueue: bool) -> Result<(), String> {
         let data = serde_json::to_string(message).map_err(|e| e.to_string())?;
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let owner = state.message_owner(&message.conversation_id)?;
-        state.connection(owner.as_deref())?.execute(
-            "INSERT INTO messages(id,conversation_id,data,created_at) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-            params![message.id,message.conversation_id,data,message.created_at]).map(|_|()).map_err(|e|e.to_string())
+        let connection = state.connection(owner.as_deref())?;
+        let write_message = |db: &Connection| {
+            db.execute(
+                "INSERT INTO messages(id,conversation_id,data,created_at) VALUES(?1,?2,?3,?4)
+                ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                params![
+                    message.id,
+                    message.conversation_id,
+                    data,
+                    message.created_at
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        };
+        if !enqueue {
+            return write_message(connection);
+        }
+        let tx = connection.transaction().map_err(|e| e.to_string())?;
+        write_message(&tx)?;
+        context::save_input(&tx, message, &data)?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<Message>, String> {
@@ -628,59 +670,6 @@ impl Store {
         ).optional().map(Option::flatten).map_err(|e| e.to_string())
     }
 
-    /// Read a bounded page without loading historical tool outputs or file diffs.
-    pub fn thread_excerpts(
-        &self,
-        conversation_id: &str,
-        before: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<(i64, Value)>, String> {
-        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let owner = state.message_owner(conversation_id)?;
-        let mut stmt = state.connection(owner.as_deref())?.prepare(
-            "SELECT rowid, json_object(
-                'id', id, 'role', json_extract(data,'$.role'), 'orbitId', json_extract(data,'$.orbitId'),
-                'createdAt', created_at, 'text', substr(json_extract(data,'$.content'),1,2000),
-                'truncated', json(CASE WHEN length(json_extract(data,'$.content'))>2000 THEN 'true' ELSE 'false' END),
-                'attachments', json_extract(data,'$.attachments'),
-                'toolStatus', json_extract(data,'$.toolActivity.status'))
-             FROM messages WHERE conversation_id=?1 AND rowid<?2 ORDER BY rowid DESC LIMIT ?3"
-        ).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(
-                params![conversation_id, before.unwrap_or(i64::MAX), limit],
-                |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
-            )
-            .map_err(|e| e.to_string())?;
-        rows.map(|row| {
-            let (cursor, data) = row.map_err(|e| e.to_string())?;
-            Ok((
-                cursor,
-                serde_json::from_str(&data).map_err(|e| e.to_string())?,
-            ))
-        })
-        .collect()
-    }
-
-    pub fn thread_message_text(
-        &self,
-        conversation_id: &str,
-        message_id: &str,
-        offset: u32,
-    ) -> Result<Option<(String, u64)>, String> {
-        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let owner = state.message_owner(conversation_id)?;
-        state.connection(owner.as_deref())?.query_row(
-            "SELECT substr(body,?3,8000),length(body) FROM (
-                 SELECT json_extract(data,'$.content') ||
-                     coalesce(char(10) || nullif(json_extract(data,'$.toolActivity.output'),''),'') AS body
-                 FROM messages WHERE conversation_id=?1 AND id=?2
-             )",
-            params![conversation_id, message_id, u64::from(offset) + 1],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional().map_err(|e| e.to_string())
-    }
-
     pub fn matching_memories(
         &self,
         query: &str,
@@ -747,7 +736,8 @@ impl Store {
         // Orbit-private tables contain no other Orbit's or shared project data.
         let private = state.connection(Some(orbit_id))?;
         let tx = private.transaction().map_err(|error| error.to_string())?;
-        tx.execute("DELETE FROM documents WHERE kind IN ('memories','runs','history','history_origin','last_user')", [])
+        context::clear_private(&tx)?;
+        tx.execute("DELETE FROM documents WHERE kind='memories'", [])
             .map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM messages", [])
             .map_err(|error| error.to_string())?;
@@ -760,6 +750,7 @@ impl Store {
             .main
             .transaction()
             .map_err(|error| error.to_string())?;
+        context::clear_group_inputs(&tx, orbit_id)?;
         for conversation_id in private_chats {
             tx.execute(
                 "DELETE FROM documents WHERE kind='conversations' AND id=?1",

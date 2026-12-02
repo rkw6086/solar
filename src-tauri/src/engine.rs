@@ -25,6 +25,7 @@ pub struct Engine {
     pub(crate) orbit_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) model_active: Mutex<usize>,
     pub(crate) model_notify: Notify,
+    pub(crate) summary_active: Mutex<Option<(String, CancellationToken)>>,
     conversation_creation: Mutex<()>,
     // A write generation also detects deletion and recreation of an identical
     // profile while its model-generated instructions are still in flight.
@@ -132,6 +133,7 @@ impl Engine {
             orbit_locks: Mutex::new(HashMap::new()),
             model_active: Mutex::new(0),
             model_notify: Notify::new(),
+            summary_active: Mutex::new(None),
             conversation_creation: Mutex::new(()),
             orbit_write: Mutex::new(HashMap::new()),
             mcp_connected: Mutex::new(HashSet::new()),
@@ -170,6 +172,7 @@ impl Engine {
                 task.status = "interrupted".into();
                 task.error = Some(recovery_error.map(|error|format!("This task could not be restored: {error}. Review its activity before continuing.")).unwrap_or_else(||"Solar stopped before this task finished. Review its activity before starting a new request. External actions have not been replayed.".into()));
                 self.store.put("tasks", &task.id, &task)?;
+                self.store.discard_run_journal(&task)?;
             }
         }
         Ok(())
@@ -442,6 +445,7 @@ impl Engine {
     }
 
     fn cancel_orbit_tasks(&self, orbit_id: &str) -> Result<(), String> {
+        self.cancel_summary(Some(orbit_id));
         self.invalidate_workspace_sessions();
         for task in self.store.list::<Task>("tasks")? {
             if task.orbit_id == orbit_id {
@@ -712,7 +716,11 @@ impl Engine {
             attachments,
             tool_activity: None,
         };
-        self.store.save_message(&message)?;
+        if role == "user" {
+            self.store.save_user_input(&message)?;
+        } else {
+            self.store.save_message(&message)?;
+        }
         let _ = self.events.send(AppEvent::Message(message.clone()));
         Ok(message)
     }
@@ -1118,8 +1126,18 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn cancel_summary(&self, orbit_id: Option<&str>) {
+        if let Ok(slot) = self.summary_active.lock()
+            && let Some((owner, token)) = slot.as_ref()
+            && orbit_id.is_none_or(|id| id == owner)
+        {
+            token.cancel();
+        }
+    }
+
     pub async fn shutdown(&self) {
         crate::orbit_prompt::cancel_all_analyses();
+        self.cancel_summary(None);
         if let Ok(active) = self.active.lock() {
             for token in active.values() {
                 token.cancel();

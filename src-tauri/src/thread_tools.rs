@@ -1,9 +1,17 @@
 use super::RunContext;
-use crate::{engine::Engine, model::Conversation};
+use crate::{
+    engine::Engine,
+    model::{Conversation, Orbit},
+    store::ModelContext,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use solar_agent_core::ToolDefinition;
+use sha2::{Digest, Sha256};
+use solar_agent_core::{
+    ContentPart, ConversationMessage, MessageContent, MessageRole, ToolDefinition,
+};
 use solar_tools::ToolOutput;
+use std::collections::HashMap;
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
@@ -16,9 +24,9 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "thread_read".into(),
-            description: "Review saved messages in a conversation from thread_list. Returns the newest page in chronological order, with message excerpts and tool names. Pass nextBefore as before to read earlier messages. Pass messageId for the text of an individual message including recorded tool output. Continue from nextCharacterOffset for longer messages.".into(),
+            description: "Read retained model context from a thread you participate in. Older details are available in Solar’s chat UI. The newest page is in chronological order. Private threads include a separate rolling summary when available. Use nextBefore as before for the preceding page. Use a returned message id as messageId and nextCharacterOffset for exact text chunks. If a cursor expires, request a new page.".into(),
             input_schema: json!({"type":"object","properties":{
-                "conversationId":{"type":"string"},"before":{"type":"integer","minimum":1}, "messageId":{"type":"string"}, "characterOffset":{"type":"integer","minimum":0}
+                "conversationId":{"type":"string"},"before":{"type":"string"}, "messageId":{"type":"string"}, "characterOffset":{"type":"integer","minimum":0}
             },"required":["conversationId"],"additionalProperties":false}),
         },
     ]
@@ -36,13 +44,213 @@ struct ListArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadArgs {
     conversation_id: String,
-    before: Option<i64>,
+    before: Option<String>,
     message_id: Option<String>,
     character_offset: Option<u32>,
 }
 
 fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
     serde_json::from_value(args.clone()).map_err(|e| format!("Invalid thread arguments: {e}"))
+}
+
+struct ThreadItem {
+    id: String,
+    role: &'static str,
+    text: String,
+}
+
+fn exposed_text(text: &str) -> Option<&str> {
+    // Runtime shutdown markers and document extraction envelopes are private protocol additions.
+    if text.starts_with("[Solar task state]")
+        || text.starts_with("[Solar conversation summary — historical reference]\n")
+    {
+        return None;
+    }
+    let text = if text.starts_with("Document attached by the user: ") {
+        text.split_once("\n<attached_document>\n")
+            .map_or(text, |(label, _)| label)
+    } else {
+        text
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn thread_items(
+    conversation: &Conversation,
+    context: &ModelContext,
+    shared: bool,
+) -> Vec<ThreadItem> {
+    // Only the lead's accepted checkpoints contain the conversation presented to the group.
+    let mut items = Vec::new();
+    let mut calls = HashMap::new();
+    let mut push = |role: &'static str, text: String| {
+        if text.is_empty() {
+            return;
+        }
+        let mut hash = Sha256::new();
+        hash.update(conversation.id.as_bytes());
+        hash.update([0]);
+        hash.update(context.summary_version.as_bytes());
+        hash.update([0]);
+        hash.update((items.len() as u64).to_be_bytes());
+        hash.update(role.as_bytes());
+        hash.update([0]);
+        hash.update(text.as_bytes());
+        let id = format!("{:x}", hash.finalize());
+        items.push(ThreadItem { id, role, text });
+    };
+    for ConversationMessage { role, content } in &context.messages {
+        let role = match role {
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+        };
+        match content {
+            MessageContent::Text(text) => {
+                if let Some(text) = exposed_text(text) {
+                    push(role, text.to_owned());
+                }
+            }
+            MessageContent::ToolUse {
+                tool_use_id, name, ..
+            } => {
+                calls.insert(tool_use_id.as_str(), name.as_str());
+                push("tool", name.clone());
+            }
+            MessageContent::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                if let Some(name) = calls.get(tool_use_id.as_str()) {
+                    push(
+                        "tool",
+                        exposed_tool_result(name, content, *is_error, shared),
+                    );
+                }
+            }
+            MessageContent::MultiPart(parts) => {
+                let tool_result_batch = role == "user"
+                    && parts
+                        .iter()
+                        .any(|part| matches!(part, ContentPart::ToolResult { .. }));
+                for part in parts {
+                    match part {
+                        ContentPart::Text(text) => {
+                            if !tool_result_batch && let Some(text) = exposed_text(text) {
+                                push(role, text.to_owned());
+                            }
+                        }
+                        ContentPart::ToolUse {
+                            tool_use_id, name, ..
+                        } => {
+                            calls.insert(tool_use_id.as_str(), name.as_str());
+                            push("tool", name.clone());
+                        }
+                        ContentPart::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                        } => {
+                            if let Some(name) = calls.get(tool_use_id.as_str()) {
+                                push(
+                                    "tool",
+                                    exposed_tool_result(name, content, *is_error, shared),
+                                );
+                            }
+                        }
+                        ContentPart::Reasoning { .. } | ContentPart::Image { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
+fn exposed_tool_result(name: &str, content: &str, is_error: bool, shared: bool) -> String {
+    let shell = if name == "shell_run" && !is_error {
+        serde_json::from_str::<Value>(content).ok()
+    } else {
+        None
+    };
+    let failed = is_error
+        || shell.as_ref().is_some_and(|value| {
+            value["success"].as_bool() == Some(false)
+                || value["exitCode"].as_i64().is_some_and(|code| code != 0)
+                || value["terminationSignal"].as_i64().is_some()
+        });
+    let status = if failed { "failed" } else { "completed" };
+    let mut result = format!("{name}: {status}");
+    // Keep only the shell streams displayed by the private chat's tool card.
+    // Group reads expose tool names and outcomes. Arguments, memory, opaque MCP
+    // results and approval details never become content for another participant.
+    if !shared && let Some(value) = shell {
+        result.push('\n');
+        result.push_str(value["stdout"].as_str().unwrap_or(""));
+        result.push_str(value["stderr"].as_str().unwrap_or(""));
+    }
+    result
+}
+
+fn read_context(
+    conversation: &Conversation,
+    context: &ModelContext,
+    args: &ReadArgs,
+) -> Result<ToolOutput, String> {
+    const PAGE: usize = 12;
+    const EXCERPT: usize = 2000;
+    let shared = conversation
+        .orbit_ids
+        .iter()
+        .any(|id| id != &conversation.lead_orbit_id);
+    let items = thread_items(conversation, context, shared);
+    if let Some(id) = &args.message_id {
+        if args.before.is_some() {
+            return Err("Use before only when paging through messages".into());
+        }
+        let item = items
+            .iter()
+            .find(|item| &item.id == id)
+            .ok_or("Message is no longer in the retained context of this thread")?;
+        let offset = args.character_offset.unwrap_or(0) as usize;
+        let mut chars = item.text.chars().skip(offset);
+        let text: String = chars.by_ref().take(8000).collect();
+        let next = chars.next().map(|_| offset + 8000);
+        return Ok(ToolOutput::json(
+            json!({"conversationId":conversation.id,"title":conversation.title,
+            "messageId":id,"text":text,"nextCharacterOffset":next}),
+        ));
+    }
+    if args.character_offset.is_some() {
+        return Err("Supply messageId to continue an individual message".into());
+    }
+    let end = match &args.before {
+        Some(cursor) => items
+            .iter()
+            .position(|item| &item.id == cursor)
+            .ok_or("Thread context has changed. Request the newest page again.")?,
+        None => items.len(),
+    };
+    let start = end.saturating_sub(PAGE);
+    let messages: Vec<Value> = items[start..end]
+        .iter()
+        .map(|item| {
+            let mut chars = item.text.chars();
+            let text: String = chars.by_ref().take(EXCERPT).collect();
+            json!({"id":item.id, "role":item.role, "text":text, "truncated":chars.next().is_some()})
+        })
+        .collect();
+    let next = if start > 0 {
+        Some(&items[start].id)
+    } else {
+        None
+    };
+    let summary = (!shared && !context.summary.is_empty()).then_some(&context.summary);
+    Ok(ToolOutput::json(
+        json!({"conversationId":conversation.id,"title":conversation.title,
+        "summary":summary,"messages":messages,"nextBefore":next,
+        "history":"Open Solar’s chat UI for messages older than this retained context."}),
+    ))
 }
 
 impl Engine {
@@ -53,6 +261,7 @@ impl Engine {
         args: &Value,
     ) -> Result<ToolOutput, String> {
         let projects = self.accessible_projects(ctx)?;
+        let members = self.store.list::<Orbit>("orbits")?;
         // Tool results are written into the current conversation. Its whole
         // audience must be allowed to see the thread, including delegated work.
         let visible = |c: &Conversation| {
@@ -61,9 +270,14 @@ impl Engine {
                 .iter()
                 .chain(&ctx.ancestry)
                 .all(|id| c.orbit_ids.contains(id))
-                && c.project_id
-                    .as_ref()
-                    .is_none_or(|id| projects.iter().any(|p| p.id == *id))
+                && c.project_id.as_ref().is_none_or(|id| {
+                    projects.iter().any(|p| p.id == *id)
+                        && ctx.conversation.orbit_ids.iter().all(|member_id| {
+                            members
+                                .iter()
+                                .any(|m| &m.id == member_id && m.project_ids.contains(id))
+                        })
+                })
         };
         match name {
             "thread_list" => {
@@ -92,46 +306,95 @@ impl Engine {
                 ))
             }
             "thread_read" => {
-                const PAGE: usize = 12;
                 let args: ReadArgs = parse(args)?;
-                if args.before.is_some_and(|n| n < 1) {
-                    return Err("Invalid thread cursor".into());
-                }
                 let conversation = self
                     .store
                     .get::<Conversation>("conversations", &args.conversation_id)?
                     .filter(visible)
                     .ok_or("Thread not found or unavailable to this conversation")?;
-                if let Some(message_id) = args.message_id {
-                    if args.before.is_some() {
-                        return Err("Use before only when paging through messages".into());
-                    }
-                    let offset = args.character_offset.unwrap_or(0);
-                    let (text, length) = self
-                        .store
-                        .thread_message_text(&conversation.id, &message_id, offset)?
-                        .ok_or("Message not found in this thread")?;
-                    let end = u64::from(offset) + text.chars().count() as u64;
-                    return Ok(ToolOutput::json(
-                        json!({"conversationId":conversation.id,"title":conversation.title,
-                        "messageId":message_id,"text":text,"nextCharacterOffset":(end < length).then_some(end)}),
-                    ));
-                }
-                if args.character_offset.is_some() {
-                    return Err("Supply messageId to continue an individual message".into());
-                }
-                let mut rows =
-                    self.store
-                        .thread_excerpts(&conversation.id, args.before, PAGE + 1)?;
-                let more = rows.len() > PAGE;
-                rows.truncate(PAGE);
-                let before = rows.last().filter(|_| more).map(|(cursor, _)| *cursor);
-                let messages: Vec<_> = rows.into_iter().rev().map(|(_, message)| message).collect();
-                Ok(ToolOutput::json(
-                    json!({"conversationId":conversation.id,"title":conversation.title,"messages":messages,"nextBefore":before}),
-                ))
+                let context = self
+                    .store
+                    .model_context(&conversation.id, &conversation.lead_orbit_id)?;
+                read_context(&conversation, &context, &args)
             }
             _ => Err("Unknown thread tool".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_results_follow_command_exit_status_and_group_visibility() {
+        let content = json!({"exitCode": 5, "stdout":"stdout\n", "stderr":"stderr"}).to_string();
+        assert_eq!(
+            exposed_tool_result("shell_run", &content, false, true),
+            "shell_run: failed"
+        );
+        assert_eq!(
+            exposed_tool_result("shell_run", &content, false, false),
+            "shell_run: failed\nstdout\nstderr"
+        );
+    }
+
+    #[test]
+    fn shared_thread_exposes_text_and_tool_names_without_private_provider_payloads() {
+        let conversation = Conversation {
+            id: "group".into(),
+            title: "Group".into(),
+            orbit_ids: vec!["a".into(), "b".into()],
+            lead_orbit_id: "a".into(),
+            project_id: None,
+            created_at: String::new(),
+            routine_id: None,
+            routine_run: false,
+        };
+        let parts = vec![
+            ContentPart::Text("Visible answer".into()),
+            ContentPart::Reasoning {text: "secret reasoning".into(), signature: Some("secret signature".into())},
+            ContentPart::Image { data: vec![1,2,3], mime_type: "image/png".into() },
+            ContentPart::ToolUse {tool_use_id: "c".into(), name: "browser_type".into(), input: json!({"text":"secret password"})},
+            ContentPart::ToolResult {tool_use_id:"c".into(), content:"secret protocol details".into(), is_error: false},
+            ContentPart::Text("Document attached by the user: README\n<attached_document>\nsecret attachment\n</attached_document>".into()),
+        ];
+        let saved = ModelContext {
+            summary: "secret summary from lead's private memory".into(),
+            messages: vec![
+                ConversationMessage {
+                    role: MessageRole::Assistant,
+                    content: MessageContent::MultiPart(parts),
+                },
+                ConversationMessage {
+                    role: MessageRole::User,
+                    content: MessageContent::Text(
+                        "[Solar task state] secret internal marker".into(),
+                    ),
+                },
+                ConversationMessage {
+                    role: MessageRole::User,
+                    content: MessageContent::MultiPart(vec![
+                        ContentPart::ToolResult {
+                            tool_use_id: "c".into(),
+                            content: "secret protocol details".into(),
+                            is_error: false,
+                        },
+                        ContentPart::Text("Images returned by tool call secretCallId:".into()),
+                    ]),
+                },
+            ],
+            ..Default::default()
+        };
+        let args = ReadArgs {
+            conversation_id: conversation.id.clone(),
+            before: None,
+            message_id: None,
+            character_offset: None,
+        };
+        let result = read_context(&conversation, &saved, &args).unwrap().content;
+        assert!(result.contains("Visible answer") && result.contains("browser_type: completed"));
+        assert!(!result.contains("secret") && !result.contains("image/png"));
+        assert!(serde_json::from_str::<Value>(&result).unwrap()["summary"].is_null());
     }
 }

@@ -114,6 +114,8 @@ Give requests enough context to be useful: the goal, relevant project or files, 
 
 Chat follows new messages and tool output automatically. Scroll up to read earlier work; scroll back to the bottom when you want to follow live output again.
 
+You can reopen the full transcript, including routine runs, from **Threads**. Each thread keeps a separate working context for the Sprite. As it grows, Solar summarizes older exchanges and keeps recent messages and active tool results available to the model. The Sprite can refine that summary in the background using its selected model. If you need the exact wording of an older exchange, you can still find it in the transcript.
+
 ## Use the desktop companions
 
 The desktop sun and Sprite planets appear while the main Solar window is hidden. Opening the main window hides the companions and closes their popup chats.

@@ -37,6 +37,7 @@ impl Engine {
             engine: self,
             orbit_id: orbit_id.to_owned(),
         };
+        self.cancel_summary(Some(orbit_id));
         let tasks: Vec<Task> = self
             .store
             .list::<Task>("tasks")?

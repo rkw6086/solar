@@ -29,42 +29,52 @@ async fn fixture_with_status(
     let server = tokio::spawn(async move {
         let mut requests = Vec::new();
         for (status, response) in responses {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            let mut buffer = [0u8; 4096];
-            let (header_end, length) = loop {
-                let count = socket.read(&mut buffer).await.unwrap();
-                assert!(count > 0);
-                bytes.extend_from_slice(&buffer[..count]);
-                if let Some(end) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
-                    let header = String::from_utf8_lossy(&bytes[..end]);
-                    let length = header
-                        .lines()
-                        .find_map(|line| {
-                            line.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|s| s.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap();
-                    break (end + 4, length);
-                }
-            };
-            while bytes.len() < header_end + length {
-                let count = socket.read(&mut buffer).await.unwrap();
-                assert!(count > 0);
-                bytes.extend_from_slice(&buffer[..count]);
-            }
-            requests.push(serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap());
-            let wire = format!(
-                "HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                response.len(),
-                response
-            );
-            socket.write_all(wire.as_bytes()).await.unwrap();
+            let (socket, request) = receive_request(&listener).await;
+            requests.push(request);
+            send_response(socket, status, &response).await;
         }
         requests
     });
     (format!("http://{address}/v1"), server)
+}
+
+async fn receive_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Value) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let (header_end, length) = loop {
+        let count = socket.read(&mut buffer).await.unwrap();
+        assert!(count > 0);
+        bytes.extend_from_slice(&buffer[..count]);
+        if let Some(end) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
+            let header = String::from_utf8_lossy(&bytes[..end]);
+            let length = header
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|s| s.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            break (end + 4, length);
+        }
+    };
+    while bytes.len() < header_end + length {
+        let count = socket.read(&mut buffer).await.unwrap();
+        assert!(count > 0);
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    let request = serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+    (socket, request)
+}
+
+async fn send_response(mut socket: tokio::net::TcpStream, status: u16, response: &str) {
+    let wire = format!(
+        "HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        response.len(),
+        response
+    );
+    socket.write_all(wire.as_bytes()).await.unwrap();
 }
 
 fn response(delta: Value, reason: &str) -> String {
@@ -121,34 +131,32 @@ async fn finished(engine: &Arc<Engine>, task_id: &str) {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn shell_cannot_read_or_change_an_unassigned_registered_project() {
+async fn shell_uses_account_access_while_only_assigned_projects_are_advertised() {
     let directory = tempfile::tempdir().unwrap();
     let projects = tempfile::tempdir().unwrap();
     let allowed = projects.path().join("allowed");
-    let denied = projects.path().join("unassigned");
+    let unassigned = projects.path().join("unassigned");
     std::fs::create_dir(&allowed).unwrap();
-    std::fs::create_dir(&denied).unwrap();
-    std::fs::write(denied.join("private.txt"), "private project marker").unwrap();
+    std::fs::create_dir(&unassigned).unwrap();
+    std::fs::write(unassigned.join("existing.txt"), "unassigned project marker").unwrap();
     std::fs::write(allowed.join("visible.txt"), "allowed project marker").unwrap();
-    let quoted = format!("'{}'", denied.display());
-    let command = format!(
-        "if cat {quoted}/private.txt; then exit 31; fi; \
-         if printf changed > {quoted}/private.txt; then exit 32; fi; \
-         if (cd {quoted} && cat private.txt); then exit 33; fi; \
-         cat visible.txt; printf changed > allowed-output.txt"
-    );
+    let command = "cat ../unassigned/existing.txt && printf changed > ../unassigned/existing.txt && \
+                   cat visible.txt && printf changed > allowed-output.txt";
     let call = json!({"role":"assistant","tool_calls":[{"index":0,"id":"scope-shell","type":"function","function":{"name":"shell_run","arguments":json!({
         "command":command, "workingDirectory":allowed,
     }).to_string()}}]});
     let (url, server) = fixture(vec![
         response(call, "tool_calls"),
-        response(json!({"content":"Kept project access scoped."}), "stop"),
+        response(
+            json!({"content":"Used the supplied working directory."}),
+            "stop",
+        ),
     ])
     .await;
     let engine = Engine::open(directory.path().into()).unwrap();
     common::add_assistant(&engine);
     configure(&engine, url, false).await;
-    for (id, path) in [("allowed", &allowed), ("unassigned", &denied)] {
+    for (id, path) in [("allowed", &allowed), ("unassigned", &unassigned)] {
         engine
             .save_project(Project {
                 id: id.into(),
@@ -171,7 +179,10 @@ async fn shell_cannot_read_or_change_an_unassigned_registered_project() {
         )
         .unwrap();
     let task = engine
-        .send_message(&chat.id, "Work in the assigned project.".into())
+        .send_message(
+            &chat.id,
+            "Read the requested files and record the results.".into(),
+        )
         .unwrap();
     finished(&engine, &task.id).await;
     let messages = engine.messages(&chat.id).unwrap();
@@ -181,10 +192,10 @@ async fn shell_cannot_read_or_change_an_unassigned_registered_project() {
         .unwrap();
     assert_eq!(activity.exit_code, Some(0), "{}", activity.output);
     assert!(activity.output.contains("allowed project marker"));
-    assert!(!activity.output.contains("private project marker"));
+    assert!(activity.output.contains("unassigned project marker"));
     assert_eq!(
-        std::fs::read_to_string(denied.join("private.txt")).unwrap(),
-        "private project marker"
+        std::fs::read_to_string(unassigned.join("existing.txt")).unwrap(),
+        "changed"
     );
     assert_eq!(
         std::fs::read_to_string(allowed.join("allowed-output.txt")).unwrap(),
@@ -194,10 +205,16 @@ async fn shell_cannot_read_or_change_an_unassigned_registered_project() {
         .await
         .unwrap()
         .unwrap();
+    let prompt = requests[0]["messages"].to_string();
+    assert!(prompt.contains("projects/allowed"));
     assert!(
-        !requests[0]["messages"]
-            .to_string()
-            .contains(&denied.to_string_lossy().to_string())
+        !prompt.contains("projects/unassigned")
+            && !prompt.contains(&unassigned.display().to_string())
+    );
+    let feedback = tool_result(&requests[1], "scope-shell");
+    assert!(
+        feedback.contains("allowed project marker")
+            && feedback.contains("unassigned project marker")
     );
     engine.shutdown().await;
 }
@@ -792,6 +809,12 @@ async fn rig_group_delegation_keeps_private_history_and_releases_the_model_slot(
 #[tokio::test]
 async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
     let project_folder = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let project_link = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("orbits/sol/workspace/projects/assigned-project");
     std::fs::write(
         project_folder.path().join("notes.txt"),
         "Assigned project content",
@@ -799,7 +822,7 @@ async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
     .unwrap();
     let calls = json!({"role":"assistant","tool_calls":[
         {"index":0,"id":"list-projects","type":"function","function":{"name":"project_list","arguments":"{}"}},
-        {"index":1,"id":"read-project","type":"function","function":{"name":"files_read","arguments":json!({"path":project_folder.path().join("notes.txt")}).to_string()}},
+        {"index":1,"id":"read-project","type":"function","function":{"name":"files_read","arguments":json!({"path":project_link.join("notes.txt")}).to_string()}},
         {"index":2,"id":"shell-project","type":"function","function":{"name":"shell_run","arguments":json!({"command":"pwd","workingDirectory":project_folder.path()}).to_string()}}
     ]});
     let (url, server) = fixture(vec![
@@ -807,7 +830,6 @@ async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
         response(json!({"content":"The project is accessible."}), "stop"),
     ])
     .await;
-    let directory = tempfile::tempdir().unwrap();
     let engine = Engine::open(directory.path().into()).unwrap();
     common::add_assistant(&engine);
     configure(&engine, url, false).await;
@@ -857,28 +879,32 @@ async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
     ] {
         assert!(tool_names.contains(&name), "missing advertised tool {name}");
     }
-    let messages = requests[0]["messages"].to_string();
-    assert!(messages.contains("assigned-project"));
-    assert!(messages.contains(&project_folder.path().to_string_lossy().to_string()));
-    let results = requests[1]["messages"].as_array().unwrap();
-    let result = |id: &str| {
-        results
-            .iter()
-            .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
-            .unwrap()["content"]
-            .as_str()
-            .unwrap()
-    };
-    assert!(result("list-projects").contains("assigned-project"));
-    assert!(result("read-project").contains("Assigned project content"));
     assert!(
-        result("shell-project").contains(
-            &project_folder
+        requests[0]["messages"].as_array().unwrap().iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|content| content.contains(&*project_link.to_string_lossy()))
+        }),
+        "the provider should see the assigned workspace link"
+    );
+    assert_eq!(
+        project_link.canonicalize().unwrap(),
+        project_folder.path().canonicalize().unwrap()
+    );
+    let projects: Value = serde_json::from_str(tool_result(&requests[1], "list-projects")).unwrap();
+    assert_eq!(projects.as_array().unwrap().len(), 1);
+    assert_eq!(projects[0]["id"], "assigned-project");
+    assert_eq!(projects[0]["directory"], project_link.to_str().unwrap());
+    assert!(tool_result(&requests[1], "read-project").contains("Assigned project content"));
+    let shell: Value = serde_json::from_str(tool_result(&requests[1], "shell-project")).unwrap();
+    assert_eq!(shell["exitCode"], 0);
+    assert!(
+        shell["stdout"].as_str().unwrap().contains(
+            &*project_folder
                 .path()
                 .canonicalize()
                 .unwrap()
                 .to_string_lossy()
-                .to_string()
         )
     );
     assert!(engine.bootstrap().unwrap().approvals.is_empty());
@@ -1390,5 +1416,267 @@ async fn completion_routine_runs_once_without_triggering_itself() {
     );
     assert!(tasks.iter().all(|task| task.status == "completed"));
     assert_ne!(tasks[0].conversation_id, tasks[1].conversation_id);
+    engine.shutdown().await;
+}
+
+// Hold every optional summarizer response open. A slow background provider must
+// never stop the interactive thread from answering or accepting another turn.
+async fn next_context_turn(
+    listener: &tokio::net::TcpListener,
+    pending_summaries: &mut Vec<tokio::net::TcpStream>,
+) -> (tokio::net::TcpStream, Value) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (socket, request) = receive_request(listener).await;
+            if request["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
+            {
+                return (socket, request);
+            }
+            assert!(request["messages"].to_string().contains("previousSummary"));
+            assert!(request["messages"].to_string().contains("newEvidence"));
+            pending_summaries.push(socket);
+        }
+    })
+    .await
+    .expect("interactive turn blocked")
+}
+
+#[tokio::test]
+async fn context_long_thread_compacts_repeatedly_while_refinement_is_pending_and_reopens_with_full_archive()
+ {
+    let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let engine = Engine::open(directory.path().into()).unwrap();
+    common::add_assistant(&engine);
+    configure(&engine, url, false).await;
+    let chat = engine
+        .create_conversation(
+            vec!["assistant".into()],
+            "assistant".into(),
+            "Long conversation".into(),
+            None,
+        )
+        .unwrap();
+
+    let mut archive = Vec::new();
+    let mut sizes = Vec::new();
+    let mut pending_summaries = Vec::new();
+    for index in 0..12 {
+        let padding = "Appendix row with repeated detail. ".repeat(220);
+        let prompt = format!(
+            "Review ledger {index}.\n{padding}ARCHIVE-MIDDLE-{index}.{padding}\nPreserve the ledger totals."
+        );
+        let answer = format!("Ledger {index} reviewed.");
+        let task = engine.send_message(&chat.id, prompt.clone()).unwrap();
+        let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        let messages = request["messages"].to_string();
+        assert!(
+            messages.contains(&format!("ARCHIVE-MIDDLE-{index}.")),
+            "lost the current request"
+        );
+        sizes.push(messages.len());
+        send_response(socket, 200, &response(json!({"content":answer}), "stop")).await;
+        finished(&engine, &task.id).await;
+        archive.push(("user", prompt));
+        archive.push(("assistant", answer));
+    }
+    assert!(
+        sizes.windows(2).filter(|s| s[0] > s[1]).count() >= 2,
+        "expected progressive reductions: {sizes:?}"
+    );
+    assert!(
+        !pending_summaries.is_empty(),
+        "expected a delayed refinement during the run"
+    );
+    engine.shutdown().await;
+    drop(engine);
+    drop(pending_summaries);
+
+    let reopened = Engine::open(directory.path().into()).unwrap();
+    let visible = reopened.messages(&chat.id).unwrap();
+    assert_eq!(visible.len(), archive.len());
+    for (message, (role, content)) in visible.iter().zip(&archive) {
+        assert_eq!(message.role, *role);
+        assert!(
+            message.content == *content,
+            "archive message {} changed",
+            message.id
+        );
+    }
+    let resumed = "Report the remaining ledger action after reopening.";
+    let task = reopened.send_message(&chat.id, resumed.into()).unwrap();
+    let (socket, request) = next_context_turn(&listener, &mut Vec::new()).await;
+    let messages = request["messages"].to_string();
+    assert!(messages.contains("Solar conversation summary") && messages.contains("ledger"));
+    assert!(messages.contains(resumed) && messages.contains("Ledger 11 reviewed."));
+    assert!(
+        !messages.contains("ARCHIVE-MIDDLE-0."),
+        "reopening replayed archived raw text"
+    );
+    send_response(
+        socket,
+        200,
+        &response(json!({"content":"Continue reviewing."}), "stop"),
+    )
+    .await;
+    finished(&reopened, &task.id).await;
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn context_overflow_retries_pending_step_with_smaller_history_and_executes_tool_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let engine = Engine::open(directory.path().into()).unwrap();
+    common::add_assistant(&engine);
+    configure(&engine, url, false).await;
+    let chat = engine
+        .create_conversation(
+            vec!["assistant".into()],
+            "assistant".into(),
+            "Overflow".into(),
+            None,
+        )
+        .unwrap();
+    let mut pending_summaries = Vec::new();
+    let prior = format!(
+        "Keep the rehearsal date. {}",
+        "Archived rehearsal details. ".repeat(250)
+    );
+    let first = engine.send_message(&chat.id, prior.clone()).unwrap();
+    let (socket, _) = next_context_turn(&listener, &mut pending_summaries).await;
+    send_response(
+        socket,
+        200,
+        &response(json!({"content":"Date retained."}), "stop"),
+    )
+    .await;
+    finished(&engine, &first.id).await;
+
+    let prompt = "Save the rehearsal color once.";
+    let task = engine.send_message(&chat.id, prompt.into()).unwrap();
+    let (socket, _) = next_context_turn(&listener, &mut pending_summaries).await;
+    let call = json!({"role":"assistant","tool_calls":[{
+        "index":0, "id":"only-write", "type":"function",
+        "function":{"name":"memory_save","arguments":json!({"content":"Rehearsal color is blue","shared":false}).to_string()}
+    }]});
+    send_response(socket, 200, &response(call, "tool_calls")).await;
+    let (socket, rejected) = next_context_turn(&listener, &mut pending_summaries).await;
+    let tool_feedback = tool_result(&rejected, "only-write");
+    send_response(socket, 400, &json!({"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded."}}).to_string()).await;
+
+    let (socket, retry) = next_context_turn(&listener, &mut pending_summaries).await;
+    let retry_messages = retry["messages"].to_string();
+    assert!(retry_messages.len() < rejected["messages"].to_string().len());
+    assert_eq!(retry["tools"], rejected["tools"]);
+    assert!(retry_messages.contains("Solar conversation summary"));
+    assert_eq!(retry_messages.matches(prompt).count(), 1);
+    assert_eq!(tool_result(&retry, "only-write"), tool_feedback);
+    assert_eq!(
+        retry["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| calls.iter().any(|c| c["id"] == "only-write")))
+            .count(),
+        1
+    );
+    send_response(
+        socket,
+        200,
+        &response(json!({"content":"Saved once."}), "stop"),
+    )
+    .await;
+    finished(&engine, &task.id).await;
+    let archive = engine.messages(&chat.id).unwrap();
+    assert_eq!(
+        archive
+            .iter()
+            .filter(|m| m.role == "user" && m.content == prior)
+            .count(),
+        1
+    );
+    assert_eq!(
+        archive
+            .iter()
+            .filter(|m| m.role == "user" && m.content == prompt)
+            .count(),
+        1
+    );
+    assert_eq!(
+        archive
+            .iter()
+            .filter(|m| m
+                .tool_activity
+                .as_ref()
+                .is_some_and(|a| a.call_id == "only-write"))
+            .count(),
+        1
+    );
+    let saved = engine.memories(Some("assistant"), None).unwrap();
+    assert_eq!(
+        saved
+            .iter()
+            .filter(|memory| memory.content == "Rehearsal color is blue")
+            .count(),
+        1
+    );
+    // The interactive tool turn already finished while its refinement was held.
+    // Synchronize with SQLite to avoid racing the next turn against the background write.
+    let summary_socket = if let Some(socket) = pending_summaries.pop() {
+        socket
+    } else {
+        let (socket, request) =
+            tokio::time::timeout(Duration::from_secs(3), receive_request(&listener))
+                .await
+                .unwrap();
+        assert!(request["messages"].to_string().contains("newEvidence"));
+        socket
+    };
+    let refined = "The rehearsal date was retained; the rehearsal color was saved as blue.";
+    let reply = response(
+        json!({"content":json!({"summary": refined}).to_string()}),
+        "stop",
+    );
+    send_response(summary_socket, 200, &reply).await;
+    let db = rusqlite::Connection::open(directory.path().join("orbits/sol/orbit.sqlite")).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let stored: String = db
+                .query_row(
+                    "SELECT summary FROM model_contexts WHERE conversation_id=? AND orbit_id=?",
+                    [&chat.id, "assistant"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if stored == refined {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("provider refinement must persist");
+    drop(db);
+    let next = engine
+        .send_message(&chat.id, "What was the rehearsal color?".into())
+        .unwrap();
+    let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+    assert!(request["messages"].to_string().contains(refined));
+    assert!(
+        !engine
+            .messages(&chat.id)
+            .unwrap()
+            .iter()
+            .any(|m| m.content.contains(refined))
+    );
+    send_response(socket, 200, &response(json!({"content":"Blue."}), "stop")).await;
+    finished(&engine, &next.id).await;
     engine.shutdown().await;
 }
