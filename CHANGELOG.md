@@ -5,6 +5,10 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+## [1.0.9]
+
+More reliable updates and access to the CLI tools you already use.
+
 ### Changed
 
 - Sprites use your normal account home, shell profiles, installed CLI tools, and existing sign-ins. Separate working folders remain the default for generated files, scratch output, and browser downloads.
@@ -17,6 +21,11 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 - Check for updates without preparing the native installer first. Installer setup now happens when installing, with actionable errors and safe diagnostics.
 - Keep ordinary Quit requests and background helper polling from interrupting app replacement; resume normal operation after failures that happen before shutdown.
 - Verify signed macOS app replacement and relaunch in a disposable bundle before packaging releases.
+
+### Updating
+
+- If your installed version reports that it cannot prepare its updater, quit Solar and install the DMG manually once. Your Sprites, conversations, settings, and files in `~/.solar` are retained.
+- Sprites now use your normal account access. Their separate working folders keep generated files organized; they are not filesystem sandboxes. Tool approvals and screen-sharing preferences still apply.
 
 ## [1.0.8]
 
