@@ -1302,13 +1302,7 @@ pub(crate) fn restart_after_reset(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
-    crate::remote_logging::init();
-    crate::remote_logging::event(
-        "info",
-        "app_starting",
-        "Solar is starting",
-        serde_json::json!({}),
-    );
+    crate::remote_logging::init(None);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -1328,6 +1322,7 @@ pub fn run() {
             if crate::reset::apply_pending_reset(&data_dir).map_err(std::io::Error::other)? {
                 crate::storage_root::prepare(&home_dir).map_err(std::io::Error::other)?;
             }
+            crate::remote_logging::init(Some(&data_dir));
             let engine = Engine::open(data_dir).map_err(std::io::Error::other)?;
             crate::remote_logging::event(
                 "info",

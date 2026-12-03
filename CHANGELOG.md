@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Enable RyServe diagnostics for Finder and Dock launches with an optional logging key in `~/.solar/config.toml`.
+- Keep keyboard focus in the Create Sprite field during background refreshes so Enter cannot accidentally activate the dialog’s close button.
 - Sprites can reuse checklist items returned by Solar when updating tasks. A missing task now shows how to recover its ID in the current thread, and delegated task cards distinguish failed work from completed work.
 - Open a Sprite’s threads from its chat, or open a routine’s run history to revisit the conversation for a specific execution. Sprites can look up their own earlier conversations.
 - Long chats render the visible messages and a small scroll buffer. Streaming no longer reloads the whole workspace for every message update.

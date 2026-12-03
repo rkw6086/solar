@@ -130,7 +130,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
   }
   if (editing) return <OrbitForm data={data} existing={orbit}
     onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged("edit"); }} />;
-  if (cliVisible) return <Modal title={`Terminal for ${orbit.name}`}
+  if (cliVisible) return <Modal key="terminal" title={`Terminal for ${orbit.name}`}
     subtitle="Your usual shell, tools, and sign-ins." onClose={closeCli} dismissible={!cliOpening}>
     <div className="form-body orbit-cli-body">
       <p className="orbit-cli-intro">{orbit.name}’s shell commands use your normal account, shell profiles, installed tools, and existing logins automatically. There is no separate Sprite sign-in to set up.</p>
@@ -160,7 +160,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
       </button>
     </footer>
   </Modal>;
-  if (confirm) return <Modal title={confirm === "reset" ? `Reset ${orbit.name}?` : `Delete ${orbit.name}?`}
+  if (confirm) return <Modal key={confirm} title={confirm === "reset" ? `Reset ${orbit.name}?` : `Delete ${orbit.name}?`}
     onClose={() => { if (!busy) { setConfirm(null); setError(""); } }}>
     <div className="form-body">
       <p className="orbit-settings-confirm-copy">{confirm === "reset"
@@ -175,7 +175,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
       </button>
     </footer>
   </Modal>;
-  return <Modal title={`${orbit.name} settings`} subtitle="Manage this Sprite’s character, model, and saved data." onClose={onClose}>
+  return <Modal key="settings" title={`${orbit.name} settings`} subtitle="Manage this Sprite’s character, model, and saved data." onClose={onClose}>
     <div className="form-body orbit-settings-body">
       <div className="orbit-settings-identity"><Planet identity={avatarSeed || orbit.id} name={orbit.name} color={orbit.color} size={76} /><div><h3>{orbit.name}</h3><p>{orbit.role}</p>
         <button type="button" className="button button-quiet orbit-settings-avatar" disabled={avatarBusy} onClick={() => void regenerateAvatar()}>

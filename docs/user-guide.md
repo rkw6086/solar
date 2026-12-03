@@ -257,7 +257,20 @@ Solar stores its managed data in `~/.solar`, including master settings, conversa
 
 The master configuration is `~/.solar/config.toml`. Sprite configuration and private data live under `~/.solar/orbits/<sprite-folder>/`. The folder name `orbits` is retained for compatibility with earlier versions; it does not mean your Sprites share a workspace.
 
-Credentials are stored in owner-only files under `~/.solar/credentials`, not encrypted by an operating-system credential vault. Keep backups private. A local model connection can keep model processing on your own machine; a remote provider receives the requests you send to it.
+Provider and MCP credentials are stored in unencrypted, owner-only files under `~/.solar/credentials`. Keep backups private. A local model can process requests on your machine. A remote provider receives the requests you send to it.
+
+### Enable remote diagnostics
+
+To send Solar’s operational logs to RyServe, quit Solar completely. Open `~/.solar/config.toml` and add this section at the end of the file (or edit the existing `[logging]` section).
+
+```toml
+[logging]
+key = "your-logging-key"
+```
+
+Replace the placeholder with your key and reopen Solar. This works when launching from Finder or the Dock. The key is stored in plaintext, so keep this file out of bug reports and shared backups. Solar keeps chat text and tool arguments out of these logs.
+
+If `RYSERVE_LOGGING_KEY` is set in the app’s environment, that value takes precedence. A blank value turns off remote logging for that launch. To turn it off permanently, remove both the config entry and any environment override, then restart.
 
 ### Back up Solar
 

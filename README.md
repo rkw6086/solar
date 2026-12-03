@@ -95,7 +95,16 @@ OpenAI-compatible requests serialize text-only system instructions as plain stri
 
 When configured, the desktop app sends operational diagnostics to `https://logging.ryserve.net/api/logs`, using Galaxy's `x-api-key` protocol and the `solar` service name. This includes startup/shutdown, frontend errors, task/model/tool outcomes, approval decisions, durations, usage counts, and correlation IDs. Each event identifies the build and process session. Chat messages, prompts, tool arguments/results, and provider credentials are excluded; errors are bounded and credential-like values are redacted.
 
-Remote logging is disabled by default. To enable it, supply your own `RYSERVE_LOGGING_KEY` in the app process's environment before startup. An unset, blank, or invalid value leaves logging disabled. No logging credential is bundled in the source or published app. Finder-launched apps need the variable supplied to their process; exporting it in a shell only configures apps launched from that shell.
+Remote logging is off by default. To enable it for launches from Finder, the Dock, or a terminal, quit Solar, open `~/.solar/config.toml`, and add the following top-level section. If the section already exists, edit its `key` entry. Replace the placeholder with your RyServe logging key, then relaunch Solar.
+
+```toml
+[logging]
+key = "your-logging-key"
+```
+
+This stores the key in plaintext in the master configuration. Keep the file and its backups private. No key is bundled with Solar. To disable this setting, remove the `key` entry and restart.
+
+You can also set `RYSERVE_LOGGING_KEY` in Solar’s process environment. When present, it overrides the file. A blank or invalid environment value disables logging for that launch. An export in a terminal applies to Solar when you start it from that terminal.
 
 ```sh
 export RYSERVE_LOGGING_KEY='your-logging-key'
@@ -169,7 +178,7 @@ Solar stores its managed files in `~/.solar`:
 
 Sprites were previously called Orbits. Existing storage paths, TOML keys, exported profile fields, and internal tool names retain `orbit` for compatibility; no files need to move.
 
-The master TOML contains `[settings]` and `[[providers]]`, `[[projects]]`, `[[mcp]]`, `[[routines]]`, and `[[orbits]]` entries. Each master Sprite entry maps its stable `id` to a directory; the corresponding `config.toml` contains `version = 1` and an `[orbit]` table. Configuration files are authoritative on startup, and settings changes made in Solar update them atomically. Close Solar before editing them directly, then restart to load changes. Invalid configuration is reported rather than overwritten.
+The master TOML contains `[settings]`, optional `[logging]`, and `[[providers]]`, `[[projects]]`, `[[mcp]]`, `[[routines]]`, and `[[orbits]]` entries. Each master Sprite entry maps its stable `id` to a directory; the corresponding `config.toml` contains `version = 1` and an `[orbit]` table. Configuration files are authoritative on startup, and settings changes made in Solar update them atomically. Close Solar before editing them directly, then restart to load changes. Invalid configuration is reported rather than overwritten.
 
 Solar upgrades the master configuration to version 2 on first launch. A routine identifies its owner with `spriteId`, and a shared folder lists its recipients in `spriteIds`. Existing workspaces, memories, and threads keep their IDs.
 

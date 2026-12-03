@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
+import { useDialogFocus } from "./useDialogFocus";
 
 export function Modal({
   title,
@@ -18,36 +19,8 @@ export function Modal({
   dismissible?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const first = ref.current?.querySelector<HTMLElement>(
-      "input, select, textarea, button",
-    );
-    first?.focus();
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dismissible) onClose();
-      if (event.key !== "Tab") return;
-      const focusable = [
-        ...(ref.current?.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
-        ) ?? []),
-      ];
-      const firstElement = focusable[0];
-      const lastElement = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === firstElement) {
-        event.preventDefault();
-        lastElement?.focus();
-      } else if (!event.shiftKey && document.activeElement === lastElement) {
-        event.preventDefault();
-        firstElement?.focus();
-      }
-    };
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("keydown", handleKey);
-      previous?.focus();
-    };
-  }, [onClose, dismissible]);
+  const titleId = useId();
+  useDialogFocus(ref, dismissible ? onClose : undefined);
 
   return (
     <div
@@ -58,14 +31,15 @@ export function Modal({
     >
       <div
         ref={ref}
+        tabIndex={-1}
         className={`modal ${wide ? "modal-wide" : ""}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
+        aria-labelledby={titleId}
       >
         <header className="modal-header">
           <div>
-            <h2 id="modal-title">{title}</h2>
+            <h2 id={titleId}>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
           <button

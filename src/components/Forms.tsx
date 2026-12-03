@@ -186,7 +186,7 @@ export function OrbitForm({
             <div className="orbit-field-heading"><label htmlFor="orbit-name">Name</label>
               <button type="button" className="orbit-suggest-button" disabled={busy} onClick={() => update("name", generateOrbitName([...data.orbits.filter((item) => item.id !== orbit.id).map((item) => item.name), orbit.name]))}><Shuffle size={13} />Suggest a name</button>
             </div>
-            <input id="orbit-name" required maxLength={100} disabled={busy} autoComplete="off" placeholder="Type a name, or try a suggestion" value={orbit.name} onChange={(event) => update("name", event.target.value)} />
+            <input id="orbit-name" data-dialog-initial-focus required maxLength={100} disabled={busy} autoComplete="off" placeholder="Type a name, or try a suggestion" value={orbit.name} onChange={(event) => update("name", event.target.value)} />
           </div>
           <div className="field orbit-generated-field">
             <div className="orbit-field-heading"><label htmlFor="orbit-personality">Personality</label>

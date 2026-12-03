@@ -21,10 +21,24 @@ struct OrbitReference {
     directory: String,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LoggingConfig {
+    key: String,
+}
+
+impl std::fmt::Debug for LoggingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoggingConfig").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct MasterConfig {
     version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logging: Option<LoggingConfig>,
     settings: Settings,
     providers: Vec<ProviderProfile>,
     projects: Vec<Project>,
@@ -38,6 +52,7 @@ impl Default for MasterConfig {
     fn default() -> Self {
         Self {
             version: 2,
+            logging: None,
             settings: Settings::default(),
             providers: vec![],
             projects: vec![],
@@ -141,13 +156,45 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     secure_file(path)?;
     let text =
         fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-    toml::from_str(&text)
-        .map_err(|e| format!("Invalid Solar configuration {}: {e}", path.display()))
+    parse_toml(&text, path)
+}
+
+fn parse_toml<T: serde::de::DeserializeOwned>(text: &str, path: &Path) -> Result<T, String> {
+    toml::from_str(text).map_err(|error| {
+        // TOML errors can quote the source line or offending value, including a credential.
+        let location = error
+            .span()
+            .map(|span| {
+                let line = 1 + text.as_bytes()[..span.start.min(text.len())]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count();
+                format!(" at line {line}")
+            })
+            .unwrap_or_default();
+        format!(
+            "Invalid Solar configuration {}{location}. Check the TOML syntax and field types.",
+            path.display()
+        )
+    })
+}
+
+/// Read only the master credential before the engine opens. The caller has
+/// resolved the private data directory and applied any pending Solar reset.
+pub(crate) fn logging_key(root: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct LoggingSection {
+        logging: Option<LoggingConfig>,
+    }
+    read_toml::<LoggingSection>(&root.join("config.toml"))
+        .ok()?
+        .logging
+        .map(|config| config.key)
 }
 
 fn write_toml(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let text = toml::to_string_pretty(value)
-        .map_err(|e| format!("Cannot encode {}: {e}", path.display()))?;
+        .map_err(|_| format!("Cannot encode Solar configuration {}", path.display()))?;
     write_config_text(path, &text)
 }
 
@@ -186,7 +233,7 @@ fn write_config_text(path: &Path, text: &str) -> Result<(), String> {
 
 // Locate old fields by their TOML parse spans. Replacing only those spans keeps table
 // order, comments, unrelated hand-edited settings and occurrences inside quoted text.
-fn upgrade_master_text(text: &str) -> Result<Option<String>, String> {
+fn upgrade_master_text(text: &str, path: &Path) -> Result<Option<String>, String> {
     type Fields = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
     #[derive(Default, Deserialize)]
     #[serde(default)]
@@ -195,8 +242,7 @@ fn upgrade_master_text(text: &str) -> Result<Option<String>, String> {
         shared_folders: Vec<Fields>,
         routines: Vec<Fields>,
     }
-    let stored: Stored =
-        toml::from_str(text).map_err(|e| format!("Invalid master config.toml: {e}"))?;
+    let stored: Stored = parse_toml(text, path)?;
     let version = stored.version.as_ref().map(|v| *v.get_ref()).unwrap_or(1);
     if !matches!(version, 1 | 2) {
         return Err("Unsupported Solar config.toml version".into());
@@ -319,9 +365,8 @@ impl ProfileConfig {
             secure_file(&path)?;
             let text = fs::read_to_string(&path)
                 .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-            let upgraded = upgrade_master_text(&text)?;
-            let config = toml::from_str(upgraded.as_deref().unwrap_or(&text))
-                .map_err(|e| format!("Invalid Solar configuration {}: {e}", path.display()))?;
+            let upgraded = upgrade_master_text(&text, &path)?;
+            let config = parse_toml(upgraded.as_deref().unwrap_or(&text), &path)?;
             migrated_text = upgraded.map(|updated| (text, updated));
             config
         } else {
@@ -661,5 +706,74 @@ impl ProfileConfig {
         write_toml(&updated.root.join("config.toml"), &updated.master)?;
         *self = updated;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod logging_tests {
+    use super::*;
+    use crate::engine::Engine;
+
+    #[test]
+    fn master_logging_key_survives_upgrade_and_private_writes_without_entering_app_data() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let key = "synthetic-persistence-test-key";
+        fs::write(&path, format!("version = 1\n[logging]\nkey = '{key}'")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let engine = Engine::open(root.path().into()).unwrap();
+        assert!(logging_key(root.path()).as_deref() == Some(key));
+        let mut settings = engine.settings().unwrap();
+        settings.attention_volume = 0.25;
+        engine.save_settings(settings).unwrap();
+        assert!(logging_key(root.path()).as_deref() == Some(key));
+        assert!(
+            !serde_json::to_string(&engine.bootstrap().unwrap())
+                .unwrap()
+                .contains(key)
+        );
+        let master: MasterConfig = read_toml(&path).unwrap();
+        assert_eq!(master.version, 2);
+        assert!(!format!("{master:?}").contains(key));
+        let db = rusqlite::Connection::open(root.path().join("solar.sqlite")).unwrap();
+        let stored: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE instr(data,?1)>0)",
+                [key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!stored);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn master_configuration_errors_report_the_location_without_echoing_a_secret() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let key = "synthetic-error-test-key";
+        for invalid in [
+            format!("version = 2\n[logging]\nkey = '{key}"),
+            format!("version = 2\n[logging]\nkey = ['{key}']"),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            let error = ProfileConfig::open(root.path(), BTreeMap::new())
+                .err()
+                .unwrap();
+            assert!(error.contains("config.toml") && error.contains("line "));
+            assert!(!error.contains(key));
+            assert!(logging_key(root.path()).is_none());
+        }
     }
 }

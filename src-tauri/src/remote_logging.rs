@@ -3,6 +3,8 @@
 
 use std::{
     cell::Cell,
+    ffi::OsStr,
+    path::Path,
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -37,9 +39,22 @@ struct Config {
 }
 
 impl Config {
-    fn from_key(environment: Option<&str>, endpoint: &str) -> Option<Self> {
+    fn from_sources(
+        environment: Option<&OsStr>,
+        profile: Option<&Path>,
+        endpoint: &str,
+    ) -> Option<Self> {
+        if let Some(value) = environment {
+            // A present but unusable environment value explicitly disables logging.
+            return Self::from_key(value.to_str(), endpoint);
+        }
+        let key = crate::profile_config::logging_key(profile?);
+        Self::from_key(key.as_deref(), endpoint)
+    }
+
+    fn from_key(value: Option<&str>, endpoint: &str) -> Option<Self> {
         // Diagnostics are opt-in. Published source and binaries carry no key.
-        let key = environment?.trim();
+        let key = value?.trim();
         if key.is_empty() || key.len() > 8_192 {
             return None;
         }
@@ -79,16 +94,16 @@ struct Payload {
     context: Value,
 }
 
-/// Initialize once before the desktop is created. Nothing connects until a
-/// record is submitted, and tests/headless library users never initialize it.
-pub(crate) fn init() {
+/// Start immediately for an environment override. Otherwise defer initialization
+/// until Tauri resolves the same profile that the engine will open.
+pub(crate) fn init(profile: Option<&Path>) {
+    let environment = std::env::var_os("RYSERVE_LOGGING_KEY");
+    if environment.is_none() && profile.is_none() {
+        return;
+    }
+    let mut started = false;
     LOGGER.get_or_init(|| {
-        let environment = match std::env::var("RYSERVE_LOGGING_KEY") {
-            Ok(value) => Some(value),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(std::env::VarError::NotUnicode(_)) => return None,
-        };
-        let config = Config::from_key(environment.as_deref(), ENDPOINT)?;
+        let config = Config::from_sources(environment.as_deref(), profile, ENDPOINT)?;
         let sanitizer = config.sanitizer.clone();
         // Regex initialization must happen during normal startup, not while
         // unwinding a panic or holding the panic-hook recursion guard.
@@ -126,6 +141,7 @@ pub(crate) fn init() {
             }
             previous_hook(panic);
         }));
+        started = true;
         Some(Logger {
             sender,
             panic_sender,
@@ -134,6 +150,9 @@ pub(crate) fn init() {
             dropped: AtomicU64::new(0),
         })
     });
+    if started {
+        event("info", "app_starting", "Solar is starting", json!({}));
+    }
 }
 
 /// Submit without waiting for a socket, a retry, or room in the bounded queue.

@@ -20,7 +20,7 @@ fn logger(capacity: usize) -> (Logger, mpsc::Receiver<Command>) {
 }
 
 #[test]
-fn environment_key_is_required_and_blank_or_invalid_values_disable() {
+fn blank_or_invalid_keys_disable_delivery() {
     assert!(Config::from_key(None, ENDPOINT).is_none());
     let configured = Config::from_key(Some(" env-test-value "), ENDPOINT).unwrap();
     assert_eq!(configured.api_key, "env-test-value");
@@ -28,6 +28,55 @@ fn environment_key_is_required_and_blank_or_invalid_values_disable() {
     assert!(Config::from_key(Some("  "), ENDPOINT).is_none());
     assert!(Config::from_key(Some("invalid\r\nheader"), ENDPOINT).is_none());
     assert!(Config::from_key(Some(&"x".repeat(8_193)), ENDPOINT).is_none());
+}
+
+#[test]
+fn master_key_enables_logging_and_an_environment_override_always_wins() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = Some(root.path());
+    let path = root.path().join("config.toml");
+    assert!(Config::from_sources(None, profile, ENDPOINT).is_none());
+    for text in [
+        "version = 2",
+        "[logging]\nkey = ''",
+        "[logging]\nkey = \"bad\\nheader\"",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert!(Config::from_sources(None, profile, ENDPOINT).is_none());
+    }
+    std::fs::write(&path, "[logging]\nkey = ' fixture-file-key '").unwrap();
+    let configured = Config::from_sources(None, profile, ENDPOINT).unwrap();
+    assert!(configured.api_key == "fixture-file-key" && configured.api_key.is_sensitive());
+    assert!(
+        !configured
+            .sanitizer
+            .text("fixture-file-key", 100)
+            .contains("fixture-file-key")
+    );
+    let overridden =
+        Config::from_sources(Some(OsStr::new("fixture-env-key")), profile, ENDPOINT).unwrap();
+    assert!(overridden.api_key == "fixture-env-key");
+    for value in ["", "  ", "invalid\r\nheader"] {
+        assert!(Config::from_sources(Some(OsStr::new(value)), profile, ENDPOINT).is_none());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        assert!(
+            Config::from_sources(Some(OsStr::from_bytes(&[0xff])), profile, ENDPOINT).is_none()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_key_loader_refuses_linked_files() {
+    let root = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere.path().join("config.toml");
+    std::fs::write(&file, "[logging]\nkey = 'fixture-link-key'").unwrap();
+    std::os::unix::fs::symlink(file, root.path().join("config.toml")).unwrap();
+    assert!(Config::from_sources(None, Some(root.path()), ENDPOINT).is_none());
 }
 
 #[test]
@@ -196,8 +245,14 @@ fn test_client() -> Client {
 
 #[tokio::test]
 async fn wire_format_matches_galaxy_and_retries_transient_failures_only() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        "[logging]\nkey = 'test-ingestion-key'",
+    )
+    .unwrap();
     let (url, received) = server(vec![503, 204]).await;
-    let config = Config::from_key(Some("test-ingestion-key"), &url).unwrap();
+    let config = Config::from_sources(None, Some(root.path()), &url).unwrap();
     let (logger, _) = logger(1);
     let payload = logger.payload(
         "info",
