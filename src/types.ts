@@ -178,6 +178,7 @@ export interface Routine {
 }
 
 export interface Settings {
+  unlimitedModelTurns?: boolean;
   routineThreadRetentionHours?: number;
   reducedMotion?: boolean;
   desktopEnabled?: boolean;

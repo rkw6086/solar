@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use rig_agent::agent::hook::{InvalidToolCallAction, RetryRequest};
 use rig_agent::agent::run::{AgentRun, AgentRunStep, ModelTurn, ModelTurnOutcome};
+use rig_agent::completion::PromptError;
 use rig_core::OneOrMany;
 use rig_core::message::{AssistantContent, Message, UserContent};
 use serde::{Deserialize, Serialize};
@@ -66,7 +67,7 @@ impl RigOrbitRun {
     pub fn new(
         id: String,
         history: Vec<ConversationMessage>,
-        max_turns: usize,
+        max_turns: Option<usize>,
     ) -> Result<Self, String> {
         let mut messages = solar_messages_to_rig(history).map_err(|e| e.to_string())?;
         let prompt = messages.pop().ok_or("A Sprite run needs a user message")?;
@@ -76,9 +77,11 @@ impl RigOrbitRun {
         Ok(Self {
             format_version: FORMAT_VERSION,
             id,
+            // Rig requires a numeric budget and counts turns with a usize. For
+            // an unlimited run, allow every turn that its counter can represent.
             rig_run: AgentRun::new(prompt)
                 .with_history(messages)
-                .max_turns(max_turns),
+                .max_turns(max_turns.unwrap_or(usize::MAX)),
             effects: Vec::new(),
             awaiting_model: false,
             advance_pending: false,
@@ -123,7 +126,12 @@ impl RigOrbitRun {
                     .collect(),
             });
         }
-        let step = self.rig_run.next_step().map_err(|e| e.to_string())?;
+        let step = self.rig_run.next_step().map_err(|error| match error {
+            PromptError::MaxTurnsError { max_turns, .. } => format!(
+                "Reached the {max_turns}-turn limit. To continue without this limit, select Unlimited in Settings → Work and connections → Model turns per run, then send a follow-up in this thread."
+            ),
+            other => other.to_string(),
+        })?;
         self.advance_pending = false;
         match step {
             AgentRunStep::CallModel {
@@ -384,7 +392,7 @@ mod tests {
     use serde_json::json;
     use solar_agent_core::StopReason;
 
-    fn run(max_turns: usize) -> RigOrbitRun {
+    fn run_with_limit(max_turns: Option<usize>) -> RigOrbitRun {
         RigOrbitRun::new(
             "run-1".into(),
             vec![ConversationMessage {
@@ -394,6 +402,10 @@ mod tests {
             max_turns,
         )
         .unwrap()
+    }
+
+    fn run(max_turns: usize) -> RigOrbitRun {
+        run_with_limit(Some(max_turns))
     }
 
     fn call(id: &str, name: &str) -> ToolCall {
@@ -591,5 +603,101 @@ mod tests {
         run.interrupt("Turn budget reached").unwrap();
         assert!(run.is_terminal());
         assert!(history_json(&run).contains("contents"));
+    }
+
+    #[test]
+    fn unlimited_run_continues_after_tools_feedback_and_checkpoint_restore() {
+        let mut run = run_with_limit(None);
+        assert_eq!(
+            serde_json::to_value(&run).unwrap()["rig_run"]["max_turns"],
+            json!(usize::MAX)
+        );
+        for expected_turn in 1..=129 {
+            assert!(matches!(
+                run.next_step().unwrap(), OrbitStep::Model { turn, .. } if turn == expected_turn
+            ));
+            if expected_turn % 2 == 1 {
+                let id = format!("read-{expected_turn}");
+                run.accept_model_turn(turn(vec![call(&id, "files_read")], ""))
+                    .unwrap();
+                assert!(
+                    matches!(run.next_step().unwrap(), OrbitStep::Tools { calls } if calls.len() == 1)
+                );
+                run.record_tool_started(&id).unwrap();
+                run.record_tool_result(result(&id, "contents")).unwrap();
+                run.commit_tool_batch().unwrap();
+            } else {
+                run.accept_model_turn(turn(vec![], "Current progress"))
+                    .unwrap();
+                run.continue_with_feedback("Continue".into()).unwrap();
+            }
+            if expected_turn == 64 {
+                run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+            }
+        }
+        let mut stopped = run.clone();
+        stopped.interrupt("Cancelled by user").unwrap();
+        assert_eq!(stopped.next_step().unwrap_err(), "Cancelled by user");
+        assert!(matches!(
+            run.next_step().unwrap(),
+            OrbitStep::Model { turn: 130, .. }
+        ));
+        run.accept_model_turn(turn(vec![], "Finished")).unwrap();
+        assert!(matches!(run.next_step().unwrap(), OrbitStep::Done { text } if text == "Finished"));
+        assert_eq!(run.usage().input_tokens, 1300);
+    }
+
+    #[test]
+    fn zero_budget_and_finite_v1_checkpoints_keep_their_limits() {
+        let mut zero = run_with_limit(Some(0));
+        assert!(
+            zero.next_step()
+                .unwrap_err()
+                .starts_with("Reached the 0-turn limit.")
+        );
+        assert_eq!(zero.turn(), 0);
+
+        // Original v1 wire shape. A restored finite run must use its recorded
+        // cap even if this installation now creates unlimited runs.
+        let fixture = json!({
+            "format_version": 1, "id": "legacy", "effects": [],
+            "awaiting_model": false, "advance_pending": false, "interruption": null,
+            "rig_run": {
+                "max_turns": 1, "max_invalid_tool_call_retries": 0, "tool_choice": null,
+                "chat_history": [], "new_messages": [
+                    {"role":"user","content":[{"type":"text","text":"Read my notes"}]}
+                ],
+                "current_turn": 0, "completion_calls": [], "completion_call_index": 0,
+                "usage": {
+                    "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+                    "cached_input_tokens": 0, "cache_creation_input_tokens": 0,
+                    "reasoning_tokens": 0
+                },
+                "invalid_tool_call_retries": 0, "state": "PreparingRequest"
+            }
+        });
+        let mut legacy: RigOrbitRun = serde_json::from_value(fixture).unwrap();
+        assert!(matches!(
+            legacy.next_step().unwrap(),
+            OrbitStep::Model { turn: 1, .. }
+        ));
+        legacy
+            .accept_model_turn(turn(vec![], "In progress"))
+            .unwrap();
+        legacy.continue_with_feedback("Continue".into()).unwrap();
+        assert_eq!(
+            legacy.next_step().unwrap_err(),
+            "Reached the 1-turn limit. To continue without this limit, select Unlimited in Settings → Work and connections → Model turns per run, then send a follow-up in this thread."
+        );
+        assert_eq!(legacy.turn(), 1);
+    }
+
+    #[test]
+    fn protocol_errors_are_not_reported_as_a_turn_limit() {
+        let mut run = run(1);
+        run.next_step().unwrap();
+        let error = run.next_step().unwrap_err();
+        assert!(error.starts_with("PromptCancelled:"));
+        assert!(error.contains("model response is pending"));
     }
 }

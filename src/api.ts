@@ -52,6 +52,7 @@ function initialPreview(): PreviewState {
       desktopEnabled: true,
       reducedMotion: false,
       maxConcurrent: 2,
+      unlimitedModelTurns: false,
       routineThreadRetentionHours: 72,
       experimentalClaude: false,
       onboardingComplete: false,
@@ -66,7 +67,9 @@ function readPreview(): PreviewState {
   try {
     const stored = readPreviewStorage(localStorage);
     if (stored) {
-      const state = { ...initialPreview(), ...stored } as PreviewState;
+      const defaults = initialPreview();
+      const state = { ...defaults, ...stored } as PreviewState;
+      state.settings = { ...defaults.settings, ...state.settings };
       const missingMain = state.orbits.filter(sprite => !state.conversations.some(thread => thread.mainThread && isDirectThread(thread, sprite.id)));
       for (const sprite of missingMain) ensurePreviewMainThread(state.conversations, sprite);
       if (missingMain.length) persistPreview(state);

@@ -78,6 +78,6 @@ async function check() {
 }
 
 void check().then(
-  () => { document.body.dataset.focusResult = "passed"; },
-  error => { document.body.dataset.focusResult = String(error); },
+  () => { document.body.dataset.testResult = "passed"; },
+  error => { document.body.dataset.testResult = String(error); },
 );

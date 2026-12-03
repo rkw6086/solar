@@ -62,6 +62,7 @@ import { Chat } from "./components/Chat";
 import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
 import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
+import { ModelTurnSetting } from "./components/ModelTurnSetting";
 import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
 import {
@@ -1412,6 +1413,9 @@ export function App() {
                       await refresh();
                     }} />
                   </SettingsRow>
+                  <ModelTurnSetting settings={data.settings} onSave={settings =>
+                    void action("save_settings", { settings }, "Model turn setting saved.")
+                  } />
                   <SettingsRow
                     title="Concurrent model turns"
                     description="Limit how many Sprites can make model requests at once."

@@ -83,6 +83,46 @@ fn manual_toml_edits_are_authoritative_after_restart() {
 }
 
 #[test]
+fn unlimited_turns_is_opt_in_and_survives_profile_saves() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("config.toml");
+    let engine = Engine::open(temporary.path().into()).unwrap();
+    assert!(!engine.settings().unwrap().unlimited_model_turns);
+    drop(engine);
+
+    let mut master: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    master["settings"]
+        .as_table_mut()
+        .unwrap()
+        .remove("unlimitedModelTurns");
+    fs::write(&path, toml::to_string_pretty(&master).unwrap()).unwrap();
+    let engine = Engine::open(temporary.path().into()).unwrap();
+    let mut settings = engine.settings().unwrap();
+    assert!(
+        !settings.unlimited_model_turns,
+        "older profiles keep their existing limits"
+    );
+    settings.unlimited_model_turns = true;
+    engine.save_settings(settings).unwrap();
+    drop(engine);
+
+    assert_eq!(toml::from_str::<toml::Value>(&fs::read_to_string(&path).unwrap()).unwrap()["settings"]["unlimitedModelTurns"].as_bool(), Some(true));
+    let engine = Engine::open(temporary.path().into()).unwrap();
+    let mut settings = engine.settings().unwrap();
+    assert!(settings.unlimited_model_turns);
+    settings.unlimited_model_turns = false;
+    engine.save_settings(settings).unwrap();
+    drop(engine);
+    assert!(
+        !Engine::open(temporary.path().into())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .unlimited_model_turns
+    );
+}
+
+#[test]
 fn private_memory_is_in_the_orbit_database_and_survives_a_display_rename() {
     let temporary = tempfile::tempdir().unwrap();
     let engine = Engine::open(temporary.path().into()).unwrap();

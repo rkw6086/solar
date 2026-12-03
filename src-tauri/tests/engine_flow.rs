@@ -1509,6 +1509,205 @@ async fn next_context_turn(
     .expect("interactive turn blocked")
 }
 
+fn single_tool_turn(call_id: &str, name: &str, arguments: Value) -> String {
+    response(
+        json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":call_id,"type":"function",
+            "function":{"name":name,"arguments":arguments.to_string()}
+        }]}),
+        "tool_calls",
+    )
+}
+
+async fn exercise_model_turn_limits(unlimited: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(directory.path().into()).unwrap();
+    common::add_assistant(&engine);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    configure(
+        &engine,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        false,
+    )
+    .await;
+    let mut specialist = engine.orbit("assistant").unwrap();
+    specialist.id = "reviewer".into();
+    specialist.name = "Reviewer".into();
+    engine.save_orbit(specialist).unwrap();
+    let mut settings = engine.settings().unwrap();
+    assert!(!settings.unlimited_model_turns);
+    settings.max_concurrent = 1;
+    settings.unlimited_model_turns = unlimited;
+    engine.save_settings(settings).unwrap();
+    drop(engine);
+    let engine = Engine::open(directory.path().into()).unwrap();
+    assert_eq!(engine.settings().unwrap().unlimited_model_turns, unlimited);
+    let chat = engine
+        .create_conversation(
+            vec!["assistant".into(), "reviewer".into()],
+            "assistant".into(),
+            "Review team".into(),
+            None,
+        )
+        .unwrap();
+    let lead = engine
+        .send_message(&chat.id, "Review the project with a teammate.".into())
+        .unwrap();
+    let mut pending_summaries = Vec::new();
+    let (socket, _) = next_context_turn(&listener, &mut pending_summaries).await;
+    send_response(
+        socket,
+        200,
+        &single_tool_turn(
+            "delegate",
+            "orbit_delegate",
+            json!({"spriteId":"reviewer","task":"Review the project."}),
+        ),
+    )
+    .await;
+
+    // A numeric limit applies when a tool result requires one more model turn.
+    // Each request after the first must carry the preceding tool's actual result.
+    let child_tools = if unlimited { 19 } else { 16 };
+    for turn in 1..=child_tools {
+        let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        if turn > 1 {
+            assert_eq!(tool_result(&request, &format!("review-{}", turn - 1)), "[]");
+        }
+        send_response(
+            socket,
+            200,
+            &single_tool_turn(&format!("review-{turn}"), "project_list", json!({})),
+        )
+        .await;
+    }
+    if unlimited {
+        let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        assert_eq!(tool_result(&request, "review-19"), "[]");
+        send_response(
+            socket,
+            200,
+            &response(json!({"content":"Reviewed all projects."}), "stop"),
+        )
+        .await;
+    }
+    let lead_tools_end = if unlimited { 39 } else { 32 };
+    for turn in 2..=lead_tools_end {
+        let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        if turn == 2 {
+            let result = tool_result(&request, "delegate");
+            if unlimited {
+                assert_eq!(result, "Reviewed all projects.");
+            } else {
+                assert!(result.contains("Reached the 16-turn limit"), "{result}");
+            }
+        } else {
+            assert_eq!(tool_result(&request, &format!("lead-{}", turn - 1)), "[]");
+        }
+        send_response(
+            socket,
+            200,
+            &single_tool_turn(&format!("lead-{turn}"), "project_list", json!({})),
+        )
+        .await;
+    }
+    if unlimited {
+        let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        assert_eq!(tool_result(&request, "lead-39"), "[]");
+        send_response(
+            socket,
+            200,
+            &response(json!({"content":"Finished the forty-turn review."}), "stop"),
+        )
+        .await;
+        finished(&engine, &lead.id).await;
+    }
+    let tasks = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let tasks = engine.bootstrap().unwrap().tasks;
+            if tasks.len() == 2
+                && tasks
+                    .iter()
+                    .all(|t| matches!(t.status.as_str(), "completed" | "failed"))
+            {
+                break tasks;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both runs must reach a terminal state");
+    for (actor, limit) in [("assistant", 32), ("reviewer", 16)] {
+        let task = tasks.iter().find(|t| t.sprite_id == actor).unwrap();
+        if unlimited {
+            assert_eq!(task.status, "completed");
+        } else {
+            assert_eq!(task.status, "failed");
+            let error = task.error.as_deref().unwrap();
+            assert!(
+                error.contains(&format!("Reached the {limit}-turn limit")),
+                "{error}"
+            );
+            assert!(error.contains("select Unlimited"), "{error}");
+        }
+    }
+    let archive = engine.messages(&chat.id).unwrap();
+    let tool_calls: Vec<_> = archive
+        .iter()
+        .filter_map(|m| m.tool_activity.as_ref())
+        .filter(|activity| activity.name == "project_list")
+        .map(|activity| activity.call_id.as_str())
+        .collect();
+    assert_eq!(tool_calls.len(), child_tools + lead_tools_end - 1);
+    for turn in 1..=child_tools {
+        assert!(tool_calls.contains(&format!("review-{turn}").as_str()));
+    }
+    for turn in 2..=lead_tools_end {
+        assert!(tool_calls.contains(&format!("lead-{turn}").as_str()));
+    }
+
+    if unlimited {
+        let followup = engine
+            .send_message(&chat.id, "Wait for a fresh review.".into())
+            .unwrap();
+        let (held_socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        assert!(
+            request["messages"]
+                .to_string()
+                .contains("Wait for a fresh review.")
+        );
+        engine.stop_task(&followup.id).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if engine
+                    .bootstrap()
+                    .unwrap()
+                    .tasks
+                    .iter()
+                    .any(|t| t.id == followup.id && t.status == "cancelled")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("unlimited runs must still cancel with an open provider response");
+        drop(held_socket);
+    }
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn default_model_turn_limits_stop_leads_at_32_and_delegates_at_16() {
+    exercise_model_turn_limits(false).await;
+}
+
+#[tokio::test]
+async fn unlimited_model_turns_finish_40_lead_and_20_delegated_turns_and_allow_cancellation() {
+    exercise_model_turn_limits(true).await;
+}
+
 #[tokio::test]
 async fn context_long_thread_compacts_repeatedly_while_refinement_is_pending_and_reopens_with_full_archive()
  {

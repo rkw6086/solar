@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Choose **Unlimited** in Settings to let Sprite runs continue past the default 32 model turns, or 16 in delegated work. Existing workspaces keep their limits until you opt in.
 - Enable RyServe diagnostics for Finder and Dock launches with an optional logging key in `~/.solar/config.toml`.
 - Keep keyboard focus in the Create Sprite field during background refreshes so Enter cannot accidentally activate the dialog’s close button.
 - Sprites can reuse checklist items returned by Solar when updating tasks. A missing task now shows how to recover its ID in the current thread, and delegated task cards distinguish failed work from completed work.

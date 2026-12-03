@@ -967,7 +967,7 @@ impl Engine {
         let mut run = RigOrbitRun::new(
             ctx.task.id.clone(),
             std::mem::take(&mut ctx.history),
-            if ctx.ancestry.len() > 1 { 16 } else { 32 },
+            self.settings()?.model_turn_limit(ctx.ancestry.len() > 1),
         )?;
         // Commands and model requests have their own deadlines. Waiting for an
         // approval or finishing a previous command must not consume the next one's time.
@@ -3540,7 +3540,7 @@ mod tests {
             run.next_step().unwrap();
             JournalRun::Legacy(run)
         } else {
-            let mut run = RigOrbitRun::new(task.id.clone(), history, 32).unwrap();
+            let mut run = RigOrbitRun::new(task.id.clone(), history, Some(32)).unwrap();
             assert!(matches!(run.next_step().unwrap(), OrbitStep::Model { .. }));
             run.accept_model_turn(completed).unwrap();
             assert!(matches!(run.next_step().unwrap(), OrbitStep::Tools { .. }));

@@ -190,7 +190,9 @@ Solar deletes inactive routine-run threads after 72 hours by default. Change **S
 
 Scheduled, folder-change, and task-completion routines run while Solar is running and the computer is awake. Missed scheduled occurrences coalesce into one due run. Folder polling checks nested paths, skips symlinks, and supports up to 50,000 entries per watched project.
 
-Each shell command gets up to one hour of execution time. A Sprite can request a shorter deadline with `timeoutSeconds`. Approval waits and earlier commands leave the next command its full budget. A chat task can span multiple commands. Solar bounds each model request, the number of model turns and retries, and the number of concurrent model calls. A computer-sharing session has one owner. Cancelled or interrupted tools receive explicit transcript results. Application restart marks interrupted tasks for review and preserves their history without replaying external actions.
+Solar defaults to 32 model turns per main run and 16 per delegated run. For longer jobs, choose **Settings → Work and connections → Model turns per run → Unlimited**. This workspace setting applies when a run starts, including routine runs and delegated work. If a run already stopped at its limit, send a follow-up in the same thread. Long runs can accrue provider usage and consume more local memory and disk space.
+
+Each shell command gets up to one hour of execution time. A Sprite can request a shorter deadline with `timeoutSeconds`. Approval waits and earlier commands leave the next command its full budget. **Stop**, tool approvals, per-request deadlines, retry limits, and provider quotas still apply when turns are unlimited. A computer-sharing session has one owner. Cancelled or interrupted tools receive explicit transcript results. Application restart marks interrupted tasks for review and preserves their history without replaying external actions.
 
 Sprite exports use versioned JSON. Imports receive a fresh identity, require new provider/project assignments, and start in Ask mode.
 

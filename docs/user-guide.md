@@ -321,6 +321,12 @@ Solar gives each shell command up to one hour from launch, even if it prints not
 
 Commands use your normal home directory, login shell, startup files, and existing CLI credentials. Open **Sprite settings → Open terminal** to check the command from the Sprite’s working folder. If a command needs a particular project, give its path explicitly. No separate Sprite login is required; enter credentials in a terminal rather than chat if your normal account needs to sign in again.
 
+### A Sprite stopped at the 32- or 16-turn limit
+
+If Solar says the Sprite reached its turn limit, open **Settings → Work and connections → Model turns per run** and choose **Unlimited**. Then send “Continue from where you stopped” in the same thread. The setting applies to new runs. **Default limits** restores 32 turns for main runs and 16 for delegated runs.
+
+A turn is one model response. A long job can require many responses as the Sprite uses tools and checks their results. Unlimited runs still respect approvals, timeouts, provider quotas, and the **Stop** button. They may use more tokens, memory, and disk. If you edit `~/.solar/config.toml` directly, quit Solar first and set `unlimitedModelTurns = true` in the existing `[settings]` section.
+
 ### A model or connection returns an error
 
 Confirm the connection type, base URL, model ID, and saved credentials. Retry the provider's sign-in flow if the session expired. Check that your chosen service/model supports the task, including tool use when required. Experimental subscription access may change or stop working independently of Solar.

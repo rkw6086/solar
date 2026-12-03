@@ -237,6 +237,8 @@ pub struct Settings {
     pub desktop_enabled: bool,
     pub reduced_motion: bool,
     pub max_concurrent: usize,
+    /// Opt out of the per-run model turn cap. Tool approvals and deadlines are separate.
+    pub unlimited_model_turns: bool,
     /// Hours since a routine thread's last activity. Zero keeps it indefinitely.
     pub routine_thread_retention_hours: u32,
     pub experimental_claude: bool,
@@ -256,6 +258,7 @@ impl Default for Settings {
             desktop_enabled: true,
             reduced_motion: false,
             max_concurrent: 2,
+            unlimited_model_turns: false,
             routine_thread_retention_hours: 72,
             experimental_claude: false,
             attention_sound: true,
@@ -265,6 +268,12 @@ impl Default for Settings {
             sound_effects: true,
             sound_effects_volume: 0.25,
         }
+    }
+}
+
+impl Settings {
+    pub(crate) fn model_turn_limit(&self, delegated: bool) -> Option<usize> {
+        (!self.unlimited_model_turns).then_some(if delegated { 16 } else { 32 })
     }
 }
 
