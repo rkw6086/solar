@@ -1,0 +1,136 @@
+name: Build Solar packages
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      channel:
+        type: string
+        required: true
+      beta_id:
+        type: string
+        required: true
+    secrets:
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+      APPLE_API_KEY_P8:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CI: 'true'
+  PYTHONDONTWRITEBYTECODE: '1'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_INCREMENTAL: '0'
+  SOLAR_GITHUB_CI: '1'
+  SOLAR_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      SOLAR_RELEASE_VERSION: ${{ inputs.version }}
+      SOLAR_RELEASE_SHA: ${{ inputs.sha }}
+      SOLAR_BUILD_CHANNEL: ${{ inputs.channel }}
+      SOLAR_BETA_ID: ${{ inputs.beta_id }}
+    steps:
+      - name: Check out the validated source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.17.0'
+      - name: Restore unsigned build caches
+        id: build_cache
+        uses: ./.github/actions/build-cache
+      - name: Set up pinned native tools
+        run: bash scripts/ci/setup-macos.sh
+      - name: Verify installer layout before compiling
+        run: '"$SOLAR_DMG_PYTHON" -I scripts/ci/smoke-dmg.py'
+      - name: Build and check Solar without signing credentials
+        run: |
+          "$SOLAR_DMG_PYTHON" -I -m unittest discover -s scripts/ci -p 'test_*.py'
+          bash scripts/ci/build-macos.sh
+      - name: Flush compiler cache
+        id: finish_cache
+        continue-on-error: true
+        run: node scripts/ci/cache-paths.mjs finish
+      - name: Retain unsigned caches from trusted main builds
+        if: >-
+          ${{ success() && steps.finish_cache.outcome == 'success' && steps.build_cache.outputs.cache-hit != 'true' &&
+              github.repository == 'rkw6086/solar' && github.ref == 'refs/heads/main' &&
+              (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.build_cache.outputs.paths }}
+          key: ${{ steps.build_cache.outputs.key }}
+      - name: Sign, notarize, staple, and package Solar
+        if: github.event_name != 'pull_request' && inputs.channel != 'ci'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash scripts/ci/package-macos.sh
+      - name: Transfer verified downloads to publication
+        if: github.event_name != 'pull_request' && inputs.channel != 'ci'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solar-macos
+          path: |
+            ${{ env.SOLAR_RELEASE_DIR }}/*.dmg
+            ${{ env.SOLAR_RELEASE_DIR }}/*.app.tar.gz
+            ${{ env.SOLAR_RELEASE_DIR }}/SHA256SUMS
+            ${{ env.SOLAR_RELEASE_DIR }}/BUILD-INFO.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+      - name: Remove job build files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_TEMP" == /* && "$SOLAR_JOB_ID" =~ ^[0-9]+-[0-9]+$ ]]
+          for kind in build artifacts dmg-tools; do
+            rm -rf -- "$RUNNER_TEMP/solar-$kind-$SOLAR_JOB_ID"
+          done
+          if [[ -n "${SOLAR_BUILD_CACHE_ROOT:-}" ]]; then
+            [[ "$SOLAR_BUILD_CACHE_ROOT" == "$RUNNER_TEMP/solar-ci-cache-v1" && "$CARGO_TARGET_DIR" == "$RUNNER_TEMP/solar-build" ]]
+            rm -rf -- "$CARGO_TARGET_DIR"
+          fi
+
+  desktop:
+    uses: ./.github/workflows/desktop-builds.yml
+    with:
+      source-sha: ${{ inputs.sha }}
+      version: ${{ inputs.version }}
+      channel: ${{ inputs.channel }}
+      beta-id: ${{ inputs.beta_id }}

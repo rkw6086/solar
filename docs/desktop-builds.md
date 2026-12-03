@@ -1,6 +1,6 @@
 # Windows and Linux builds
 
-The **Build Windows and Linux** GitHub Actions workflow builds native x64 packages on Windows and Ubuntu runners. It runs for pushes to `main` and manual dispatches, and **Build Solar** calls it when validating pull requests targeting `main`. Use **Actions → Build Windows and Linux → Run workflow** to test both platforms without publishing a release.
+The **Build Windows and Linux** GitHub Actions workflow builds native x64 packages on Windows and Ubuntu runners. **Build Solar** calls it for pushes to `main`, version tags, beta rebuilds, and pull requests targeting `main`. Use **Actions → Build Windows and Linux → Run workflow** to test both platforms without publishing a release.
 
 Each successful job uploads its packages, `SHA256SUMS`, and `BUILD-INFO.json` as a one-day Actions artifact:
 
@@ -9,7 +9,7 @@ Each successful job uploads its packages, `SHA256SUMS`, and `BUILD-INFO.json` as
 | Windows x64 | `Solar_VERSION_x64-setup.exe` | Windows Server 2025 / MSVC |
 | Linux x64 | `Solar_VERSION_amd64.deb`, `Solar_VERSION_x86_64.AppImage` | Ubuntu 22.04 |
 
-The existing **Build Solar** workflow also calls these jobs for new version tags and nightly/manual beta builds. Publication waits for all three platforms, validates their source/version/channel metadata and checksums, then publishes one combined `SHA256SUMS`. Stable versions retain the version in their filenames; beta filenames use `beta_FULL_COMMIT`. Older downloads are retired only after the complete replacement is verified.
+The existing **Build Solar** workflow also calls these jobs for version tags and rolling beta builds. Publication waits for all three platforms, validates their source/version/channel metadata and checksums, then publishes one combined `SHA256SUMS`. Stable versions retain the version in their filenames; beta filenames use `beta_FULL_COMMIT`. Older downloads are retired only after the complete replacement is verified.
 
 ## Install and test
 

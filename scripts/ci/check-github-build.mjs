@@ -24,8 +24,10 @@ export function githubContext(env, event) {
     }
     return 'ci';
   }
-  if (kind === 'push' && ref === 'refs/heads/main' && !event.deleted) return 'ci';
-  if (['schedule', 'workflow_dispatch'].includes(kind) && ref === 'refs/heads/main') return 'beta';
+  if (kind === 'push' && ref === 'refs/heads/main' && event.ref === ref
+      && event.deleted === false && SHA.test(event.after) && !/^0+$/.test(event.after)
+      && event.after === env.GITHUB_SHA) return 'beta';
+  if (kind === 'workflow_dispatch' && ref === 'refs/heads/main') return 'beta';
   if (kind === 'push' && ref?.startsWith('refs/tags/') && VERSION.test(ref.slice(10))
       && !event.deleted && !/^0+$/.test(event.after ?? '')) return 'release';
   throw new Error('Unsupported build event or ref.');
@@ -90,7 +92,14 @@ export async function checkGitHubBuild({ env = process.env, directory = root, ev
       return object.sha;
     };
     if (channel === 'beta') {
-      if (git('rev-parse', 'refs/remotes/origin/main') !== sha || (await api('/branches/main')).commit?.sha !== sha) {
+      if (env.GITHUB_SHA !== sha) throw new Error('Beta checkout differs from its triggering source.');
+      const currentMain = (await api('/branches/main')).commit?.sha;
+      if (env.GITHUB_EVENT_NAME === 'push' && SHA.test(currentMain) && currentMain !== sha) {
+        fs.appendFileSync(env.GITHUB_OUTPUT, 'build=false\nchannel=beta\n');
+        console.log('A newer main push superseded this beta build.');
+        return { build: false, channel, version, sha };
+      }
+      if (git('rev-parse', 'refs/remotes/origin/main') !== sha || currentMain !== sha) {
         throw new Error('Beta checkout must match current GitHub main.');
       }
       const current = await releaseForTag('beta');

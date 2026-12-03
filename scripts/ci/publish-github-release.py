@@ -17,7 +17,8 @@ import tempfile
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import urllib.error
 import urllib.parse
@@ -33,6 +34,7 @@ COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STAGE = re.compile(r"beta-stage-([0-9a-f]{40}|[0-9a-f]{64})-[0-9a-f]{16}\Z")
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_MARKER = "<!-- solar-packages:v1 platforms=macos,windows,linux -->"
+BETA_NAME = "Solar Nightly Beta"
 
 
 class PublishError(Exception):
@@ -45,6 +47,10 @@ class AssetMismatch(PublishError):
 
 class MissingResource(PublishError):
     pass
+
+
+class StaleBeta(PublishError):
+    """A newer main commit supersedes work that has not entered cutover."""
 
 
 @dataclass(frozen=True)
@@ -76,8 +82,20 @@ class Config:
         event, ref = env.get("GITHUB_EVENT_NAME"), env.get("GITHUB_REF")
         if channel == "release" and (event != "push" or ref != "refs/tags/" + version):
             raise PublishError("Stable publication requires its pushed version tag.")
-        if channel == "beta" and (event not in ("schedule", "workflow_dispatch") or ref != "refs/heads/main"):
-            raise PublishError("Beta publication requires a scheduled or manual main run.")
+        if channel == "beta" and (event not in ("push", "workflow_dispatch") or ref != "refs/heads/main"):
+            raise PublishError("Beta publication requires a pushed or manual main run.")
+        if channel == "beta" and event == "push":
+            try:
+                event_path = Path(env.get("GITHUB_EVENT_PATH", ""))
+                if not event_path.is_file() or event_path.stat().st_size > 32 * 1024 * 1024:
+                    raise ValueError()
+                payload = json.loads(event_path.read_text(encoding="utf-8"))
+                if (not isinstance(payload, dict) or payload.get("deleted") is not False
+                        or payload.get("ref") != "refs/heads/main" or payload.get("after") != commit
+                        or env.get("GITHUB_SHA") != commit):
+                    raise ValueError()
+            except (OSError, ValueError, UnicodeError):
+                raise PublishError("Beta push must be a validated, non-deleted main update.") from None
         if channel == "beta" and env.get("SOLAR_BETA_ID") != commit:
             raise PublishError("Beta identity does not match its validated source.")
         token = env.get("GITHUB_TOKEN", "")
@@ -311,6 +329,50 @@ class GitHub:
         return self.download(url, MAX_ASSET_BYTES, expected_size, digest=True)
 
 
+class FreshBetaClient:
+    """The caller holds the shared publication lock, never the whole build.
+
+    Main may advance while packages build or upload. Before cutover, every
+    remote write checks it again. Once removal starts, finish the coherent
+    beta alias/release handover even if main advances; never strand downloads.
+    """
+
+    def __init__(self, config, client):
+        self.config = config
+        self.client = client
+        self.in_cutover = False
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def require_fresh(self):
+        branch = self.client.request("GET", "/branches/main")
+        commit = branch.get("commit", {}) if isinstance(branch, dict) else {}
+        sha = commit.get("id", commit.get("sha")) if isinstance(commit, dict) else None
+        if not isinstance(sha, str) or not COMMIT.fullmatch(sha):
+            raise PublishError("Main did not return a valid source identity.")
+        if sha != self.config.commit:
+            raise StaleBeta("Main advanced during this beta build; newer source takes precedence.")
+
+    def request(self, method, *args, **kwargs):
+        if method != "GET" and not self.in_cutover:
+            self.require_fresh()
+        return self.client.request(method, *args, **kwargs)
+
+    def adopt(self, config):
+        self.config = config
+        self.client.config = config
+
+    @contextmanager
+    def cutover(self):
+        self.require_fresh()
+        self.in_cutover = True
+        try:
+            yield
+        finally:
+            self.in_cutover = False
+
+
 def file_digest(path):
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -538,7 +600,7 @@ def draft_with_files(config, client, tag, body, files):
         release = client.request("POST", "/releases", body={
             "tag_name": tag, "target_commitish": config.commit, "draft": True,
             "prerelease": config.channel == "beta",
-            "name": "Solar Beta" if config.channel == "beta" else "Solar " + config.version,
+            "name": BETA_NAME if config.channel == "beta" else "Solar " + config.version,
             "body": body,
         })
     require_owned(release, config.channel, config.commit, tag)
@@ -748,16 +810,37 @@ def publish_stable(config, client, files, notes):
     retain_latest(client, current_full_id=release["id"])
 
 
-def beta_baseline(config, client):
-    branch = client.request("GET", "/branches/main")
-    if branch.get("commit", {}).get("id") != config.commit:
-        raise PublishError("Main advanced during this beta build; current beta was left intact.")
+def ancestor(client, older, newer):
+    if older == newer:
+        return True
+    comparison = client.request("GET", f"/compare/{older}...{newer}")
+    merge_base = comparison.get("merge_base_commit") if isinstance(comparison, dict) else None
+    return (isinstance(comparison, dict) and comparison.get("status") == "ahead"
+            and comparison.get("behind_by") == 0
+            and type(comparison.get("ahead_by")) is int and comparison["ahead_by"] > 0
+            and isinstance(merge_base, dict) and merge_base.get("sha") == older)
+
+
+def beta_baseline(config, client, allow_advance=False):
+    client.require_fresh()
     release = client.request("GET", release_path("beta"), missing_ok=True)
     if release is not None:
         identity = owned_identity(release)
         if (identity != ("beta", config.previous_beta) or release.get("draft")
                 or (config.previous_beta_release_id is not None and release.get("id") != config.previous_beta_release_id)):
-            raise PublishError("Published beta changed since this build started; stale replacement stopped.")
+            # Preflight and publication share a lock, but compilation does not.
+            # Accept a beta that another completed build legitimately advanced
+            # while this one compiled, then bind its exact ID/SHA for cutover.
+            if (not allow_advance or identity is None or identity[0] != "beta" or release.get("draft")
+                    or identity[1] in (config.previous_beta, config.commit)
+                    or type(release.get("id")) is not int or release["id"] <= 0
+                    or (config.previous_beta and not ancestor(client, config.previous_beta, identity[1]))
+                    or not ancestor(client, identity[1], config.commit)):
+                raise PublishError("Published beta changed since this build started; replacement stopped.")
+            # Only modern, cryptographically verified Solar downloads qualify
+            # for rebasing. A manually labelled or foreign release is untouched.
+            remote_healthy(client, release, allow_legacy=False)
+            client.require_fresh()
     return release
 
 
@@ -774,9 +857,15 @@ def publish_beta(config, client, files, notes):
                 raise PublishError("A different beta for this source is already published; stale retry stopped.") from None
         else:
             remote_healthy(client, existing, allow_legacy=False)
+            if existing.get("name") != BETA_NAME:
+                existing = client.request("PATCH", f"/releases/{existing['id']}", body={"name": BETA_NAME})
             retain_latest(client, current_full_id=existing["id"])
             return
-    baseline = beta_baseline(config, client)
+    baseline = beta_baseline(config, client, allow_advance=True)
+    if baseline is not None:
+        config = replace(config, previous_beta=owned_identity(baseline)[1],
+                         previous_beta_release_id=baseline["id"])
+        client.adopt(config)
     stage_tag = f"beta-stage-{config.commit}-{stage_fingerprint(files)}"
     body = release_body(config, notes)
     # Bind the prior alias to this verified candidate so a later workflow can
@@ -795,53 +884,67 @@ def publish_beta(config, client, files, notes):
     latest = beta_baseline(config, client)
     if (baseline or {}).get("id") != (latest or {}).get("id"):
         raise PublishError("Beta identity changed during staging; replacement stopped.")
-    if latest is not None:
-        delete_owned_release(client, latest)
-    old_tag = client.request("GET", tag_path("beta"), missing_ok=True)
-    if old_tag is not None:
-        old_commit = old_tag.get("commit", {}).get("sha")
-        if old_commit not in (config.previous_beta, config.commit):
-            raise PublishError("Rolling beta tag changed unexpectedly; cutover stopped.")
-        # A failed promotion may leave the exact new alias without its release.
-        # Only the captured prior source or this new candidate may be removed.
-        delete_beta_tag(client, "beta", old_commit)
-    stage = client.request("GET", f"/releases/{stage['id']}")
-    require_owned(stage, "beta", config.commit, stage_tag)
-    release = client.request("PATCH", f"/releases/{stage['id']}", body={
-        "tag_name": "beta", "target_commitish": config.commit, "name": "Solar Beta",
-        "body": body, "draft": False, "prerelease": True,
-    })
-    require_owned(release, "beta", config.commit, "beta")
-    local_assets(client, release, files, complete=True)
-    remote_healthy(client, release, allow_legacy=False)
-    cleanup_stage_tag(client, stage_tag, config.commit)
-    retain_latest(client, current_full_id=release["id"])
+    with client.cutover():
+        if latest is not None:
+            delete_owned_release(client, latest)
+        old_tag = client.request("GET", tag_path("beta"), missing_ok=True)
+        if old_tag is not None:
+            old_commit = old_tag.get("commit", {}).get("sha")
+            if old_commit not in (config.previous_beta, config.commit):
+                raise PublishError("Rolling beta tag changed unexpectedly; cutover stopped.")
+            # A failed promotion may leave the exact new alias without its release.
+            # Only the captured prior source or this new candidate may be removed.
+            delete_beta_tag(client, "beta", old_commit)
+        stage = client.request("GET", f"/releases/{stage['id']}")
+        require_owned(stage, "beta", config.commit, stage_tag)
+        release = client.request("PATCH", f"/releases/{stage['id']}", body={
+            "tag_name": "beta", "target_commitish": config.commit, "name": BETA_NAME,
+            "body": body, "draft": False, "prerelease": True,
+        })
+        require_owned(release, "beta", config.commit, "beta")
+        local_assets(client, release, files, complete=True)
+        remote_healthy(client, release, allow_legacy=False)
+    try:
+        client.require_fresh()
+        cleanup_stage_tag(client, stage_tag, config.commit)
+        retain_latest(client, current_full_id=release["id"])
+    except StaleBeta:
+        print("Nightly beta is published; newer main source deferred optional cleanup.")
 
 
 def publish(config, client=None):
     files = release_files(config)
     client = client or GitHub(config)
-    notes = config.notes if config.channel == "beta" else stable_notes(config, client)
-    if not notes or not notes.strip() or len(notes.encode("utf-8")) > 128 * 1024:
-        raise PublishError("Nonempty bounded release notes are required.")
+    if config.channel == "beta":
+        client = FreshBetaClient(config, client)
     try:
+        if config.channel == "beta":
+            client.require_fresh()
+        notes = config.notes if config.channel == "beta" else stable_notes(config, client)
+        if not notes or not notes.strip() or len(notes.encode("utf-8")) > 128 * 1024:
+            raise PublishError("Nonempty bounded release notes are required.")
         files = create_update_files(config, files, notes)
+        if config.channel == "beta":
+            publish_beta(config, client, files, notes)
+        else:
+            publish_stable(config, client, files, notes)
+    except StaleBeta:
+        print("Skipped outdated nightly beta work; newer main source takes precedence.")
+        return None
     except UpdateError as error:
         raise PublishError(str(error)) from None
-    if config.channel == "beta":
-        publish_beta(config, client, files, notes)
-    else:
-        publish_stable(config, client, files, notes)
     return config.server + "/" + config.repository + "/releases/tag/" + config.tag
 
 
 def main():
     try:
         url = publish(Config.from_env(os.environ))
-        print("Verified release published: " + url)
+        if url:
+            print("Verified release published: " + url)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                output.write("release_url=" + url + "\n")
+                output.write("published=" + ("true" if url else "false") + "\n")
+                output.write("release_url=" + (url or "") + "\n")
     except PublishError as error:
         print("Solar release publication failed: " + str(error), file=sys.stderr)
         return 1

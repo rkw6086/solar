@@ -11,8 +11,9 @@ version=${SOLAR_RELEASE_VERSION:-}
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail 'Use a validated stable package version.'
 [[ ${SOLAR_RELEASE_SHA:-} =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail 'Validated source commit is missing.'
 if [[ $channel == beta ]]; then
-  [[ ( ${GITHUB_EVENT_NAME:-} == schedule || ${GITHUB_EVENT_NAME:-} == workflow_dispatch ) && ${GITHUB_REF:-} == refs/heads/main ]] || fail 'Beta signing requires a scheduled or manual main run.'
-  [[ ${SOLAR_BETA_ID:-} == "$SOLAR_RELEASE_SHA" ]] || fail 'Beta identity must match the validated main commit.'
+  [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_SERVER_URL:-} == https://github.com && ${GITHUB_REPOSITORY:-} == rkw6086/solar ]] || fail 'Beta signing requires the Solar GitHub workflow.'
+  [[ ( ${GITHUB_EVENT_NAME:-} == push || ${GITHUB_EVENT_NAME:-} == workflow_dispatch ) && ${GITHUB_REF:-} == refs/heads/main ]] || fail 'Beta signing requires a main push or a manual run on main.'
+  [[ ${GITHUB_SHA:-} == "$SOLAR_RELEASE_SHA" && ${SOLAR_BETA_ID:-} == "$SOLAR_RELEASE_SHA" ]] || fail 'Beta identity and triggering commit must match the validated main commit.'
   artifact_version="beta_$SOLAR_BETA_ID"
   volume_name='Solar Beta'
 elif [[ $channel == release ]]; then

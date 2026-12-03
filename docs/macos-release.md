@@ -7,12 +7,12 @@ The signed Mac release target is Apple Silicon macOS 14.2+. Native builds use Gi
 ## Stable and beta channels
 
 - A new bare Semantic Version tag, such as `0.1.4`, builds its exact source as a stable release.
-- A schedule checks `main` at **3:00 a.m. America/Chicago**, including daylight saving time. An unchanged, complete beta is skipped.
+- A push to `main` builds the rolling **Solar Nightly Beta**. New pushes cancel superseded beta package builds. If the pushed commit already has a complete published beta, Solar skips the rebuild. There is no timed build.
 - Manually running **Build Solar** on `main` always rebuilds the beta.
 - Pull requests build an unsigned app without signing credentials or publication access.
 - **Solar checks** validates frontend builds, tests, and release scripts on branch pushes and pull requests.
 
-Stable and beta publication share one queue. Each build pins its source commit before signing. A staged replacement is downloaded and verified before the previous release is removed. Exactly one owned stable release and one rolling `beta` release are retained; numbered source tags remain immutable. Missing or unrecognized release data fails closed rather than deleting it.
+Stable and beta publication share one queue. A new push leaves an active publication alone so it can finish replacing the downloads. Each build pins its source commit before signing. A staged replacement is downloaded and verified before the previous release is removed. Exactly one owned stable release and one rolling `beta` release are retained; numbered source tags remain immutable. Missing or unrecognized release data fails closed rather than deleting it.
 
 The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Releases also include the signed-and-stapled Mac app in `Solar_IDENTITY_aarch64.app.tar.gz` for in-app updates, plus `Solar_Update_IDENTITY.json` and its `.sig` signature. A combined `SHA256SUMS` covers all installers, the Mac update archive, and both metadata files. The publisher checks platform build metadata, signatures, and every checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
 
@@ -65,7 +65,7 @@ The DMG opens a 700 × 500 Finder window with Retina Solar artwork, the app on t
 
 **Check Mac installer layout** exercises the real macOS image tools with a small unsigned fixture whenever the installer changes. The release workflow runs the same check before compiling Solar, then verifies the actual signed app inside the final image.
 
-Unsigned compiler entries and public dependency downloads are cached separately from artifacts and signing material. Only trusted `main` scheduled/manual builds save caches. Each transfer artifact expires after one day and is removed after successful publication. Final apps, signed packages, private configuration, and credentials are never part of the compiler cache.
+Unsigned compiler entries and public dependency downloads are cached separately from artifacts and signing material. Only trusted `main` pushes and manual builds save caches. Each transfer artifact expires after one day and is removed after successful publication. Final apps, signed packages, private configuration, and credentials are never part of the compiler cache.
 
 ## Verify a release
 

@@ -29,7 +29,7 @@ Windows x64 and Linux x64 packages are also available as previews in new multi-p
 ### Install on a Mac
 
 1. Open [Solar Releases](https://github.com/rkw6086/solar/releases).
-2. Choose the latest numbered release for the stable version. **Solar Beta** contains newer changes and may be less predictable.
+2. Choose the latest numbered release for the stable version. **Solar Nightly Beta** tracks changes on the main branch as they are pushed and may be less predictable.
 3. Download the `.dmg` file for Apple Silicon (`aarch64`).
 4. Open the downloaded disk image and copy **Solar** into **Applications**.
 5. Open Solar from Applications and follow the welcome tour.
@@ -123,6 +123,15 @@ For a multi-step job, ask your Sprite to track the tasks and follow through. Sel
 When the local date changes, Solar removes tasks completed on earlier days. Unfinished tasks carry over at high priority and appear above new tasks. Solar catches up after sleep or restart. Sprites can research unresolved questions, delegate focused items to a sub-thread, and continue the other steps when one is blocked. They still follow your approval settings.
 
 You can reopen the full transcript of any retained thread, including routine runs. Each thread keeps a separate working context for the Sprite. As it grows, Solar summarizes older exchanges and keeps recent messages and active tool results available to the model. The Sprite can refine that summary in the background using its selected model. If you need the exact wording of an older exchange, you can still find it in the transcript.
+
+### Send a message while a Sprite is working
+
+Choose **Settings → Work and connections → Messages sent while working**. The setting applies to messages you send from the main window and the desktop chat widget.
+
+- **Queue** (default) is useful for another job. For example, send “Draft the release notes” while the Sprite is testing. It will start a separate run when its earlier work finishes. Queued messages run in the order you send them.
+- **Steer** is useful for a correction. Send “Focus on the Windows tests first” in the same thread, and the Sprite will use it at its next safe step. A tool already running can finish. Steering keeps completed work, follows the usual approval rules, and uses the current run’s remaining turns.
+
+You can include attachments in either mode. Messages already queued keep their place if you switch modes. The chat confirms how Solar handled your message. **Stop** remains available separately.
 
 ## Use the desktop companions
 

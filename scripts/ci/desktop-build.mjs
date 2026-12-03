@@ -29,8 +29,9 @@ export function validateSource({ env = process.env, platform = process.platform,
   } else if (channel === 'release') {
     if (event !== 'push' || env.GITHUB_REF !== `refs/tags/${version}`) throw new Error('Release builds require the exact version tag.');
   } else if (channel === 'beta') {
-    if (!['schedule', 'workflow_dispatch'].includes(event) || env.GITHUB_REF !== 'refs/heads/main'
-        || env.SOLAR_BETA_ID !== env.SOLAR_RELEASE_SHA) throw new Error('Beta builds require validated main source.');
+    if (!['push', 'workflow_dispatch'].includes(event) || env.GITHUB_REF !== 'refs/heads/main'
+        || env.GITHUB_SHA !== env.SOLAR_RELEASE_SHA || env.SOLAR_BETA_ID !== env.SOLAR_RELEASE_SHA)
+      throw new Error('Beta builds require validated main source from a push or manual dispatch.');
   } else throw new Error('Unknown desktop build channel.');
   if (channel !== 'ci' && env.SOLAR_RELEASE_VERSION !== version) {
     throw new Error('The validated release version differs from the checkout.');

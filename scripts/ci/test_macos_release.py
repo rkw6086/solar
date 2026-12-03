@@ -251,8 +251,10 @@ if failure.exists() and failure.read_text() == phase:
         for secret in ('dummy-p12-password', self.env['APPLE_CERTIFICATE'], self.env['APPLE_API_KEY_P8']):
             self.assertNotIn(secret, result.stdout + result.stderr)
 
-    def beta_environment(self, event='schedule'):
+    def beta_environment(self, event='push'):
         self.env.update(SOLAR_BUILD_CHANNEL='beta', SOLAR_BETA_ID=self.env['SOLAR_RELEASE_SHA'],
+                        GITHUB_ACTIONS='true', GITHUB_SERVER_URL='https://github.com',
+                        GITHUB_REPOSITORY='rkw6086/solar', GITHUB_SHA=self.env['SOLAR_RELEASE_SHA'],
                         GITHUB_EVENT_NAME=event, GITHUB_REF='refs/heads/main')
 
     def test_beta_build_embeds_channel_and_source_identity(self):
@@ -295,11 +297,14 @@ if failure.exists() and failure.read_text() == phase:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_cleaned()
 
-    def test_beta_rejects_branch_push_wrong_branch_and_wrong_identity_before_keys(self):
+    def test_beta_rejects_unsupported_events_refs_repositories_and_commits_before_keys(self):
         self.beta_environment()
         self.prepare_app()
-        for updates in ({'GITHUB_EVENT_NAME': 'push'}, {'GITHUB_REF': 'refs/heads/feature'},
-                        {'SOLAR_BETA_ID': 'b' * 40}):
+        for updates in ({'GITHUB_EVENT_NAME': 'schedule'}, {'GITHUB_EVENT_NAME': 'pull_request'},
+                        {'GITHUB_EVENT_NAME': 'pull_request_target'}, {'GITHUB_REF': 'refs/heads/feature'},
+                        {'GITHUB_REF': 'refs/tags/0.1.0'}, {'SOLAR_BETA_ID': 'b' * 40},
+                        {'GITHUB_SHA': 'b' * 40}, {'GITHUB_ACTIONS': 'false'},
+                        {'GITHUB_REPOSITORY': 'someone/solar'}, {'GITHUB_SERVER_URL': 'https://example.org'}):
             previous = self.env.copy()
             self.env.update(updates)
             self.assertNotEqual(self.run_script('build-macos.sh').returncode, 0)

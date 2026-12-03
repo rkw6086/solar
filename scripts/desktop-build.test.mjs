@@ -30,8 +30,14 @@ test('release and beta builds require their validated source identities', () => 
   assert.equal(source({ SOLAR_BUILD_CHANNEL: 'release', SOLAR_RELEASE_VERSION: version, GITHUB_REF: `refs/tags/${version}` }).channel, 'release');
   assert.throws(() => source({ SOLAR_BUILD_CHANNEL: 'release', SOLAR_RELEASE_VERSION: version }), /exact version tag/);
   assert.throws(() => source({ SOLAR_BUILD_CHANNEL: 'release', SOLAR_RELEASE_VERSION: `${version}-mismatch`, GITHUB_REF: `refs/tags/${version}` }), /differs/);
-  assert.equal(source({ SOLAR_BUILD_CHANNEL: 'beta', SOLAR_RELEASE_VERSION: version, GITHUB_EVENT_NAME: 'schedule', SOLAR_BETA_ID: sha }).channel, 'beta');
-  assert.throws(() => source({ SOLAR_BUILD_CHANNEL: 'beta', GITHUB_EVENT_NAME: 'schedule' }), /validated main/);
+  const beta = { SOLAR_BUILD_CHANNEL: 'beta', SOLAR_RELEASE_VERSION: version, SOLAR_BETA_ID: sha };
+  for (const event of ['push', 'workflow_dispatch']) assert.equal(source({ ...beta, GITHUB_EVENT_NAME: event }).channel, 'beta');
+  for (const override of [{ GITHUB_EVENT_NAME: 'schedule' }, { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_EVENT_NAME: 'pull_request_target' }, { GITHUB_REF: 'refs/heads/other' }, { GITHUB_REF: `refs/tags/${version}` },
+    { GITHUB_SHA: 'b'.repeat(40) }, { SOLAR_BETA_ID: 'b'.repeat(40) }]) {
+    assert.throws(() => source({ ...beta, ...override }), /validated main/);
+  }
+  assert.throws(() => source({ ...beta, GITHUB_REPOSITORY: 'fork/solar' }), /Solar GitHub repository/);
 });
 
 function fixture(t, platform = 'linux') {

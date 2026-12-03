@@ -10,6 +10,20 @@ const script = fileURLToPath(new URL('./ci/cache-paths.mjs', import.meta.url));
 const sha = 'a'.repeat(40);
 const nativeRunner = {linux:'Linux',darwin:'macOS',win32:'Windows'}[process.platform];
 
+test('cache keys cover the workflows that configure native builds', () => {
+  const workflows = new URL('../.github/workflows/', import.meta.url);
+  const action = fs.readFileSync(new URL('../.github/actions/build-cache/action.yml', import.meta.url), 'utf8');
+  const inputs = action.match(/SOLAR_CACHE_INPUTS:.*hashFiles\(([^\n)]*)\)/)?.[1];
+  assert.ok(inputs);
+  const patterns = [...inputs.matchAll(/'([^']+)'/g)].map(match => match[1]);
+  for (const file of fs.readdirSync(workflows).filter(name => /\.ya?ml$/.test(name))) {
+    const workflow = fs.readFileSync(new URL(file, workflows), 'utf8');
+    if (/uses:\s*\.\/\.github\/actions\/build-cache\b/.test(workflow)) {
+      assert.ok(patterns.some(pattern => path.posix.matchesGlob(`.github/workflows/${file}`, pattern)), `${file} missing from cache inputs`);
+    }
+  }
+});
+
 function fixture(callback) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solar-cache-test-'));
   const commandLog = path.join(root, 'commands.log');

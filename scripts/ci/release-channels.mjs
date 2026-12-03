@@ -45,7 +45,7 @@ export function completePackageInventory(current, identity, { allowLegacy = fals
 
 export function betaNeedsBuild(eventName, current, tag, sha) {
   const previous = previousBeta(current);
-  return !(eventName === 'schedule' && previous === sha && completePackageInventory(current, `beta_${sha}`)
+  return !(eventName === 'push' && previous === sha && completePackageInventory(current, `beta_${sha}`)
     && tag?.commit?.sha === sha && current.target_commitish === sha);
 }
 

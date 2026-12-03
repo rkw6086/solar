@@ -5,6 +5,7 @@ from dataclasses import replace
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -41,6 +42,7 @@ class FakeGitHub:
         self.fail_download = None
         self.before_request = None
         self.unindexed_tags = set()
+        self.ancestry = set()
 
     @property
     def release(self):
@@ -108,6 +110,11 @@ class FakeGitHub:
             raise MODULE.MissingResource('Missing fake resource')
         if route == '/branches/main':
             return {'commit': {'id': self.head}}
+        if route.startswith('/compare/'):
+            older, newer = route.removeprefix('/compare/').split('...')
+            ahead = (older, newer) in self.ancestry
+            return {'status': 'ahead' if ahead else 'diverged', 'behind_by': 0 if ahead else 1,
+                    'ahead_by': 1, 'merge_base_commit': {'sha': older if ahead else 'f' * 40}}
         if parts[0] == 'tags':
             tag = parts[1]
             if tag not in self.tags:
@@ -234,6 +241,25 @@ class PublishTests(unittest.TestCase):
         self.client.config = self.config
         if previous:
             return self.client.add_release('beta', previous, channel='beta')
+
+    def signed_beta(self, commit):
+        directory = self.directory / ('signed-' + commit)
+        directory.mkdir()
+        config = replace(self.config, directory=directory, tag='beta', channel='beta', commit=commit)
+        names = MODULE.payload_names('beta_' + commit)
+        for name in names:
+            (directory / name).write_bytes(('signed fixture ' + name).encode())
+        (directory / 'SHA256SUMS').write_text(''.join(
+            hashlib.sha256((directory / name).read_bytes()).hexdigest() + '  ' + name + '\n'
+            for name in names))
+        files = MODULE.release_files(config)
+        MODULE.create_update_files(config, files, '- A previously published beta.')
+        release = self.client.add_release('beta', commit, channel='beta')
+        release['body'] = MODULE.release_body(config, '- A previously published beta.')
+        self.client.asset_lists[release['id']] = []
+        for path, _ in files.values():
+            self.client.store(path, release_id=release['id'])
+        return release
 
     def publish(self):
         return MODULE.publish(self.config, self.client)
@@ -437,6 +463,7 @@ class PublishTests(unittest.TestCase):
         self.assertFalse(beta['draft'])
         self.assertTrue(beta['prerelease'])
         self.assertEqual(beta['target_commitish'], self.config.commit)
+        self.assertEqual(beta['name'], 'Solar Nightly Beta')
         self.assertEqual(self.client.tags['beta'], self.config.commit)
         self.assertEqual(self.client.tags['0.1.3'], self.config.commit)
         self.assertNotIn(old['id'], self.client.releases)
@@ -468,8 +495,11 @@ class PublishTests(unittest.TestCase):
                     self.client.head = 'c' * 40
                 else:
                     old['target_commitish'] = 'c' * 40
-                with self.assertRaises(MODULE.PublishError):
-                    self.publish()
+                if change == 'head':
+                    self.assertIsNone(self.publish())
+                else:
+                    with self.assertRaises(MODULE.PublishError):
+                        self.publish()
                 self.assertIn(old['id'], self.client.releases)
                 self.assertEqual(self.mutations(), [])
 
@@ -479,11 +509,126 @@ class PublishTests(unittest.TestCase):
             if method == 'PATCH' and body == {'draft': False}:
                 self.client.head = 'c' * 40
         self.client.before_request = move_main
-        with self.assertRaisesRegex(MODULE.PublishError, 'Main advanced'):
-            self.publish()
+        self.assertIsNone(self.publish())
         self.assertIn(old['id'], self.client.releases)
         self.assertEqual(self.client.tags['beta'], 'b' * 40)
         self.assertFalse(any(method == 'DELETE' for method, _ in self.client.calls))
+
+    def test_stale_beta_skips_before_signing_or_any_remote_mutation(self):
+        old = self.beta()
+        self.client.head = 'c' * 40
+        self.assertIsNone(self.publish())
+        self.assertEqual(self.mutations(), [])
+        self.assertIn(old['id'], self.client.releases)
+        for name in MODULE.update_names('beta_' + self.config.commit):
+            self.assertFalse((self.directory / name).exists())
+
+    def test_main_advancing_during_stage_upload_stops_further_writes(self):
+        old = self.beta()
+        def move_main(method, path, body):
+            if method == 'POST' and '/assets?' in path:
+                self.client.before_request = None
+                self.client.head = 'c' * 40
+        self.client.before_request = move_main
+        self.assertIsNone(self.publish())
+        self.assertIn(old['id'], self.client.releases)
+        self.assertEqual(self.client.tags['beta'], 'b' * 40)
+        self.assertEqual(sum(method == 'POST' and '/assets?' in path for method, path in self.client.calls), 1)
+        self.assertFalse(any(method in ('DELETE', 'PATCH') for method, _ in self.client.calls))
+
+    def test_main_advancing_immediately_before_cutover_preserves_old_beta(self):
+        old = self.beta()
+        reads = 0
+        def move_main(method, path, body):
+            nonlocal reads
+            if method == 'GET' and path == '/releases/tags/beta':
+                reads += 1
+                if reads == 3:
+                    self.client.head = 'c' * 40
+        self.client.before_request = move_main
+        self.assertIsNone(self.publish())
+        self.assertIn(old['id'], self.client.releases)
+        self.assertEqual(self.client.tags['beta'], 'b' * 40)
+        self.assertFalse(any(method == 'DELETE' for method, _ in self.client.calls))
+
+    def test_main_advancing_during_cutover_still_completes_coherent_beta(self):
+        old = self.beta()
+        def move_main(method, path, body):
+            if method == 'DELETE' and path == f'/releases/{old["id"]}':
+                self.client.before_request = None
+                self.client.head = 'c' * 40
+        self.client.before_request = move_main
+        self.assertEqual(self.publish(), 'https://github.com/rkw6086/solar/releases/tag/beta')
+        self.assertNotIn(old['id'], self.client.releases)
+        self.assertEqual(self.client.tags['beta'], self.config.commit)
+        self.assertEqual(self.client.release['target_commitish'], self.config.commit)
+        self.assertEqual(self.client.release['name'], 'Solar Nightly Beta')
+        MODULE.remote_healthy(self.client, self.client.release, allow_legacy=False)
+        # The coherent public beta survives; optional stage cleanup waits for
+        # the next fresh publisher after main has advanced.
+        self.assertTrue(any(tag.startswith('beta-stage-') for tag in self.client.tags))
+
+    def test_newer_verified_previous_beta_can_be_adopted_after_build(self):
+        old = self.beta()
+        self.config = replace(self.config, previous_beta_release_id=old['id'])
+        self.client.config = self.config
+        del self.client.releases[old['id']]
+        del self.client.asset_lists[old['id']]
+        newer = self.signed_beta('c' * 40)
+        self.client.ancestry.update({('b' * 40, 'c' * 40), ('c' * 40, self.config.commit)})
+        stage_bodies = []
+        def capture_stage(method, path, body):
+            if method == 'POST' and path == '/releases':
+                stage_bodies.append(body['body'])
+        self.client.before_request = capture_stage
+        self.publish()
+        self.assertNotIn(newer['id'], self.client.releases)
+        self.assertEqual(self.client.tags['beta'], self.config.commit)
+        self.assertEqual(self.client.config.previous_beta, 'c' * 40)
+        self.assertEqual(self.client.config.previous_beta_release_id, newer['id'])
+        self.assertIn(f"previous={'c' * 40} release={newer['id']}", stage_bodies[0])
+
+    def test_first_build_adopts_a_verified_beta_published_while_it_built(self):
+        self.beta(None)
+        newer = self.signed_beta('c' * 40)
+        self.client.ancestry.add(('c' * 40, self.config.commit))
+        self.publish()
+        self.assertNotIn(newer['id'], self.client.releases)
+        self.assertEqual(self.client.tags['beta'], self.config.commit)
+
+    def test_exact_beta_retry_normalizes_the_public_nightly_name(self):
+        self.beta()
+        self.publish()
+        release_id = self.client.release['id']
+        self.client.release['name'] = 'Solar Beta'
+        self.client.calls.clear()
+        self.publish()
+        self.assertEqual(self.client.release['id'], release_id)
+        self.assertEqual(self.client.release['name'], 'Solar Nightly Beta')
+        self.assertEqual(self.mutations(), [('PATCH', f'/releases/{release_id}')])
+
+    def test_unverified_or_diverged_previous_beta_is_never_adopted(self):
+        for change in ('unsigned', 'diverged', 'foreign'):
+            with self.subTest(change=change):
+                self.client = FakeGitHub(self.config)
+                self.beta()
+                old = self.client.release
+                del self.client.releases[old['id']]
+                del self.client.asset_lists[old['id']]
+                if change == 'unsigned':
+                    newer = self.client.add_release('beta', 'c' * 40, channel='beta')
+                else:
+                    newer = self.signed_beta(('d' if change == 'foreign' else 'e') * 40)
+                if change != 'diverged':
+                    self.client.ancestry.update({('b' * 40, newer['target_commitish']),
+                                                 (newer['target_commitish'], self.config.commit)})
+                if change == 'foreign':
+                    newer['body'] = 'Manually maintained beta downloads'
+                with self.assertRaises(MODULE.PublishError):
+                    self.publish()
+                self.assertIn(newer['id'], self.client.releases)
+                self.assertEqual(self.client.tags['beta'], newer['target_commitish'])
+                self.assertEqual(self.mutations(), [])
 
     def test_concurrent_beta_replacement_after_staging_is_not_removed(self):
         old = self.beta()
@@ -586,6 +731,30 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(MODULE.Config.from_env(beta).previous_beta_release_id,12)
         with self.assertRaises(MODULE.PublishError):
             MODULE.Config.from_env({**beta,'SOLAR_PREVIOUS_BETA_RELEASE_ID':''})
+        with self.assertRaises(MODULE.PublishError):
+            MODULE.Config.from_env({**beta, 'GITHUB_EVENT_NAME':'schedule'})
+        event = self.directory / 'push-event.json'
+        payload = {'deleted':False, 'ref':'refs/heads/main', 'after':'a'*40}
+        event.write_text(json.dumps(payload))
+        pushed = {**beta, 'GITHUB_EVENT_NAME':'push', 'GITHUB_SHA':'a'*40, 'GITHUB_EVENT_PATH':str(event)}
+        self.assertEqual(MODULE.Config.from_env(pushed).tag, 'beta')
+        for changed in ({'deleted':True}, {'deleted':None}, {'ref':'refs/heads/other'}, {'after':'c'*40}):
+            event.write_text(json.dumps({**payload, **changed}))
+            with self.subTest(changed=changed), self.assertRaises(MODULE.PublishError):
+                MODULE.Config.from_env(pushed)
+        event.write_text(json.dumps(payload))
+        with self.assertRaises(MODULE.PublishError):
+            MODULE.Config.from_env({**pushed, 'GITHUB_SHA':'c'*40})
+        with self.assertRaises(MODULE.PublishError):
+            MODULE.Config.from_env({**pushed, 'GITHUB_EVENT_PATH':str(self.directory/'missing')})
+
+    def test_skipped_beta_is_a_successful_cli_outcome_without_release_url(self):
+        output = self.directory / 'github-output'
+        with patch.dict(MODULE.os.environ, {'GITHUB_OUTPUT':str(output)}), \
+                patch.object(MODULE.Config, 'from_env', return_value=self.config), \
+                patch.object(MODULE, 'publish', return_value=None):
+            self.assertEqual(MODULE.main(), 0)
+        self.assertEqual(output.read_text(), 'published=false\nrelease_url=\n')
 
     def test_initial_beta_cleans_only_exact_github_workflow_archives(self):
         self.beta(None)
@@ -594,6 +763,7 @@ class PublishTests(unittest.TestCase):
             self.client.runs[i]={'status':'completed','event':'workflow_dispatch','path':'.github/workflows/build.yml'}
         self.client.runs[4]['event']='pull_request'
         self.client.runs[5]['path']='unrelated.yml'
+        self.client.runs[1]['event']='schedule'  # Historical nightly artifacts remain eligible.
         self.publish()
         self.assertEqual(set(self.client.artifacts),{3,4,5})
 

@@ -21,8 +21,9 @@ export SOLAR_BUILD_CHANNEL=${SOLAR_BUILD_CHANNEL:-release}
 if [[ $SOLAR_BUILD_CHANNEL == ci ]]; then
   [[ ${SOLAR_GITHUB_CI:-} == 1 && ${GITHUB_SERVER_URL:-} == https://github.com && ${GITHUB_REPOSITORY:-} == rkw6086/solar && ${GITHUB_EVENT_NAME:-} == pull_request ]] || fail 'Unsigned validation requires a GitHub pull request.'
 elif [[ $SOLAR_BUILD_CHANNEL == beta ]]; then
-  [[ ( ${GITHUB_EVENT_NAME:-} == schedule || ${GITHUB_EVENT_NAME:-} == workflow_dispatch ) && ${GITHUB_REF:-} == refs/heads/main ]] || fail 'Beta builds require a scheduled or manual main run.'
-  [[ ${SOLAR_BETA_ID:-} == "$SOLAR_RELEASE_SHA" ]] || fail 'Beta identity must match the validated main commit.'
+  [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_SERVER_URL:-} == https://github.com && ${GITHUB_REPOSITORY:-} == rkw6086/solar ]] || fail 'Beta builds require the Solar GitHub workflow.'
+  [[ ( ${GITHUB_EVENT_NAME:-} == push || ${GITHUB_EVENT_NAME:-} == workflow_dispatch ) && ${GITHUB_REF:-} == refs/heads/main ]] || fail 'Beta builds require a main push or a manual run on main.'
+  [[ ${GITHUB_SHA:-} == "$SOLAR_RELEASE_SHA" && ${SOLAR_BETA_ID:-} == "$SOLAR_RELEASE_SHA" ]] || fail 'Beta identity and triggering commit must match the validated main commit.'
 elif [[ $SOLAR_BUILD_CHANNEL == release ]]; then
   [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == "refs/tags/$version" ]] || fail "Release builds require a pushed $version tag."
 else

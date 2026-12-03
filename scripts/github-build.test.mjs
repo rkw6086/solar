@@ -7,6 +7,7 @@ import { packageNames, updateNames, updateMarker, PACKAGE_MARKER } from './ci/re
 import { checkGitHubBuild, githubContext } from './ci/check-github-build.mjs';
 const sha = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
+const mainPush = {env:{GITHUB_EVENT_NAME:'push'},event:{ref:'refs/heads/main',after:sha,deleted:false}};
 const base = { GITHUB_SERVER_URL:'https://github.com', GITHUB_REPOSITORY:'rkw6086/solar',
   GITHUB_EVENT_NAME:'workflow_dispatch', GITHUB_REF:'refs/heads/main', GITHUB_SHA:sha,
   GITHUB_TOKEN:'test-token', SOLAR_JOB_ID:'123-1' };
@@ -54,6 +55,17 @@ test('stable signing requires a non-deleted exact version tag push',()=>{
   assert.throws(()=>githubContext({...env,GITHUB_REF:'refs/tags/v0.1.3'},{after:sha}));
   assert.throws(()=>githubContext({...env,GITHUB_EVENT_NAME:'workflow_dispatch'},{after:sha}));
 });
+test('only an exact live main push can prepare a push beta',async()=>{
+  const env={...base,...mainPush.env};
+  assert.equal(githubContext(env,mainPush.event),'beta');
+  for (const bad of [{deleted:true},{deleted:undefined},{after:previous},{after:'0'.repeat(40)},{ref:'refs/heads/test'}])
+    assert.throws(()=>githubContext(env,{...mainPush.event,...bad}));
+  assert.throws(()=>githubContext({...base,GITHUB_EVENT_NAME:'schedule'},{}));
+  await fixture(async opts=>assert.equal((await checkGitHubBuild(opts)).build,true),mainPush);
+  await fixture(async opts=>assert.equal((await checkGitHubBuild(opts)).build,false),{...mainPush,head:previous});
+  await fixture(async opts=>assert.rejects(checkGitHubBuild(opts),/triggering source/),{
+    env:{...mainPush.env,GITHUB_SHA:previous},event:{...mainPush.event,after:previous}});
+});
 test('manual beta creates bounded notes and exact source outputs',async()=>fixture(async(options,calls)=>{
   const result=await checkGitHubBuild(options);
   assert.equal(result.channel,'beta');assert.equal(result.sha,sha);assert.equal(result.previous,previous);assert.equal(result.previousId,'7');
@@ -61,19 +73,19 @@ test('manual beta creates bounded notes and exact source outputs',async()=>fixtu
   assert.match(fs.readFileSync(options.env.GITHUB_ENV,'utf8'),/SOLAR_PREVIOUS_BETA_RELEASE_ID=7/);
   assert.ok(calls.includes('/branches/main'));
 },{current:beta()}));
-test('unchanged healthy scheduled beta skips while manual rebuilds',async()=>{
-  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,false),{current:beta(sha),env:{GITHUB_EVENT_NAME:'schedule'}});
+test('unchanged healthy push beta skips while manual rebuilds',async()=>{
+  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,false),{current:beta(sha),...mainPush});
   await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current:beta(sha)});
 });
-test('missing beta attachment repairs an unchanged scheduled source',async()=>{
+test('missing beta attachment repairs an unchanged push source',async()=>{
   const current=beta(sha);current.assets.pop();
-  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current,env:{GITHUB_EVENT_NAME:'schedule'}});
+  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current,...mainPush});
 });
 test('same-source legacy macOS beta is rebuilt with all platform packages',async()=>{
   const current=beta(sha);
   current.body=current.body.replace(`\n${PACKAGE_MARKER}`, '').replace(`\n${updateMarker(`beta_${sha}`)}`, '');
   current.assets=[current.assets[0],current.assets.at(-1)];
-  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current,env:{GITHUB_EVENT_NAME:'schedule'}});
+  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current,...mainPush});
 });
 test('dirty, stale and foreign beta states are rejected',async()=>{
   await fixture(async options=>assert.rejects(checkGitHubBuild(options),/clean/),{dirty:true});
@@ -118,4 +130,19 @@ test('legacy orphan stage is recognized but incomplete current-platform stage is
   await fixture(async options=>assert.equal((await checkGitHubBuild(options)).previous,previous),{foreignTag:previous,stages:[stage]});
   stage.body+=`\n${PACKAGE_MARKER}`;
   await fixture(async options=>assert.rejects(checkGitHubBuild(options),/unowned beta/),{foreignTag:previous,stages:[stage]});
+});
+
+test('main has one beta package trigger and publication cannot be cancelled by a newer build', () => {
+  const workflow = fs.readFileSync(new URL('../.github/workflows/build.yml', import.meta.url), 'utf8');
+  const desktop = fs.readFileSync(new URL('../.github/workflows/desktop-builds.yml', import.meta.url), 'utf8');
+  const triggers = workflow.slice(workflow.indexOf('\non:\n'), workflow.indexOf('\npermissions:\n'));
+  assert.match(triggers, /\n  push:\n    branches: \[main\]/);
+  assert.match(triggers, /\n  workflow_dispatch:/);
+  assert.doesNotMatch(triggers, /\bschedule:/);
+  assert.doesNotMatch(desktop, /^  push:/m, 'desktop packages build through the release workflow on push');
+  const packages = workflow.slice(workflow.indexOf('\n  packages:\n'), workflow.indexOf('\n  publish:\n'));
+  assert.match(packages, /cancel-in-progress:.*channel == 'beta'/);
+  const publish = workflow.slice(workflow.indexOf('\n  publish:\n'));
+  assert.match(publish, /group: solar-publication\n      queue: max\n      cancel-in-progress: false/);
+  assert.match(publish, /needs\.packages\.result == 'success'/);
 });
