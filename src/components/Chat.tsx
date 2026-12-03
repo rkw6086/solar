@@ -3,9 +3,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
   ArrowUp,
+  Compass,
   Check,
   Expand,
   History,
+  ListEnd,
   LoaderCircle,
   Monitor,
   Paperclip,
@@ -16,7 +18,7 @@ import {
 } from "lucide-react";
 import { api, native } from "../api";
 import { activeTask, errorText, isProviderConfigured } from "../types";
-import type { Bootstrap, ChatAttachment, Conversation } from "../types";
+import type { Bootstrap, ChatAttachment, Conversation, SendMessageReceipt } from "../types";
 import { Planet } from "./Planet";
 import { useConversationMessages } from "./useConversationMessages";
 import { VirtualMessages } from "./VirtualMessages";
@@ -55,6 +57,7 @@ export function Chat({
     : undefined;
   const [hasDraft, setHasDraft] = useState(false);
   const [sending, setSending] = useState(false);
+  const [deliveryNotice, setDeliveryNotice] = useState<{ text: string } | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [addingAttachments, setAddingAttachments] = useState(false);
   const [removingAttachment, setRemovingAttachment] = useState<string | null>(null);
@@ -89,6 +92,14 @@ export function Chat({
   const running = data.tasks.filter(
     (task) => task.conversationId === conversation.id && activeTask(task),
   );
+  const working = running.filter(task => task.status !== "queued");
+  const queuedCount = running.length - working.length;
+  const preferSteer = data.settings.busyMessageMode === "steer";
+  const steering = preferSteer && working.some(task => task.spriteId === conversation.leadSpriteId);
+  // The native worker can accept steering before its public status changes
+  // from queued. Don't promise to queue a message when the route is uncertain.
+  const busyAction = steering ? "Steer" : preferSteer ? "Send" : "Queue";
+  const sendLabel = running.length ? (steering ? "Steer current run" : preferSteer ? "Send follow-up" : "Queue message") : "Send message";
   const approvals = data.approvals.filter((approval) =>
     running.some((task) => task.id === approval.taskId),
   );
@@ -100,6 +111,11 @@ export function Chat({
       provider.id === orbit?.providerId && isProviderConfigured(provider),
   );
 
+  useEffect(() => {
+    if (!deliveryNotice) return;
+    const timer = window.setTimeout(() => setDeliveryNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [deliveryNotice]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -152,6 +168,7 @@ export function Chat({
     setRemovingAttachment(null);
     setDraggingFiles(false);
     setSending(false);
+    setDeliveryNotice(null);
     followMessages.current = true;
     userScrollUntil.current = 0;
     setDraft("");
@@ -187,10 +204,14 @@ export function Chat({
     const request = ++sendRevision.current;
     sendingRequest.current = conversationId;
     setSending(true);
+    setDeliveryNotice(null);
     setError("");
     try {
-      await api("send_message", { conversationId, content, attachmentIds });
+      const receipt = await api<SendMessageReceipt>("send_message", { conversationId, content, attachmentIds });
       if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
+      if (receipt.delivery === "steered") setDeliveryNotice({ text: "Accepted for the current run. The Sprite can use your message at its next model turn." });
+      else if (receipt.delivery === "queued") setDeliveryNotice({ text: "Queued for a separate run when the Sprite is available." });
+      else if (running.length) setDeliveryNotice({ text: "Started a new run for your message." });
       if (textarea.current?.value.trim() === content) setDraft("");
       stagedAttachments.current = { conversationId, items: [] };
       setAttachments([]);
@@ -492,14 +513,9 @@ export function Chat({
           <div className="thinking-indicator">
             <LoaderCircle size={14} className="spin" />
             <span>
-              {running
-                .map(
-                  (task) =>
-                    data.orbits.find((item) => item.id === task.spriteId)
-                      ?.name ?? "Sprite",
-                )
-                .join(", ")}{" "}
-              {approvals.length ? "waiting for your approval" : "working"}
+              {working.length > 0 && `${[...new Set(working.map(task =>
+                data.orbits.find(item => item.id === task.spriteId)?.name ?? "Sprite"))].join(", ")} ${approvals.length ? "waiting for your approval" : "working"}`}
+              {queuedCount > 0 && `${working.length ? " · " : ""}${queuedCount} ${queuedCount === 1 ? "run" : "runs"} queued`}
             </span>
           </div>
         )}
@@ -640,41 +656,45 @@ export function Chat({
                 </span>
               )}
             </div>
-            {running.length ? (
-              <button
+            <div className="composer-send-controls">
+              {running.length > 0 && <button
                 type="button"
                 className="stop-button"
-                aria-label="Stop active tasks"
-                onClick={() =>
+                aria-label="Stop active and queued work in this thread"
+                title="Stop active and queued work in this thread"
+                onClick={() => {
+                  setDeliveryNotice(null);
                   void Promise.all(
                     running.map((task) =>
                       action("stop_task", { taskId: task.id }),
                     ),
-                  )
-                }
+                  );
+                }}
               >
                 <Square size={13} />
-              </button>
-            ) : (
+              </button>}
               <button
                 type="submit"
-                className="send-button"
+                className={`send-button${running.length ? " send-busy" : ""}`}
                 disabled={(!hasDraft && !attachments.length) || sending || addingAttachments || !!removingAttachment}
-                aria-label="Send message"
+                aria-label={sendLabel}
+                title={sendLabel}
               >
                 {sending ? (
                   <LoaderCircle size={17} className="spin" />
-                ) : (
-                  <ArrowUp size={19} />
-                )}
+                ) : running.length && busyAction !== "Send" ? (steering ? <Compass size={15} /> : <ListEnd size={15} />) : <ArrowUp size={19} />}
+                {running.length > 0 && <span>{busyAction}</span>}
               </button>
-            )}
+            </div>
           </div>
         </form>
-        <p className="composer-caption">
-          {compact
+        <p className={deliveryNotice || running.length ? "composer-delivery-hint" : "composer-caption"} role="status">
+          {deliveryNotice?.text ?? (running.length ? (steering
+            ? "Steer adds guidance at the next model turn. Tools already running continue."
+            : preferSteer ? "Solar will steer this thread’s active run if it can accept the message, or start a separate run."
+            : "Queue sends your message as a separate run after the current work.") : compact
             ? "Enter to send · Shift + Enter for a new line"
-            : "Tools use your account access. Your approval preferences still apply. Verify important work."}
+            : "Tools use your account access. Your approval preferences still apply. Verify important work.")}
         </p>
       </div>
       {settingsOpen && orbit && <OrbitSettingsPanel orbit={orbit} data={data}

@@ -589,18 +589,35 @@ impl Store {
     }
 
     pub fn save_message(&self, message: &Message) -> Result<(), String> {
-        self.persist_message(message, false)
+        self.persist_message(message, false, None)
+    }
+
+    /// A correction belongs to its active run. It remains in the transcript on
+    /// restart, but must never be replayed from the ordinary queue.
+    pub(crate) fn save_steering(&self, message: &Message, task_id: &str) -> Result<(), String> {
+        self.persist_message(message, false, Some(task_id))
     }
 
     pub(crate) fn save_user_input(&self, message: &Message) -> Result<(), String> {
         if message.role != "user" {
             return Err("Only user requests may enter the model input queue".into());
         }
-        self.persist_message(message, true)
+        self.persist_message(message, true, None)
     }
 
-    fn persist_message(&self, message: &Message, enqueue: bool) -> Result<(), String> {
-        let data = serde_json::to_string(message).map_err(|e| e.to_string())?;
+    fn persist_message(
+        &self,
+        message: &Message,
+        enqueue: bool,
+        steering_task: Option<&str>,
+    ) -> Result<(), String> {
+        let data = if let Some(task_id) = steering_task {
+            let mut record = serde_json::to_value(message).map_err(|e| e.to_string())?;
+            record["steeringTaskId"] = task_id.into();
+            record.to_string()
+        } else {
+            serde_json::to_string(message).map_err(|e| e.to_string())?
+        };
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let owner = state.message_owner(&message.conversation_id)?;
         let connection = state.connection(owner.as_deref())?;

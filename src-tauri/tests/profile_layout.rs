@@ -2,7 +2,7 @@ mod common;
 
 use solar_lib::{
     engine::Engine,
-    model::{Memory, Orbit, Settings},
+    model::{BusyMessageMode, ChatDelivery, ChatSubmission, Memory, Orbit, Settings},
     store::Store,
 };
 use std::fs;
@@ -120,6 +120,55 @@ fn unlimited_turns_is_opt_in_and_survives_profile_saves() {
             .unwrap()
             .unlimited_model_turns
     );
+}
+
+#[test]
+fn busy_message_mode_defaults_to_queue_for_existing_profiles_and_persists() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("config.toml");
+    let engine = Engine::open(temporary.path().into()).unwrap();
+    assert_eq!(
+        engine.settings().unwrap().busy_message_mode,
+        BusyMessageMode::Queue
+    );
+    drop(engine);
+
+    let mut master: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    master["settings"]
+        .as_table_mut()
+        .unwrap()
+        .remove("busyMessageMode");
+    fs::write(&path, toml::to_string_pretty(&master).unwrap()).unwrap();
+    let engine = Engine::open(temporary.path().into()).unwrap();
+    assert_eq!(
+        engine.settings().unwrap().busy_message_mode,
+        BusyMessageMode::Queue
+    );
+    for mode in [BusyMessageMode::Steer, BusyMessageMode::Queue] {
+        let mut settings = engine.settings().unwrap();
+        settings.busy_message_mode = mode;
+        engine.save_settings(settings).unwrap();
+        let reopened = Engine::open(temporary.path().into()).unwrap();
+        assert_eq!(reopened.settings().unwrap().busy_message_mode, mode);
+    }
+}
+
+#[test]
+fn chat_receipt_names_match_the_desktop_api() {
+    for (delivery, expected) in [
+        (ChatDelivery::Started, "started"),
+        (ChatDelivery::Steered, "steered"),
+        (ChatDelivery::Queued, "queued"),
+    ] {
+        let receipt = ChatSubmission {
+            task_id: "task-1".to_owned(),
+            delivery,
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            serde_json::json!({"taskId":"task-1", "delivery":expected})
+        );
+    }
 }
 
 #[test]

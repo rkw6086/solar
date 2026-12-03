@@ -8,11 +8,13 @@ import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
 import { isDirectThread, threadName } from "./components/conversationSidebar";
 import { previewKey, previewSchemaVersion, readPreviewStorage } from "./previewStorage";
 import { ensurePreviewMainThread } from "./previewMainThread";
+import { activeTask } from "./types";
 import type {
   AttentionItem,
   AttentionState,
   Bootstrap,
   Conversation,
+  SendMessageReceipt,
   Memory,
   McpServer,
   Message,
@@ -52,6 +54,7 @@ function initialPreview(): PreviewState {
       desktopEnabled: true,
       reducedMotion: false,
       maxConcurrent: 2,
+      busyMessageMode: "queue",
       unlimitedModelTurns: false,
       routineThreadRetentionHours: 72,
       experimentalClaude: false,
@@ -100,6 +103,13 @@ function emitPreviewAttention() {
     detail: previewAttentionState(),
   }));
   window.dispatchEvent(new Event(previewEvent));
+}
+
+function withdrawPreviewApprovals(taskId: string): boolean {
+  const count = preview.approvals.length + previewAttention.length;
+  preview.approvals = preview.approvals.filter(approval => approval.taskId !== taskId);
+  previewAttention = previewAttention.filter(item => item.kind !== "approval" || item.taskId !== taskId);
+  return count !== preview.approvals.length + previewAttention.length;
 }
 
 function persistPreview(state: PreviewState) {
@@ -375,7 +385,21 @@ async function previewCommand(
       const attachmentIds = args.attachmentIds ?? [];
       if (!Array.isArray(attachmentIds) || attachmentIds.some(id => typeof id !== "string")) throw new Error("Choose valid attachments before sending.");
       if (!content.trim() && !attachmentIds.length) throw new Error("Write a message or attach a file.");
+      const active = preview.tasks.filter(task => task.conversationId === conversationId && activeTask(task));
+      const current = active.find(task => task.spriteId === conversation.leadSpriteId && task.status !== "queued");
+      const busy = active.length > 0 || preview.tasks.some(task => task.spriteId === conversation.leadSpriteId && activeTask(task));
+      const recipient = preview.settings.busyMessageMode === "steer" ? current : undefined;
+      const delivery = recipient ? "steered" : busy ? "queued" : "started";
+      const taskId = recipient?.id ?? crypto.randomUUID();
       const attachments = previewAttachments.commit(conversationId, attachmentIds);
+      const withdrew = delivery === "steered" && withdrawPreviewApprovals(taskId);
+      if (withdrew && current) {
+        current.status = "running";
+        current.summary = "Reviewing new guidance";
+      }
+      if (delivery === "queued") preview.tasks.push({
+        id: taskId, conversationId, spriteId: conversation.leadSpriteId, status: "queued", summary: "Queued follow-up", createdAt: now(),
+      });
       preview.messages.push({
         id: crypto.randomUUID(),
         conversationId,
@@ -384,17 +408,18 @@ async function previewCommand(
         attachments,
         createdAt: now(),
       });
-      preview.messages.push({
+      if (delivery === "started") preview.messages.push({
         id: crypto.randomUUID(),
         conversationId,
-        spriteId: conversation?.leadSpriteId,
+        spriteId: conversation.leadSpriteId,
         role: "system",
         content:
           "UI preview — this message was saved locally. Open the native Solar app and connect a model to receive a real response.",
         createdAt: now(),
       });
       savePreview();
-      return;
+      if (withdrew) emitPreviewAttention();
+      return { delivery, taskId } satisfies SendMessageReceipt;
     }
     case "stage_chat_attachments": {
       const conversationId = requiredString(args, "conversationId");
@@ -584,7 +609,18 @@ async function previewCommand(
       );
     case "stop_screen_share":
       return;
-    case "stop_task":
+    case "stop_task": {
+      const taskId = requiredString(args, "taskId");
+      const task = preview.tasks.find(item => item.id === taskId);
+      if (task && activeTask(task)) {
+        const withdrew = withdrawPreviewApprovals(task.id);
+        task.status = "cancelled";
+        task.summary = "Stopped";
+        savePreview();
+        if (withdrew) emitPreviewAttention();
+      }
+      return;
+    }
     case "resolve_approval":
       return;
     default:

@@ -53,6 +53,12 @@ pub struct RigOrbitRun {
     format_version: u8,
     id: String,
     rig_run: AgentRun,
+    // Rig starts each new user prompt at turn one. Keep the host run's
+    // numbering and token accounting continuous across steering messages.
+    #[serde(default)]
+    prior_turns: usize,
+    #[serde(default)]
+    prior_usage: Usage,
     #[serde(default)]
     effects: Vec<EffectReceipt>,
     #[serde(default)]
@@ -82,6 +88,8 @@ impl RigOrbitRun {
             rig_run: AgentRun::new(prompt)
                 .with_history(messages)
                 .max_turns(max_turns.unwrap_or(usize::MAX)),
+            prior_turns: 0,
+            prior_usage: Usage::default(),
             effects: Vec::new(),
             awaiting_model: false,
             advance_pending: false,
@@ -94,11 +102,75 @@ impl RigOrbitRun {
     }
 
     pub fn turn(&self) -> usize {
-        self.rig_run.turn()
+        self.prior_turns.saturating_add(self.rig_run.turn())
     }
 
     pub fn usage(&self) -> Usage {
-        rig_usage_to_solar(self.rig_run.usage())
+        let current = rig_usage_to_solar(self.rig_run.usage());
+        Usage {
+            input_tokens: self
+                .prior_usage
+                .input_tokens
+                .saturating_add(current.input_tokens),
+            output_tokens: self
+                .prior_usage
+                .output_tokens
+                .saturating_add(current.output_tokens),
+            cached_input_tokens: self
+                .prior_usage
+                .cached_input_tokens
+                .saturating_add(current.cached_input_tokens),
+            cache_creation_input_tokens: self
+                .prior_usage
+                .cache_creation_input_tokens
+                .saturating_add(current.cache_creation_input_tokens),
+        }
+    }
+
+    /// Start a fresh Rig prompt inside this Solar task, keeping the exact settled
+    /// Rig messages (including tool receipts) and the task's original turn budget.
+    pub fn steer(
+        &mut self,
+        inputs: Vec<ConversationMessage>,
+        total_limit: Option<usize>,
+    ) -> Result<(), String> {
+        self.ensure_active()?;
+        if self.awaiting_model || self.advance_pending || !self.effects.is_empty() {
+            return Err(
+                "Steering must wait for the current model response and tool calls to settle."
+                    .into(),
+            );
+        }
+        if inputs.is_empty()
+            || inputs.iter().any(|message| {
+                message.role != MessageRole::User
+                    || match &message.content {
+                        MessageContent::Text(_) => false,
+                        MessageContent::MultiPart(parts) => {
+                            parts.is_empty()
+                                || !parts.iter().all(|part| {
+                                    matches!(part, ContentPart::Text(_) | ContentPart::Image { .. })
+                                })
+                        }
+                        MessageContent::ToolUse { .. } | MessageContent::ToolResult { .. } => true,
+                    }
+            })
+        {
+            return Err("Steering requires a user message.".into());
+        }
+        let mut additions = solar_messages_to_rig(inputs).map_err(|e| e.to_string())?;
+        let prompt = additions.pop().ok_or("Steering requires a user message.")?;
+        let mut history = self.rig_run.full_history();
+        history.extend(additions);
+        let consumed = self.turn();
+        let usage = self.usage();
+        let remaining = total_limit.unwrap_or(usize::MAX).saturating_sub(consumed);
+        self.rig_run = AgentRun::new(prompt)
+            .with_history(history)
+            .max_turns(remaining);
+        self.prior_turns = consumed;
+        self.prior_usage = usage;
+        Ok(())
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -128,7 +200,7 @@ impl RigOrbitRun {
         }
         let step = self.rig_run.next_step().map_err(|error| match error {
             PromptError::MaxTurnsError { max_turns, .. } => format!(
-                "Reached the {max_turns}-turn limit. To continue without this limit, select Unlimited in Settings → Work and connections → Model turns per run, then send a follow-up in this thread."
+                "Reached the {}-turn limit. To continue without this limit, select Unlimited in Settings → Work and connections → Model turns per run, then send a follow-up in this thread.", self.prior_turns.saturating_add(max_turns)
             ),
             other => other.to_string(),
         })?;
@@ -143,7 +215,7 @@ impl RigOrbitRun {
                 self.awaiting_model = true;
                 Ok(OrbitStep::Model {
                     messages: rig_messages_to_solar(&history).map_err(|e| e.to_string())?,
-                    turn,
+                    turn: self.prior_turns.saturating_add(turn),
                 })
             }
             AgentRunStep::CallTools { calls } => {
@@ -445,6 +517,88 @@ mod tests {
 
     fn history_json(run: &RigOrbitRun) -> String {
         serde_json::to_string(&run.history().unwrap()).unwrap()
+    }
+
+    fn user(text: &str) -> ConversationMessage {
+        ConversationMessage {
+            role: MessageRole::User,
+            content: MessageContent::Text(text.into()),
+        }
+    }
+
+    #[test]
+    fn steering_keeps_settled_receipts_images_and_total_turn_budget_across_checkpoints() {
+        let mut run = run(3);
+        run.next_step().unwrap();
+        run.accept_model_turn(turn(vec![call("read", "files_read")], ""))
+            .unwrap();
+        run.next_step().unwrap();
+        run.record_tool_started("read").unwrap();
+        assert!(run.steer(vec![user("too early")], Some(3)).is_err());
+        run.record_tool_result(result("read", "resolved contents"))
+            .unwrap();
+        run.commit_tool_batch().unwrap();
+        let rich = ConversationMessage {
+            role: MessageRole::User,
+            content: MessageContent::MultiPart(vec![
+                ContentPart::Text("see diagram".into()),
+                ContentPart::Image {
+                    data: vec![1, 2, 3],
+                    mime_type: "image/png".into(),
+                },
+            ]),
+        };
+        run.steer(vec![user("use this instead"), rich.clone()], Some(3))
+            .unwrap();
+        let mut run: RigOrbitRun =
+            serde_json::from_value(serde_json::to_value(run).unwrap()).unwrap();
+        let OrbitStep::Model { messages, turn: 2 } = run.next_step().unwrap() else {
+            panic!("steering should use turn two")
+        };
+        assert_eq!(messages.last(), Some(&rich));
+        assert_eq!(messages[messages.len() - 2], user("use this instead"));
+        assert_eq!(history_json(&run).matches("resolved contents").count(), 1);
+        assert!(!history_json(&run).contains("too early"));
+        run.accept_model_turn(turn(vec![], "answer to correction"))
+            .unwrap();
+        assert!(matches!(run.next_step().unwrap(), OrbitStep::Done { .. }));
+        run.steer(vec![user("one more instruction")], Some(3))
+            .unwrap();
+        assert!(matches!(
+            run.next_step().unwrap(),
+            OrbitStep::Model { turn: 3, .. }
+        ));
+        run.accept_model_turn(turn(vec![], "last answer")).unwrap();
+        run.next_step().unwrap();
+        run.steer(vec![user("at the turn limit")], Some(3)).unwrap();
+        assert!(run.next_step().unwrap_err().contains("3-turn limit"));
+        assert!(history_json(&run).contains("at the turn limit"));
+        assert_eq!(run.turn(), 3);
+        assert_eq!(run.usage().input_tokens, 30);
+        assert_eq!(run.usage().output_tokens, 6);
+    }
+
+    #[test]
+    fn steering_cannot_fake_a_tool_receipt_or_revive_a_stopped_run() {
+        let mut run = run(4);
+        let invalid = ConversationMessage {
+            role: MessageRole::User,
+            content: MessageContent::ToolResult {
+                tool_use_id: "injected".into(),
+                content: "not a real result".into(),
+                is_error: false,
+            },
+        };
+        let before = serde_json::to_value(&run).unwrap();
+        assert!(run.steer(vec![invalid], Some(4)).is_err());
+        assert_eq!(serde_json::to_value(&run).unwrap(), before);
+        assert!(matches!(run.next_step().unwrap(), OrbitStep::Model { .. }));
+        assert!(run.steer(vec![user("out of order")], Some(4)).is_err());
+        run.interrupt("Stopped by user").unwrap();
+        assert_eq!(
+            run.steer(vec![user("restart")], Some(4)).unwrap_err(),
+            "Stopped by user"
+        );
     }
 
     #[test]

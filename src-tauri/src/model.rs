@@ -231,6 +231,30 @@ pub struct Routine {
     pub observed_signature: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BusyMessageMode {
+    #[default]
+    Queue,
+    Steer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatDelivery {
+    Started,
+    Queued,
+    Steered,
+}
+
+/// Identifies the run responsible for the accepted chat message.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSubmission {
+    pub task_id: String,
+    pub delivery: ChatDelivery,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -239,6 +263,7 @@ pub struct Settings {
     pub max_concurrent: usize,
     /// Opt out of the per-run model turn cap. Tool approvals and deadlines are separate.
     pub unlimited_model_turns: bool,
+    pub busy_message_mode: BusyMessageMode,
     /// Hours since a routine thread's last activity. Zero keeps it indefinitely.
     pub routine_thread_retention_hours: u32,
     pub experimental_claude: bool,
@@ -259,6 +284,7 @@ impl Default for Settings {
             reduced_motion: false,
             max_concurrent: 2,
             unlimited_model_turns: false,
+            busy_message_mode: BusyMessageMode::Queue,
             routine_thread_retention_hours: 72,
             experimental_claude: false,
             attention_sound: true,

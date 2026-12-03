@@ -16,7 +16,7 @@ async function findChrome() {
   }
 }
 
-export async function runBrowserFixture(t, entry) {
+export async function runBrowserFixture(t, entry, virtualTimeMs = 0) {
   const chrome = await findChrome();
   if (!chrome) return t.skip("Set SOLAR_CHROME to run the browser regression.");
   const dir = await mkdtemp(join(tmpdir(), "solar-browser-test-"));
@@ -30,6 +30,7 @@ export async function runBrowserFixture(t, entry) {
   const html = join(dir, "index.html");
   await writeFile(html, '<meta charset="utf-8"><link rel="stylesheet" href="check.css"><div id="root"></div><script src="check.js"></script>');
   const { stdout } = await promisify(execFile)(chrome, ["--headless", "--disable-gpu",
+    ...(virtualTimeMs ? ["--virtual-time-budget=" + virtualTimeMs] : []),
     "--disable-background-networking", "--no-first-run", "--user-data-dir=" + join(dir, "profile"),
     "--dump-dom", pathToFileURL(html).href], { timeout: 30_000, maxBuffer: 2_000_000 });
   assert.equal(stdout.match(/data-test-result="([^"]*)"/)?.[1], "passed", stdout.slice(-1800));

@@ -392,7 +392,7 @@ impl Store {
         let mut stmt = state.main.prepare(
             "SELECT json_extract(data,'$.userMessageId') FROM documents WHERE kind='tasks'
              AND json_extract(data,'$.conversationId')=?1 AND json_type(data,'$.userMessageId')='text'
-             AND (json_extract(data,'$.status') IN ('cancelled','interrupted')
+             AND (json_extract(data,'$.status') IN ('cancelled','interrupted','failed')
                   OR id IN (SELECT value FROM json_each(?2)))",
         ).map_err(|e| e.to_string())?;
         let active_ids = serde_json::to_string(cancelling).map_err(|e| e.to_string())?;
@@ -771,6 +771,9 @@ mod tests {
         let mut stopped = task(&store, &input("stopped", "dm"), "sol");
         stopped.status = "interrupted".into();
         store.put("tasks", &stopped.id, &stopped).unwrap();
+        let mut failed = task(&store, &input("failed-before-dispatch", "dm"), "sol");
+        failed.status = "failed".into();
+        store.put("tasks", &failed.id, &failed).unwrap();
         let other = task(&store, &input("other", "group"), "sol");
         let _ = task(&store, &input("completed", "dm"), "sol");
         let excluded = store
@@ -778,8 +781,49 @@ mod tests {
             .unwrap();
         assert_eq!(
             excluded,
-            HashSet::from(["pending".to_string(), "stopped".to_string()])
+            HashSet::from([
+                "pending".to_string(),
+                "stopped".to_string(),
+                "failed-before-dispatch".to_string()
+            ])
         );
+    }
+
+    #[test]
+    fn busy_chat_unapplied_steering_survives_restart_without_becoming_queued_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solar.sqlite");
+        let steer = input("correction", "dm");
+        let queued = input("queued", "dm");
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_steering(&steer, "in-flight-task").unwrap();
+            store.save_user_input(&queued).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let recorded_task: String = store
+            .0
+            .lock()
+            .unwrap()
+            .main
+            .query_row(
+                "SELECT json_extract(data, '$.steeringTaskId') FROM messages WHERE id=?1",
+                [&steer.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded_task, "in-flight-task");
+        assert!(
+            store
+                .messages("dm")
+                .unwrap()
+                .iter()
+                .any(|m| m.id == steer.id)
+        );
+        let pending = store.model_inputs("dm", None, &queued.id).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, queued.id);
+        assert!(store.input_order("dm", &steer.id).unwrap().is_none());
     }
 
     #[test]

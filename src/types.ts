@@ -117,6 +117,12 @@ export interface Task {
   createdAt: string;
 }
 
+export type BusyMessageMode = "queue" | "steer";
+export interface SendMessageReceipt {
+  delivery: "started" | "queued" | "steered";
+  taskId: string;
+}
+
 export interface ThreadTask {
   id: string;
   title: string;
@@ -178,6 +184,7 @@ export interface Routine {
 }
 
 export interface Settings {
+  busyMessageMode?: BusyMessageMode;
   unlimitedModelTurns?: boolean;
   routineThreadRetentionHours?: number;
   reducedMotion?: boolean;

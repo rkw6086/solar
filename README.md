@@ -192,6 +192,8 @@ Scheduled, folder-change, and task-completion routines run while Solar is runnin
 
 Solar defaults to 32 model turns per main run and 16 per delegated run. For longer jobs, choose **Settings → Work and connections → Model turns per run → Unlimited**. This workspace setting applies when a run starts, including routine runs and delegated work. If a run already stopped at its limit, send a follow-up in the same thread. Long runs can accrue provider usage and consume more local memory and disk space.
 
+Under **Messages sent while working**, choose **Queue** to start follow-up jobs in order or **Steer** to redirect the current run in the same thread at its next safe step. Queue is the default. The corresponding key in the master configuration is `busyMessageMode = "queue"` or `"steer"` under `[settings]`.
+
 Each shell command gets up to one hour of execution time. A Sprite can request a shorter deadline with `timeoutSeconds`. Approval waits and earlier commands leave the next command its full budget. **Stop**, tool approvals, per-request deadlines, retry limits, and provider quotas still apply when turns are unlimited. A computer-sharing session has one owner. Cancelled or interrupted tools receive explicit transcript results. Application restart marks interrupted tasks for review and preserves their history without replaying external actions.
 
 Sprite exports use versioned JSON. Imports receive a fresh identity, require new provider/project assignments, and start in Ask mode.

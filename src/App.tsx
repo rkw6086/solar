@@ -63,6 +63,7 @@ import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
 import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
 import { ModelTurnSetting } from "./components/ModelTurnSetting";
+import { BusyMessageSetting } from "./components/BusyMessageSetting";
 import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
 import {
@@ -1415,6 +1416,9 @@ export function App() {
                   </SettingsRow>
                   <ModelTurnSetting settings={data.settings} onSave={settings =>
                     void action("save_settings", { settings }, "Model turn setting saved.")
+                  } />
+                  <BusyMessageSetting settings={data.settings} onSave={settings =>
+                    void action("save_settings", { settings }, "Busy message setting saved.")
                   } />
                   <SettingsRow
                     title="Concurrent model turns"

@@ -4,7 +4,7 @@ mod common;
 use serde_json::{Value, json};
 use solar_lib::{
     engine::{Engine, ProviderDraft},
-    model::{Memory, Project, Routine},
+    model::{BusyMessageMode, ChatDelivery, Memory, Project, Routine},
 };
 use solar_providers::{ProviderKind, ProviderProfile};
 use std::{sync::Arc, time::Duration};
@@ -1517,6 +1517,444 @@ fn single_tool_turn(call_id: &str, name: &str, arguments: Value) -> String {
         }]}),
         "tool_calls",
     )
+}
+
+async fn busy_chat_fixture(
+    mode: BusyMessageMode,
+    ask: bool,
+) -> (tempfile::TempDir, Arc<Engine>, tokio::net::TcpListener) {
+    let root = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = Engine::open(root.path().into()).unwrap();
+    common::add_assistant(&engine);
+    configure(
+        &engine,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        ask,
+    )
+    .await;
+    let mut settings = engine.settings().unwrap();
+    assert_eq!(settings.busy_message_mode, BusyMessageMode::Queue);
+    settings.busy_message_mode = mode;
+    engine.save_settings(settings).unwrap();
+    (root, engine, listener)
+}
+
+async fn busy_chat_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Value) {
+    tokio::time::timeout(Duration::from_secs(10), receive_request(listener))
+        .await
+        .expect("the expected model turn did not start")
+}
+
+fn wire_user_text(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn reply_to_chat(socket: tokio::net::TcpStream, text: &str) {
+    send_response(socket, 200, &response(json!({"content":text}), "stop")).await;
+}
+
+#[tokio::test]
+async fn busy_chat_queue_runs_messages_in_send_order_without_injecting_them_into_the_active_run() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let first = engine
+        .submit_chat_message(&chat.id, "start-queue-test".into(), vec![])
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let second = engine
+        .submit_chat_message(&chat.id, "queue-marker-one".into(), vec![])
+        .unwrap();
+    let third = engine
+        .submit_chat_message(&chat.id, "queue-marker-two".into(), vec![])
+        .unwrap();
+    assert_eq!(first.delivery, ChatDelivery::Started);
+    assert_eq!(second.delivery, ChatDelivery::Queued);
+    assert_eq!(third.delivery, ChatDelivery::Queued);
+    assert_ne!(second.task_id, first.task_id);
+    assert_ne!(third.task_id, second.task_id);
+    send_response(
+        socket,
+        200,
+        &single_tool_turn("original-action", "project_list", json!({})),
+    )
+    .await;
+    let (socket, original) = busy_chat_request(&listener).await;
+    assert_eq!(tool_result(&original, "original-action"), "[]");
+    assert!(!wire_user_text(&original).contains("queue-marker-"));
+    reply_to_chat(socket, "original-finished").await;
+    let (socket, queued_one) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&queued_one);
+    assert_eq!(text.matches("queue-marker-one").count(), 1);
+    assert!(!text.contains("queue-marker-two"));
+    reply_to_chat(socket, "queued-one-finished").await;
+    let (socket, queued_two) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&queued_two);
+    assert_eq!(text.matches("queue-marker-one").count(), 1);
+    assert_eq!(text.matches("queue-marker-two").count(), 1);
+    assert!(
+        queued_two["messages"]
+            .to_string()
+            .contains("queued-one-finished")
+    );
+    reply_to_chat(socket, "queued-two-finished").await;
+    for task in [first, second, third] {
+        finished(&engine, &task.task_id).await;
+    }
+    assert_eq!(engine.bootstrap().unwrap().tasks.len(), 3);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn busy_chat_steers_at_the_final_response_boundary_with_ordered_text_and_attachment() {
+    use sha2::{Digest, Sha256};
+    let (root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let first = engine
+        .submit_chat_message(&chat.id, "original-final-request".into(), vec![])
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let queued = engine
+        .submit_chat_message(&chat.id, "queued-before-steering".into(), vec![])
+        .unwrap();
+    assert_eq!(queued.delivery, ChatDelivery::Queued);
+    assert_ne!(queued.task_id, first.task_id);
+    let mut settings = engine.settings().unwrap();
+    settings.busy_message_mode = BusyMessageMode::Steer;
+    engine.save_settings(settings).unwrap();
+
+    // Seed the layout produced by the desktop file picker. The send and provider
+    // paths must validate the digest and carry the actual document into the model.
+    let attachment_id = "steering-document";
+    let directory = root
+        .path()
+        .join("attachments")
+        .join(&chat.id)
+        .join(attachment_id);
+    let body = b"attached-review-marker";
+    let digest = format!("{:x}", Sha256::digest(body));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("content"), body).unwrap();
+    std::fs::write(directory.join("text"), body).unwrap();
+    std::fs::write(directory.join("metadata.json"),json!({
+        "attachment":{"id":attachment_id,"name":"review.txt","kind":"text","size":body.len(),"mimeType":"text/plain"},
+        "conversationId":chat.id,"sha256":digest,"textSha256":digest
+    }).to_string()).unwrap();
+    let a = engine
+        .submit_chat_message(&chat.id, "steer-marker-one".into(), vec![])
+        .unwrap();
+    let b = engine
+        .submit_chat_message(
+            &chat.id,
+            "steer-marker-two".into(),
+            vec![attachment_id.into()],
+        )
+        .unwrap();
+    for steer in [a, b] {
+        assert_eq!(steer.delivery, ChatDelivery::Steered);
+        assert_eq!(steer.task_id, first.task_id);
+    }
+    reply_to_chat(socket, "original-final-answer").await;
+    let (socket, corrected) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&corrected);
+    assert!(
+        !text.contains("queued-before-steering"),
+        "the pending separate task entered the active model turn"
+    );
+    for marker in [
+        "steer-marker-one",
+        "steer-marker-two",
+        "attached-review-marker",
+    ] {
+        assert_eq!(
+            text.matches(marker).count(),
+            1,
+            "unexpected user input for {marker}"
+        );
+    }
+    assert!(text.find("steer-marker-one").unwrap() < text.find("steer-marker-two").unwrap());
+    reply_to_chat(socket, "corrected-final-answer").await;
+    finished(&engine, &first.task_id).await;
+    assert_eq!(engine.bootstrap().unwrap().tasks.len(), 2);
+    let archive = engine.messages(&chat.id).unwrap();
+    let users: Vec<_> = archive.iter().filter(|m| m.role == "user").collect();
+    assert_eq!(
+        users.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(),
+        [
+            "original-final-request",
+            "queued-before-steering",
+            "steer-marker-one",
+            "steer-marker-two"
+        ]
+    );
+    assert_eq!(users[3].attachments[0].id, attachment_id);
+    assert!(
+        archive
+            .iter()
+            .any(|m| m.role == "assistant" && m.content == "corrected-final-answer")
+    );
+
+    let (socket, later) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&later);
+    for marker in [
+        "steer-marker-one",
+        "steer-marker-two",
+        "attached-review-marker",
+        "queued-before-steering",
+    ] {
+        assert_eq!(
+            text.matches(marker).count(),
+            1,
+            "steering was lost or duplicated in durable history"
+        );
+    }
+    reply_to_chat(socket, "later-answer").await;
+    finished(&engine, &queued.task_id).await;
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn busy_chat_steering_supersedes_unstarted_tools_and_keeps_other_threads_separate() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Steer, false).await;
+    let mut teammate = engine.orbit("assistant").unwrap();
+    teammate.id = "teammate".into();
+    teammate.name = "Teammate".into();
+    engine.save_orbit(teammate).unwrap();
+    let dm = engine.open_main_thread("assistant").unwrap();
+    let group = engine
+        .create_conversation(
+            vec!["assistant".into(), "teammate".into()],
+            "assistant".into(),
+            "A separate chat".into(),
+            None,
+        )
+        .unwrap();
+    let active = engine
+        .submit_chat_message(&dm.id, "dm-only-marker".into(), vec![])
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let unrelated = engine
+        .submit_chat_message(&group.id, "group-only-marker".into(), vec![])
+        .unwrap();
+    assert_ne!(unrelated.task_id, active.task_id);
+    assert_ne!(unrelated.delivery, ChatDelivery::Steered);
+    let correction = engine
+        .submit_chat_message(&dm.id, "skip-memory-action".into(), vec![])
+        .unwrap();
+    assert_eq!(correction.task_id, active.task_id);
+    assert_eq!(correction.delivery, ChatDelivery::Steered);
+    send_response(
+        socket,
+        200,
+        &single_tool_turn(
+            "stale-write",
+            "memory_save",
+            json!({"content":"stale-state-marker"}),
+        ),
+    )
+    .await;
+    let (socket, latest) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&latest);
+    assert!(text.contains("dm-only-marker") && text.contains("skip-memory-action"));
+    assert!(!text.contains("group-only-marker"));
+    assert!(tool_result(&latest, "stale-write").contains("Skipped before execution"));
+    assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
+    reply_to_chat(socket, "dm-finished").await;
+    let (socket, other) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&other);
+    assert!(text.contains("group-only-marker"));
+    assert!(!text.contains("dm-only-marker") && !text.contains("skip-memory-action"));
+    reply_to_chat(socket, "group-finished").await;
+    finished(&engine, &unrelated.task_id).await;
+    assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn busy_chat_steering_wakes_a_pending_approval_and_stop_does_not_replay_an_undelivered_message()
+ {
+    for (stop, approve_immediately) in [(false, false), (false, true), (true, false)] {
+        let (root, mut engine, listener) = busy_chat_fixture(BusyMessageMode::Steer, true).await;
+        let chat = engine.open_main_thread("assistant").unwrap();
+        let active = engine
+            .submit_chat_message(&chat.id, "start-approval-chat".into(), vec![])
+            .unwrap();
+        let (socket, _) = busy_chat_request(&listener).await;
+        send_response(
+            socket,
+            200,
+            &single_tool_turn(
+                "pending-write",
+                "memory_save",
+                json!({"content":"unapproved-effect"}),
+            ),
+        )
+        .await;
+        let approval = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(approval) = engine
+                    .bootstrap()
+                    .unwrap()
+                    .approvals
+                    .into_iter()
+                    .find(|a| a.task_id == active.task_id)
+                {
+                    break approval;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("tool approval must be visible");
+        let correction = engine
+            .submit_chat_message(&chat.id, "waiting-steer-marker".into(), vec![])
+            .unwrap();
+        assert_eq!(correction.delivery, ChatDelivery::Steered);
+        assert_eq!(correction.task_id, active.task_id);
+        if stop {
+            // No yield since submission: the active task has not yet taken a
+            // model boundary that could consume the steering message.
+            engine.stop_task(&active.task_id).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if engine
+                        .bootstrap()
+                        .unwrap()
+                        .tasks
+                        .iter()
+                        .any(|t| t.id == active.task_id && t.status == "cancelled")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("Stop must cancel the run waiting for approval");
+            engine.shutdown().await;
+            drop(engine);
+            engine = Engine::open(root.path().into()).unwrap();
+            assert_eq!(
+                engine.settings().unwrap().busy_message_mode,
+                BusyMessageMode::Steer
+            );
+            let next = engine
+                .submit_chat_message(&chat.id, "explicit-followup-marker".into(), vec![])
+                .unwrap();
+            assert_ne!(next.task_id, active.task_id);
+            let (socket, request) = busy_chat_request(&listener).await;
+            let text = wire_user_text(&request);
+            assert!(text.contains("explicit-followup-marker"));
+            assert!(
+                !text.contains("waiting-steer-marker"),
+                "cancelled steer was replayed as a new request"
+            );
+            reply_to_chat(socket, "follow-up-finished").await;
+            finished(&engine, &next.task_id).await;
+        } else {
+            // An unanswered approval must wake, and a stale affirmative click
+            // racing its dismissal must not authorize the superseded effect.
+            if approve_immediately {
+                let _ = engine.resolve_approval(&approval.id, true);
+            }
+            let (socket, request) = busy_chat_request(&listener).await;
+            assert_eq!(
+                wire_user_text(&request)
+                    .matches("waiting-steer-marker")
+                    .count(),
+                1
+            );
+            assert!(tool_result(&request, "pending-write").contains("Skipped before execution"));
+            assert!(engine.bootstrap().unwrap().approvals.is_empty());
+            assert!(
+                engine.resolve_approval(&approval.id, true).is_err(),
+                "obsolete approval remained actionable"
+            );
+            reply_to_chat(socket, "correction-finished").await;
+            finished(&engine, &active.task_id).await;
+        }
+        let archive = engine.messages(&chat.id).unwrap();
+        assert_eq!(
+            archive
+                .iter()
+                .filter(|m| m.role == "user" && m.content == "waiting-steer-marker")
+                .count(),
+            1
+        );
+        assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
+        assert!(engine.bootstrap().unwrap().approvals.is_empty());
+        engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn busy_chat_steering_during_an_inflight_delegate_preserves_its_result_for_the_lead() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Steer, false).await;
+    let mut child = engine.orbit("assistant").unwrap();
+    child.id = "specialist".into();
+    child.name = "Specialist".into();
+    engine.save_orbit(child).unwrap();
+    let group = engine
+        .create_conversation(
+            vec!["assistant".into(), "specialist".into()],
+            "assistant".into(),
+            "Team".into(),
+            None,
+        )
+        .unwrap();
+    let lead = engine
+        .submit_chat_message(&group.id, "original-lead-instruction".into(), vec![])
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    send_response(
+        socket,
+        200,
+        &single_tool_turn(
+            "already-started",
+            "orbit_delegate",
+            json!({"spriteId":"specialist","task":"specialist-instruction"}),
+        ),
+    )
+    .await;
+    let (socket, specialist_first) = busy_chat_request(&listener).await;
+    assert!(wire_user_text(&specialist_first).contains("specialist-instruction"));
+    let steer = engine
+        .submit_chat_message(&group.id, "change-lead-output".into(), vec![])
+        .unwrap();
+    assert_eq!(steer.delivery, ChatDelivery::Steered);
+    assert_eq!(steer.task_id, lead.task_id);
+    send_response(
+        socket,
+        200,
+        &single_tool_turn("specialist-read", "project_list", json!({})),
+    )
+    .await;
+    let (socket, specialist_next) = busy_chat_request(&listener).await;
+    assert_eq!(tool_result(&specialist_next, "specialist-read"), "[]");
+    assert!(!wire_user_text(&specialist_next).contains("change-lead-output"));
+    reply_to_chat(socket, "original-specialist-result").await;
+    let (socket, lead_next) = busy_chat_request(&listener).await;
+    assert_eq!(
+        tool_result(&lead_next, "already-started"),
+        "original-specialist-result"
+    );
+    assert_eq!(
+        wire_user_text(&lead_next)
+            .matches("change-lead-output")
+            .count(),
+        1
+    );
+    reply_to_chat(socket, "changed-lead-answer").await;
+    finished(&engine, &lead.task_id).await;
+    assert_eq!(engine.bootstrap().unwrap().tasks.len(), 2);
+    engine.shutdown().await;
 }
 
 async fn exercise_model_turn_limits(unlimited: bool) {

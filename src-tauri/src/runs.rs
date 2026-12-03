@@ -16,12 +16,15 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[path = "chat_schedule.rs"]
+mod chat_schedule;
 #[path = "memory_tools.rs"]
 mod memory_tools;
 #[path = "routine_tools.rs"]
 mod routine_tools;
 #[path = "run_context.rs"]
 mod run_context;
+pub(crate) use chat_schedule::ChatSchedule;
 #[path = "task_delegate.rs"]
 mod task_delegate;
 #[path = "thread_tools.rs"]
@@ -217,21 +220,18 @@ impl JournalRun {
 
 struct TaskGuard {
     engine: Arc<Engine>,
-    task_id: String,
+    task: Task,
     token: CancellationToken,
 }
 
 impl Drop for TaskGuard {
     fn drop(&mut self) {
         self.token.cancel();
-        if let Ok(mut active) = self.engine.active.lock() {
-            active.remove(&self.task_id);
-        }
         if let Ok(mut approvals) = self.engine.approvals.lock() {
-            approvals.retain(|_, (approval, _)| approval.task_id != self.task_id);
+            approvals.retain(|_, (approval, _)| approval.task_id != self.task.id);
         }
-        self.engine.clear_approval_attention(&self.task_id);
-        if let Ok(Some(mut task)) = self.engine.store.get::<Task>("tasks", &self.task_id)
+        self.engine.clear_approval_attention(&self.task.id);
+        if let Ok(Some(mut task)) = self.engine.store.get::<Task>("tasks", &self.task.id)
             && ["queued", "running", "waiting"].contains(&task.status.as_str())
         {
             task.status = "cancelled".into();
@@ -246,6 +246,14 @@ impl Drop for TaskGuard {
                 json!({"status": task.status}),
             );
             self.engine.changed();
+        }
+        // Publish cancellation before releasing the next admission. It must
+        // never consume a pending input from this cancelled task.
+        if let Ok(mut active) = self.engine.active.lock() {
+            active.remove(&self.task.id);
+            if let Ok(mut schedule) = self.engine.chat_schedule.lock() {
+                schedule.finish(&self.task);
+            }
         }
     }
 }
@@ -613,7 +621,7 @@ impl Engine {
         conversation_id: &str,
         content: String,
     ) -> Result<Task, String> {
-        self.enqueue_message(conversation_id, content, true)
+        self.send_message_with_attachments(conversation_id, content, Vec::new())
     }
 
     pub fn send_message_with_attachments(
@@ -622,7 +630,21 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
     ) -> Result<Task, String> {
-        self.enqueue_message_with_attachments(conversation_id, content, true, attachment_ids)
+        self.submit(conversation_id, content, attachment_ids, true)
+            .map(|(task, _)| task)
+    }
+
+    pub fn submit_chat_message(
+        self: &Arc<Self>,
+        conversation_id: &str,
+        content: String,
+        attachment_ids: Vec<String>,
+    ) -> Result<ChatSubmission, String> {
+        let (task, delivery) = self.submit(conversation_id, content, attachment_ids, true)?;
+        Ok(ChatSubmission {
+            task_id: task.id,
+            delivery,
+        })
     }
 
     pub(crate) fn enqueue_message(
@@ -631,21 +653,22 @@ impl Engine {
         content: String,
         allow_completion_routines: bool,
     ) -> Result<Task, String> {
-        self.enqueue_message_with_attachments(
+        self.submit(
             conversation_id,
             content,
-            allow_completion_routines,
             Vec::new(),
+            allow_completion_routines,
         )
+        .map(|(task, _)| task)
     }
 
-    fn enqueue_message_with_attachments(
+    fn submit(
         self: &Arc<Self>,
         conversation_id: &str,
         content: String,
-        allow_completion_routines: bool,
         attachment_ids: Vec<String>,
-    ) -> Result<Task, String> {
+        interactive: bool,
+    ) -> Result<(Task, ChatDelivery), String> {
         // Resolve scheduling before saving the user message/task, so a missing
         // runtime cannot leave accepted work stranded in the queue.
         let runtime = background_runtime()?;
@@ -680,9 +703,37 @@ impl Engine {
             .lock()
             .map_err(|_| "Attachment storage is busy")?;
         let attachments = self.attachments_for_send(conversation_id, &attachment_ids)?;
-        let user_message =
-            self.message_with_attachments(conversation_id, None, "user", content, attachments)?;
-        drop(attachment_guard);
+        let user_message = Message {
+            id: id(),
+            conversation_id: conversation.id.clone(),
+            role: "user".into(),
+            sprite_id: None,
+            created_at: now(),
+            content,
+            attachments,
+            tool_activity: None,
+        };
+        let steering = interactive && self.settings()?.busy_message_mode == BusyMessageMode::Steer;
+        let mut schedule = self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?;
+        if steering
+            && let Some(recipient) = schedule.recipient(conversation_id, &orbit.id)
+            && active
+                .get(&recipient.task_id)
+                .is_some_and(|token| !token.is_cancelled())
+        {
+            let task = self
+                .store
+                .get::<Task>("tasks", &recipient.task_id)?
+                .ok_or("Active chat task is unavailable")?;
+            self.store.save_steering(&user_message, &task.id)?;
+            let _ = self.events.send(AppEvent::Message(user_message.clone()));
+            recipient.push(user_message);
+            return Ok((task, ChatDelivery::Steered));
+        }
+        let busy = schedule.busy(&orbit.id);
         let task = Task {
             id: id(),
             conversation_id: conversation.id.clone(),
@@ -693,17 +744,28 @@ impl Engine {
             created_at: now(),
             user_message_id: Some(user_message.id.clone()),
         };
-        self.update_task(&task)?;
+        // The task and a private chat may live in different SQLite databases.
+        // Reserve the task first so a failed reservation cannot leave a model
+        // input that an unrelated later run would pick up.
+        self.store.put("tasks", &task.id, &task)?;
+        if let Err(error) = self.store.save_user_input(&user_message) {
+            self.store.remove("tasks", &task.id)?;
+            return Err(error);
+        }
+        let _ = self.events.send(AppEvent::Message(user_message.clone()));
+        drop(attachment_guard);
+        self.publish_task(&task);
         let token = CancellationToken::new();
         active.insert(task.id.clone(), token.clone());
+        schedule.enqueue(&task, !busy);
+        drop(schedule);
         drop(active);
         let ancestry = if conversation.delegation_ancestry.is_empty() {
             vec![orbit.id.clone()]
         } else {
             conversation.delegation_ancestry.clone()
         };
-        let allow_completion_routines =
-            allow_completion_routines && conversation.delegation_ancestry.is_empty();
+        let allow_completion_routines = interactive && conversation.delegation_ancestry.is_empty();
         let context = RunContext {
             task: task.clone(),
             conversation,
@@ -718,20 +780,22 @@ impl Engine {
         };
         let engine = self.clone();
         runtime.spawn(async move {
-            let task_id = context.task.id.clone();
             let sprite_id = context.task.sprite_id.clone();
             let result = engine.clone().run_agent(context).await;
-            let _ = engine.stop_screen_share(&sprite_id).await;
-            if let Ok(mut active) = engine.active.lock() {
-                active.remove(&task_id);
-            }
             if result.is_ok() && allow_completion_routines {
                 engine.trigger_completion_routines(&sprite_id);
             }
             engine.changed();
         });
         self.changed();
-        Ok(task)
+        Ok((
+            task,
+            if busy {
+                ChatDelivery::Queued
+            } else {
+                ChatDelivery::Started
+            },
+        ))
     }
 
     pub fn stop_task(&self, task_id: &str) -> Result<(), String> {
@@ -780,6 +844,11 @@ impl Engine {
 
     fn update_task(&self, task: &Task) -> Result<(), String> {
         self.store.put("tasks", &task.id, task)?;
+        self.publish_task(task);
+        Ok(())
+    }
+
+    fn publish_task(&self, task: &Task) {
         if task.status == "queued" {
             task_event(task, "info", "task_queued", "Task queued", json!({}));
         }
@@ -787,7 +856,6 @@ impl Engine {
             self.clear_approval_attention(&task.id);
         }
         let _ = self.events.send(AppEvent::Task(task.clone()));
-        Ok(())
     }
 
     fn input_context(
@@ -845,10 +913,18 @@ impl Engine {
             let started = Instant::now();
             let _cleanup = TaskGuard {
                 engine: self.clone(),
-                task_id: ctx.task.id.clone(),
+                task: ctx.task.clone(),
                 token: ctx.token.clone(),
             };
             let result = async {
+                let admission = self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.admission(&ctx.task);
+                if let Some(mut ready) = admission {
+                    tokio::select! {
+                        biased;
+                        _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                        open = ready.wait_for(|ready| *ready) => { open.map_err(|_| "Chat queue closed")?; },
+                    }
+                }
                 let lock = self.orbit_locks.lock().map_err(|_| "Sprite lock unavailable")?.entry(ctx.task.sprite_id.clone())
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
                 let _guard = match mode {
@@ -856,6 +932,8 @@ impl Engine {
                     SpriteRunLock::TrySpecialist => Some(lock.try_lock_owned().map_err(|_| "That Sprite is busy. Try a different specialist or continue without it.".to_owned())?),
                     SpriteRunLock::HeldByParent => None,
                 };
+                self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.activate(&ctx.task,
+                    ctx.user_message_id.is_some() && ctx.task.sprite_id == ctx.conversation.lead_sprite_id);
                 if self.resetting_orbits.lock().map_err(|_| "Sprite reset state unavailable")?.contains(&ctx.task.sprite_id) {
                     return Err("This Sprite is clearing its conversations and memory. Try again in a moment.".into());
                 }
@@ -871,8 +949,19 @@ impl Engine {
                     "delegation_depth": ctx.ancestry.len().saturating_sub(1),
                     "origin_sprite_id": ctx.origin,
                 }));
-                self.clone().drive_run(&mut ctx).await
+                let result = self.clone().drive_run(&mut ctx).await;
+                // A cancelled queued send never owned the Sprite's screen session.
+                // Finish this run's sharing while still holding its execution lock.
+                if matches!(mode, SpriteRunLock::Queue) {
+                    let _ = self.stop_screen_share(&ctx.task.sprite_id).await;
+                }
+                result
             }.await;
+            // Failures and cancellations may bypass the final model boundary.
+            self.chat_schedule
+                .lock()
+                .map_err(|_| "Chat scheduling is unavailable")?
+                .close(&ctx.task);
             self.finish_task(
                 &mut ctx.task,
                 result,
@@ -964,15 +1053,20 @@ impl Engine {
         if orbit.model.trim().is_empty() {
             return Err("Choose a model for this Sprite in its settings".into());
         }
+        let turn_limit = self.settings()?.model_turn_limit(ctx.ancestry.len() > 1);
         let mut run = RigOrbitRun::new(
             ctx.task.id.clone(),
             std::mem::take(&mut ctx.history),
-            self.settings()?.model_turn_limit(ctx.ancestry.len() > 1),
+            turn_limit,
         )?;
         // Commands and model requests have their own deadlines. Waiting for an
         // approval or finishing a previous command must not consume the next one's time.
-        let result = self.clone().drive_steps(ctx, &mut run).await;
+        let result = self.clone().drive_steps(ctx, &mut run, turn_limit).await;
         if let Err(error) = &result {
+            self.chat_schedule
+                .lock()
+                .map_err(|_| "Chat scheduling is unavailable")?
+                .close(&ctx.task);
             // Close unfinished tool calls without replaying a host action. Rig owns
             // the transcript and call protocol; Solar owns stop/restart policy.
             run.interrupt(error.clone())?;
@@ -986,10 +1080,12 @@ impl Engine {
         self: Arc<Self>,
         ctx: &mut RunContext,
         run: &mut RigOrbitRun,
+        turn_limit: Option<usize>,
     ) -> Result<String, String> {
         let mut failures = ToolFailures::default();
         let mut follow_checklist = false;
         let mut last_reminder = Vec::new();
+        let mut before_model = true;
         loop {
             self.scope_orbits(ctx)?;
             let orbit = self.orbit(&ctx.task.sprite_id)?;
@@ -997,6 +1093,14 @@ impl Engine {
                 run.interrupt("Cancelled")?;
                 self.checkpoint(ctx, run)?;
                 return Err("Cancelled".into());
+            }
+            if before_model {
+                if self.apply_steering(ctx, run, turn_limit, false)? {
+                    failures = Default::default();
+                    follow_checklist = false;
+                    last_reminder.clear();
+                }
+                before_model = false;
             }
             match run.next_step()? {
                 OrbitStep::Model { messages, turn } => {
@@ -1142,6 +1246,7 @@ impl Engine {
                                     if !actionable.is_empty() && last_reminder != actionable {
                                         last_reminder = actionable;
                                         run.continue_with_feedback("Solar task progress: you chose to execute this job and actionable tasks remain. Continue the next authorized step using the checklist and available tools. Verify results, record blockers, and respect any user request to stop.".into())?;
+                                        before_model = true;
                                     }
                                 }
                                 // Persist accepted content before any later host work.
@@ -1205,7 +1310,9 @@ impl Engine {
                     for call in &calls {
                         ctx.task.summary = format!("{} · {}", orbit.name, call.name);
                         self.update_task(&ctx.task)?;
-                        let home_import = if call.name == "pull_from_user_home" {
+                        let already_steered = self.steering_pending(&ctx.task)?;
+                        let home_import = if !already_steered && call.name == "pull_from_user_home"
+                        {
                             Some(self.prepare_home_import(ctx, &call.arguments).await)
                         } else {
                             None
@@ -1216,7 +1323,9 @@ impl Engine {
                             .map(solar_tools::HomeImportPlan::review);
                         // Preparation errors become normal tool errors, without asking
                         // approval for an invalid or unresolved import.
-                        let allowed = if home_import.as_ref().is_some_and(Result::is_err) {
+                        let allowed = if already_steered {
+                            false
+                        } else if home_import.as_ref().is_some_and(Result::is_err) {
                             true
                         } else {
                             self.authorize(ctx, call, review).await?
@@ -1262,8 +1371,26 @@ impl Engine {
                         } else {
                             None
                         };
-                        let result = if allowed {
-                            run.record_tool_started(&call.id)?;
+                        // Linearize the start receipt against incoming user corrections.
+                        // Once started, the action reports its actual outcome.
+                        let redirected = {
+                            let schedule = self
+                                .chat_schedule
+                                .lock()
+                                .map_err(|_| "Chat scheduling is unavailable")?;
+                            let redirected = schedule.pending(&ctx.task);
+                            if allowed && !redirected {
+                                run.record_tool_started(&call.id)?;
+                            }
+                            redirected
+                        };
+                        let allowed = allowed && !redirected;
+                        let result = if redirected {
+                            Err(
+                                "Skipped before execution because the user sent a correction."
+                                    .into(),
+                            )
+                        } else if allowed {
                             self.checkpoint(ctx, run)?;
                             task_event(
                                 &ctx.task,
@@ -1324,7 +1451,11 @@ impl Engine {
                                 changes.finish().await
                             };
                         }
-                        activity.finish(&result, allowed, ctx.token.is_cancelled())?;
+                        activity.finish(
+                            &result,
+                            allowed,
+                            redirected || ctx.token.is_cancelled(),
+                        )?;
                         let outcome = tool_outcome(&call.name, &result, allowed);
                         let mut details = json!({
                             "work_id": format!("{}:{}", run.id(), run.turn()),
@@ -1379,7 +1510,9 @@ impl Engine {
                         {
                             follow_checklist = true;
                         }
-                        failures.record(&call.name, &result, allowed);
+                        if !redirected {
+                            failures.record(&call.name, &result, allowed);
+                        }
                         let (content, images, status) = match result {
                             Ok(output) => (
                                 output.content,
@@ -1407,7 +1540,9 @@ impl Engine {
                                 (
                                     error,
                                     Vec::new(),
-                                    if allowed {
+                                    if redirected {
+                                        ToolResultStatus::Cancelled
+                                    } else if allowed {
                                         ToolResultStatus::Error
                                     } else {
                                         ToolResultStatus::Denied
@@ -1425,11 +1560,67 @@ impl Engine {
                     }
                     run.commit_tool_batch()?;
                     self.persist_history(ctx, run)?;
-                    failures.after_batch()?;
+                    if !self.steering_pending(&ctx.task)? {
+                        failures.after_batch()?;
+                    }
+                    before_model = true;
                 }
-                OrbitStep::Done { text } => return Ok(text),
+                OrbitStep::Done { text } => {
+                    if !self.apply_steering(ctx, run, turn_limit, true)? {
+                        return Ok(text);
+                    }
+                    before_model = true;
+                    failures = Default::default();
+                    follow_checklist = false;
+                    last_reminder.clear();
+                }
             }
         }
+    }
+
+    fn steering_pending(&self, task: &Task) -> Result<bool, String> {
+        Ok(self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?
+            .pending(task))
+    }
+
+    /// Take eligible messages in admission order. Only the current conversational
+    /// lead can reach this inbox, including when a different Sprite is delegated.
+    fn apply_steering(
+        &self,
+        ctx: &RunContext,
+        run: &mut RigOrbitRun,
+        turn_limit: Option<usize>,
+        close_if_empty: bool,
+    ) -> Result<bool, String> {
+        if ctx.token.is_cancelled() {
+            return Err("Cancelled".into());
+        }
+        let pending = self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?
+            .take(&ctx.task, close_if_empty);
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let inputs = pending
+            .iter()
+            .map(|message| {
+                Ok(ConversationMessage {
+                    role: MessageRole::User,
+                    content: self.attachment_message_content(message)?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        if ctx.token.is_cancelled() {
+            return Err("Cancelled".into());
+        }
+        run.steer(inputs, turn_limit)?;
+        self.persist_history(ctx, run)?;
+        Ok(true)
     }
 
     fn checklist_repair_hint(&self, ctx: &RunContext, error: String) -> String {
@@ -1907,10 +2098,24 @@ impl Engine {
         if !prompt {
             return Ok(true);
         }
+        let receiver = self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?
+            .wake(&ctx.task);
+        let redirect = async move {
+            if let Some(mut receiver) = receiver {
+                let _ = receiver.wait_for(|pending| *pending).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::pin!(redirect);
         // Do not render an approval underneath an in-flight synthetic click.
         // Other Sprites cannot use computer control to approve it on the user's behalf.
         let computer_gate = tokio::select! {
             _ = ctx.token.cancelled() => return Ok(false),
+            _ = &mut redirect => return Ok(false),
             guard = self.computer_action_gate.lock() => guard,
         };
         let approval = Approval {
@@ -1951,7 +2156,12 @@ impl Engine {
             }),
         );
         drop(computer_gate);
-        let allowed = tokio::select! { _ = ctx.token.cancelled() => false, response = rx => response.unwrap_or(false) };
+        let allowed = tokio::select! {
+            biased;
+            _ = ctx.token.cancelled() => false,
+            _ = &mut redirect => false,
+            response = rx => response.unwrap_or(false),
+        };
         self.approvals
             .lock()
             .map_err(|_| "Approval lock unavailable")?

@@ -348,9 +348,9 @@ fn send_message(
     conversation_id: String,
     content: String,
     attachment_ids: Option<Vec<String>>,
-) -> Result<Task, String> {
+) -> Result<ChatSubmission, String> {
     crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
-    engine.inner().send_message_with_attachments(
+    engine.inner().submit_chat_message(
         &conversation_id,
         content,
         attachment_ids.unwrap_or_default(),

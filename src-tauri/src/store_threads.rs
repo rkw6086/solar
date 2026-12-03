@@ -71,7 +71,7 @@ impl Store {
     /// An explicitly delegated brief is model input, attributed to its Sprite
     /// in the transcript rather than displayed as something the user typed.
     pub(crate) fn save_delegated_brief(&self, message: &Message) -> Result<(), String> {
-        self.persist_message(message, true)
+        self.persist_message(message, true, None)
     }
 
     /// Preserve the oldest unscoped direct chat on upgrade. Once marked, its ID wins
