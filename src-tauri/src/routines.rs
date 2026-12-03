@@ -34,6 +34,80 @@ fn cron_due(
 }
 
 impl Engine {
+    pub(crate) fn rollover_daily_checklists(&self, today: chrono::NaiveDate) -> Result<(), String> {
+        let _operation = self
+            .reset_operations
+            .try_read()
+            .map_err(|_| "Solar is busy")?;
+        self.ensure_running()?;
+        if self.store.rollover_checklists(&today.to_string())? {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prune_routine_threads(&self) -> Result<(), String> {
+        let _settings = self
+            .settings_write
+            .lock()
+            .map_err(|_| "Settings are unavailable")?;
+        self.apply_routine_retention(self.settings()?.routine_thread_retention_hours)
+    }
+
+    /// Called with settings_write held so switching to Never cannot race a sweep.
+    pub(crate) fn apply_routine_retention(&self, hours: u32) -> Result<(), String> {
+        if hours == 0 || self.ensure_running().is_err() {
+            return Ok(());
+        }
+        let Some(cutoff) = Utc::now().checked_sub_signed(chrono::Duration::hours(hours.into()))
+        else {
+            return Ok(());
+        };
+        let cutoff = cutoff.to_rfc3339();
+        let candidates = self.store.old_routine_thread_ids(&cutoff)?;
+        let mut changed = false;
+        let mut failure = None;
+        for id in candidates {
+            let Ok(_operation) = self.reset_operations.try_read() else {
+                break;
+            };
+            if self.ensure_running().is_err() {
+                break;
+            }
+            let result = (|| {
+                // Sends take these locks in the same order. Once either a user
+                // message or a task is accepted it participates in the age check.
+                let active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+                let _attachments = self
+                    .attachment_write
+                    .lock()
+                    .map_err(|_| "Attachment storage is busy")?;
+                self.store.prune_routine_thread(
+                    &id,
+                    &cutoff,
+                    |task| active.contains_key(task),
+                    || self.remove_thread_attachment_directory(&id),
+                )
+            })();
+            match result {
+                Ok(true) => {
+                    changed = true;
+                    self.clear_thread_attention(&id);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    failure.get_or_insert_with(|| {
+                        format!("Couldn't clean up routine thread {id}: {error}")
+                    });
+                }
+            }
+        }
+        if changed {
+            self.changed();
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     pub(crate) fn link_legacy_routine_threads(&self) -> Result<(), String> {
         const MARKER: &str = "routine_thread_ids_v1";
         if self.store.get::<bool>("meta", MARKER)? == Some(true) {
@@ -45,6 +119,8 @@ impl Engine {
             .into_iter()
             .filter(|chat| {
                 !chat.is_routine()
+                    && !chat.main_thread
+                    && chat.parent_conversation_id.is_none()
                     && chat.sprite_ids.len() == 1
                     && chat.title.starts_with("Routine · ")
             })
@@ -133,12 +209,42 @@ impl Engine {
         let runtime = background_runtime()?;
         let engine = Arc::downgrade(self);
         runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                let Some(engine) = engine.upgrade() else {
+                    break;
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(error) = engine.prune_routine_threads() {
+                        eprintln!("Solar routine history cleanup: {error}");
+                    }
+                })
+                .await;
+            }
+        });
+        let engine = Arc::downgrade(self);
+        runtime.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut checklist_day = None;
             loop {
                 interval.tick().await;
                 let Some(engine) = engine.upgrade() else {
                     break;
                 };
+                let today = Local::now().date_naive();
+                if checklist_day != Some(today) && engine.ensure_running().is_ok() {
+                    let checker = Arc::clone(&engine);
+                    match tokio::task::spawn_blocking(move || {
+                        checker.rollover_daily_checklists(today)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => checklist_day = Some(today),
+                        Ok(Err(error)) => eprintln!("Solar daily task rollover: {error}"),
+                        Err(error) => eprintln!("Solar daily task rollover interrupted: {error}"),
+                    }
+                }
                 if let Err(error) = engine.tick_routines() {
                     eprintln!("Solar routine scheduler: {error}");
                 }
@@ -654,6 +760,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
+        let mut sprite = engine.orbit("assistant").unwrap();
+        sprite.name = "Routine · Pilot".into();
+        engine.save_orbit(sprite).unwrap();
         let mut old = routine("unique");
         old.title = "Daily review".into();
         engine.save_routine(old.clone()).unwrap();
@@ -742,16 +851,21 @@ mod tests {
             .unwrap();
         drop(engine);
         let reopened = Engine::open(root.path().into()).unwrap();
-        for chat in reopened
+        let chats = reopened
             .store
             .list::<Conversation>("conversations")
-            .unwrap()
-        {
+            .unwrap();
+        let main = reopened.open_main_thread("assistant").unwrap();
+        assert!(main.main_thread && !main.is_routine());
+        assert_eq!(main.title, "Routine · Pilot");
+        assert_eq!(chats.len(), 7);
+        for chat in chats.into_iter().filter(|chat| chat.id != main.id) {
             assert!(chat.is_routine());
             let expected = match chat.id.as_str() {
                 "unique-run" | "old-format-run" | "edited-run" => Some("unique"),
                 "receipt-run" => Some("deleted"),
-                _ => None,
+                "ambiguous-run" | "mismatched-run" => None,
+                id => panic!("Unexpected migrated conversation {id}"),
             };
             assert_eq!(chat.routine_id.as_deref(), expected);
         }

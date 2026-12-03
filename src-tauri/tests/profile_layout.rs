@@ -146,7 +146,10 @@ fn fresh_profile_stays_empty_until_an_orbit_is_created() {
     assert!(engine.bootstrap().unwrap().conversations.is_empty());
     common::add_assistant(&engine);
     assert_eq!(engine.bootstrap().unwrap().orbits.len(), 1);
-    assert!(engine.bootstrap().unwrap().conversations.is_empty());
+    let chats = engine.bootstrap().unwrap().conversations;
+    assert_eq!(chats.len(), 1);
+    assert!(chats[0].main_thread);
+    assert_eq!(chats[0].title, engine.orbit("assistant").unwrap().name);
     drop(engine);
 
     let engine = Engine::open(temporary.path().into()).unwrap();
@@ -156,6 +159,97 @@ fn fresh_profile_stays_empty_until_an_orbit_is_created() {
     let engine = Engine::open(temporary.path().into()).unwrap();
     assert!(engine.bootstrap().unwrap().orbits.is_empty());
     assert!(engine.bootstrap().unwrap().conversations.is_empty());
+}
+
+#[test]
+fn main_thread_keeps_legacy_history_and_secondary_titles_across_reopens() {
+    use serde_json::json;
+    use solar_lib::model::Message;
+
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().into()).unwrap();
+    common::add_assistant(&engine);
+    let initial = engine.open_main_thread("assistant").unwrap();
+    let mut settings = engine.settings().unwrap();
+    settings.routine_thread_retention_hours = 0;
+    engine.save_settings(settings).unwrap();
+    drop(engine);
+
+    let store = Store::open_profile(root.path()).unwrap();
+    store.remove("conversations", &initial.id).unwrap();
+    for (id, date, project, routine) in [
+        ("project", "2024-01-01", Some("project"), None),
+        ("run", "2024-01-01", None, Some("routine")),
+        ("z", "2025-01-01", None, None),
+        ("a", "2025-01-01", None, None),
+    ] {
+        store
+            .put(
+                "conversations",
+                id,
+                &json!({"id":id,"title":id,"spriteIds":["assistant"],
+            "leadSpriteId":"assistant","createdAt":date,"projectId":project,"routineId":routine}),
+            )
+            .unwrap();
+    }
+    let message: Message = serde_json::from_value(json!({"id":"message","conversationId":"a",
+        "role":"user","content":"Remember this transcript","createdAt":"2025-01-01"}))
+    .unwrap();
+    store.save_message(&message).unwrap();
+    drop(store);
+
+    let engine = Engine::open(root.path().into()).unwrap();
+    let main = engine.open_main_thread("assistant").unwrap();
+    assert_eq!((main.id.as_str(), main.title.as_str()), ("a", "Sol"));
+    assert_eq!(
+        engine.messages(&main.id).unwrap()[0].content,
+        message.content
+    );
+    assert!(engine.rename_thread("a", "Custom main").is_err());
+    assert!(engine.rename_thread("z", "  ").is_err());
+    assert!(engine.rename_thread("z", &"🌞".repeat(201)).is_err());
+    for id in ["z", "project", "run"] {
+        assert_eq!(
+            engine.rename_thread(id, "  Investigation  ").unwrap().title,
+            "Investigation"
+        );
+    }
+    let mut sprite = engine.orbit("assistant").unwrap();
+    sprite.name = "Gary".into();
+    engine.save_orbit(sprite).unwrap();
+    assert_eq!(
+        engine
+            .bootstrap()
+            .unwrap()
+            .conversations
+            .iter()
+            .filter(|c| c.main_thread)
+            .count(),
+        1
+    );
+    drop(engine);
+
+    let engine = Engine::open(root.path().into()).unwrap();
+    let reopened = engine
+        .create_conversation(
+            vec!["assistant".into()],
+            "assistant".into(),
+            "Ignored".into(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        (reopened.id.as_str(), reopened.title.as_str()),
+        ("a", "Gary")
+    );
+    let conversations = engine.bootstrap().unwrap().conversations;
+    assert_eq!(conversations.len(), 4);
+    assert!(
+        conversations
+            .iter()
+            .filter(|c| !c.main_thread)
+            .all(|c| c.title == "Investigation")
+    );
 }
 
 #[test]
@@ -199,6 +293,10 @@ fn installed_profile_reopens_an_archived_routine_thread_and_its_private_memory()
     let profile = tempfile::tempdir().unwrap();
     let engine = Engine::open(profile.path().into()).unwrap();
     common::add_assistant(&engine);
+    // This installation archives old routine runs indefinitely.
+    let mut settings = engine.settings().unwrap();
+    settings.routine_thread_retention_hours = 0;
+    engine.save_settings(settings).unwrap();
     engine
         .save_memory(Memory {
             id: "memo".into(),
@@ -258,8 +356,13 @@ fn installed_profile_reopens_an_archived_routine_thread_and_its_private_memory()
     for pass in 0..2 {
         let engine = Engine::open(profile.path().into()).unwrap();
         let state = engine.bootstrap().unwrap();
-        assert_eq!(state.conversations.len(), 1);
-        let chat = &state.conversations[0];
+        assert_eq!(state.conversations.len(), 2);
+        let chat = state
+            .conversations
+            .iter()
+            .find(|c| c.id == "archived")
+            .unwrap();
+        assert!(!chat.main_thread);
         assert_eq!(chat.sprite_ids, ["assistant"]);
         assert_eq!(chat.lead_sprite_id, "assistant");
         assert_eq!(chat.routine_id.as_deref(), Some("deleted-schedule"));

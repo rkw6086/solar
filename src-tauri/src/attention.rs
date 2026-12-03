@@ -109,6 +109,16 @@ impl Engine {
         }
     }
 
+    pub(crate) fn clear_thread_attention(&self, conversation_id: &str) {
+        if self
+            .attention
+            .lock()
+            .is_ok_and(|mut queue| queue.retain(|item| item.conversation_id != conversation_id))
+        {
+            self.attention_changed();
+        }
+    }
+
     fn attention_changed(&self) {
         let _ = self.events.send(AppEvent::Attention);
         self.changed();

@@ -104,7 +104,7 @@ If setup discovers familiar configuration folders such as `.config` or `.kube`, 
 
 The left sidebar has **Direct messages** above **Groups**, with a divider between them. Its main list scrolls so larger teams and longer group lists fit; **Connections** and **Settings** stay available at the bottom.
 
-- Select a Sprite under Direct messages to open its chat.
+- Select a Sprite under Direct messages to open its main chat. It carries the Sprite’s name and stays first in **Threads**. Select the Sprite again to return there from another thread.
 - Select a group to reopen that group's conversation.
 - Choose **New group** below the group list to create a group. Select at least two enabled Sprites, name the conversation, and choose a lead Sprite. You can also choose a shared project.
 
@@ -114,7 +114,15 @@ Give requests enough context to be useful: the goal, relevant project or files, 
 
 Chat follows new messages and tool output automatically. Scroll up to read earlier work; scroll back to the bottom when you want to follow live output again.
 
-You can reopen the full transcript, including routine runs, from **Threads**. Each thread keeps a separate working context for the Sprite. As it grows, Solar summarizes older exchanges and keeps recent messages and active tool results available to the model. The Sprite can refine that summary in the background using its selected model. If you need the exact wording of an older exchange, you can still find it in the transcript.
+Sprites are instructed to identify assumptions, say what they could verify, and correct unsupported claims when they discover them.
+
+Open **Threads** to revisit a conversation. Use the pencil beside a secondary thread to rename it, or ask your Sprite from a chat with the same participants. Renaming a Sprite also renames its main chat.
+
+For a multi-step job, ask your Sprite to track the tasks and follow through. Select **Tasks** at the top of the chat to see the current list. Select a linked task name to open its work thread. Use the back control there to return to the parent chat.
+
+When the local date changes, Solar removes tasks completed on earlier days. Unfinished tasks carry over at high priority and appear above new tasks. Solar catches up after sleep or restart. Sprites can research unresolved questions, delegate focused items to a sub-thread, and continue the other steps when one is blocked. They still follow your approval settings.
+
+You can reopen the full transcript of any retained thread, including routine runs. Each thread keeps a separate working context for the Sprite. As it grows, Solar summarizes older exchanges and keeps recent messages and active tool results available to the model. The Sprite can refine that summary in the background using its selected model. If you need the exact wording of an older exchange, you can still find it in the transcript.
 
 ## Use the desktop companions
 
@@ -223,6 +231,8 @@ Ask a Sprite to create a routine; the app does not provide a separate manual rou
 > Every weekday at 9 a.m., check the assigned project for new Markdown notes and summarize what changed. Do not edit the files.
 
 The **Routines** screen shows the title and expandable Markdown details. You can pause, run, remove, or adjust an existing routine's schedule with the visual schedule editor. Ask the Sprite to change what the routine does.
+
+Each run has its own thread in **Run history**. Solar deletes inactive run threads after 72 hours by default. Change **Settings → Routine thread history** to choose the number of hours or **Never delete**. A run stays available while it has an active job, a pending approval, or unfinished checklist items. Cleanup also applies to existing routine history when you open Solar. To keep all existing runs before the first launch of this version, set `routineThreadRetentionHours = 0` under `[settings]` in `~/.solar/config.toml` while Solar is closed.
 
 Routines can run on a schedule, after project files change, or after a task completes. They run only while Solar is running and the computer is awake. Schedules use the computer's local time; missed scheduled occurrences coalesce into one due run. Routines use the Sprite's current access and approval setting, so a required approval can still pause the work.
 

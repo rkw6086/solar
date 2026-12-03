@@ -23,6 +23,7 @@ import { VirtualMessages } from "./VirtualMessages";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
+import { ThreadTasks } from "./ThreadTasks";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
 
 let presenceRevision = Date.now() * 1_000;
@@ -37,6 +38,7 @@ export function Chat({
   onConnections,
   onOrbitChanged,
   onBrowseThreads,
+  onOpenThread,
 }: {
   conversation: Conversation;
   data: Bootstrap;
@@ -46,7 +48,11 @@ export function Chat({
   onConnections?: () => void;
   onOrbitChanged?: () => void;
   onBrowseThreads?: () => void;
+  onOpenThread: (thread: Conversation) => void;
 }) {
+  const parentThread = conversation.parentConversationId
+    ? data.conversations.find(thread => thread.id === conversation.parentConversationId)
+    : undefined;
   const [hasDraft, setHasDraft] = useState(false);
   const [sending, setSending] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -335,11 +341,12 @@ export function Chat({
         }}
         onPointerUp={() => { headerDrag.current = null; }}
         title={compact ? "Drag here to move this conversation" : undefined}>
-        {onBack && (
+        {(onBack || parentThread) && (
           <button
             className="icon-button"
-            onClick={onBack}
-            aria-label="Back to Solar system"
+            onClick={parentThread ? () => onOpenThread(parentThread) : onBack}
+            aria-label={parentThread ? "Back to parent thread" : "Back to Solar system"}
+            title={parentThread ? `Back to ${parentThread.title}` : "Back to Solar system"}
           >
             <ArrowLeft size={18} />
           </button>
@@ -363,6 +370,7 @@ export function Chat({
               : (orbit?.role ?? "Sprite conversation")}
           </p>
         </div>
+        <ThreadTasks conversationId={conversation.id} data={data} onOpenThread={onOpenThread} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
           title="Browse threads" aria-label="Browse threads"><History size={16} /><span>Threads</span></button>}
         {orbit && <button

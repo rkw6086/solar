@@ -1,10 +1,11 @@
 import type { McpServer, Message, ToolActivity, ToolFileDiff } from "../types.ts";
 
-export type ToolCategory = "shell" | "web" | "mcp" | "files" | "memory" | "team" | "routine" | "computer" | "generic";
+export type ToolCategory = "shell" | "web" | "mcp" | "files" | "memory" | "team" | "routine" | "checklist" | "computer" | "generic";
 export interface ToolPresentation {
   category: ToolCategory;
   title: string;
   summary: string;
+  steps?: { title: string; status: string }[];
   command?: string;
   directory?: string;
   output?: string;
@@ -223,6 +224,25 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     return { ...base, category: "memory", title: "Search memories", summary: query ? `“${query}”` : "Memories available to this Sprite",
       outcome: counted ? `${count} ${count === 1 ? "match" : "matches"}` : base.outcome };
   }
+  if (name === "task_delegate") {
+    return { ...base, category: "checklist", title: "Work in a task thread",
+      summary: result.existing === true ? "Reopened the linked task thread" : "Focused work in a linked thread",
+      outcome: result.status === "blocked" ? "Blocked" : base.outcome };
+  }
+  if (name === "task_checklist") {
+    const labels: Record<string, string> = { pending: "Pending", in_progress: "In progress", completed: "Done", blocked: "Blocked" };
+    const raw = activity.status === "completed" ? result.steps : args.steps;
+    const steps = Array.isArray(raw) ? raw.flatMap(item => {
+      const step = record(item);
+      const title = compact(step.title, 300);
+      const status = string(step.status);
+      return title && Object.hasOwn(labels, status) ? [{ title, status: labels[status] }] : [];
+    }) : undefined;
+    const summary = steps?.length
+      ? `${steps.filter(step => step.status === "Done").length} of ${steps.length} steps done`
+      : steps ? "No steps" : "Read this Sprite’s checklist for this thread";
+    return { ...base, category: "checklist", title: args.steps ? "Update task checklist" : "Read task checklist", summary, steps };
+  }
   if (name === "orbit_delegate") return { ...base, category: "team", title: "Ask a teammate", summary: compact(args.task, 240) || "Delegating a focused task" };
   if (name === "orbit_list") {
     const teammates = parse(activity.output);
@@ -234,6 +254,9 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   }
   if (name === "thread_read") {
     return { ...base, category: "team", title: "Read a thread", summary: compact(result.title) || "Review earlier messages" };
+  }
+  if (name === "thread_rename") {
+    return { ...base, category: "team", title: "Rename thread", summary: compact(result.title) || compact(args.title) || "Change the thread name" };
   }
   if (name === "routine_list") {
     const parsed = parse(activity.output);

@@ -1186,6 +1186,10 @@ p {
   color: #b0babc;
   margin-bottom: 14px;
 }
+.routine-retention-control { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.routine-retention-control label { display: flex; gap: 5px; align-items: center; }
+.routine-retention-control input { width: 6em; }
+.routine-retention-control .form-error { flex-basis: 100%; }
 .settings-row {
   display: flex;
   justify-content: space-between;

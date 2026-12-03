@@ -1,6 +1,8 @@
 mod attention;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod chat_attachments;
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod checklist;
 mod context_summary;
 mod context_window;
 pub mod engine;
@@ -8,7 +10,6 @@ pub mod engine;
 mod mcp_setup;
 pub mod model;
 mod onboarding;
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod orbit_cli;
 mod orbit_prompt;
 mod orbit_reset;

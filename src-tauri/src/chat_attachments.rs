@@ -462,11 +462,19 @@ impl Engine {
         &self,
         conversation_id: &str,
     ) -> Result<(), String> {
-        validate_id(conversation_id)?;
         let _gate = self
             .attachment_write
             .lock()
             .map_err(|_| "Attachment storage is busy.")?;
+        self.remove_thread_attachment_directory(conversation_id)
+    }
+
+    /// Hold attachment_write through this call and the corresponding database deletion.
+    pub(crate) fn remove_thread_attachment_directory(
+        &self,
+        conversation_id: &str,
+    ) -> Result<(), String> {
+        validate_id(conversation_id)?;
         let root = self.data_dir.join("attachments");
         if !root.exists() {
             return Ok(());

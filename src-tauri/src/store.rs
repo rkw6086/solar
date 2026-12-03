@@ -14,11 +14,17 @@ use std::{
 
 pub struct Store(Mutex<StoreState>);
 
+#[path = "store_checklists.rs"]
+mod checklists;
 #[path = "store_context.rs"]
 mod context;
 #[path = "store_migration.rs"]
 mod migration;
+#[path = "store_retention.rs"]
+mod retention;
 pub(crate) use context::ModelContext;
+#[path = "store_threads.rs"]
+mod threads;
 
 struct StoreState {
     main: Connection,
@@ -64,10 +70,26 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
              kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
              updated_at TEXT NOT NULL, PRIMARY KEY(kind,id));
          CREATE INDEX IF NOT EXISTS tasks_recent ON documents(updated_at DESC,id) WHERE kind='tasks';
+         CREATE INDEX IF NOT EXISTS routine_threads ON documents(kind)
+             WHERE kind='conversations' AND COALESCE(json_extract(data,'$.mainThread'),0)=0
+             AND (json_extract(data,'$.routineRun')=1 OR json_type(data,'$.routineId')='text');
+         CREATE INDEX IF NOT EXISTS thread_children ON documents(json_extract(data,'$.parentConversationId'))
+             WHERE kind='conversations';
+         CREATE INDEX IF NOT EXISTS conversations_by_lead ON documents(json_extract(data,'$.leadSpriteId')) WHERE kind='conversations';
          CREATE TABLE IF NOT EXISTS messages (
              id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, data TEXT NOT NULL,
              created_at TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id,created_at);
+         CREATE TABLE IF NOT EXISTS thread_checklists (
+             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, sprite_id TEXT NOT NULL,
+             title TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'normal',
+             carryover INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_day TEXT NOT NULL,
+             completed_day TEXT, thread_id TEXT UNIQUE, assigned_sprite_id TEXT);
+         CREATE INDEX IF NOT EXISTS checklist_by_thread ON thread_checklists(conversation_id,sprite_id);
+         CREATE INDEX IF NOT EXISTS checklist_pending_rollover ON thread_checklists(created_day)
+             WHERE status!='completed' AND carryover=0;
+         CREATE INDEX IF NOT EXISTS checklist_completed_rollover ON thread_checklists(completed_day)
+             WHERE status='completed';
          CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(id UNINDEXED, content);",
         )
         .map_err(|e| e.to_string())?;
@@ -142,23 +164,30 @@ fn remove_document(db: &mut Connection, kind: &str, id: &str) -> Result<(), Stri
     tx.commit().map_err(|e| e.to_string())
 }
 
+fn private_connection<'a>(
+    profile: &ProfileConfig,
+    databases: &'a mut BTreeMap<String, Connection>,
+    owner: &str,
+) -> Result<&'a mut Connection, String> {
+    if !databases.contains_key(owner) {
+        let path = profile.orbit_dir(owner)?.join("orbit.sqlite");
+        databases.insert(owner.into(), open_connection(&path, true)?);
+    }
+    databases
+        .get_mut(owner)
+        .ok_or_else(|| "Sprite database is unavailable".into())
+}
+
 impl StoreState {
     fn connection(&mut self, owner: Option<&str>) -> Result<&mut Connection, String> {
         let Some(owner) = owner else {
             return Ok(&mut self.main);
         };
-        if !self.orbit_dbs.contains_key(owner) {
-            let profile = self
-                .profile
-                .as_ref()
-                .ok_or("Sprite storage requires a Solar profile")?;
-            let path = profile.orbit_dir(owner)?.join("orbit.sqlite");
-            self.orbit_dbs
-                .insert(owner.into(), open_connection(&path, true)?);
-        }
-        self.orbit_dbs
-            .get_mut(owner)
-            .ok_or_else(|| "Sprite database is unavailable".into())
+        let profile = self
+            .profile
+            .as_ref()
+            .ok_or("Sprite storage requires a Solar profile")?;
+        private_connection(profile, &mut self.orbit_dbs, owner)
     }
 
     fn sprite_ids(&self) -> Vec<String> {

@@ -16,8 +16,16 @@ export function isRoutineRun(thread: Conversation): boolean {
   return Boolean(thread.routineRun || thread.routineId);
 }
 
+export function threadName(value: string): string {
+  const name = value.trim();
+  if (!name || Array.from(name).length > 200 || /\p{Cc}/u.test(name)) {
+    throw new Error("Choose a single-line thread name between 1 and 200 characters.");
+  }
+  return name;
+}
+
 export function isDirectThread(thread: Conversation, spriteId: string, projectId?: string): boolean {
-  return !isRoutineRun(thread) && (thread.projectId || undefined) === (projectId || undefined)
+  return !thread.parentConversationId && !isRoutineRun(thread) && (thread.projectId || undefined) === (projectId || undefined)
     && thread.spriteIds.length > 0 && thread.spriteIds.every(id => id === spriteId);
 }
 
@@ -27,7 +35,7 @@ export function associatedThreads(conversations: Conversation[], scope: ThreadSc
   return conversations.filter(thread => "spriteId" in scope
     ? thread.spriteIds.includes(scope.spriteId)
     : thread.routineId === scope.routineId
-  ).sort(newestFirst);
+  ).sort((left, right) => Number(Boolean(right.mainThread)) - Number(Boolean(left.mainThread)) || newestFirst(left, right));
 }
 
 /** Keep direct messages person-based and group conversations independently selectable. */
@@ -41,8 +49,8 @@ export function conversationSidebar(orbits: Orbit[], conversations: Conversation
   const groups: Conversation[] = [];
   for (const conversation of uniqueConversations.values()) {
     const participants = [...new Set(conversation.spriteIds)];
-    if (participants.length > 1) groups.push(conversation);
-    else if (participants.length === 1 && isDirectThread(conversation, participants[0]) && !directByOrbit.has(participants[0])) {
+    if (participants.length > 1 && !conversation.parentConversationId) groups.push(conversation);
+    else if (conversation.mainThread && participants.length === 1 && isDirectThread(conversation, participants[0])) {
       directByOrbit.set(participants[0], conversation);
     }
   }

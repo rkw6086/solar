@@ -53,7 +53,7 @@ export function DesktopWidget({
   type: "sun" | "orbit" | "chat";
   spriteId?: string;
 }) {
-  const { data, loading, error } = useSolar();
+  const { data, loading, error, refresh } = useSolar();
   const [expanded, setExpanded] = useState(false);
   const expandedIntent = useRef(false);
   const confirmedExpanded = useRef(false);
@@ -67,6 +67,11 @@ export function DesktopWidget({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [browsingThreads, setBrowsingThreads] = useState(false);
   const closeThreads = useCallback(() => setBrowsingThreads(false), []);
+  function openThread(thread: Conversation) {
+    setConversation(thread);
+    setSelectedThreadId(thread.id);
+    closeThreads();
+  }
   const threadScope = useMemo(() => ({ spriteId: spriteId ?? "" }), [spriteId]);
   const openingConversation = useRef<{
     spriteId: string;
@@ -98,6 +103,11 @@ export function DesktopWidget({
         setPopupPhase("closing");
       }),
       listen("solar://popup-open", () => setPopupPhase("open")),
+      listen("solar://open-main-thread", () => {
+        openingConversation.current = null;
+        setSelectedThreadId(null);
+        setBrowsingThreads(false);
+      }),
     ]).then(async (unlisteners) => {
       const unlisten = () => unlisteners.forEach(stop => stop());
       if (disposed) { unlisten(); return; }
@@ -131,9 +141,15 @@ export function DesktopWidget({
   useEffect(() => {
     if (type !== "chat" || !spriteId || loading) return;
     let current = true;
-    const existing = (selectedThreadId && data.conversations.find(
+    const selected = selectedThreadId && data.conversations.find(
       item => item.id === selectedThreadId && item.spriteIds.includes(spriteId),
-    )) || data.conversations.find(item => isDirectThread(item, spriteId));
+    );
+    if (selectedThreadId && !selected) {
+      openingConversation.current = null;
+      setSelectedThreadId(null);
+      setBrowsingThreads(false);
+    }
+    const existing = selected || data.conversations.find(item => item.mainThread && isDirectThread(item, spriteId));
     if (existing) {
       setConversation(existing);
       return;
@@ -141,12 +157,7 @@ export function DesktopWidget({
     if (openingConversation.current?.spriteId !== spriteId) {
       openingConversation.current = {
         spriteId,
-        promise: api<Conversation>("create_conversation", {
-          spriteIds: [spriteId],
-          leadSpriteId: spriteId,
-          title: orbit?.name ?? "Sprite",
-          projectId: undefined,
-        }),
+        promise: api<Conversation>("open_main_thread", { spriteId }),
       };
     }
     void openingConversation.current.promise
@@ -220,6 +231,7 @@ export function DesktopWidget({
             data={data}
             compact
             onBrowseThreads={() => setBrowsingThreads(true)}
+            onOpenThread={openThread}
             onOrbitChanged={() => { openingConversation.current = null; setSelectedThreadId(null); setConversation(null); }}
             onExpand={() =>
               void api("open_full_chat", {
@@ -235,8 +247,8 @@ export function DesktopWidget({
         )}
         {failure && conversation && <p className="widget-error">{failure}</p>}
         {browsingThreads && orbit && <ThreadBrowser data={data} scope={threadScope}
-          title={`${orbit.name}’s threads`} selectedId={conversation?.id} onClose={closeThreads}
-          onOpen={thread => { setConversation(thread); setSelectedThreadId(thread.id); closeThreads(); }} />}
+          title={`${orbit.name}’s threads`} selectedId={conversation?.id} onClose={closeThreads} onChanged={refresh}
+          onOpen={openThread} />}
       </div>
       </div>
     );

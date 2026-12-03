@@ -5,8 +5,9 @@ import { orbitProfileNeedsGeneration } from "./components/orbitProfile";
 import { previewProjectLocation } from "./projectLocation";
 import { previewMcpJson } from "./components/mcpPreview";
 import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
-import { isDirectThread } from "./components/conversationSidebar";
+import { isDirectThread, threadName } from "./components/conversationSidebar";
 import { previewKey, previewSchemaVersion, readPreviewStorage } from "./previewStorage";
+import { ensurePreviewMainThread } from "./previewMainThread";
 import type {
   AttentionItem,
   AttentionState,
@@ -19,6 +20,7 @@ import type {
   Provider,
   Settings,
   SharedFolder,
+  ThreadTask,
 } from "./types";
 
 export const native = isTauri();
@@ -27,6 +29,7 @@ const previewEvent = "solar-preview-change";
 interface PreviewState extends Bootstrap {
   messages: Message[];
   memories: Memory[];
+  threadTasks?: Record<string, ThreadTask[]>;
 }
 
 const now = () => new Date().toISOString();
@@ -49,6 +52,7 @@ function initialPreview(): PreviewState {
       desktopEnabled: true,
       reducedMotion: false,
       maxConcurrent: 2,
+      routineThreadRetentionHours: 72,
       experimentalClaude: false,
       onboardingComplete: false,
       onboardingStep: "birth",
@@ -61,7 +65,13 @@ function initialPreview(): PreviewState {
 function readPreview(): PreviewState {
   try {
     const stored = readPreviewStorage(localStorage);
-    if (stored) return { ...initialPreview(), ...stored } as PreviewState;
+    if (stored) {
+      const state = { ...initialPreview(), ...stored } as PreviewState;
+      const missingMain = state.orbits.filter(sprite => !state.conversations.some(thread => thread.mainThread && isDirectThread(thread, sprite.id)));
+      for (const sprite of missingMain) ensurePreviewMainThread(state.conversations, sprite);
+      if (missingMain.length) persistPreview(state);
+      return state;
+    }
   } catch {
     /* A blocked or unavailable localStorage still allows the preview to run. */
   }
@@ -89,12 +99,16 @@ function emitPreviewAttention() {
   window.dispatchEvent(new Event(previewEvent));
 }
 
-function savePreview() {
+function persistPreview(state: PreviewState) {
   try {
-    localStorage.setItem(previewKey, JSON.stringify({ ...preview, schemaVersion: previewSchemaVersion }));
+    localStorage.setItem(previewKey, JSON.stringify({ ...state, schemaVersion: previewSchemaVersion }));
   } catch {
     /* Private browser sessions can disable storage. */
   }
+}
+
+function savePreview() {
+  persistPreview(preview);
   window.dispatchEvent(new Event(previewEvent));
 }
 
@@ -143,6 +157,7 @@ async function previewCommand(
       if (preview.orbits.some((item) => item.id === draft.id)) throw new Error("This Sprite already exists.");
       const orbit = previewOrbitProfile(draft);
       preview.orbits = [...preview.orbits, orbit];
+      ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
       return orbit;
     }
@@ -152,6 +167,7 @@ async function previewCommand(
       if (!existing) throw new Error("This Sprite no longer exists.");
       const orbit = previewOrbitProfile(draft, existing);
       preview.orbits = replaceById(preview.orbits, orbit);
+      ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
       return orbit;
     }
@@ -169,7 +185,7 @@ async function previewCommand(
     case "cancel_orbit_prompt_analysis":
       return;
     case "get_bootstrap": {
-      const { messages: _messages, memories: _memories, ...bootstrap } = preview;
+      const { messages: _messages, memories: _memories, threadTasks: _threadTasks, ...bootstrap } = preview;
       return structuredClone({ ...bootstrap, attentionItems: previewAttention });
     }
     case "save_onboarding_progress": {
@@ -234,9 +250,15 @@ async function previewCommand(
       return preview.messages.filter(
         (message) => message.conversationId === args.conversationId,
       );
+    case "get_thread_tasks": {
+      const id = requiredString(args, "conversationId");
+      if (!preview.conversations.some(thread => thread.id === id)) throw new Error("This thread is no longer available.");
+      return structuredClone(preview.threadTasks?.[id] ?? []);
+    }
     case "save_orbit": {
       const orbit = args.orbit as Orbit;
       preview.orbits = replaceById(preview.orbits, orbit);
+      ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
       return orbit;
     }
@@ -263,6 +285,8 @@ async function previewCommand(
       preview.messages = preview.messages.filter((message) => !privateIds.has(message.conversationId));
       preview.memories = preview.memories.filter((memory) => memory.spriteId !== args.spriteId);
       preview.tasks = preview.tasks.filter((task) => task.spriteId !== args.spriteId);
+      const owner = preview.orbits.find(sprite => sprite.id === args.spriteId);
+      if (owner) ensurePreviewMainThread(preview.conversations, owner);
       previewAttention = previewAttention.filter((item) => item.spriteId !== args.spriteId);
       savePreview();
       emitPreviewAttention();
@@ -307,9 +331,25 @@ async function previewCommand(
       );
       savePreview();
       return;
+    case "open_main_thread": {
+      const sprite = preview.orbits.find(item => item.id === args.spriteId);
+      if (!sprite) throw new Error("This Sprite no longer exists.");
+      const main = ensurePreviewMainThread(preview.conversations, sprite);
+      savePreview();
+      return main;
+    }
+    case "rename_thread": {
+      const thread = preview.conversations.find(item => item.id === args.conversationId);
+      if (!thread) throw new Error("This thread is no longer available.");
+      if (thread.mainThread) throw new Error("The main thread follows the Sprite’s name.");
+      thread.title = threadName(requiredString(args, "title"));
+      savePreview();
+      return thread;
+    }
     case "create_conversation": {
       const ids = args.spriteIds as string[];
       if (ids.length === 1) {
+        if (!args.projectId) return previewCommand("open_main_thread", { spriteId: ids[0] });
         const existing = preview.conversations.find(item => isDirectThread(item, ids[0], args.projectId as string | undefined));
         if (existing) return existing;
       }
@@ -510,6 +550,7 @@ async function previewCommand(
         enabled: true,
       };
       preview.orbits.push(orbit);
+      ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
       return orbit;
     }

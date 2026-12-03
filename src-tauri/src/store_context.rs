@@ -45,6 +45,7 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
             payload TEXT);
          CREATE INDEX IF NOT EXISTS model_inputs_pending ON model_inputs(conversation_id,sequence)
             WHERE payload IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS model_inputs_thread ON model_inputs(conversation_id);
          CREATE INDEX IF NOT EXISTS tasks_thread ON documents(json_extract(data,'$.conversationId'))
             WHERE kind='tasks';",
     )
@@ -182,7 +183,7 @@ pub(super) fn save_input(db: &Connection, message: &Message, data: &str) -> Resu
 
 pub(super) fn clear_private(db: &Connection) -> Result<(), String> {
     db.execute_batch(
-        "DELETE FROM model_contexts; DELETE FROM model_inputs;
+        "DELETE FROM model_contexts; DELETE FROM model_inputs; DELETE FROM thread_checklists;
         DELETE FROM documents WHERE kind IN ('runs','history','history_origin','last_user')",
     )
     .map_err(|e| e.to_string())

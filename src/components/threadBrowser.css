@@ -1,8 +1,13 @@
 .thread-browser { padding: 15px 20px 20px; }
 .thread-browser .field { margin-bottom: 12px; }
 .thread-browser-list { list-style: none; margin: 0; padding: 0; }
+.thread-browser-list > li { display: flex; gap: 4px; align-items: center; }
+.thread-pinned { position: sticky; top: 0; z-index: 1; background: #1b2126; border-bottom: 1px solid #353f42; padding-bottom: 6px; margin-bottom: 4px; }
+.thread-pinned .thread-choice > svg:first-child { color: #f3bd73; }
+.thread-rename { width: 100%; display: flex; align-items: center; gap: 6px; padding: 6px 0; }
+.thread-rename input { min-width: 0; flex: 1; }
 .thread-choice {
-  display: flex; align-items: center; gap: 12px; width: 100%;
+  display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0;
   border-radius: 6px; padding: 9px 10px; text-align: left; color: inherit; background: transparent;
 }
 .thread-choice:hover, .thread-choice[aria-current] { background: #313636; }

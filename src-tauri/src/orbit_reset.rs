@@ -85,6 +85,7 @@ impl Engine {
             self.clear_conversation_attachments(&conversation_id)?;
         }
         self.clear_orbit_attention(sprite_id);
+        self.store.main_thread(sprite_id)?;
         self.changed();
         Ok(())
     }

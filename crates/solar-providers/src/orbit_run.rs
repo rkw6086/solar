@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use rig_agent::agent::hook::InvalidToolCallAction;
+use rig_agent::agent::hook::{InvalidToolCallAction, RetryRequest};
 use rig_agent::agent::run::{AgentRun, AgentRunStep, ModelTurn, ModelTurnOutcome};
 use rig_core::OneOrMany;
 use rig_core::message::{AssistantContent, Message, UserContent};
@@ -240,6 +240,15 @@ impl RigOrbitRun {
         self.rig_run = candidate;
         self.awaiting_model = false;
         self.advance_pending = true;
+        Ok(())
+    }
+
+    /// Continue an accepted tool-free response using the remaining model-call budget.
+    pub fn continue_with_feedback(&mut self, feedback: String) -> Result<(), String> {
+        self.rig_run
+            .retry_model_turn(RetryRequest::Feedback(feedback))
+            .map_err(|error| error.to_string())?;
+        self.advance_pending = false;
         Ok(())
     }
 

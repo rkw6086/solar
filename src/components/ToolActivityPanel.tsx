@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, Check, ChevronDown, CircleStop, FileCode2, Files, Globe2, LoaderCircle, Network, Repeat2, Terminal, Users, Wrench, X } from "lucide-react";
+import { ArrowDown, Check, ChevronDown, CircleStop, FileCode2, Files, Globe2, ListChecks, LoaderCircle, Network, Repeat2, Terminal, Users, Wrench, X } from "lucide-react";
 import type { ComponentType } from "react";
 import type { McpServer, Message, ToolFileDiff } from "../types";
 import { diffCounts, diffLineKind, presentApproval, presentTool } from "./toolPresentation";
@@ -7,7 +7,7 @@ import type { ToolCategory } from "./toolPresentation";
 import "./toolActivity.css";
 
 const icons: Record<ToolCategory, ComponentType<{ size?: number; className?: string }>> = {
-  shell: Terminal, web: Globe2, mcp: Network, files: Files, memory: FileCode2, team: Users, routine: Repeat2, computer: Wrench, generic: Wrench,
+  shell: Terminal, web: Globe2, mcp: Network, files: Files, memory: FileCode2, team: Users, routine: Repeat2, checklist: ListChecks, computer: Wrench, generic: Wrench,
 };
 
 function FileDiff({ diff }: { diff: ToolFileDiff }) {
@@ -66,7 +66,9 @@ export function ToolActivityPanel({ message, servers = [], expansion }: { messag
             setFollowing(follow.current);
           }}>{view.output || (running ? "Waiting for output…" : "No output.")}</pre>
         {!following && running && <button className="tool-follow" type="button" onClick={followOutput}><ArrowDown size={12} />Follow output</button>}
-      </div> : <p className="tool-detail-summary">{view.summary}</p>}
+      </div> : view.steps?.length ? <ol className="tool-checklist" aria-label="Task steps">
+        {view.steps.map((step, i) => <li key={i}><span>{step.status}</span>{step.title}</li>)}
+      </ol> : <p className="tool-detail-summary">{view.summary}</p>}
       {view.failure && <p className="tool-failure">{view.failure}</p>}
       {view.truncated && <p className="tool-note">Output was shortened to keep this conversation responsive.</p>}
       {view.diffs.length > 0 && <section className="tool-diffs" aria-label="File changes"><h4>File changes <span>observed during this tool</span></h4>{view.diffs.map((diff, index) => <FileDiff key={`${diff.path}-${index}`} diff={diff} />)}</section>}

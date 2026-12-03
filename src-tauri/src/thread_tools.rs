@@ -17,7 +17,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "thread_list".into(),
-            description: "Find conversations you participate in, newest first. Includes direct, group and routine run threads. Filter with a routine ID from routine_list. Use nextOffset for more results.".into(),
+            description: "Find conversations you participate in. Main threads are pinned first, followed by direct, group and routine run threads, newest first. Filter with a routine ID from routine_list. Use nextOffset for more results.".into(),
             input_schema: json!({"type":"object","properties":{
                 "routineId":{"type":"string"},"offset":{"type":"integer","minimum":0}
             },"additionalProperties":false}),
@@ -28,6 +28,13 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             input_schema: json!({"type":"object","properties":{
                 "conversationId":{"type":"string"},"before":{"type":"string"}, "messageId":{"type":"string"}, "characterOffset":{"type":"integer","minimum":0}
             },"required":["conversationId"],"additionalProperties":false}),
+        },
+        ToolDefinition {
+            name: "thread_rename".into(),
+            description: "Rename a secondary thread visible to the current conversation with the same participants. Use a conversationId from thread_list and a short single-line title. The pinned main thread follows the Sprite's name.".into(),
+            input_schema: json!({"type":"object","properties":{
+                "conversationId":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":200}
+            },"required":["conversationId","title"],"additionalProperties":false}),
         },
     ]
 }
@@ -47,6 +54,13 @@ struct ReadArgs {
     before: Option<String>,
     message_id: Option<String>,
     character_offset: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameArgs {
+    conversation_id: String,
+    title: String,
 }
 
 fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
@@ -292,14 +306,15 @@ impl Engine {
                             .is_none_or(|id| c.routine_id.as_ref() == Some(id))
                 });
                 threads.sort_by(|a, b| {
-                    b.created_at
-                        .cmp(&a.created_at)
+                    b.main_thread
+                        .cmp(&a.main_thread)
+                        .then_with(|| b.created_at.cmp(&a.created_at))
                         .then_with(|| a.id.cmp(&b.id))
                 });
                 let end = args.offset.saturating_add(PAGE);
                 let page: Vec<_> = threads.iter().skip(args.offset).take(PAGE).map(|c| {
-                    let kind = if c.is_routine() { "routine" } else if c.sprite_ids.len() > 1 { "group" } else { "direct" };
-                    json!({"conversationId":c.id,"title":c.title,"kind":kind,"routineId":c.routine_id,"createdAt":c.created_at})
+                    let kind = if !c.delegation_ancestry.is_empty() { "task" } else if c.is_routine() { "routine" } else if c.sprite_ids.len() > 1 { "group" } else { "direct" };
+                    json!({"conversationId":c.id,"title":c.title,"mainThread":c.main_thread,"kind":kind,"routineId":c.routine_id,"createdAt":c.created_at})
                 }).collect();
                 Ok(ToolOutput::json(
                     json!({"threads":page,"nextOffset":(end < threads.len()).then_some(end)}),
@@ -316,6 +331,22 @@ impl Engine {
                     .store
                     .model_context(&conversation.id, &conversation.lead_sprite_id)?;
                 read_context(&conversation, &context, &args)
+            }
+            "thread_rename" => {
+                let args: RenameArgs = parse(args)?;
+                self.ensure_running()?;
+                let thread = self
+                    .store
+                    .rename_thread(&args.conversation_id, &args.title, |c| {
+                        visible(c)
+                            && c.sprite_ids
+                                .iter()
+                                .all(|id| ctx.conversation.sprite_ids.contains(id))
+                    })?;
+                self.changed();
+                Ok(ToolOutput::json(
+                    json!({"conversationId":thread.id,"title":thread.title}),
+                ))
             }
             _ => Err("Unknown thread tool".into()),
         }
@@ -350,6 +381,10 @@ mod tests {
             created_at: String::new(),
             routine_id: None,
             routine_run: false,
+            main_thread: false,
+            parent_conversation_id: None,
+            parent_item_id: None,
+            delegation_ancestry: Vec::new(),
         };
         let parts = vec![
             ContentPart::Text("Visible answer".into()),

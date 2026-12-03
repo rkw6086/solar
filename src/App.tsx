@@ -61,6 +61,7 @@ import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
 import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
+import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
 import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
 import {
@@ -182,12 +183,26 @@ export function App() {
   const sidebarChats = useMemo(() => conversationSidebar(data.orbits, data.conversations), [data.orbits, data.conversations]);
   const canCreateGroup = data.orbits.filter(orbit => orbit.enabled).length >= 2;
   const currentParticipants = [...new Set(currentConversation?.spriteIds ?? [])];
-  const selectedDirectOrbit = page === "chat"
-    ? sidebarChats.directMessages.find(item => item.conversation?.id === conversationId)?.orbit.id
-    : undefined;
+  const selectedDirectOrbit = page === "chat" && currentParticipants.length === 1 ? currentParticipants[0] : undefined;
   const currentThreadOrbit = data.orbits.find(orbit => orbit.id === (
     threadBrowserSpriteId && currentParticipants.includes(threadBrowserSpriteId) ? threadBrowserSpriteId : currentConversation?.leadSpriteId
   ));
+  const lastOpenThread = useRef<{ id: string; spriteId: string } | null>(null);
+  useEffect(() => {
+    if (page !== "chat" || !conversationId) { lastOpenThread.current = null; return; }
+    if (currentConversation) {
+      lastOpenThread.current = { id: currentConversation.id, spriteId: currentThreadOrbit?.id ?? currentConversation.leadSpriteId };
+      return;
+    }
+    const previous = lastOpenThread.current;
+    if (!previous || previous.id !== conversationId) return;
+    const main = sidebarChats.directMessages.find(item => item.orbit.id === previous.spriteId)?.conversation;
+    lastOpenThread.current = null;
+    setDialog(active => active?.kind === "threads" ? null : active);
+    setConversationId(main?.id ?? null);
+    if (main) setThreadBrowserSpriteId(previous.spriteId);
+    else setPage("home");
+  }, [page, conversationId, currentConversation, currentThreadOrbit?.id, sidebarChats.directMessages]);
   const pendingLoginKey = Object.entries(logins)
     .filter(([, value]) => value.pending)
     .map(([providerId]) => providerId)
@@ -350,15 +365,9 @@ export function App() {
   }
   async function startChat(orbit: Orbit) {
     try {
+      setThreadBrowserSpriteId(orbit.id);
       const previous = sidebarChats.directMessages.find(item => item.orbit.id === orbit.id)?.conversation;
-      const conversation =
-        previous ??
-        (await api<Conversation>("create_conversation", {
-          spriteIds: [orbit.id],
-          leadSpriteId: orbit.id,
-          title: orbit.name,
-          projectId: undefined,
-        }));
+      const conversation = previous ?? await api<Conversation>("open_main_thread", { spriteId: orbit.id });
       if (!previous) await refresh();
       openThread(conversation);
     } catch (failure) {
@@ -896,6 +905,7 @@ export function App() {
                 onConnections={() => go("connections")}
                 onOrbitChanged={() => { go("home"); void refresh(); }}
                 onBrowseThreads={currentThreadOrbit ? () => browseSpriteThreads(currentThreadOrbit) : undefined}
+                onOpenThread={openThread}
               />
             ) : (
               <div className="page-content">
@@ -1396,6 +1406,12 @@ export function App() {
                 </section>
                 <section className="settings-section">
                   <h2>Work and connections</h2>
+                  <SettingsRow title="Routine thread history" description="New messages, task activity, and renaming a routine thread restart the timer. Threads with unfinished tasks stay available.">
+                    <RoutineRetentionControl hours={data.settings.routineThreadRetentionHours ?? 72} onSave={async hours => {
+                      await api("save_settings", { settings: { ...data.settings, routineThreadRetentionHours: hours } });
+                      await refresh();
+                    }} />
+                  </SettingsRow>
                   <SettingsRow
                     title="Concurrent model turns"
                     description="Limit how many Sprites can make model requests at once."
@@ -1546,7 +1562,7 @@ export function App() {
       )}
       {dialog?.kind === "threads" && <ThreadBrowser
         data={data} scope={dialog.scope} title={dialog.title} selectedId={conversationId}
-        onOpen={openThread} onClose={closeDialog}
+        onOpen={openThread} onClose={closeDialog} onChanged={refresh}
       />}
       {dialog?.kind === "mcp" && (
         <McpForm

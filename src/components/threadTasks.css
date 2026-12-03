@@ -1,0 +1,22 @@
+.chat-header { position: relative; }
+.chat-tasks-button { flex-shrink: 0; }
+.thread-tasks-popover {
+  position: absolute; z-index: 5; top: calc(100% - 3px); right: 8px;
+  width: min(320px, calc(100% - 16px)); max-height: min(55vh, 405px); overflow: auto;
+  color: #e0e5e3; background: #1b2126; border: 1px solid #414a50;
+  border-radius: 9px; padding: 10px 13px; box-shadow: 0 8px 25px #0007; text-align: left;
+}
+.thread-tasks-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.thread-tasks-heading h3 { margin: 0; font-size: 14px; }
+.thread-tasks-popover p { font-size: 12px; margin: 10px 0; }
+.thread-tasks-list { list-style: none; margin: 0; padding: 0; }
+.thread-tasks-list li { padding: 9px 0; border-top: 1px solid #343e44; }
+.thread-task-title, .thread-tasks-list strong { font-size: 13px; line-height: 1.4; font-weight: 550; overflow-wrap: anywhere; }
+.thread-task-title { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; text-align: left; color: #f4d299; }
+.thread-task-title:hover { text-decoration: underline; }
+.thread-task-title svg { flex-shrink: 0; }
+.thread-task-meta { display: flex; flex-wrap: wrap; gap: 4px 7px; font-size: 11px; margin-top: 4px; color: #acb9bd; }
+.thread-task-meta span + span::before { content: "·"; margin-right: 7px; }
+.thread-task-meta .task-blocked, .thread-task-meta .task-high { color: #f5bf91; }
+.thread-task-meta .task-completed { color: #9bc7aa; }
+.chat-compact .chat-tasks-button { gap: 4px; padding-inline: 6px; }

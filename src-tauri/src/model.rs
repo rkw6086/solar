@@ -66,6 +66,14 @@ pub struct Conversation {
     pub lead_sprite_id: String,
     pub project_id: Option<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub main_thread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegation_ancestry: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_id: Option<String>,
     // Older routine threads can be identified even when the routine was renamed or deleted.
@@ -229,6 +237,8 @@ pub struct Settings {
     pub desktop_enabled: bool,
     pub reduced_motion: bool,
     pub max_concurrent: usize,
+    /// Hours since a routine thread's last activity. Zero keeps it indefinitely.
+    pub routine_thread_retention_hours: u32,
     pub experimental_claude: bool,
     pub attention_sound: bool,
     pub attention_volume: f32,
@@ -246,6 +256,7 @@ impl Default for Settings {
             desktop_enabled: true,
             reduced_motion: false,
             max_concurrent: 2,
+            routine_thread_retention_hours: 72,
             experimental_claude: false,
             attention_sound: true,
             attention_volume: 0.35,

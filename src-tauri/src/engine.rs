@@ -151,7 +151,17 @@ impl Engine {
         });
         engine.initialize_profile()?;
         engine.link_legacy_routine_threads()?;
+        for sprite in engine.store.list::<Orbit>("orbits")? {
+            engine.store.main_thread(&sprite.id)?;
+        }
         engine.recover()?;
+        engine.store.recover_unclaimed_checklist_threads(None)?;
+        if let Err(error) = engine.prune_routine_threads() {
+            eprintln!("Solar routine history cleanup: {error}");
+        }
+        if let Err(error) = engine.rollover_daily_checklists(chrono::Local::now().date_naive()) {
+            eprintln!("Solar daily task rollover: {error}");
+        }
         Ok(engine)
     }
 
@@ -173,6 +183,7 @@ impl Engine {
                 task.error = Some(recovery_error.map(|error|format!("This task could not be restored: {error}. Review its activity before continuing.")).unwrap_or_else(||"Solar stopped before this task finished. Review its activity before starting a new request. External actions have not been replayed.".into()));
                 self.store.put("tasks", &task.id, &task)?;
                 self.store.discard_run_journal(&task)?;
+                self.block_interrupted_checklist_item(&task)?;
             }
         }
         Ok(())
@@ -205,6 +216,18 @@ impl Engine {
     }
 
     pub fn bootstrap(&self) -> Result<Bootstrap, String> {
+        let orbits = self.store.list::<Orbit>("orbits")?;
+        let sprite_ids: HashSet<_> = orbits.iter().map(|sprite| sprite.id.as_str()).collect();
+        // Retired Sprites keep their private archives on disk. Group conversations
+        // remain available to their other participants.
+        let conversations = self
+            .store
+            .list::<Conversation>("conversations")?
+            .into_iter()
+            .filter(|chat| {
+                chat.sprite_ids.len() != 1 || sprite_ids.contains(chat.sprite_ids[0].as_str())
+            })
+            .collect();
         let providers = self
             .store
             .list::<ProviderProfile>("providers")?
@@ -215,11 +238,11 @@ impl Engine {
             })
             .collect();
         Ok(Bootstrap {
-            orbits: self.store.list("orbits")?,
+            orbits,
             providers,
             projects: self.store.list("projects")?,
             shared_folders: self.store.list("shared_folders")?,
-            conversations: self.store.list("conversations")?,
+            conversations,
             routines: self
                 .store
                 .list::<Routine>("routines")?
@@ -393,7 +416,10 @@ impl Engine {
             self.cancel_orbit_tasks(&orbit.id)?;
         }
         self.store.put("orbits", &orbit.id, &orbit)?;
-        if let Err(error) = self.sync_workspace(&orbit.id) {
+        if let Err(error) = self
+            .sync_workspace(&orbit.id)
+            .and_then(|_| self.store.main_thread(&orbit.id).map(|_| ()))
+        {
             if let Some(previous) = previous {
                 self.store.put("orbits", &orbit.id, &previous)?;
                 let _ = self.sync_workspace(&orbit.id);
@@ -623,6 +649,26 @@ impl Engine {
         self.create_conversation_with_routine(sprite_ids, lead_sprite_id, title, project_id, None)
     }
 
+    pub fn open_main_thread(&self, sprite_id: &str) -> Result<Conversation, String> {
+        self.ensure_running()?;
+        let (thread, changed) = self.store.main_thread(sprite_id)?;
+        if changed {
+            self.changed();
+        }
+        Ok(thread)
+    }
+
+    pub fn rename_thread(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> Result<Conversation, String> {
+        self.ensure_running()?;
+        let thread = self.store.rename_thread(conversation_id, title, |_| true)?;
+        self.changed();
+        Ok(thread)
+    }
+
     pub(crate) fn create_conversation_with_routine(
         &self,
         sprite_ids: Vec<String>,
@@ -655,6 +701,9 @@ impl Engine {
                 }
             }
         }
+        if sprite_ids.len() == 1 && routine_id.is_none() && project_id.is_none() {
+            return self.open_main_thread(&lead_sprite_id);
+        }
         if sprite_ids.len() == 1
             && routine_id.is_none()
             && let Some(existing) = self
@@ -662,7 +711,10 @@ impl Engine {
                 .list::<Conversation>("conversations")?
                 .into_iter()
                 .find(|c| {
-                    c.sprite_ids == sprite_ids && c.project_id == project_id && !c.is_routine()
+                    c.sprite_ids == sprite_ids
+                        && c.project_id == project_id
+                        && !c.is_routine()
+                        && c.delegation_ancestry.is_empty()
                 })
         {
             return Ok(existing);
@@ -678,6 +730,10 @@ impl Engine {
             lead_sprite_id,
             project_id,
             created_at: now(),
+            main_thread: false,
+            parent_conversation_id: None,
+            parent_item_id: None,
+            delegation_ancestry: Vec::new(),
             routine_run: routine_id.is_some(),
             routine_id,
         };
@@ -844,6 +900,12 @@ impl Engine {
             }
         }
         self.store.put("settings", "app", &settings)?;
+        if previous.routine_thread_retention_hours != settings.routine_thread_retention_hours
+            && let Err(error) =
+                self.apply_routine_retention(settings.routine_thread_retention_hours)
+        {
+            eprintln!("Solar routine history cleanup: {error}");
+        }
         self.model_notify.notify_waiters();
         self.model_notify.notify_one();
         self.changed();

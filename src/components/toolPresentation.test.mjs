@@ -6,6 +6,15 @@ function message(name, args, output, status = "completed", extra = {}) {
   return { id: "m", conversationId: "c", createdAt: "", role: "tool", content: "", toolActivity: { callId: "call", name, arguments: args, output, status, truncated: false, diffs: [], ...extra } };
 }
 
+test("a checklist card reports completed steps and keeps the saved order", () => {
+  const steps = [{ title: "Gather records", status: "completed" }, { title: "Verify totals", status: "in_progress" }];
+  const view = presentTool(message("task_checklist", {}, JSON.stringify({ steps })));
+  assert.equal(view.summary, "1 of 2 steps done");
+  assert.deepEqual(view.steps.map(step => step.status), ["Done", "In progress"]);
+  assert.equal(view.steps[1].title, "Verify totals");
+  assert.equal(presentTool(message("task_checklist", {}, '{"steps":[]}')).summary, "No steps");
+});
+
 test("shell shows command and incremental output without JSON wrappers", () => {
   const running = presentTool(message("shell_run", { command: "cargo test", workingDirectory: "/code/solar" }, "Compiling solar…\n", "running"));
   assert.equal(running.command, "cargo test");

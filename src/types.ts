@@ -65,6 +65,9 @@ export interface Conversation {
   createdAt: string;
   routineId?: string;
   routineRun?: boolean;
+  mainThread?: boolean;
+  parentConversationId?: string;
+  parentItemId?: string;
 }
 
 export interface ChatAttachment {
@@ -112,6 +115,16 @@ export interface Task {
   summary: string;
   error?: string;
   createdAt: string;
+}
+
+export interface ThreadTask {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "blocked";
+  priority: "high" | "normal";
+  carryover?: boolean;
+  threadId?: string | null;
+  spriteId: string;
 }
 
 export interface Approval {
@@ -165,6 +178,7 @@ export interface Routine {
 }
 
 export interface Settings {
+  routineThreadRetentionHours?: number;
   reducedMotion?: boolean;
   desktopEnabled?: boolean;
   attentionSound?: boolean;

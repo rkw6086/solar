@@ -309,6 +309,29 @@ fn create_conversation(
     engine.create_conversation(sprite_ids, lead_sprite_id, title, project_id)
 }
 #[tauri::command]
+fn open_main_thread(engine: AppState<'_>, sprite_id: String) -> Result<Conversation, String> {
+    engine.open_main_thread(&sprite_id)
+}
+#[tauri::command]
+fn rename_thread(
+    engine: AppState<'_>,
+    conversation_id: String,
+    title: String,
+) -> Result<Conversation, String> {
+    engine.rename_thread(&conversation_id, &title)
+}
+#[tauri::command]
+async fn get_thread_tasks(
+    engine: AppState<'_>,
+    conversation_id: String,
+) -> Result<Vec<crate::checklist::Item>, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_thread_tasks(&conversation_id))
+        .await
+        .map_err(|_| "Could not load thread tasks".to_string())?
+}
+
+#[tauri::command]
 async fn get_messages(
     engine: AppState<'_>,
     conversation_id: String,
@@ -366,12 +389,15 @@ fn import_orbit(engine: AppState<'_>, profile_json: String) -> Result<Orbit, Str
     engine.import_orbit(&profile_json)
 }
 #[tauri::command]
-fn save_settings(
+async fn save_settings(
     app: tauri::AppHandle,
     engine: AppState<'_>,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let settings = engine.save_settings(settings)?;
+    let writer = engine.inner().clone();
+    let settings = tauri::async_runtime::spawn_blocking(move || writer.save_settings(settings))
+        .await
+        .map_err(|_| "Could not save Solar settings".to_owned())??;
     if settings.desktop_enabled {
         ensure_sun(&app)?;
     } else {
@@ -779,20 +805,15 @@ pub(crate) fn open_orbit_chat(
     sprite_id: String,
 ) -> Result<(), String> {
     let orbit = engine.orbit(&sprite_id)?;
-    let direct_chat = || {
-        engine.create_conversation(
-            vec![sprite_id.clone()],
-            sprite_id.clone(),
-            orbit.name.clone(),
-            None,
-        )
-    };
+    let direct_chat = || engine.open_main_thread(&sprite_id);
     if launcher_open(&app) {
         let conversation = direct_chat()?;
         return open_full_chat(app, conversation.id);
     }
     let label = format!("chat-{sprite_id}");
     if let Some(window) = app.get_webview_window(&label) {
+        app.emit_to(&label, "solar://open-main-thread", ())
+            .map_err(|e| e.to_string())?;
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
         crate::desktop_attention::refresh(&app);
@@ -1623,7 +1644,10 @@ pub fn run() {
             crate::project_location::choose_project_directory,
             crate::project_location::resolve_project_directory,
             create_conversation,
+            open_main_thread,
+            rename_thread,
             get_messages,
+            get_thread_tasks,
             send_message,
             crate::chat_attachments::stage_chat_attachments,
             crate::chat_attachments::choose_chat_attachments,

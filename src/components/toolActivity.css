@@ -12,6 +12,9 @@
 .tool-chevron { color: #859b9e; flex: 0 0 auto; transition: transform .16s ease; }
 .tool-activity[open] > summary > .tool-chevron { transform: rotate(180deg); }
 .tool-activity-body { padding: 0 14px 14px; border-top: 1px solid #2e3a3f; }
+.tool-checklist { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 7px; }
+.tool-checklist li { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
+.tool-checklist li span { color: #abc4c5; }
 .tool-command { margin: 12px 0; padding: 12px; background: #0e161b; border: 1px solid #2c3940; border-radius: 6px; color: #e0cfaf; font: 11px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
 .tool-directory { display: flex; flex-wrap: wrap; gap: 5px 9px; color: #abb9bb; font: 10px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .tool-directory > span { color: #7f969b; font: 10px/1.6 inherit; }
