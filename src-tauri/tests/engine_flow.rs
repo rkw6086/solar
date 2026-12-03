@@ -1918,6 +1918,73 @@ async fn memory_tools_create_search_and_update_without_changing_the_shared_audie
 }
 
 #[tokio::test]
+async fn model_can_repair_missing_checklist_ids_after_repeated_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().into()).unwrap();
+    common::add_assistant(&engine);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    configure(
+        &engine,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        false,
+    )
+    .await;
+    let main = engine.open_main_thread("assistant").unwrap();
+    let task = engine
+        .send_message(&main.id, "Track my checklist.".into())
+        .unwrap();
+    let next = || tokio::time::timeout(Duration::from_secs(10), receive_request(&listener));
+    let call = |id: &str, steps: Value| {
+        response(
+            json!({"role":"assistant","tool_calls":[{
+                "index":0,"id":id,"type":"function","function":{"name":"task_checklist","arguments":json!({"steps":steps}).to_string()}
+            }]}),
+            "tool_calls",
+        )
+    };
+
+    let (socket, _) = next().await.unwrap();
+    send_response(
+        socket,
+        200,
+        &call("create", json!([{"title":"Verify example"}])),
+    )
+    .await;
+    let (mut socket, request) = next().await.unwrap();
+    let saved: Value = serde_json::from_str(tool_result(&request, "create")).unwrap();
+    let id = saved["steps"][0]["id"].as_str().unwrap();
+    for attempt in 0..4 {
+        let call_id = format!("stale-{attempt}");
+        send_response(
+            socket,
+            200,
+            &call(&call_id, json!([{"id":"made-up","status":"completed"}])),
+        )
+        .await;
+        let (new_socket, after_failure) = next().await.unwrap();
+        let hint = tool_result(&after_failure, &call_id);
+        assert!(hint.contains(id) && hint.contains("Verify example") && hint.contains("omit id"));
+        socket = new_socket;
+    }
+    let mut returned_item = saved["steps"][0].clone();
+    returned_item["status"] = json!("completed");
+    send_response(socket, 200, &call("repair", json!([returned_item]))).await;
+    let (socket, repaired) = next().await.unwrap();
+    let result: Value = serde_json::from_str(tool_result(&repaired, "repair")).unwrap();
+    assert_eq!(result["steps"][0]["id"], id);
+    assert_eq!(result["steps"][0]["status"], "completed");
+    send_response(
+        socket,
+        200,
+        &response(json!({"content":"The checklist was updated."}), "stop"),
+    )
+    .await;
+    finished(&engine, &task.id).await;
+    assert_eq!(result["steps"].as_array().unwrap().len(), 1);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn actionable_checklist_continues_in_the_same_run_without_replaying_work() {
     let update = |call: &str, args: Value| {
         response(
@@ -2031,6 +2098,8 @@ async fn checklist_delegation_runs_in_a_separate_thread_and_returns_once_to_pare
     let (socket, parent) = next().await.unwrap();
     let result: Value = serde_json::from_str(tool_result(&parent, "child")).unwrap();
     assert_eq!(result["result"], "Lunar is spelled correctly.");
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["existing"], false);
     let child_id = result["conversationId"].as_str().unwrap().to_owned();
     let child = engine
         .bootstrap()
@@ -2052,6 +2121,8 @@ async fn checklist_delegation_runs_in_a_separate_thread_and_returns_once_to_pare
     let retry: Value = serde_json::from_str(tool_result(&parent, "again")).unwrap();
     assert_eq!(retry["existing"], true);
     assert_eq!(retry["conversationId"], child_id);
+    assert_eq!(retry["status"], "completed");
+    assert!(retry["next"].as_str().unwrap().contains("thread_read"));
     send_response(
         socket,
         200,
@@ -2094,6 +2165,145 @@ async fn checklist_delegation_runs_in_a_separate_thread_and_returns_once_to_pare
             .iter()
             .any(|m| m.content == "Review complete.")
     );
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_delegation_reports_the_original_child_failure_without_relaunching_it() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().into()).unwrap();
+    common::add_assistant(&engine);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    configure(
+        &engine,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        false,
+    )
+    .await;
+    let mut specialist = engine.orbit("assistant").unwrap();
+    specialist.id = "reviewer".into();
+    specialist.name = "Reviewer".into();
+    specialist.model.clear();
+    engine.save_orbit(specialist).unwrap();
+    let parent = engine
+        .create_conversation(
+            vec!["assistant".into(), "reviewer".into()],
+            "assistant".into(),
+            "Project review".into(),
+            None,
+        )
+        .unwrap();
+    let run = engine
+        .send_message(&parent.id, "Delegate one item to Reviewer.".into())
+        .unwrap();
+    let call = |id: &str, name: &str, args: Value| {
+        response(
+            json!({"role":"assistant","tool_calls":[{
+                "index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}
+            }]}),
+            "tool_calls",
+        )
+    };
+    let next = || tokio::time::timeout(Duration::from_secs(10), receive_request(&listener));
+    let (socket, _) = next().await.unwrap();
+    send_response(
+        socket,
+        200,
+        &call(
+            "blank",
+            "task_delegate",
+            json!({"itemId":"   ","spriteId":null,"brief":null}),
+        ),
+    )
+    .await;
+    let (socket, request) = next().await.unwrap();
+    assert!(tool_result(&request, "blank").contains("saved itemId from task_checklist"));
+    send_response(
+        socket,
+        200,
+        &call(
+            "create",
+            "task_checklist",
+            json!({"steps":[{"title":"Review the release notes"}]}),
+        ),
+    )
+    .await;
+    let (socket, request) = next().await.unwrap();
+    let items: Value = serde_json::from_str(tool_result(&request, "create")).unwrap();
+    let item = items["steps"][0]["id"].as_str().unwrap();
+    send_response(
+        socket,
+        200,
+        &call(
+            "first",
+            "task_delegate",
+            json!({"itemId":item,"spriteId":"reviewer","brief":null}),
+        ),
+    )
+    .await;
+    let (socket, request) = next().await.unwrap();
+    let first: Value = serde_json::from_str(tool_result(&request, "first")).unwrap();
+    assert_eq!(first["existing"], false);
+    assert_eq!(first["status"], "failed");
+    assert_eq!(first["spriteId"], "reviewer");
+    assert_eq!(
+        first["error"],
+        "Choose a model for this Sprite in its settings"
+    );
+    assert!(first.get("result").is_none());
+    send_response(
+        socket,
+        200,
+        &call(
+            "repeat",
+            "task_delegate",
+            json!({"itemId":item,"spriteId":null,"brief":"   "}),
+        ),
+    )
+    .await;
+    let (socket, request) = next().await.unwrap();
+    let repeated: Value = serde_json::from_str(tool_result(&request, "repeat")).unwrap();
+    assert_eq!(repeated["existing"], true);
+    for field in [
+        "taskId",
+        "conversationId",
+        "spriteId",
+        "status",
+        "error",
+        "next",
+    ] {
+        assert_eq!(repeated[field], first[field], "{field} changed on replay");
+    }
+    assert!(repeated["next"].as_str().unwrap().contains("thread_read"));
+    send_response(socket, 200, &call("read", "task_checklist", json!({}))).await;
+    let (socket, request) = next().await.unwrap();
+    let items: Value = serde_json::from_str(tool_result(&request, "read")).unwrap();
+    assert_eq!(items["steps"][0]["status"], "blocked");
+    send_response(
+        socket,
+        200,
+        &response(
+            json!({"content":"Reviewer needs a model before continuing."}),
+            "stop",
+        ),
+    )
+    .await;
+    finished(&engine, &run.id).await;
+    let state = engine.bootstrap().unwrap();
+    let child_runs: Vec<_> = state
+        .tasks
+        .iter()
+        .filter(|task| task.conversation_id == first["conversationId"].as_str().unwrap())
+        .collect();
+    assert_eq!(child_runs.len(), 1);
+    assert_eq!(child_runs[0].status, "failed");
+    assert_eq!(child_runs[0].error.as_deref(), repeated["error"].as_str());
+    assert!(engine.messages(&parent.id).unwrap().iter().any(|message| {
+        message.role == "system"
+            && message
+                .content
+                .contains("Choose a model in the delegated Sprite’s settings")
+    }));
     engine.shutdown().await;
 }
 

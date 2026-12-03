@@ -67,6 +67,8 @@ pub(crate) fn orbit_preamble(orbit: &Orbit) -> String {
             "Never invent facts, citations, tool results, or completed actions. ",
             "If you discover that an earlier statement was wrong or unsupported, correct it explicitly.\n",
             "For multi-step jobs, use task_checklist to track work. Set followThrough to true when the user wants you to execute the job. ",
+            "For a new task, send a title and omit id. For an update, use the saved item id returned by task_checklist in this thread. ",
+            "If an item cannot be found, read task_checklist with empty arguments and correct the update before retrying. ",
             "Continue through actionable tasks within the request. Honor requests for a plan or status only. ",
             "Handle high-priority carryovers first unless the user changes priorities. Delegate a focused item with task_delegate when a sub-thread would help. ",
             "Review the result and mark the item completed only after verifying the outcome. Mark blockers and continue other independent steps. ",

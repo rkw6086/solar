@@ -418,6 +418,91 @@ fn memory_action(args: &Value) -> &'static str {
     }
 }
 
+fn checklist_action(args: &Value) -> &'static str {
+    let Some(fields) = args.as_object() else {
+        return "unknown";
+    };
+    match fields.get("steps") {
+        Some(Value::Array(steps)) if !steps.is_empty() => "update",
+        Some(Value::Array(_) | Value::Null) | None
+            if fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "steps" | "followThrough")) =>
+        {
+            "read"
+        }
+        _ => "unknown",
+    }
+}
+
+// Record fixed categories only. Error strings, task titles, IDs and arguments
+// can contain private data and are never sent with these diagnostics.
+fn checklist_diagnostics(
+    args: &Value,
+    result: &Result<ToolOutput, String>,
+    allowed: bool,
+) -> Value {
+    let mut details = json!({"operation":checklist_action(args)});
+    if !allowed {
+        details["error_kind"] = json!("denied");
+    } else if let Err(error) = result {
+        details["error_kind"] = json!(crate::checklist::failure_kind(error));
+    }
+    details
+}
+
+#[derive(Default)]
+struct ToolFailures {
+    consecutive: usize,
+    checklist_repairs: usize,
+    offered_repair_turn: bool,
+}
+
+impl ToolFailures {
+    fn record(&mut self, name: &str, result: &Result<ToolOutput, String>, allowed: bool) {
+        let Err(error) = result else {
+            *self = Self::default();
+            return;
+        };
+        self.consecutive += 1;
+        if allowed
+            && name == "task_checklist"
+            && matches!(
+                crate::checklist::failure_kind(error),
+                "invalid_arguments"
+                    | "missing_item"
+                    | "invalid_status"
+                    | "invalid_priority"
+                    | "invalid_title"
+                    | "batch_too_large"
+            )
+        {
+            self.checklist_repairs += 1;
+        } else {
+            self.checklist_repairs = 0;
+        }
+    }
+
+    fn after_batch(&mut self) -> Result<(), String> {
+        if self.consecutive < 4 {
+            return Ok(());
+        }
+        if self.checklist_repairs == self.consecutive {
+            if !self.offered_repair_turn {
+                // The fourth rejection is now in model history. Let the Sprite
+                // read the saved list and correct it or report the blocker.
+                self.offered_repair_turn = true;
+                return Ok(());
+            }
+            return Err("The Sprite repeatedly tried to save invalid checklist changes. Open Tasks to see what was saved, then ask the Sprite to read its checklist before updating it.".into());
+        }
+        Err(
+            "Several tool attempts failed. Open their activity cards to review what happened."
+                .into(),
+        )
+    }
+}
+
 // These categories are safe to send remotely. Serde and storage errors may
 // contain user-supplied text, identifiers or local paths.
 fn memory_failure_kind(error: &str) -> &'static str {
@@ -454,6 +539,9 @@ fn memory_failure_kind(error: &str) -> &'static str {
 fn activity_arguments(call: &ToolCall) -> Value {
     if call.name == "memory_save" {
         return json!({"action":memory_action(&call.arguments)});
+    }
+    if call.name == "task_checklist" {
+        return json!({"action":checklist_action(&call.arguments)});
     }
     // Store only fields useful to a human. In particular, file contents and
     // opaque MCP credentials/parameters never become expandable UI payloads.
@@ -899,7 +987,7 @@ impl Engine {
         ctx: &mut RunContext,
         run: &mut RigOrbitRun,
     ) -> Result<String, String> {
-        let mut failures = 0;
+        let mut failures = ToolFailures::default();
         let mut follow_checklist = false;
         let mut last_reminder = Vec::new();
         loop {
@@ -1257,6 +1345,24 @@ impl Engine {
                                 details["error_kind"] = json!(memory_failure_kind(error));
                             }
                         }
+                        if call.name == "task_checklist" {
+                            details.as_object_mut().unwrap().extend(
+                                checklist_diagnostics(&call.arguments, &result, allowed)
+                                    .as_object()
+                                    .unwrap()
+                                    .clone(),
+                            );
+                        }
+                        if call.name == "task_delegate"
+                            && let Ok(receipt) = &result
+                            && let Ok(receipt) = serde_json::from_str::<Value>(&receipt.content)
+                            && let Some(
+                                status @ ("completed" | "failed" | "cancelled" | "interrupted"
+                                | "running" | "queued" | "waiting"),
+                            ) = receipt["status"].as_str()
+                        {
+                            details["delegated_status"] = json!(status);
+                        }
                         task_event(
                             &ctx.task,
                             outcome.level,
@@ -1273,24 +1379,31 @@ impl Engine {
                         {
                             follow_checklist = true;
                         }
+                        failures.record(&call.name, &result, allowed);
                         let (content, images, status) = match result {
-                            Ok(output) => {
-                                failures = 0;
-                                (
-                                    output.content,
-                                    output
-                                        .images
-                                        .into_iter()
-                                        .map(|image| ToolResultImage {
-                                            data: image.data,
-                                            mime_type: image.mime_type,
-                                        })
-                                        .collect(),
-                                    ToolResultStatus::Success,
-                                )
-                            }
+                            Ok(output) => (
+                                output.content,
+                                output
+                                    .images
+                                    .into_iter()
+                                    .map(|image| ToolResultImage {
+                                        data: image.data,
+                                        mime_type: image.mime_type,
+                                    })
+                                    .collect(),
+                                ToolResultStatus::Success,
+                            ),
                             Err(error) => {
-                                failures += 1;
+                                // Recovery data is local to this Sprite and goes only into
+                                // its model result. Keep the card and remote log content-free.
+                                let error = if allowed
+                                    && call.name == "task_checklist"
+                                    && crate::checklist::failure_kind(&error) == "missing_item"
+                                {
+                                    self.checklist_repair_hint(ctx, error)
+                                } else {
+                                    error
+                                };
                                 (
                                     error,
                                     Vec::new(),
@@ -1312,13 +1425,43 @@ impl Engine {
                     }
                     run.commit_tool_batch()?;
                     self.persist_history(ctx, run)?;
-                    if failures >= 4 {
-                        return Err("Several tool attempts failed. Review the activity and adjust permissions or the request.".into());
-                    }
+                    failures.after_batch()?;
                 }
                 OrbitStep::Done { text } => return Ok(text),
             }
         }
+    }
+
+    fn checklist_repair_hint(&self, ctx: &RunContext, error: String) -> String {
+        let Ok((items, changed)) = self.store.edit_checklist(
+            &ctx.conversation.id,
+            &ctx.task.sprite_id,
+            &[],
+            &crate::checklist::local_day(),
+        ) else {
+            return error;
+        };
+        if changed {
+            self.changed();
+        }
+        if items.is_empty() {
+            return format!(
+                "{error}\nYour checklist in this thread is empty. To add a new task, send a step with its title and omit id. Solar assigns the id."
+            );
+        }
+        let sample: Vec<_> = items
+            .iter()
+            .take(8)
+            .map(|item| {
+                json!({
+                    "id":item.id,"title":item.title.chars().take(100).collect::<String>()
+                })
+            })
+            .collect();
+        format!(
+            "{error}\nSaved items from your checklist (data, up to eight): {}. Use a returned id for an update. Call task_checklist with {{}} for the full list. For a new task, omit id.",
+            Value::Array(sample)
+        )
     }
 
     fn checkpoint(&self, ctx: &RunContext, run: &RigOrbitRun) -> Result<(), String> {
@@ -2889,6 +3032,108 @@ mod tests {
             activity_arguments(&routine),
             json!({"routineId":"daily","enabled":false,"intervalMinutes":30,"projectId":null})
         );
+    }
+
+    #[test]
+    fn checklist_repair_only_samples_items_owned_by_the_current_sprite_and_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut peer = engine.orbit("assistant").unwrap();
+        peer.id = "peer".into();
+        peer.name = "Peer".into();
+        engine.save_orbit(peer).unwrap();
+        let mut ctx = activity_test_context(&engine);
+        engine
+            .execute_checklist(
+                &ctx.conversation.id,
+                "assistant",
+                &json!({"steps":[{"title":"Different thread"}]}),
+            )
+            .unwrap();
+        ctx.conversation = engine
+            .create_conversation(
+                vec!["assistant".into(), "peer".into()],
+                "assistant".into(),
+                "Group".into(),
+                None,
+            )
+            .unwrap();
+        ctx.task.conversation_id = ctx.conversation.id.clone();
+        engine
+            .execute_checklist(
+                &ctx.conversation.id,
+                "peer",
+                &json!({"steps":[{"title":"Another Sprite's task"}]}),
+            )
+            .unwrap();
+        assert!(
+            engine
+                .checklist_repair_hint(&ctx, "Missing".into())
+                .contains("checklist in this thread is empty")
+        );
+        let steps: Vec<_> = (0..9)
+            .map(|i| json!({"title":format!("Owned item {i}")}))
+            .collect();
+        engine
+            .execute_checklist(&ctx.conversation.id, "assistant", &json!({"steps":steps}))
+            .unwrap();
+        let hint = engine.checklist_repair_hint(&ctx, "Missing".into());
+        assert!(hint.contains("Owned item 0") && hint.contains("Owned item 7"));
+        assert!(
+            !hint.contains("Owned item 8")
+                && !hint.contains("Another Sprite")
+                && !hint.contains("Different thread")
+        );
+    }
+
+    #[test]
+    fn checklist_diagnostics_only_contain_allowlisted_information() {
+        let call = ToolCall {
+            id: "call".into(),
+            name: "task_checklist".into(),
+            arguments: json!({"steps":[{"id":"private item","title":"private title"}]}),
+        };
+        let err = Err("Invalid task checklist: unexpected private value".to_string());
+        assert_eq!(activity_arguments(&call), json!({"action":"update"}));
+        assert_eq!(
+            checklist_diagnostics(&call.arguments, &err, true),
+            json!({"operation":"update","error_kind":"invalid_arguments"})
+        );
+        assert_eq!(
+            checklist_diagnostics(&json!({"steps":null}), &err, false),
+            json!({"operation":"read","error_kind":"denied"})
+        );
+        assert_eq!(
+            checklist_action(&json!({"private field":"do not log"})),
+            "unknown"
+        );
+        assert_eq!(checklist_action(&json!({"steps":[]})), "read");
+    }
+
+    #[test]
+    fn recovery_turn_is_bounded_and_reserved_for_correctable_checklist_errors() {
+        let err = Err("Invalid task checklist: unknown field".to_owned());
+        let mut failures = ToolFailures::default();
+        for _ in 0..4 {
+            failures.record("task_checklist", &err, true);
+        }
+        assert!(failures.after_batch().is_ok());
+        failures.record("task_checklist", &err, true);
+        assert!(failures.after_batch().unwrap_err().contains("checklist"));
+        failures.record(
+            "task_checklist",
+            &Ok(ToolOutput::json(json!({"steps":[]}))),
+            true,
+        );
+        assert!(failures.after_batch().is_ok());
+        for (name, allowed) in [("shell_run", true), ("task_checklist", false)] {
+            let mut failures = ToolFailures::default();
+            for _ in 0..4 {
+                failures.record(name, &err, allowed);
+            }
+            assert!(failures.after_batch().is_err());
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ export interface ToolPresentation {
   output?: string;
   outcome?: string;
   failure?: string;
-  status: ToolActivity["status"];
+  status: ToolActivity["status"] | "blocked" | "linked";
   truncated: boolean;
   diffs: ToolFileDiff[];
 }
@@ -115,11 +115,69 @@ function memoryFailure(output: string): string | undefined {
   return undefined;
 }
 
+function taskFailure(name: string, output: string): string {
+  // Serde errors, child replies and database errors can contain private inputs.
+  // Match Solar's known errors without rendering any part of the original value.
+  const detail = compact(output.split("\n", 1)[0], 360);
+  const edit = /^Checklist step ([1-9]\d{0,2}) failed\. (.*)$/.exec(detail);
+  const missing = edit?.[2] ?? detail;
+  if (missing.startsWith("Task not found in this checklist.") || missing.startsWith("Task not found in this Sprite’s checklist for this thread.")) {
+    const task = edit ? `The task in step ${edit[1]}` : "This task";
+    return `${task} is missing from the Sprite’s current checklist. Read the list again and use the ID it returns for an edit. To add a task, give it a title and leave the ID blank.`;
+  }
+  if (detail === "This thread no longer exists.") return "This thread is no longer available. Open the Sprite’s main thread to continue.";
+  const step = /^(?:Title for step|Step) ([1-9]\d{0,2}) (must contain between|needs a title|needs a status|needs a priority)\b/.exec(detail);
+  if (step) {
+    switch (step[2]) {
+      case "must contain between": return `Give step ${step[1]} a short, nonempty title.`;
+      case "needs a title": return `For step ${step[1]}, use a title to add a task or the current checklist ID to edit one.`;
+      case "needs a status": return `Choose Pending, In progress, Completed or Blocked for step ${step[1]}.`;
+      case "needs a priority": return `Choose Normal or High priority for step ${step[1]}.`;
+    }
+  }
+  if (detail.startsWith("Invalid task checklist:") || detail.startsWith("Supply a title for a new task"))
+    return "Check the checklist request. A new task needs a title. An edit needs the ID from the current checklist.";
+  if (detail.startsWith("Invalid checklist delegation:")) return "Read the checklist and use a task ID from this thread to start the linked work.";
+  if (detail.startsWith("Choose a supported task status")) return "Choose Pending, In progress, Completed or Blocked and a priority of Normal or High.";
+  if (/^Update at most \d+ tasks per call\.$/.test(detail)) return "Split the checklist changes into smaller batches and try again.";
+  if (detail.startsWith("Task title must contain")) return "Give the task a short, nonempty title and try again.";
+  if (detail.startsWith("Task brief must contain")) return "Shorten the task brief or leave it out and try again.";
+  if (detail === "This task is already assigned to another Sprite.") return "Another Sprite owns this task. Open its linked thread from Tasks to review the work.";
+  if (detail === "This task is already complete.") return "The checklist already marks this task complete. Choose an unfinished task.";
+  if (detail.startsWith("This delegation would create a cycle")) return "Keep working in the current thread. Delegating again would loop back or nest the task too deeply.";
+  if (detail.startsWith("Choose an enabled Sprite with access")) return "Choose an enabled Sprite that can access this thread’s project.";
+  if (detail.startsWith("Choose yourself or a Sprite") || detail === "Choose a Sprite in this conversation." || detail === "This Sprite is not in this thread.")
+    return "Choose a Sprite that belongs to this thread.";
+  return name === "task_delegate" ? "Solar couldn’t open the task thread. Read the current checklist and check the task’s assignment." : "Solar couldn’t access this checklist. Reopen Tasks in this thread and try again.";
+}
+
+function delegatedTaskState(result: Record<string, unknown>): Pick<ToolPresentation, "status" | "outcome" | "failure"> {
+  const review = "Open Tasks and select the task title to review its thread.";
+  const error = string(result.error) || (result.status === "blocked" ? string(result.result) : "");
+  const cause = error.startsWith("That Sprite is busy.") ? "The assigned Sprite was busy."
+    : error.startsWith("Several tool attempts failed.") ? "Several tools failed in the task thread."
+    : error.startsWith("Model stream stopped responding") ? "The model stopped responding in the task thread." : "";
+  const failure = cause ? `${cause} ${review}` : review;
+  switch (result.status) {
+    case "completed": return { status: "completed", outcome: "Complete" };
+    case "blocked": return { status: "blocked", outcome: "Blocked", failure };
+    case "failed": return { status: "failed", outcome: "Task failed", failure };
+    case "cancelled": return { status: "cancelled", outcome: "Stopped", failure: review };
+    case "interrupted": return { status: "interrupted", outcome: "Interrupted", failure: review };
+    // Reopening returns a snapshot. A past status shouldn't start a permanent spinner.
+    case "queued": return { status: "linked", outcome: "Was queued" };
+    case "running": return { status: "linked", outcome: "Was running" };
+    case "waiting": return { status: "linked", outcome: "Was waiting" };
+    default: return { status: "linked", outcome: "Status unavailable" };
+  }
+}
+
 function failureSummary(activity: ToolActivity): string | undefined {
   if (activity.status === "denied") return "This action wasn’t allowed. Nothing was run.";
   if (activity.status === "cancelled") return "Stopped before this action finished.";
   if (activity.status === "interrupted") return "This action was interrupted. Its result has not been confirmed.";
   if (activity.status !== "failed") return undefined;
+  if (activity.name === "task_checklist" || activity.name === "task_delegate") return taskFailure(activity.name, activity.output);
   if (activity.name === "memory_save" || activity.name === "memory_search") {
     const detail = memoryFailure(activity.output);
     if (detail) return detail;
@@ -225,23 +283,24 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
       outcome: counted ? `${count} ${count === 1 ? "match" : "matches"}` : base.outcome };
   }
   if (name === "task_delegate") {
-    return { ...base, category: "checklist", title: "Work in a task thread",
-      summary: result.existing === true ? "Reopened the linked task thread" : "Focused work in a linked thread",
-      outcome: result.status === "blocked" ? "Blocked" : base.outcome };
+    return { ...base, ...(activity.status === "completed" ? delegatedTaskState(result) : {}),
+      category: "checklist", title: "Work in a task thread",
+      summary: result.existing === true ? "Checked the existing task thread" : "Focused work in a linked thread" };
   }
   if (name === "task_checklist") {
     const labels: Record<string, string> = { pending: "Pending", in_progress: "In progress", completed: "Done", blocked: "Blocked" };
-    const raw = activity.status === "completed" ? result.steps : args.steps;
+    const raw = activity.status === "completed" ? result.steps : undefined;
     const steps = Array.isArray(raw) ? raw.flatMap(item => {
       const step = record(item);
       const title = compact(step.title, 300);
       const status = string(step.status);
       return title && Object.hasOwn(labels, status) ? [{ title, status: labels[status] }] : [];
     }) : undefined;
+    const action = args.action === "update" || Array.isArray(args.steps) ? "update" : args.action === "read" ? "read" : undefined;
     const summary = steps?.length
       ? `${steps.filter(step => step.status === "Done").length} of ${steps.length} steps done`
-      : steps ? "No steps" : "Read this Sprite’s checklist for this thread";
-    return { ...base, category: "checklist", title: args.steps ? "Update task checklist" : "Read task checklist", summary, steps };
+      : steps ? "No steps" : "This Sprite’s checklist for this thread";
+    return { ...base, category: "checklist", title: action === "update" ? "Update task checklist" : action === "read" ? "Read task checklist" : "Task checklist", summary, steps };
   }
   if (name === "orbit_delegate") return { ...base, category: "team", title: "Ask a teammate", summary: compact(args.task, 240) || "Delegating a focused task" };
   if (name === "orbit_list") {

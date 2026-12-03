@@ -60,14 +60,23 @@ fn apply_edit(
     change: &Edit,
     day: &str,
 ) -> Result<(), String> {
-    // A repeated add with the same title returns the original item. Explicit edits use stable IDs.
-    let existing: Option<String> = if let Some(id) = &change.id {
+    let existing = if let Some(id) = &change.id {
         Some(id.clone())
     } else {
-        db.query_row(
-            "SELECT id FROM thread_checklists WHERE conversation_id=?1 AND sprite_id=?2 AND title=?3 ORDER BY rowid DESC LIMIT 1",
-            params![conversation, sprite, change.title], |r| r.get(0),
-        ).optional().map_err(|e| e.to_string())?
+        // Older clients update by exact title. A new-item retry with its default
+        // pending status must not reopen an item completed since the first call.
+        let matched: Option<(String, String)> = db.query_row(
+            "SELECT id,status FROM thread_checklists WHERE conversation_id=?1 AND sprite_id=?2 AND title=?3 ORDER BY rowid DESC LIMIT 1",
+            params![conversation, sprite, change.title], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional().map_err(|e| e.to_string())?;
+        if matched
+            .as_ref()
+            .is_some_and(|(_, status)| status == "completed")
+            && change.status.as_deref() == Some("pending")
+        {
+            return Ok(());
+        }
+        matched.map(|(id, _)| id)
     };
     if let Some(id) = existing {
         let found = db
@@ -90,7 +99,7 @@ fn apply_edit(
             .map_err(|e| e.to_string())?;
         if found == 0 {
             return Err(
-                "Task not found in this checklist. Read the current list to get its id.".into(),
+                "Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use a returned id. To create a task, send a title and omit id.".into(),
             );
         }
     } else {
@@ -126,8 +135,9 @@ impl Store {
             .transaction()
             .map_err(|e| e.to_string())?;
         let changed = rollover(&tx, day).map_err(|e| e.to_string())?;
-        for change in edits {
-            apply_edit(&tx, thread, sprite, change, day)?;
+        for (index, change) in edits.iter().enumerate() {
+            apply_edit(&tx, thread, sprite, change, day)
+                .map_err(|e| format!("Checklist step {} failed. {e}", index + 1))?;
         }
         let list = items(&tx, thread, sprite).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -188,6 +198,22 @@ impl Store {
         Ok(changed)
     }
 
+    /// Resolve an omitted Sprite on repeated delegation before validating its
+    /// current permissions. Reservation rechecks the assignment under its write lock.
+    pub(crate) fn checklist_assignee(
+        &self,
+        parent: &str,
+        owner: &str,
+        item: &str,
+    ) -> Result<Option<String>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let db_owner = state.profile.as_ref().map(|_| owner);
+        state.connection(db_owner)?.query_row(
+            "SELECT assigned_sprite_id FROM thread_checklists WHERE id=?1 AND conversation_id=?2 AND sprite_id=?3 AND thread_id IS NOT NULL",
+            params![item,parent,owner], |row| row.get::<_,Option<String>>(0),
+        ).optional().map(Option::flatten).map_err(|e| e.to_string())
+    }
+
     pub(crate) fn reserve_checklist_thread(
         &self,
         parent: &str,
@@ -228,7 +254,7 @@ impl Store {
             .ok_or("Task not found in this checklist. Read the list to find its id.")?;
         let child = if let Some(linked) = saved.thread_id {
             if saved.assignee.as_deref() != Some(target) {
-                return Err("This task is already assigned to another Sprite.".into());
+                return Err("This task is already assigned to another Sprite. Call task_delegate with the same itemId and omit spriteId to review the original assignment.".into());
             }
             linked
         } else {

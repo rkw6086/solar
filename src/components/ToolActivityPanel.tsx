@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, Check, ChevronDown, CircleStop, FileCode2, Files, Globe2, ListChecks, LoaderCircle, Network, Repeat2, Terminal, Users, Wrench, X } from "lucide-react";
+import { ArrowDown, Check, ChevronDown, CircleAlert, CircleStop, FileCode2, Files, Globe2, History, ListChecks, LoaderCircle, Network, Repeat2, Terminal, Users, Wrench, X } from "lucide-react";
 import type { ComponentType } from "react";
 import type { McpServer, Message, ToolFileDiff } from "../types";
 import { diffCounts, diffLineKind, presentApproval, presentTool } from "./toolPresentation";
@@ -31,6 +31,8 @@ export function ToolActivityPanel({ message, servers = [], expansion }: { messag
   const Icon = icons[view.category];
   const hasOutput = view.category === "shell";
   const failed = view.status === "failed" || view.status === "denied";
+  const StateIcon = running ? LoaderCircle : failed ? X : view.status === "blocked" ? CircleAlert
+    : view.status === "linked" ? History : ["cancelled", "interrupted"].includes(view.status) ? CircleStop : Check;
   useEffect(() => {
     if (open && follow.current && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [view.output, open]);
@@ -47,9 +49,9 @@ export function ToolActivityPanel({ message, servers = [], expansion }: { messag
     }}>
     <summary>
       <span className="tool-kind-icon"><Icon size={16} /></span>
-      <span className="tool-heading"><strong>{view.title}{view.diffs.length > 0 && <em className="tool-file-count">{view.diffs.length} {view.diffs.length === 1 ? "file changed" : "files changed"}</em>}</strong><span>{view.summary}</span></span>
+      <span className="tool-heading"><strong>{view.title}{view.diffs.length > 0 && <em className="tool-file-count">{view.diffs.length} {view.diffs.length === 1 ? "file changed" : "files changed"}</em>}</strong><span>{!open && view.category === "checklist" && view.failure ? view.failure : view.summary}</span></span>
       <span className={`tool-state ${failed ? "tool-state-error" : ""}`} aria-label={view.outcome}>
-        {running ? <LoaderCircle size={13} className="spin" /> : failed ? <X size={13} /> : ["cancelled", "interrupted"].includes(view.status) ? <CircleStop size={13} /> : <Check size={13} />}
+        <StateIcon size={13} className={running ? "spin" : undefined} />
         <span>{view.outcome}</span>
       </span>
       <ChevronDown className="tool-chevron" size={14} />

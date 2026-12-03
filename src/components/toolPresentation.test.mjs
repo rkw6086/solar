@@ -15,6 +15,100 @@ test("a checklist card reports completed steps and keeps the saved order", () =>
   assert.equal(presentTool(message("task_checklist", {}, '{"steps":[]}')).summary, "No steps");
 });
 
+test("checklist card labels only claim a known operation and show saved steps only", () => {
+  for (const [args, label] of [
+    [{ action: "read" }, "Read task checklist"], [{ action: "update" }, "Update task checklist"],
+    [{}, "Task checklist"], [{ action: "unknown" }, "Task checklist"],
+  ]) {
+    for (const status of ["running", "failed", "completed"]) {
+      assert.equal(presentTool(message("task_checklist", args, '{"steps":[]}', status)).title, label);
+    }
+  }
+  const rejected = presentTool(message("task_checklist", { steps: [{ title: "Private new task", status: "completed" }] }, "Update at most 32 tasks per call.", "failed"));
+  assert.equal(rejected.title, "Update task checklist");
+  assert.equal(rejected.steps, undefined);
+  assert.doesNotMatch(JSON.stringify(rejected), /Private new task|steps done|No steps/);
+  assert.match(rejected.failure, /smaller batches/);
+});
+
+test("task errors suggest a specific recovery without printing input or opaque errors", () => {
+  for (const [name, error, advice] of [
+    ["task_checklist", "Task not found in this checklist. Read the current list to get its id.", /current checklist.*ID/],
+    ["task_delegate", "Task not found in this checklist. Read the list to find its id.", /current checklist.*ID/],
+    ["task_checklist", "Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use a returned id.", /give it a title and leave the ID blank/],
+    ["task_checklist", "Checklist step 2 failed. Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use a returned id. To create a task, send a title and omit id.", /task in step 2.*current checklist.*ID blank/],
+    ["task_checklist", "Step 2 needs a title to create a task, or an id from this Sprite’s checklist to update one.", /step 2.*title.*ID/],
+    ["task_checklist", "Step 5 needs a status of pending, in_progress, completed, or blocked.", /Pending.*Blocked for step 5/],
+    ["task_checklist", "Step 3 needs a priority of high or normal.", /Normal or High priority for step 3/],
+    ["task_checklist", "Title for step 4 must contain between 1 and 300 bytes", /step 4 a short, nonempty title/],
+    ["task_checklist", 'Invalid task checklist: invalid type: string "private input"', /title.*ID/],
+    ["task_delegate", 'Invalid checklist delegation: unknown field "private input"', /task ID/],
+    ["task_checklist", "Choose a supported task status and priority.", /Pending.*Normal/],
+    ["task_delegate", "This task is already assigned to another Sprite.", /Another Sprite owns this task/],
+    ["task_delegate", "This delegation would create a cycle or exceed the depth limit.", /work.*current thread/],
+    ["task_delegate", "This task is already complete.", /unfinished task/],
+    ["task_checklist", "SQL: not found in /private input", /reopen Tasks/i],
+  ]) {
+    const card = presentTool(message(name, {}, error, "failed"));
+    assert.equal(card.status, "failed");
+    assert.match(card.failure, advice);
+    assert.doesNotMatch(JSON.stringify(card), /private input|requested file/i);
+  }
+});
+
+test("delegation cards reflect the linked task status even when the tool returned successfully", () => {
+  for (const [child, status, outcome] of [
+    ["failed", "failed", "Task failed"], ["blocked", "blocked", "Blocked"],
+    ["cancelled", "cancelled", "Stopped"], ["interrupted", "interrupted", "Interrupted"],
+    ["queued", "linked", "Was queued"], ["running", "linked", "Was running"],
+    ["waiting", "linked", "Was waiting"], ["completed", "completed", "Complete"],
+    ["unrecognized", "linked", "Status unavailable"],
+  ]) {
+    for (const existing of [false, true]) {
+      const card = presentTool(message("task_delegate", {}, JSON.stringify({ existing, status: child,
+        error: "private failure", result: "private result", next: "private instructions" })));
+      assert.equal(card.status, status);
+      assert.equal(card.outcome, outcome);
+      if (["failed", "blocked", "cancelled", "interrupted"].includes(child)) assert.match(card.failure, /Open Tasks.*task title/);
+      assert.equal(card.summary.includes("existing"), existing);
+      assert.doesNotMatch(JSON.stringify(card), /private/);
+    }
+  }
+  for (const payload of [
+    { status: "blocked", result: "That Sprite is busy. private input" },
+    { status: "failed", error: "That Sprite is busy. private input" },
+  ]) {
+    const card = presentTool(message("task_delegate", {}, JSON.stringify(payload)));
+    assert.match(card.failure, /Sprite was busy/);
+    assert.doesNotMatch(JSON.stringify(card), /private input/);
+  }
+  const denied = presentTool(message("task_delegate", {}, '{"status":"completed"}', "denied"));
+  assert.equal(denied.outcome, "Not allowed");
+  assert.equal(denied.status, "denied");
+});
+
+test("the rendered task card uses a warning or failure icon for unsuccessful linked work", async () => {
+  const [{ createElement }, { renderToStaticMarkup }, { createServer }] = await Promise.all([
+    import("react"), import("react-dom/server"), import("vite"),
+  ]);
+  const server = await createServer({ configFile: false, esbuild: { jsx: "automatic" },
+    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } });
+  try {
+    const { ToolActivityPanel } = await server.ssrLoadModule("/src/components/ToolActivityPanel.tsx");
+    for (const [status, icon] of [["failed", "lucide-x"], ["blocked", "lucide-circle-alert"], ["interrupted", "lucide-circle-stop"]]) {
+      const html = renderToStaticMarkup(createElement(ToolActivityPanel, {
+        message: message("task_delegate", {}, JSON.stringify({ existing: true, status, error: "private child output" })),
+        expansion: new Map([["m", true]]),
+      }));
+      assert.ok(html.includes(`tool-status-${status}`) && html.includes(icon));
+      assert.match(html, /Open Tasks and select the task title/);
+      assert.doesNotMatch(html, /lucide-check\b|private child output/);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
 test("shell shows command and incremental output without JSON wrappers", () => {
   const running = presentTool(message("shell_run", { command: "cargo test", workingDirectory: "/code/solar" }, "Compiling solar…\n", "running"));
   assert.equal(running.command, "cargo test");
