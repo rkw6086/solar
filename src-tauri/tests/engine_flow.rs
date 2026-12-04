@@ -2106,6 +2106,12 @@ async fn exercise_model_turn_limits(unlimited: bool) {
     let lead_tools_end = if unlimited { 39 } else { 32 };
     for turn in 2..=lead_tools_end {
         let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
+        assert_eq!(
+            request["messages"]
+                .to_string()
+                .contains("Review progress before calling more tools."),
+            turn == 24,
+        );
         if turn == 2 {
             let result = tool_result(&request, "delegate");
             if unlimited {

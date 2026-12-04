@@ -1366,7 +1366,10 @@ impl Engine {
                         }
                         let runtime = self.providers.runtime(&profile, &orbit.model).await?;
                         let tools = self.available_tools(ctx).await?;
-                        let system = self.system_prompt(&orbit, ctx)?;
+                        let mut system = self.system_prompt(&orbit, ctx)?;
+                        if turn.is_multiple_of(24) {
+                            system.push_str("\n\nReview progress before calling more tools. What has changed since your earlier checks, and what specific unresolved question or action would the next tool address? If you can answer now or further attempts are unlikely to help, report your best supported result and any remaining blockers. If more work is justified, state the concrete progress made and the next step.");
+                        }
                         let mut budget = run_context::history_budget(&system, &tools);
                         if let Some(size) = rejected_size {
                             budget = budget.min(size / 2);
@@ -1486,7 +1489,7 @@ impl Engine {
                                     // Give one reminder until the outstanding work changes.
                                     if !actionable.is_empty() && last_reminder != actionable {
                                         last_reminder = actionable;
-                                        run.continue_with_feedback("Solar task progress: you chose to execute this job and actionable tasks remain. Continue the next authorized step using the checklist and available tools. Verify results, record blockers, and respect any user request to stop.".into())?;
+                                        run.continue_with_feedback("Solar task progress: you chose to execute this job and the checklist still has open items. Continue if a specific authorized step can advance the request. If an evidence gap or decision blocks progress, mark the item blocked and report what you verified and what is needed next. Respect any user request to stop.".into())?;
                                         before_model = true;
                                     }
                                 }
@@ -1710,6 +1713,9 @@ impl Engine {
                                 .as_object_mut()
                                 .unwrap()
                                 .extend(outcome.shell_diagnostics().as_object().unwrap().clone());
+                            if let Some(seconds) = call.arguments["timeoutSeconds"].as_u64() {
+                                details["requested_timeout_seconds"] = json!(seconds);
+                            }
                         }
                         if allowed
                             && let Err(error) = &result
