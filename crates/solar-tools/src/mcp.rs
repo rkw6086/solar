@@ -864,6 +864,9 @@ impl McpClient {
                 for (name, value) in headers {
                     let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
                         .map_err(|_| "Invalid MCP HTTP header name")?;
+                    if authorization.is_some() && name == reqwest::header::AUTHORIZATION {
+                        continue;
+                    }
                     let mut value = reqwest::header::HeaderValue::from_str(value)
                         .map_err(|_| "Invalid MCP HTTP header value")?;
                     value.set_sensitive(true);
@@ -875,7 +878,6 @@ impl McpClient {
                     {
                         return Err("Browser authorization requires an HTTPS MCP server.".into());
                     }
-                    parsed.remove(reqwest::header::AUTHORIZATION);
                     reqwest::Client::builder()
                         .redirect(reqwest::redirect::Policy::none())
                         .build()
@@ -1503,7 +1505,7 @@ mod tests {
             name: "Authorized fixture".into(),
             transport: McpTransport::Http {
                 url,
-                headers: BTreeMap::from([("aUtHoRiZaTiOn".into(), "Bearer stale-token".into())]),
+                headers: BTreeMap::from([("aUtHoRiZaTiOn".into(), "Bearer stale\ntoken".into())]),
             },
         };
         let calls = AtomicU64::new(0);
