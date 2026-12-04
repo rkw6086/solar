@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { previewMcpJson, mcpConnectionSummary } from "./mcpPreview.ts";
+import { isFigmaRemoteMcp, previewMcpJson, mcpConnectionSummary, supportsMcpBrowserSignIn } from "./mcpPreview.ts";
 
 test("preview accepts common wrappers without persisting any supplied credentials", () => {
   for (const wrapper of ["mcpServers", "servers", "mcp_servers"]) {
@@ -32,4 +32,13 @@ test("preview preserves disabled configurations and rejects ambiguous or credent
   assert.throws(() => previewMcpJson('{"url":"https://example.test/mcp","url":"https://other.test/mcp"}'), /duplicate fields/);
   assert.throws(() => previewMcpJson('{"url":"https://example.test/mcp?token=fixture-secret"}'), /credentials in headers/);
   assert.throws(() => previewMcpJson('{"url":"https://example.test/mcp","enabled":true,"disabled":true}'), /either enabled or disabled/);
+});
+
+test("browser sign-in is offered for HTTPS servers and Figma guidance matches the hosted origin", () => {
+  const remote = { transport: "http", url: "https://mcp.figma.com/mcp" };
+  assert.equal(supportsMcpBrowserSignIn(remote), true);
+  assert.equal(isFigmaRemoteMcp(remote), true);
+  assert.equal(isFigmaRemoteMcp({ ...remote, url: "https://mcp.figma.com.example.test/mcp" }), false);
+  assert.equal(supportsMcpBrowserSignIn({ ...remote, url: "http://127.0.0.1:3845/mcp" }), false);
+  assert.equal(supportsMcpBrowserSignIn({ ...remote, transport: "stdio" }), false);
 });

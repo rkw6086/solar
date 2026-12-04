@@ -430,6 +430,32 @@ impl Store {
         order(state.connection(owner.as_deref())?, conversation_id, id)
     }
 
+    /// Accepted inputs retain their position after processing deletes their payload.
+    pub(crate) fn resume_superseded(&self, task: &Task) -> Result<bool, String> {
+        let Some(request) = task.user_message_id.as_deref() else {
+            return Ok(false);
+        };
+        if self.has_resume(&task.id)? {
+            return Ok(true);
+        }
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(&task.conversation_id)?;
+        let db = state.connection(owner.as_deref())?;
+        db.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM model_inputs WHERE conversation_id=?1
+                 AND sequence > (SELECT sequence FROM model_inputs WHERE conversation_id=?1 AND message_id=?2)
+             ) OR EXISTS(
+                 SELECT 1 FROM messages WHERE conversation_id=?1 AND created_at>?3 AND id<>?2
+                 AND json_extract(data,'$.role')='user'
+                 AND json_extract(data,'$.steeringTaskId') IS NOT ?4
+             )",
+            params![task.conversation_id, request, task.created_at, task.id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn model_inputs(
         &self,
         conversation_id: &str,
@@ -782,6 +808,41 @@ mod tests {
         assert_eq!(displayed.len(), 2);
         assert_eq!(displayed[0].id, original.id);
         assert_eq!(displayed[1].id, next.id);
+    }
+
+    #[test]
+    fn accepted_followups_supersede_stopped_runs_in_their_own_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solar.sqlite");
+        let store = Store::open(&path).unwrap();
+        let mut original = input("original", "dm");
+        original.created_at = "2026-01-01T00:00:00+00:00".into();
+        store.save_user_input(&original).unwrap();
+        let mut stopped = task(&store, &original, "sol");
+        stopped.created_at = "2026-01-01T00:00:00+00:00".into();
+        let mut correction = input("correction", "dm");
+        correction.created_at = "2026-01-01T00:00:01+00:00".into();
+        store.save_steering(&correction, &stopped.id).unwrap();
+        store
+            .save_user_input(&input("other", "different-thread"))
+            .unwrap();
+        assert!(!store.resume_superseded(&stopped).unwrap());
+
+        let mut continued = input("continuation", "dm");
+        continued.role = "system".into();
+        store.save_resume_input(&continued).unwrap();
+        let mut latest = task(&store, &continued, "sol");
+        latest.created_at = "2026-01-01T00:00:02+00:00".into();
+        assert!(store.resume_superseded(&stopped).unwrap());
+        assert!(!store.resume_superseded(&latest).unwrap());
+
+        let mut later = input("later", "dm");
+        later.created_at = "2026-01-01T00:00:03+00:00".into();
+        store.save_steering(&later, "another-run").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(store.resume_superseded(&stopped).unwrap());
+        assert!(store.resume_superseded(&latest).unwrap());
     }
 
     #[test]

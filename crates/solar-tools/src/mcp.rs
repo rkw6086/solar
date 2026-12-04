@@ -4,7 +4,7 @@ use crate::{
     managed_subdirectory,
 };
 use base64::Engine;
-use futures::StreamExt;
+use futures::{StreamExt, future::BoxFuture};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +26,25 @@ const LEGACY_PROTOCOL: &str = "2025-11-25";
 const MAX_MESSAGE: usize = 2_097_152;
 const SETUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const TOOL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub type McpAuthorization =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
+
+async fn authorize_http(
+    request: reqwest::RequestBuilder,
+    authorization: &Option<McpAuthorization>,
+    bearer: &mut Option<String>,
+) -> Result<reqwest::RequestBuilder, String> {
+    let Some(resolve) = authorization else {
+        return Ok(request);
+    };
+    let token = resolve().await?;
+    let mut header = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| "The MCP browser sign-in returned an invalid access token.")?;
+    header.set_sensitive(true);
+    *bearer = Some(token);
+    Ok(request.header(reqwest::header::AUTHORIZATION, header))
+}
 
 fn request_timeout(method: &str) -> Duration {
     if method == "tools/call" {
@@ -426,6 +445,28 @@ impl McpManager {
         config: McpConfig,
         allow_host_execution: bool,
     ) -> Result<Vec<ToolDefinition>, String> {
+        self.connect_with_authorization(config, allow_host_execution, None)
+            .await
+    }
+
+    pub async fn connect_authorized(
+        &self,
+        config: McpConfig,
+        authorization: McpAuthorization,
+    ) -> Result<Vec<ToolDefinition>, String> {
+        if !matches!(&config.transport, McpTransport::Http { .. }) {
+            return Err("Browser authorization is only available for HTTP MCP.".into());
+        }
+        self.connect_with_authorization(config, false, Some(authorization))
+            .await
+    }
+
+    async fn connect_with_authorization(
+        &self,
+        config: McpConfig,
+        allow_host_execution: bool,
+        authorization: Option<McpAuthorization>,
+    ) -> Result<Vec<ToolDefinition>, String> {
         if config.id.is_empty()
             || config.id.len() > 48
             || !config
@@ -446,15 +487,19 @@ impl McpManager {
         }
         // Discovery uses the user's CLI environment and a service-owned working
         // directory. Its connection is never reused for Sprite tool calls.
-        let mut client = McpClient::connect(
+        let mut client = McpClient::connect_with_authorization(
             config.clone(),
             self.http.clone(),
             allow_host_execution,
             &self.directory,
             None,
+            authorization,
         )
         .await?;
-        client.load_tools().await?;
+        client
+            .load_tools()
+            .await
+            .map_err(|error| client.redact_credentials(error))?;
         let definitions = client.definitions();
         let previous = self
             .clients
@@ -546,11 +591,11 @@ impl McpManager {
         clients.remove(&key);
         let mut client = tokio::select! {
             _ = context.cancellation.cancelled() => return Err("MCP tool cancelled".into()),
-            client = McpClient::connect(config, self.http.clone(), true, &self.directory, Some(context)) => client?,
+            client = McpClient::connect_with_authorization(config, self.http.clone(), true, &self.directory, Some(context), None) => client?,
         };
         tokio::select! {
             _ = context.cancellation.cancelled() => { client.close().await; return Err("MCP tool cancelled".into()); },
-            result = client.load_tools() => result?,
+            result = client.load_tools() => result.map_err(|error| client.redact_credentials(error))?,
         }
         if !self.source_is_current(source).await {
             client.close().await;
@@ -678,6 +723,8 @@ enum Transport {
         url: url::Url,
         headers: reqwest::header::HeaderMap,
         session: Option<String>,
+        authorization: Option<McpAuthorization>,
+        bearer: Option<String>,
     },
 }
 
@@ -690,15 +737,24 @@ impl McpClient {
         for value in secrets.values().filter(|value| value.len() >= 6) {
             message = message.replace(value, "<redacted>");
         }
+        if let Transport::Http {
+            bearer: Some(token),
+            ..
+        } = &self.transport
+            && !token.is_empty()
+        {
+            message = message.replace(token, "<redacted>");
+        }
         message
     }
 
-    async fn connect(
+    async fn connect_with_authorization(
         config: McpConfig,
         http: reqwest::Client,
         allow_host: bool,
         directory: &Path,
         context: Option<&ToolContext>,
+        authorization: Option<McpAuthorization>,
     ) -> Result<Self, String> {
         let transport = match &config.transport {
             McpTransport::Stdio { command, args, env } => {
@@ -808,15 +864,32 @@ impl McpClient {
                 for (name, value) in headers {
                     let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
                         .map_err(|_| "Invalid MCP HTTP header name")?;
-                    let value = reqwest::header::HeaderValue::from_str(value)
+                    let mut value = reqwest::header::HeaderValue::from_str(value)
                         .map_err(|_| "Invalid MCP HTTP header value")?;
+                    value.set_sensitive(true);
                     parsed.insert(name, value);
                 }
+                let client = if authorization.is_some() {
+                    if url.scheme() != "https"
+                        && !(cfg!(test) && url.host_str() == Some("127.0.0.1"))
+                    {
+                        return Err("Browser authorization requires an HTTPS MCP server.".into());
+                    }
+                    parsed.remove(reqwest::header::AUTHORIZATION);
+                    reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                        .map_err(|_| "Could not configure the authorized MCP connection.")?
+                } else {
+                    http
+                };
                 Transport::Http {
-                    client: http,
+                    client,
                     url,
                     headers: parsed,
                     session: None,
+                    authorization,
+                    bearer: None,
                 }
             }
         };
@@ -964,14 +1037,17 @@ impl McpClient {
                     url,
                     headers,
                     session,
+                    authorization,
+                    bearer,
                 } => {
-                    let mut request = client
+                    let request = client
                         .post(url.clone())
                         .timeout(SETUP_REQUEST_TIMEOUT + Duration::from_secs(1))
                         .headers(headers.clone())
                         .header("Accept", "application/json, text/event-stream")
                         .header("MCP-Protocol-Version", &self.protocol)
                         .json(&message);
+                    let mut request = authorize_http(request, authorization, bearer).await?;
                     if let Some(session) = session {
                         request = request.header("Mcp-Session-Id", session.as_str());
                     }
@@ -1051,8 +1127,10 @@ impl McpClient {
                     url,
                     headers,
                     session,
+                    authorization,
+                    bearer,
                 } => {
-                    let mut request = client
+                    let request = client
                         .post(url.clone())
                         // The RPC deadline covers headers and the entire body.
                         // Override the web-fetch client's shorter default.
@@ -1061,6 +1139,7 @@ impl McpClient {
                         .header("Accept", "application/json, text/event-stream")
                         .header("MCP-Protocol-Version", &self.protocol)
                         .json(&message);
+                    let mut request = authorize_http(request, authorization, bearer).await?;
                     if self.modern {
                         request = request.header("Mcp-Method", method);
                         if let Some(name) = params.get("name").and_then(Value::as_str) {
@@ -1115,14 +1194,18 @@ impl McpClient {
                 url,
                 headers,
                 session: Some(session),
+                bearer,
+                ..
             } => {
-                let _ = client
+                let mut request = client
                     .delete(url.clone())
                     .headers(headers.clone())
                     .header("Mcp-Session-Id", session.as_str())
-                    .timeout(Duration::from_secs(2))
-                    .send()
-                    .await;
+                    .timeout(Duration::from_secs(2));
+                if let Some(bearer) = bearer {
+                    request = request.bearer_auth(bearer);
+                }
+                let _ = request.send().await;
             }
             Transport::Http { .. } => {}
         }
@@ -1352,6 +1435,12 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     async fn fixture_http_request(stream: &mut tokio::net::TcpStream) -> Value {
+        fixture_http_request_with_headers(stream).await.1
+    }
+
+    async fn fixture_http_request_with_headers(
+        stream: &mut tokio::net::TcpStream,
+    ) -> (String, Value) {
         let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
         loop {
@@ -1367,7 +1456,10 @@ mod tests {
                     .parse()
                     .unwrap();
                 if bytes.len() >= split + 4 + length {
-                    return serde_json::from_slice(&bytes[split + 4..split + 4 + length]).unwrap();
+                    return (
+                        headers,
+                        serde_json::from_slice(&bytes[split + 4..split + 4 + length]).unwrap(),
+                    );
                 }
             }
         }
@@ -1376,6 +1468,102 @@ mod tests {
     async fn fixture_http_reply(stream: &mut tokio::net::TcpStream, id: &Value, result: Value) {
         let body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
         stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mcp_oauth_prepares_each_request_and_redacts_the_access_token() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for index in 1..=2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (headers, request) = fixture_http_request_with_headers(&mut stream).await;
+                let auth = headers
+                    .lines()
+                    .filter(|line| line.starts_with("authorization:"))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    auth,
+                    [format!("authorization: bearer fixture-token-{index}")]
+                );
+                let result = if index == 1 {
+                    assert_eq!(request["method"], "tools/list");
+                    json!({"tools":[{"name":"test","inputSchema":{"type":"object"}}]})
+                } else {
+                    assert_eq!(request["method"], "tools/call");
+                    json!({"content":[{"type":"text","text":"do not echo fixture-token-2"}]})
+                };
+                fixture_http_reply(&mut stream, &request["id"], result).await;
+            }
+        });
+        let storage = tempfile::tempdir().unwrap();
+        let manager = McpManager::new(reqwest::Client::new(), storage.path().join("mcp"));
+        let config = McpConfig {
+            id: "authorized".into(),
+            name: "Authorized fixture".into(),
+            transport: McpTransport::Http {
+                url,
+                headers: BTreeMap::from([("aUtHoRiZaTiOn".into(), "Bearer stale-token".into())]),
+            },
+        };
+        let calls = AtomicU64::new(0);
+        manager
+            .connect_authorized(
+                config,
+                Arc::new(move || {
+                    let index = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    Box::pin(async move { Ok(format!("fixture-token-{index}")) })
+                }),
+            )
+            .await
+            .unwrap();
+        let context = scoped_context(storage.path(), "caller");
+        let result = manager
+            .call("mcp__authorized__test", json!({}), &context)
+            .await
+            .unwrap();
+        assert_eq!(result.content, "do not echo <redacted>");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mcp_oauth_does_not_follow_a_redirect_from_the_configured_server() {
+        let original = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", original.local_addr().unwrap());
+        let redirect = format!("http://{}", destination.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = original.accept().await.unwrap();
+            let (headers, _) = fixture_http_request_with_headers(&mut stream).await;
+            assert!(headers.contains("authorization: bearer fixture-token"));
+            stream.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        });
+        let storage = tempfile::tempdir().unwrap();
+        let manager = McpManager::new(reqwest::Client::new(), storage.path().join("mcp"));
+        let config = McpConfig {
+            id: "redirect".into(),
+            name: "Redirect fixture".into(),
+            transport: McpTransport::Http {
+                url,
+                headers: BTreeMap::new(),
+            },
+        };
+        assert!(
+            manager
+                .connect_authorized(
+                    config,
+                    Arc::new(|| { Box::pin(async { Ok("fixture-token".into()) }) })
+                )
+                .await
+                .unwrap_err()
+                .contains("307")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), destination.accept())
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1550,6 +1738,8 @@ mod tests {
                 url: url.parse().unwrap(),
                 headers: reqwest::header::HeaderMap::new(),
                 session: None,
+                authorization: None,
+                bearer: None,
             },
             protocol: MODERN_PROTOCOL.into(),
             modern: true,

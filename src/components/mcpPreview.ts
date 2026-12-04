@@ -66,3 +66,17 @@ export function mcpConnectionSummary(server: McpServer): string {
   try { return `Online server · ${new URL(server.url || "").hostname}`; }
   catch { return "Online server"; }
 }
+
+function remoteMcpUrl(server: Pick<McpServer, "transport" | "url">): URL | undefined {
+  if (server.transport !== "http" || !server.url) return undefined;
+  try { return new URL(server.url); }
+  catch { return undefined; }
+}
+
+export function supportsMcpBrowserSignIn(server: Pick<McpServer, "transport" | "url">): boolean {
+  return remoteMcpUrl(server)?.protocol === "https:";
+}
+
+export function isFigmaRemoteMcp(server: Pick<McpServer, "transport" | "url">): boolean {
+  return remoteMcpUrl(server)?.origin === "https://mcp.figma.com";
+}

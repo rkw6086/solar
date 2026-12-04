@@ -10,6 +10,7 @@ interface History {
   messages: Message[];
   keys: string[];
   noticeTaskIds: ReadonlySet<string>;
+  latestUserMessageId?: string;
   loaded: boolean;
 }
 const empty: History = { conversationId: "", messages: [], keys: [], noticeTaskIds: new Set(), loaded: false };
@@ -25,6 +26,7 @@ export function useConversationMessages(conversationId: string, onError: (messag
     let messages: Message[] = [];
     let keys: string[] = [];
     let noticeTaskIds = new Set<string>();
+    let latestUserMessageId: string | undefined;
     let loaded = false;
     const indices = new Map<string, number>();
     const pending = new Map<string, Message>();
@@ -45,13 +47,14 @@ export function useConversationMessages(conversationId: string, onError: (messag
           indices.set(message.id, messages.length);
           messages.push(message);
           appended.push(message.id);
+          if (message.role === "user") latestUserMessageId = message.id;
         } else {
           messages[index] = message;
         }
       }
       pending.clear();
       if (appended.length) keys = keys.concat(appended);
-      setHistory({ conversationId, messages, keys, noticeTaskIds, loaded });
+      setHistory({ conversationId, messages, keys, noticeTaskIds, latestUserMessageId, loaded });
     }
 
     function receive(message: Message) {
@@ -90,9 +93,13 @@ export function useConversationMessages(conversationId: string, onError: (messag
         keys.forEach((key, index) => indices.set(key, index));
         pending.clear();
         noticeTaskIds = new Set();
-        for (const message of messages) if (message.role === "system" && message.taskId) noticeTaskIds.add(message.taskId);
+        latestUserMessageId = undefined;
+        for (const message of messages) {
+          if (message.role === "system" && message.taskId) noticeTaskIds.add(message.taskId);
+          if (message.role === "user") latestUserMessageId = message.id;
+        }
         loaded = true;
-        setHistory({ conversationId, messages, keys, noticeTaskIds, loaded });
+        setHistory({ conversationId, messages, keys, noticeTaskIds, latestUserMessageId, loaded });
       } catch (failure) {
         if (!disposed && sequence === request) onError(errorText(failure));
       } finally {

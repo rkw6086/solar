@@ -37,7 +37,7 @@ import { api, native } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { useSolar } from "./useSolar";
 import { useAppVersion } from "./useAppVersion";
-import { mcpConnectionSummary } from "./components/mcpPreview";
+import { McpConnectionCard } from "./components/McpConnectionCard";
 import { useUpdates } from "./components/useUpdates";
 import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
 import { activeTask, errorText, isProviderConfigured } from "./types";
@@ -1142,66 +1142,14 @@ export function App() {
                 </div>
                 {(data.mcpServers ?? []).length ? (
                   <div className="connection-grid">
-                    {data.mcpServers?.map((server) => (
-                      <article className="surface-card" key={server.id}>
-                        <div className="surface-card-title">
-                          <Radio size={21} />
-                          <span
-                            className={`status-pill ${server.connected ? "connected" : ""}`}
-                          >
-                            <span />
-                            {server.connected
-                              ? "Connected"
-                              : server.enabled
-                                ? "Enabled"
-                                : "Disabled"}
-                          </span>
-                        </div>
-                        <h3>{server.name}</h3>
-                        <p>
-                          {mcpConnectionSummary(server)}
-                        </p>
-                        <div className="button-row">
-                          <button
-                            className="button button-secondary button-small"
-                            disabled={!server.enabled}
-                            onClick={() =>
-                              void action(
-                                "connect_mcp",
-                                { id: server.id },
-                                "MCP connection checked.",
-                              )
-                            }
-                          >
-                            Connect
-                          </button>
-                          <button
-                            className="icon-button"
-                            aria-label={`Edit ${server.name}`}
-                            onClick={() =>
-                              setDialog({ kind: "mcp", value: server })
-                            }
-                          >
-                            <Settings2 size={15} />
-                          </button>
-                          <button
-                            className="icon-button danger-text"
-                            aria-label={`Remove ${server.name}`}
-                            onClick={() =>
-                              setConfirm({
-                                title: `Remove ${server.name}?`,
-                                description:
-                                  "Disconnect this MCP tool server and remove its configuration.",
-                                action: () =>
-                                  api("delete_mcp_server", { id: server.id }),
-                              })
-                            }
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </article>
-                    ))}
+                    {data.mcpServers?.map(server => <McpConnectionCard key={server.id} server={server}
+                      onConnected={async () => { await refresh(); setToast(`Connected to ${server.name}.`); }}
+                      onEdit={() => setDialog({ kind: "mcp", value: server })}
+                      onRemove={() => setConfirm({
+                        title: `Remove ${server.name}?`,
+                        description: "Disconnect this MCP tool server and remove its configuration.",
+                        action: () => api("delete_mcp_server", { id: server.id }),
+                      })} />)}
                   </div>
                 ) : (
                   <div className="inline-empty">

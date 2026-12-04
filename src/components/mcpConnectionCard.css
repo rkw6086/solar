@@ -1,0 +1,14 @@
+.mcp-connection-card .button-row {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.mcp-connection-progress,
+.mcp-connection-error {
+  margin-top: 12px;
+}
+
+.mcp-connection-error {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}

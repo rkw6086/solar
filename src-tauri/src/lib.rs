@@ -5,6 +5,7 @@ mod chat_attachments;
 mod checklist;
 mod context_summary;
 pub mod engine;
+mod mcp_oauth;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
 mod mcp_setup;
 mod memory_index;

@@ -328,6 +328,8 @@ pub struct McpServer {
     pub connected: bool,
     #[serde(default)]
     pub has_credentials: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth_connected: bool,
     #[serde(default)]
     pub revision: u64,
 }

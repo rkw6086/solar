@@ -33,6 +33,10 @@ pub struct Engine {
     // profile while its model-generated instructions are still in flight.
     orbit_write: Mutex<HashMap<String, u64>>,
     mcp_connected: Mutex<HashSet<String>>,
+    #[cfg(feature = "desktop")]
+    pub(crate) mcp_oauth_attempt: tokio::sync::Mutex<()>,
+    pub(crate) mcp_oauth_writes: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) mcp_oauth_epoch: std::sync::atomic::AtomicU64,
     pub(crate) desktop_expanded: std::sync::atomic::AtomicBool,
     pub(crate) attention: Mutex<crate::attention::AttentionQueue>,
     pub(crate) settings_write: Mutex<()>,
@@ -57,11 +61,13 @@ pub struct ProviderDraft {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct McpCredentials {
+pub(crate) struct McpCredentials {
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    pub(crate) env: BTreeMap<String, String>,
     #[serde(default)]
-    headers: BTreeMap<String, String>,
+    pub(crate) headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) oauth: Option<crate::mcp_oauth::SavedAuthorization>,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +148,10 @@ impl Engine {
             conversation_creation: Mutex::new(()),
             orbit_write: Mutex::new(HashMap::new()),
             mcp_connected: Mutex::new(HashSet::new()),
+            #[cfg(feature = "desktop")]
+            mcp_oauth_attempt: tokio::sync::Mutex::new(()),
+            mcp_oauth_writes: Arc::new(tokio::sync::Mutex::new(())),
+            mcp_oauth_epoch: std::sync::atomic::AtomicU64::new(0),
             desktop_expanded: std::sync::atomic::AtomicBool::new(false),
             attention: Mutex::new(crate::attention::AttentionQueue::default()),
             settings_write: Mutex::new(()),
@@ -294,7 +304,7 @@ impl Engine {
                     chat.id == task.conversation_id
                         && chat.lead_sprite_id == task.sprite_id
                         && Self::resumable_chat(chat)
-                }) && !self.store.has_resume(&task.id)?;
+                }) && !self.store.resume_superseded(task)?;
             }
         }
         Ok(Bootstrap {
@@ -332,6 +342,18 @@ impl Engine {
                         .lock()
                         .map(|ids| ids.contains(&server.id))
                         .unwrap_or(false);
+                    server.oauth_connected =
+                        crate::mcp_oauth::load_credentials(&self.providers, &server.id).is_ok_and(
+                            |credentials| {
+                                credentials.oauth.is_some_and(|grant| {
+                                    server.transport == "http"
+                                        && server
+                                            .url
+                                            .as_deref()
+                                            .is_some_and(|url| grant.belongs_to(url))
+                                })
+                            },
+                        );
                     server
                 })
                 .collect(),
@@ -1120,12 +1142,6 @@ impl Engine {
             server.id = id();
         }
         validate_id(&server.id)?;
-        server.revision = self
-            .store
-            .get::<McpServer>("mcp", &server.id)?
-            .map(|s| s.revision)
-            .unwrap_or(0)
-            .saturating_add(1);
         validate_text(&server.name, "Server name", 100)?;
         if !["stdio", "http"].contains(&server.transport.as_str()) {
             return Err("Unknown MCP transport".into());
@@ -1136,36 +1152,48 @@ impl Engine {
             .lock()
             .map_err(|_| "MCP lock unavailable")?
             .remove(&server.id);
-        if draft.clear_credentials {
-            self.providers.delete_integration_secret(&server.id)?;
+        let _write = self.mcp_oauth_writes.lock().await;
+        server.revision = self
+            .store
+            .get::<McpServer>("mcp", &server.id)?
+            .map(|s| s.revision)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut credentials = if draft.clear_credentials {
+            McpCredentials::default()
+        } else {
+            crate::mcp_oauth::load_credentials(&self.providers, &server.id)?
+        };
+        let oauth_changed = credentials.oauth.as_ref().is_some_and(|grant| {
+            server.transport != "http"
+                || !server
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| grant.belongs_to(url))
+        });
+        if oauth_changed {
+            credentials.oauth = None;
         }
-        if draft.env.is_some() || draft.headers.is_some() {
-            let mut secrets = self
-                .providers
-                .integration_secret(&server.id)?
-                .map(|value| {
-                    serde_json::from_str::<McpCredentials>(&value).map_err(|e| e.to_string())
-                })
-                .transpose()?
-                .unwrap_or_default();
-            if let Some(env) = draft.env {
-                secrets.env = env;
-            }
-            if let Some(headers) = draft.headers {
-                secrets.headers = headers;
-            }
-            if secrets.env.is_empty() && secrets.headers.is_empty() {
-                self.providers.delete_integration_secret(&server.id)?;
-            } else {
-                self.providers.set_integration_secret(
-                    &server.id,
-                    &serde_json::to_string(&secrets).map_err(|e| e.to_string())?,
-                )?;
-            }
+        let write_credentials = draft.clear_credentials
+            || oauth_changed
+            || draft.env.is_some()
+            || draft.headers.is_some();
+        if let Some(env) = draft.env {
+            credentials.env = env;
         }
-        server.has_credentials = self.providers.integration_secret(&server.id)?.is_some();
+        if let Some(headers) = draft.headers {
+            credentials.headers = headers;
+        }
+        if write_credentials {
+            crate::mcp_oauth::save_credentials(&self.providers, &server.id, &credentials)?;
+        }
+        server.has_credentials = !credentials.env.is_empty() || !credentials.headers.is_empty();
+        server.oauth_connected = false;
         server.connected = false;
         self.store.put("mcp", &server.id, &server)?;
+        self.mcp_oauth_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        server.oauth_connected = credentials.oauth.is_some();
         self.changed();
         Ok(server)
     }
@@ -1181,15 +1209,22 @@ impl Engine {
             return Err("Enable this MCP server before connecting".into());
         }
         let revision = server.revision;
-        let credentials = self
-            .providers
-            .integration_secret(server_id)?
-            .map(|value| {
-                serde_json::from_str::<McpCredentials>(&value)
-                    .map_err(|_| "Stored MCP credentials are invalid. Save them again.".to_owned())
+        let credentials = crate::mcp_oauth::load_credentials(&self.providers, server_id)?;
+        let authorization = credentials.oauth.as_ref().and_then(|grant| {
+            (server.transport == "http"
+                && server
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| grant.belongs_to(url)))
+            .then(|| {
+                grant.resolver(
+                    server_id.into(),
+                    self.providers.clone(),
+                    self.mcp_oauth_writes.clone(),
+                )
             })
-            .transpose()?
-            .unwrap_or_default();
+        });
+        let remote = server.transport == "http";
         let transport = if server.transport == "stdio" {
             McpTransport::Stdio {
                 command: server.command.ok_or("A command is required")?,
@@ -1202,17 +1237,21 @@ impl Engine {
                 headers: credentials.headers,
             }
         };
-        let definitions = self
-            .tools
-            .connect_mcp(
-                McpConfig {
-                    id: server.id,
-                    name: server.name,
-                    transport,
-                },
-                true,
-            )
-            .await?;
+        let config = McpConfig {
+            id: server.id,
+            name: server.name,
+            transport,
+        };
+        let definitions = match authorization {
+            Some(authorization) => self.tools.connect_mcp_authorized(config, authorization).await,
+            None => self.tools.connect_mcp(config, true).await,
+        }.map_err(|error| {
+            if remote && error.starts_with("MCP HTTP 401") {
+                "MCP server returned HTTP 401. Use browser sign-in for OAuth, or check the saved HTTP credentials.".into()
+            } else {
+                error
+            }
+        })?;
         if self
             .store
             .get::<McpServer>("mcp", server_id)?
@@ -1230,14 +1269,19 @@ impl Engine {
     }
 
     pub async fn delete_mcp_server(&self, server_id: &str) -> Result<(), String> {
+        let _operation = self.reset_operations.read().await;
+        self.ensure_running()?;
         self.cancel_mcp_tasks(server_id)?;
         self.tools.disconnect_mcp(server_id).await?;
         self.mcp_connected
             .lock()
             .map_err(|_| "MCP lock unavailable")?
             .remove(server_id);
+        let _write = self.mcp_oauth_writes.lock().await;
         self.store.remove("mcp", server_id)?;
         self.providers.delete_integration_secret(server_id)?;
+        self.mcp_oauth_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.changed();
         Ok(())
     }

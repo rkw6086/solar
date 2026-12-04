@@ -728,6 +728,7 @@ impl Engine {
             self.store.save_steering(&user_message, &task.id)?;
             let _ = self.events.send(AppEvent::Message(user_message.clone()));
             recipient.push(user_message);
+            self.changed();
             return Ok((task, ChatDelivery::Steered));
         }
         let busy = schedule.busy(&orbit.id);
@@ -822,7 +823,7 @@ impl Engine {
     pub(crate) fn resumable_task(&self, mut task: Task) -> Result<Option<Task>, String> {
         if !matches!(task.status.as_str(), "cancelled" | "interrupted")
             || task.user_message_id.is_none()
-            || self.store.has_resume(&task.id)?
+            || self.store.resume_superseded(&task)?
         {
             return Ok(None);
         }
@@ -865,8 +866,8 @@ impl Engine {
         {
             return Err("This Sprite is disabled or resetting.".into());
         }
-        if self.store.has_resume(task_id)? {
-            return Err("This run has already been resumed.".into());
+        if self.store.resume_superseded(&previous)? {
+            return Err("This conversation already has newer work.".into());
         }
         if automatic
             && (previous.automatic_resume
@@ -877,17 +878,6 @@ impl Engine {
                     .unwrap_or(false))
         {
             return Err("Automatic resume is unavailable for this run.".into());
-        }
-        if automatic
-            && self.store.list::<Task>("tasks")?.iter().any(|task| {
-                task.conversation_id == conversation.id
-                    && task.sprite_id == conversation.lead_sprite_id
-                    && task.user_message_id.is_some()
-                    && (task.created_at.as_str(), task.id.as_str())
-                        > (previous.created_at.as_str(), previous.id.as_str())
-            })
-        {
-            return Err("This conversation already has newer work.".into());
         }
         // Validate the archived request before accepting a new pending run.
         let stopped_task_id = previous.id.clone();
@@ -4067,8 +4057,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cancelled_queued_input_is_excluded_from_future_requests() {
+    #[tokio::test]
+    async fn cancelled_queued_input_is_excluded_from_future_requests() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
@@ -4100,6 +4090,14 @@ mod tests {
             automatic_resume: false,
         };
         engine.store.put("tasks", &task.id, &task).unwrap();
+        assert!(engine.resumable_task(task.clone()).unwrap().is_none());
+        assert!(!engine.bootstrap().unwrap().tasks[0].can_resume);
+        assert!(
+            engine
+                .resume_task(&task.id)
+                .unwrap_err()
+                .contains("newer work")
+        );
         let history = engine
             .input_context(&chat, "assistant", &next.id)
             .unwrap()

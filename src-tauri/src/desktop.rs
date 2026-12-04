@@ -475,6 +475,20 @@ async fn connect_mcp(engine: AppState<'_>, id: String) -> Result<usize, String> 
     engine.connect_mcp(&id).await
 }
 #[tauri::command]
+async fn connect_mcp_oauth(
+    app: tauri::AppHandle,
+    engine: AppState<'_>,
+    id: String,
+) -> Result<usize, String> {
+    engine
+        .connect_mcp_oauth(&id, move |url| {
+            app.opener()
+                .open_url(url, None::<String>)
+                .map_err(|_| "Could not open the MCP sign-in page in your browser.".into())
+        })
+        .await
+}
+#[tauri::command]
 async fn delete_mcp_server(engine: AppState<'_>, id: String) -> Result<(), String> {
     engine.delete_mcp_server(&id).await
 }
@@ -1697,6 +1711,7 @@ pub fn run() {
             crate::mcp_setup::import_mcp_servers,
             crate::mcp_setup::save_mcp_json,
             connect_mcp,
+            connect_mcp_oauth,
             delete_mcp_server,
             open_launcher,
             open_orbit_settings,

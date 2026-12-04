@@ -127,6 +127,25 @@ function savePreview() {
   window.dispatchEvent(new Event(previewEvent));
 }
 
+function previewHasNewerWork(task: Task) {
+  return preview.tasks.some(other => other.conversationId === task.conversationId
+    && (other.resumedFromTaskId === task.id || (other.userMessageId && other.createdAt > task.createdAt)))
+    || preview.messages.some(message => message.conversationId === task.conversationId && message.role === "user"
+      && message.id !== task.userMessageId && message.taskId !== task.id && message.createdAt > task.createdAt);
+}
+
+function previewCanResume(task: Task) {
+  return Boolean(task.canResume && (task.status === "cancelled" || task.status === "interrupted")
+    && !previewHasNewerWork(task));
+}
+
+function dismissPreviewRecoveries(conversationId: string) {
+  for (const task of preview.tasks) {
+    if (task.conversationId === conversationId && (task.status === "cancelled" || task.status === "interrupted"))
+      task.canResume = false;
+  }
+}
+
 function replaceById<T extends { id: string }>(items: T[], item: T): T[] {
   return items.some((existing) => existing.id === item.id)
     ? items.map((existing) => (existing.id === item.id ? item : existing))
@@ -201,7 +220,9 @@ async function previewCommand(
       return;
     case "get_bootstrap": {
       const { messages: _messages, memories: _memories, threadTasks: _threadTasks, ...bootstrap } = preview;
-      return structuredClone({ ...bootstrap, attentionItems: previewAttention });
+      const tasks = bootstrap.tasks.map(task => task.canResume && !previewCanResume(task)
+        ? { ...task, canResume: false } : task);
+      return structuredClone({ ...bootstrap, tasks, attentionItems: previewAttention });
     }
     case "save_onboarding_progress": {
       const step = requiredString(args, "step");
@@ -395,6 +416,7 @@ async function previewCommand(
       const taskId = recipient?.id ?? crypto.randomUUID();
       const userMessageId = crypto.randomUUID();
       const attachments = previewAttachments.commit(conversationId, attachmentIds);
+      dismissPreviewRecoveries(conversationId);
       const withdrew = delivery === "steered" && withdrawPreviewApprovals(taskId);
       if (withdrew && current) {
         current.status = "running";
@@ -406,6 +428,7 @@ async function previewCommand(
       preview.messages.push({
         id: userMessageId,
         conversationId,
+        taskId,
         role: "user",
         content,
         attachments,
@@ -543,6 +566,7 @@ async function previewCommand(
       return;
     }
     case "connect_mcp":
+    case "connect_mcp_oauth":
       throw new Error("MCP connections run in the native Solar app.");
     case "delete_mcp_server":
       preview.mcpServers = preview.mcpServers?.filter(
@@ -619,7 +643,7 @@ async function previewCommand(
         const withdrew = withdrawPreviewApprovals(task.id);
         task.status = "cancelled";
         task.summary = "Stopped";
-        task.canResume = Boolean(task.userMessageId);
+        task.canResume = Boolean(task.userMessageId && !previewHasNewerWork(task));
         preview.messages.push({ id: crypto.randomUUID(), conversationId: task.conversationId,
           spriteId: task.spriteId, taskId: task.id, role: "system", content: "Run stopped.", createdAt: now() });
         savePreview();
@@ -630,21 +654,20 @@ async function previewCommand(
     case "get_resumable_task": {
       const taskId = requiredString(args, "taskId");
       const task = preview.tasks.find(item => item.id === taskId);
-      return task?.canResume && ["cancelled", "interrupted"].includes(task.status) &&
-        !preview.tasks.some(item => item.resumedFromTaskId === taskId) ? task : null;
+      return task && previewCanResume(task) ? task : null;
     }
     case "resume_task": {
       const taskId = requiredString(args, "taskId");
       const previous = preview.tasks.find(item => item.resumedFromTaskId === taskId);
       if (previous) return previous;
       const task = preview.tasks.find(item => item.id === taskId);
-      if (!task?.canResume || !["cancelled", "interrupted"].includes(task.status)) throw new Error("This run cannot be resumed.");
+      if (!task || !previewCanResume(task)) throw new Error("This run cannot be resumed.");
       const busy = preview.tasks.some(item => item.spriteId === task.spriteId && activeTask(item));
       const next: Task = { id: crypto.randomUUID(), conversationId: task.conversationId, spriteId: task.spriteId,
         userMessageId: task.userMessageId, resumedFromTaskId: task.id, status: busy ? "queued" : "completed",
         summary: busy ? "Queued to resume" : "Resume preview saved", createdAt: now() };
       preview.tasks.push(next);
-      task.canResume = false;
+      dismissPreviewRecoveries(task.conversationId);
       savePreview();
       return next;
     }

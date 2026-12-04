@@ -15,7 +15,7 @@ mod shell_scope;
 mod shell_session;
 
 pub use home_import::{HomeImportPlan, search_user_home};
-pub use mcp::{McpConfig, McpServerInfo, McpTransport};
+pub use mcp::{McpAuthorization, McpConfig, McpServerInfo, McpTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use shell_session::{OrbitShellSetup, orbit_shell_setup, orbit_shell_setup_for_context};
@@ -244,6 +244,13 @@ impl ToolBroker {
         allow_host_execution: bool,
     ) -> Result<Vec<ToolDefinition>, String> {
         self.mcp.connect(config, allow_host_execution).await
+    }
+    pub async fn connect_mcp_authorized(
+        &self,
+        config: McpConfig,
+        authorization: McpAuthorization,
+    ) -> Result<Vec<ToolDefinition>, String> {
+        self.mcp.connect_authorized(config, authorization).await
     }
     pub async fn disconnect_mcp(&self, id: &str) -> Result<(), String> {
         self.mcp.disconnect(id).await

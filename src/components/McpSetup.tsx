@@ -6,6 +6,7 @@ import type { McpServer } from "../types";
 import { errorText } from "../types";
 import { Modal } from "./Modal";
 import { MCP_PRESETS, presetJson } from "./mcpPresets";
+import { isFigmaRemoteMcp, supportsMcpBrowserSignIn } from "./mcpPreview";
 import { completedMcpKeys, formatMcpJson, importableMcpKeys, initialMcpForm, mcpEditorJson, mcpFormJson, mcpJsonEnabled, mcpJsonForm, missingMcpInputs, selectedMcpInputValues, setMcpJsonEnabled } from "./mcpSetupHelpers";
 import type { McpImportPreview, McpImportResult, McpImportSource } from "./mcpSetupHelpers";
 import "./mcpSetup.css";
@@ -38,6 +39,7 @@ export function McpForm({ existing, onClose, onSaved }: {
   const pending = useRef(false);
   const mounted = useRef(true);
   const preset = MCP_PRESETS.find(item => item.id === presetId);
+  const hasSavedCredentials = existing?.hasCredentials || existing?.oauthConnected;
   const close = useCallback(() => { if (!pending.current) onClose(); }, [onClose]);
 
   useEffect(() => {
@@ -252,7 +254,11 @@ export function McpForm({ existing, onClose, onSaved }: {
               <option value="http">Remote service (Streamable HTTP)</option><option value="stdio">Local process (stdio)</option>
             </select></label>
             {manual.transport === "http" ? <label className="field"><span>Server URL</span><input type="url" required value={manual.url} placeholder="https://example.com/mcp"
-              onChange={event => { setManual(current => ({ ...current, url: event.target.value })); setLastEdited("form"); }} /></label> : <>
+              onChange={event => { setManual(current => ({ ...current, url: event.target.value })); setLastEdited("form"); }} />
+              {supportsMcpBrowserSignIn(manual) && <small>{isFigmaRemoteMcp(manual)
+                ? "Figma uses browser sign-in for clients in its hosted MCP catalog."
+                : "For services that use OAuth, save the server and choose Sign in with browser in Connections."}</small>}
+            </label> : <>
               <label className="field"><span>Executable</span><input required value={manual.command} placeholder="npx"
                 onChange={event => { setManual(current => ({ ...current, command: event.target.value })); setLastEdited("form"); }} /></label>
               <label className="field"><span>Arguments <span className="optional">JSON array</span></span><textarea rows={3} value={manual.argsText} placeholder={'["--option", "value"]'} spellCheck={false}
@@ -266,6 +272,7 @@ export function McpForm({ existing, onClose, onSaved }: {
               <small>{native ? "Saved in private files under ~/.solar/credentials. Leave blank to retain saved values; use {} to clear this group." : "The browser preview discards credentials."}</small>
             </label>
             {existing?.hasCredentials && <div className="mcp-secret-note"><ShieldCheck size={16} /><p>This server has saved credentials. Their values stay hidden unless you replace them.</p></div>}
+            {existing?.oauthConnected && <div className="mcp-secret-note"><ShieldCheck size={16} /><p>Browser sign-in is saved for this server. You can sign in again in Connections.</p></div>}
           </>}
           {mode === "json" && <>
             <div className="mcp-json-heading"><div><h3>Server configuration</h3><p>Paste the JSON from the service’s setup instructions.</p></div><button type="button" className="button button-secondary button-small" onClick={() => {
@@ -280,7 +287,7 @@ export function McpForm({ existing, onClose, onSaved }: {
               ? "Saved credentials are hidden. Leave env and headers out to keep them; an empty object clears that group."
               : native ? "Credentials in env or headers are saved in Solar’s private credential storage." : "The browser preview does not store credentials."}</p></div>
           </>}
-          {existing?.hasCredentials && <label className="check-row"><input type="checkbox" checked={clearCredentials} onChange={event => setClearCredentials(event.target.checked)} /><span>Remove this server’s saved credentials</span></label>}
+          {hasSavedCredentials && <label className="check-row"><input type="checkbox" checked={clearCredentials} onChange={event => setClearCredentials(event.target.checked)} /><span>Remove this server’s saved credentials</span></label>}
           {mode !== "import" && (mode === "form" || mode === "json" || !!preset) && <label className="check-row"><input type="checkbox" checked={enabled} onChange={event => {
             const checked = event.target.checked;
             if (mode === "json") {

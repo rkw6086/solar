@@ -1185,6 +1185,7 @@ mod tests {
             enabled: false,
             connected: false,
             has_credentials: false,
+            oauth_connected: false,
             revision: 1,
         };
         store.put("mcp", "My-Server", &server("My-Server")).unwrap();

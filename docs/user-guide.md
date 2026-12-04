@@ -133,7 +133,7 @@ Choose **Settings → Work and connections → Messages sent while working**. Th
 
 You can include attachments in either mode. Messages already queued keep their place if you switch modes. The chat confirms how Solar handled your message. **Stop** remains available separately.
 
-Select **Resume** on a cancelled or interrupted run to continue its request in the same chat. The button disappears when you select it and returns if Solar cannot start the continuation. Solar feeds the Sprite the saved instructions and tool results. It asks the Sprite to check the outcome of interrupted actions before repeating them.
+Select **Resume** on the latest cancelled or interrupted run to continue its request in the same chat. Once Solar accepts a continuation or a new message, it removes the older Resume actions in that thread. Solar feeds the Sprite the saved instructions and tool results and asks it to check the outcome of interrupted actions before repeating them.
 
 Under **Settings → Work and connections**, enable **Automatically resume interrupted Sprite runs** to try once after an unexpected interruption or a restart that left work running, including when you quit and reopen Solar. A run you resumed manually can also recover once. The setting starts off. Pressing **Stop** keeps the run stopped until you select **Resume**.
 
@@ -222,6 +222,10 @@ Control is limited to the shared display. You can stop sharing through Solar or 
 ### MCP services
 
 MCP connects Solar to additional tool services. Add a server in **Connections**, enable it, and connect it. Solar supports local stdio servers and remote Streamable HTTP services.
+
+For a remote HTTPS server that uses OAuth, save its URL and choose **Sign in with browser** on the server’s card. Approve access in your browser and return to Solar. The card shows whether sign-in is saved, and **Sign in again** lets you renew or change that authorization.
+
+Figma limits access to its hosted MCP server to clients in its catalog. If the hosted connection is unavailable, eligible Figma plans can use the Desktop MCP server instead. Enable it in Figma desktop’s Dev Mode and connect Solar to `http://127.0.0.1:3845/mcp` as a Streamable HTTP server. [Figma hosted server setup](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/) · [Figma desktop server setup](https://developers.figma.com/docs/figma-mcp-server/local-server-installation/)
 
 Use the literal `{workspace}` placeholder when a local MCP server should start in the requesting Sprite’s working folder. Local servers use your account environment and permissions; their explicit environment settings can override inherited values. Remote services use their own authentication and access rules.
 

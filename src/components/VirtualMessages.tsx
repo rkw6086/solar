@@ -64,7 +64,7 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
 });
 
 export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, orbits, leadOrbit, servers, onError,
-  tasks, conversationId, noticeTaskIds, loaded }: {
+  tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, recoveryPaused, loaded }: {
   messages: Message[];
   keys: string[];
   scrollPane: RefObject<HTMLDivElement | null>;
@@ -75,9 +75,14 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
   tasks: Task[];
   conversationId: string;
   noticeTaskIds: ReadonlySet<string>;
+  latestUserMessageId?: string;
+  dismissedRecoveryIds: ReadonlySet<string>;
+  recoveryPaused: boolean;
   loaded: boolean;
 }) {
-  const { records, resume, recent, lookup } = useRunRecovery(tasks, conversationId);
+  const { records, resume, recent, lookup } = useRunRecovery({
+    tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, paused: recoveryPaused, onError,
+  });
   // Older installations did not link the original notice to its task. Show
   // the latest actionable run separately so two identical notices cannot
   // accidentally resume the wrong task.

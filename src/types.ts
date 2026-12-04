@@ -213,6 +213,7 @@ export interface McpServer {
   url?: string;
   enabled: boolean;
   connected?: boolean;
+  oauthConnected?: boolean;
   hasCredentials?: boolean;
 }
 

@@ -22,6 +22,7 @@ import type { Bootstrap, ChatAttachment, Conversation, SendMessageReceipt } from
 import { Planet } from "./Planet";
 import { useConversationMessages } from "./useConversationMessages";
 import { VirtualMessages } from "./VirtualMessages";
+import { knownRecoveryIds } from "./RunRecovery";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
@@ -57,6 +58,8 @@ export function Chat({
     : undefined;
   const [hasDraft, setHasDraft] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
+  const [dismissedRecoveryIds, setDismissedRecoveryIds] = useState(() => new Set<string>());
   const [deliveryNotice, setDeliveryNotice] = useState<{ text: string } | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [addingAttachments, setAddingAttachments] = useState(false);
@@ -65,7 +68,7 @@ export function Chat({
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const { messages, keys, noticeTaskIds, loaded } = useConversationMessages(conversation.id, setError);
+  const { messages, keys, noticeTaskIds, latestUserMessageId, loaded } = useConversationMessages(conversation.id, setError);
   const messagePane = useRef<HTMLDivElement>(null);
   const messageContent = useRef<HTMLDivElement>(null);
   const userScrollUntil = useRef(0);
@@ -168,6 +171,7 @@ export function Chat({
     setRemovingAttachment(null);
     setDraggingFiles(false);
     setSending(false);
+    setDismissedRecoveryIds(new Set());
     setDeliveryNotice(null);
     followMessages.current = true;
     userScrollUntil.current = 0;
@@ -194,6 +198,7 @@ export function Chat({
   function setDraft(value: string) {
     if (textarea.current) textarea.current.value = value;
     setHasDraft(Boolean(value.trim()));
+    setSendFailed(false);
   }
 
   async function send() {
@@ -203,12 +208,16 @@ export function Chat({
     const attachmentIds = attachments.map(attachment => attachment.id);
     const request = ++sendRevision.current;
     sendingRequest.current = conversationId;
+    const previousRecoveries = knownRecoveryIds(data.tasks, conversationId, noticeTaskIds);
     setSending(true);
+    setSendFailed(false);
     setDeliveryNotice(null);
     setError("");
     try {
       const receipt = await api<SendMessageReceipt>("send_message", { conversationId, content, attachmentIds });
       if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
+      previousRecoveries.delete(receipt.taskId);
+      if (previousRecoveries.size) setDismissedRecoveryIds(dismissed => new Set([...dismissed, ...previousRecoveries]));
       if (receipt.delivery === "steered") setDeliveryNotice({ text: "Accepted for the current run. The Sprite can use your message at its next model turn." });
       else if (receipt.delivery === "queued") setDeliveryNotice({ text: "Queued for a separate run when the Sprite is available." });
       else if (running.length) setDeliveryNotice({ text: "Started a new run for your message." });
@@ -217,7 +226,10 @@ export function Chat({
       setAttachments([]);
       textarea.current?.focus();
     } catch (failure) {
-      if (mounted.current && activeConversation.current === conversationId && request === sendRevision.current) setError(errorText(failure));
+      if (mounted.current && activeConversation.current === conversationId && request === sendRevision.current) {
+        setSendFailed(true);
+        setError(errorText(failure));
+      }
     } finally {
       if (request === sendRevision.current) {
         sendingRequest.current = null;
@@ -509,6 +521,8 @@ export function Chat({
           messages={messages} keys={keys} scrollPane={messagePane}
           orbits={data.orbits} leadOrbit={orbit} servers={data.mcpServers}
           conversationId={conversation.id} tasks={data.tasks} noticeTaskIds={noticeTaskIds} loaded={loaded}
+          latestUserMessageId={latestUserMessageId} dismissedRecoveryIds={dismissedRecoveryIds}
+          recoveryPaused={sending || (!sendFailed && (hasDraft || attachments.length > 0))}
           onError={setError} />
         {running.length > 0 && (
           <div className="thinking-indicator">
@@ -612,6 +626,7 @@ export function Chat({
             onChange={event => {
               const filled = Boolean(event.target.value.trim());
               if (filled !== hasDraft) setHasDraft(filled);
+              if (sendFailed) setSendFailed(false);
             }}
             onPaste={event => {
               const files = [...event.clipboardData.items].filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => !!file);
