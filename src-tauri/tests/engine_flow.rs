@@ -588,10 +588,11 @@ async fn cancelling_an_approval_preserves_tool_pairs_for_queued_followup() {
             .iter()
             .any(|m| m["role"] == "tool" && m["tool_call_id"] == "cancelled_call")
     );
+    // Rig can join the interruption notice and the queued follow-up into one
+    // user turn. The request must still reach the model exactly once.
     assert_eq!(
-        history
-            .iter()
-            .filter(|m| m["role"] == "user" && m["content"] == "Second request")
+        wire_user_text(&requests[1])
+            .matches("Second request")
             .count(),
         1
     );
