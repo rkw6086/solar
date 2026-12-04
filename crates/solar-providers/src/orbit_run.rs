@@ -6,11 +6,12 @@
 
 use std::collections::BTreeSet;
 
-use rig_agent::agent::hook::{InvalidToolCallAction, RetryRequest};
-use rig_agent::agent::run::{AgentRun, AgentRunStep, ModelTurn, ModelTurnOutcome};
 use rig_agent::completion::PromptError;
-use rig_core::OneOrMany;
-use rig_core::message::{AssistantContent, Message, UserContent};
+use rig_agent::run::{
+    AgentRun, AgentRunStep, InvalidToolCallAction, ModelTurn, ModelTurnOutcome, PendingToolCall,
+    RetryRequest, TurnPolicy,
+};
+use rig_core::message::{AssistantContent, AssistantMessage, Message};
 use serde::{Deserialize, Serialize};
 use solar_agent_core::{
     CompletedModelTurn, ContentPart, ConversationMessage, MessageContent, MessageRole, ToolCall,
@@ -19,10 +20,11 @@ use solar_agent_core::{
 
 use crate::rig_conversion::{
     rig_messages_to_solar, rig_tool_call_to_solar, rig_usage_to_solar, solar_messages_to_rig,
-    solar_tool_result_to_rig, solar_usage_to_rig,
+    solar_tool_result_output, solar_usage_to_rig,
 };
 
-const FORMAT_VERSION: u8 = 1;
+mod legacy;
+const FORMAT_VERSION: u8 = 2;
 
 #[derive(Clone, Debug)]
 pub enum OrbitStep {
@@ -43,12 +45,12 @@ struct EffectReceipt {
     call: ToolCall,
     started: bool,
     result: Option<ToolResult>,
-    /// Rig may settle an invalid tool call without sending it to Solar.
-    /// Keep its exact protocol result while recording the denied status.
-    preresolved: Option<UserContent>,
+    /// Rig ties each tool answer to the issuing turn and position.
+    pending: PendingToolCall,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "legacy::Envelope")]
 pub struct RigOrbitRun {
     format_version: u8,
     id: String,
@@ -107,24 +109,7 @@ impl RigOrbitRun {
 
     pub fn usage(&self) -> Usage {
         let current = rig_usage_to_solar(self.rig_run.usage());
-        Usage {
-            input_tokens: self
-                .prior_usage
-                .input_tokens
-                .saturating_add(current.input_tokens),
-            output_tokens: self
-                .prior_usage
-                .output_tokens
-                .saturating_add(current.output_tokens),
-            cached_input_tokens: self
-                .prior_usage
-                .cached_input_tokens
-                .saturating_add(current.cached_input_tokens),
-            cache_creation_input_tokens: self
-                .prior_usage
-                .cache_creation_input_tokens
-                .saturating_add(current.cache_creation_input_tokens),
-        }
+        combined_usage(&self.prior_usage, current)
     }
 
     /// Start a fresh Rig prompt inside this Solar task, keeping the exact settled
@@ -198,8 +183,11 @@ impl RigOrbitRun {
                     .collect(),
             });
         }
+        if self.awaiting_model {
+            return Err("PromptCancelled: a model response is pending".into());
+        }
         let step = self.rig_run.next_step().map_err(|error| match error {
-            PromptError::MaxTurnsError { max_turns, .. } => format!(
+            PromptError::MaxTurns { max_turns, .. } => format!(
                 "Reached the {}-turn limit. To continue without this limit, select Unlimited in Settings → Work and connections → Model turns per run, then send a follow-up in this thread.", self.prior_turns.saturating_add(max_turns)
             ),
             other => other.to_string(),
@@ -222,25 +210,37 @@ impl RigOrbitRun {
                 self.effects = calls
                     .into_iter()
                     .map(|pending| {
-                        let call = rig_tool_call_to_solar(&pending.tool_call);
-                        let result = if pending.preresolved_result.is_some() {
-                            Some(denied_result(&call.id, "Rig rejected this tool call"))
-                        } else if !call.arguments.is_object() {
-                            Some(denied_result(
-                                &call.id,
-                                "Tool arguments must be a JSON object; no action was executed",
-                            ))
-                        } else {
-                            None
+                        let (call, result) = match &pending {
+                            PendingToolCall::Execute(exec) => {
+                                (rig_tool_call_to_solar(exec.tool_call()), None)
+                            }
+                            PendingToolCall::Malformed(bad) => {
+                                let id = bad.id().wire().into_owned();
+                                let result = denied_result(
+                                    &id,
+                                    "Tool arguments must be a JSON object; no action was executed",
+                                );
+                                (
+                                    ToolCall {
+                                        id,
+                                        name: bad.name().as_str().to_owned(),
+                                        arguments: serde_json::Value::String(
+                                            bad.raw_arguments().to_owned(),
+                                        ),
+                                    },
+                                    Some(result),
+                                )
+                            }
+                            _ => return Err("Unsupported Rig pending tool call".to_owned()),
                         };
-                        EffectReceipt {
+                        Ok(EffectReceipt {
                             call,
                             started: false,
                             result,
-                            preresolved: pending.preresolved_result,
-                        }
+                            pending,
+                        })
                     })
-                    .collect();
+                    .collect::<Result<_, String>>()?;
                 Ok(OrbitStep::Tools {
                     calls: self
                         .effects
@@ -251,7 +251,7 @@ impl RigOrbitRun {
                 })
             }
             AgentRunStep::Done(response) => Ok(OrbitStep::Done {
-                text: response.output,
+                text: response.output(),
             }),
         }
     }
@@ -287,26 +287,27 @@ impl RigOrbitRun {
                 }),
         );
         let choice = if parts.is_empty() {
-            OneOrMany::one(AssistantContent::text(""))
+            vec![AssistantContent::text("")]
         } else {
             let converted = solar_messages_to_rig(vec![ConversationMessage {
                 role: MessageRole::Assistant,
                 content: MessageContent::MultiPart(parts),
             }])
             .map_err(|e| e.to_string())?;
-            let Message::Assistant { content, .. } = converted.into_iter().next().unwrap() else {
+            let Message::Assistant(message) = converted.into_iter().next().unwrap() else {
                 return Err("Expected an assistant response".into());
             };
-            content
+            message.content
         };
         let mut candidate = self.rig_run.clone();
         let mut outcome = candidate
             .model_response(ModelTurn::new(
-                None,
+                AssistantMessage::default(),
                 choice,
                 solar_usage_to_rig(&turn.usage),
-                turn.advertised_tools.clone(),
-                turn.advertised_tools,
+                TurnPolicy::new(turn.advertised_tools.into_iter().collect(), None, None)
+                    .map_err(|e| e.to_string())?,
+                serde_json::Value::Null,
             ))
             .map_err(|e| e.to_string())?;
         while let ModelTurnOutcome::NeedsResolution(context) = outcome {
@@ -371,18 +372,32 @@ impl RigOrbitRun {
             .effects
             .iter()
             .map(|effect| {
-                if let Some(result) = &effect.preresolved {
-                    return Ok(result.clone());
-                }
                 let result = effect
                     .result
                     .clone()
                     .ok_or("A Sprite tool call is still awaiting its result")?;
-                solar_tool_result_to_rig(result).map_err(|e| e.to_string())
+                if result.call_id != effect.call.id {
+                    return Err("Mismatched tool receipt in Sprite run checkpoint".into());
+                }
+                Ok::<_, String>(match effect.pending.clone() {
+                    PendingToolCall::Execute(exec)
+                        if exec.id().wire().as_ref() == effect.call.id.as_str()
+                            && exec.name().as_str() == effect.call.name =>
+                    {
+                        exec.answer(solar_tool_result_output(result))
+                    }
+                    PendingToolCall::Malformed(bad)
+                        if bad.id().wire().as_ref() == effect.call.id.as_str()
+                            && bad.name().as_str() == effect.call.name =>
+                    {
+                        bad.answer(Some(InvalidToolCallAction::skip(result.content)))
+                    }
+                    _ => return Err("Unsupported or mismatched pending Rig tool call".to_owned()),
+                })
             })
             .collect::<Result<Vec<_>, String>>()?;
         let mut candidate = self.rig_run.clone();
-        candidate.tool_results(results).map_err(|e| e.to_string())?;
+        candidate.answer_all(results).map_err(|e| e.to_string())?;
         self.rig_run = candidate;
         self.effects.clear();
         Ok(())
@@ -402,21 +417,7 @@ impl RigOrbitRun {
         }
         for effect in &mut self.effects {
             if effect.result.is_none() {
-                effect.result = Some(ToolResult {
-                    call_id: effect.call.id.clone(),
-                    content: if effect.started {
-                        "The task stopped after this action started. Its outcome is unknown; it was not replayed."
-                    } else {
-                        "The task stopped before this action was executed. It was not replayed."
-                    }
-                    .into(),
-                    status: if effect.started {
-                        ToolResultStatus::Error
-                    } else {
-                        ToolResultStatus::Cancelled
-                    },
-                    images: Vec::new(),
-                });
+                effect.result = Some(stopped_effect(&effect.call.id, effect.started));
             }
         }
         if !self.effects.is_empty() {
@@ -446,6 +447,37 @@ impl RigOrbitRun {
             return Err(reason.clone());
         }
         Ok(())
+    }
+}
+
+fn combined_usage(prior: &Usage, current: Usage) -> Usage {
+    Usage {
+        input_tokens: prior.input_tokens.saturating_add(current.input_tokens),
+        output_tokens: prior.output_tokens.saturating_add(current.output_tokens),
+        cached_input_tokens: prior
+            .cached_input_tokens
+            .saturating_add(current.cached_input_tokens),
+        cache_creation_input_tokens: prior
+            .cache_creation_input_tokens
+            .saturating_add(current.cache_creation_input_tokens),
+    }
+}
+
+fn stopped_effect(id: &str, started: bool) -> ToolResult {
+    ToolResult {
+                    call_id: id.to_owned(),
+                    content: if started {
+                        "The task stopped after this action started. Its outcome is unknown; it was not replayed."
+                    } else {
+                        "The task stopped before this action was executed. It was not replayed."
+                    }
+                    .into(),
+                    status: if started {
+                        ToolResultStatus::Error
+                    } else {
+                        ToolResultStatus::Cancelled
+                    },
+                    images: Vec::new(),
     }
 }
 
@@ -646,21 +678,18 @@ mod tests {
             "",
         ))
         .unwrap();
-        let OrbitStep::Tools { calls } = run.next_step().unwrap() else {
-            panic!("expected tool step")
-        };
-        assert!(calls.is_empty());
+        // Rig 0.47 settles a fully skipped batch without calling out to the
+        // host and immediately requests the next model turn.
+        assert!(matches!(
+            run.next_step().unwrap(),
+            OrbitStep::Model { turn: 2, .. }
+        ));
         assert!(run.record_tool_started("unknown").is_err());
-        run.commit_tool_batch().unwrap();
         let history = history_json(&run);
         assert!(history.contains("unknown"));
         assert!(history.contains("not advertised"));
         assert!(history.contains("known"));
         assert!(history.contains("not executed"));
-        assert!(matches!(
-            run.next_step().unwrap(),
-            OrbitStep::Model { turn: 2, .. }
-        ));
     }
 
     #[test]
@@ -672,9 +701,9 @@ mod tests {
         run.accept_model_turn(turn(vec![malformed], "")).unwrap();
         assert!(matches!(run.next_step().unwrap(), OrbitStep::Tools { calls } if calls.is_empty()));
         run.commit_tool_batch().unwrap();
-        let history = history_json(&run);
-        assert!(history.contains("bad-arguments"));
-        assert!(history.contains("[ERROR] Tool arguments must be a JSON object"));
+        assert!(matches!(&run.history().unwrap().last().unwrap().content,
+            MessageContent::ToolResult { tool_use_id, content, is_error: true }
+            if tool_use_id == "bad-arguments" && content.contains("Tool arguments must be a JSON object")));
     }
 
     #[test]
@@ -724,6 +753,27 @@ mod tests {
         let after = serde_json::to_value(&restored).unwrap();
         restored.interrupt("again").unwrap();
         assert_eq!(serde_json::to_value(restored).unwrap(), after);
+    }
+
+    #[test]
+    fn checkpoint_receipt_cannot_settle_a_different_rig_call() {
+        let mut current = run(2);
+        current.next_step().unwrap();
+        current
+            .accept_model_turn(turn(vec![call("read", "files_read")], ""))
+            .unwrap();
+        current.next_step().unwrap();
+        current.record_tool_started("read").unwrap();
+        current.record_tool_result(result("read", "saved")).unwrap();
+        let mut stored = serde_json::to_value(current).unwrap();
+        stored["effects"][0]["result"]["call_id"] = "wrong-id".into();
+        let mut restored: RigOrbitRun = serde_json::from_value(stored).unwrap();
+        assert!(
+            restored
+                .commit_tool_batch()
+                .unwrap_err()
+                .contains("Mismatched tool receipt")
+        );
     }
 
     #[test]
@@ -799,6 +849,54 @@ mod tests {
         run.accept_model_turn(turn(vec![], "Finished")).unwrap();
         assert!(matches!(run.next_step().unwrap(), OrbitStep::Done { text } if text == "Finished"));
         assert_eq!(run.usage().input_tokens, 1300);
+    }
+
+    #[test]
+    fn live_v1_tool_receipts_migrate_without_replaying_any_call() {
+        // Serialized by Solar's actual Rig 0.41 runner after three proposals,
+        // one completed receipt and a second start receipt.
+        let mut recovered: RigOrbitRun =
+            serde_json::from_str(include_str!("orbit_run/fixtures/v1-partial-tools.json")).unwrap();
+        assert_eq!(recovered.id(), "rig-v1-run");
+        assert_eq!(
+            (
+                recovered.turn(),
+                recovered.usage().input_tokens,
+                recovered.usage().output_tokens
+            ),
+            (1, 17, 4)
+        );
+        assert!(recovered.is_terminal());
+        assert!(recovered.next_step().is_err());
+        recovered.interrupt("Restarted").unwrap();
+        let history = recovered.history().unwrap();
+        let encoded = serde_json::to_string(&history).unwrap();
+        for label in [
+            "receipt from v1",
+            "Its outcome is unknown",
+            "before this action was executed",
+        ] {
+            assert_eq!(encoded.matches(label).count(), 1, "{encoded}");
+        }
+        let json = serde_json::to_value(&recovered).unwrap();
+        assert_eq!(json["format_version"], 2);
+        let restored: RigOrbitRun = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.history().unwrap(), history);
+        assert!(restored.is_terminal());
+    }
+
+    #[test]
+    fn accepted_v1_proposals_get_cancelled_receipts_before_migration() {
+        let mut old: RigOrbitRun =
+            serde_json::from_str(include_str!("orbit_run/fixtures/v1-accepted-tools.json"))
+                .unwrap();
+        assert!(old.is_terminal() && old.next_step().is_err());
+        let archive = history_json(&old);
+        assert_eq!(
+            archive.matches("before this action was executed").count(),
+            3
+        );
+        assert!(!archive.contains("Its outcome is unknown"));
     }
 
     #[test]

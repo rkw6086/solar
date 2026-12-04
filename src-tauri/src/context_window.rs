@@ -6,6 +6,7 @@ pub(crate) const WORKING_WINDOW: usize = 32_768;
 
 pub(crate) struct CompactedContext {
     pub(crate) summary: String,
+    pub(crate) trigger_tokens: usize,
     /// Most recent user request if the cut passed it during a long tool loop.
     pub(crate) anchor: Option<ConversationMessage>,
     pub(crate) messages: Vec<ConversationMessage>,
@@ -227,6 +228,7 @@ pub(crate) fn compact(
     );
     CompactedContext {
         summary,
+        trigger_tokens: trigger,
         anchor,
         messages: tail,
         folded,

@@ -127,7 +127,12 @@ impl Engine {
                 "info",
                 "context_compacted",
                 "Updated the working context",
-                json!({"messages_folded": view.folded}),
+                json!({
+                    "messages_folded": view.folded,
+                    "history_budget_tokens": budget,
+                    "compaction_trigger_tokens": view.trigger_tokens,
+                    "after_provider_rejection": force,
+                }),
             );
         }
         // Save the context and pending Rig step atomically before contacting the provider.

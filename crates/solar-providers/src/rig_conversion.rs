@@ -1,57 +1,45 @@
 //! Boundaries between Solar's UI/tool types and Rig's canonical conversation.
-//!
-//! Rig should retain the authoritative run history. Solar has a smaller message
-//! vocabulary: a tool's provider item ID, extra provider metadata, and encrypted
-//! reasoning cannot all be represented by `ConversationMessage`.
+//! Rig retains provider-native history; the Solar projection rejects content it
+//! cannot represent instead of silently discarding signed or encrypted payloads.
+use std::borrow::Borrow;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use rig_core::OneOrMany;
 use rig_core::completion::Usage as RigUsage;
 use rig_core::message::{
-    AssistantContent, DocumentSourceKind, Image, ImageMediaType, Message, MimeType,
-    ReasoningContent, ToolCall as RigToolCall, ToolFunction, ToolResult as RigToolResult,
-    ToolResultContent, UserContent,
+    AssistantContent, DocumentSourceKind, Image, Message, MimeType, ToolCall as RigToolCall,
+    ToolFunction, ToolResult as RigToolResult, ToolResultContent, UserContent,
 };
 use solar_agent_core::{
     AgentError, AgentErrorKind, ContentPart, ConversationMessage, MessageContent, MessageRole,
     ToolCall, ToolResult, ToolResultStatus, Usage,
 };
 
-/// Use the same provider-tested conversion as the existing subscription paths.
-/// Raw image bytes are retained here; provider adapters choose their wire format.
 pub fn solar_messages_to_rig(
     messages: Vec<ConversationMessage>,
 ) -> Result<Vec<Message>, AgentError> {
-    messages
-        .into_iter()
-        .map(|message| crate::request::convert_message(message, false))
-        .collect()
+    crate::request::convert_messages(messages, false)
 }
 
-/// Convert representable Rig history for Solar's UI/persistence boundary.
-///
-/// Tool call correlation uses `call_id` when the provider separates it from its
-/// item ID, matching Solar's established Responses API adapter. A Rig tool
-/// result has no error flag: its model-visible text is preserved verbatim rather
-/// than guessing that a literal `[ERROR]` prefix proves an execution failed.
-pub fn rig_messages_to_solar(messages: &[Message]) -> Result<Vec<ConversationMessage>, AgentError> {
+pub fn rig_messages_to_solar<T: Borrow<Message>>(
+    messages: &[T],
+) -> Result<Vec<ConversationMessage>, AgentError> {
     messages
         .iter()
-        .map(|message| match message {
+        .map(|message| match message.borrow() {
             Message::System { .. } => Err(unsupported("system messages in conversation history")),
             Message::User { content } => {
                 let mut parts = Vec::new();
                 let mut images = Vec::new();
-                for item in content.iter() {
+                for item in content {
                     match item {
                         UserContent::Text(text) => parts.push(ContentPart::Text(text.text.clone())),
                         UserContent::Image(image) => parts.push(image_part(image)?),
                         UserContent::ToolResult(result) => {
-                            let call_id = correlation_id(&result.id, result.call_id.as_deref());
+                            let call_id = result.call.to_string();
                             let mut text = Vec::new();
                             let mut result_images = Vec::new();
-                            for output in result.content.iter() {
+                            for output in &result.content {
                                 match output {
                                     ToolResultContent::Text(value) => text.push(value.text.clone()),
                                     ToolResultContent::Json { value } => {
@@ -63,9 +51,9 @@ pub fn rig_messages_to_solar(messages: &[Message]) -> Result<Vec<ConversationMes
                                 }
                             }
                             parts.push(ContentPart::ToolResult {
-                                tool_use_id: call_id.to_owned(),
+                                tool_use_id: call_id.clone(),
                                 content: text.join("\n"),
-                                is_error: false,
+                                is_error: result.is_error,
                             });
                             if !result_images.is_empty() {
                                 images.push(ContentPart::Text(format!(
@@ -79,17 +67,15 @@ pub fn rig_messages_to_solar(messages: &[Message]) -> Result<Vec<ConversationMes
                         UserContent::Document(_) => return Err(unsupported("document content")),
                     }
                 }
-                // Keep every tool result before attached user images, as required
-                // by OpenAI's tool-result batch ordering.
                 parts.extend(images);
                 Ok(ConversationMessage {
                     role: MessageRole::User,
                     content: collapse(parts)?,
                 })
             }
-            Message::Assistant { content, .. } => {
+            Message::Assistant(reply) => {
                 let mut parts = Vec::new();
-                for item in content.iter() {
+                for item in &reply.content {
                     match item {
                         AssistantContent::Text(text) => {
                             parts.push(ContentPart::Text(text.text.clone()))
@@ -104,26 +90,12 @@ pub fn rig_messages_to_solar(messages: &[Message]) -> Result<Vec<ConversationMes
                         }
                         AssistantContent::Image(image) => parts.push(image_part(image)?),
                         AssistantContent::Reasoning(reasoning) => {
-                            for block in &reasoning.content {
-                                match block {
-                                    ReasoningContent::Text { text, signature } => {
-                                        parts.push(ContentPart::Reasoning {
-                                            text: text.clone(),
-                                            signature: signature.clone(),
-                                        });
-                                    }
-                                    ReasoningContent::Summary(text) => {
-                                        parts.push(ContentPart::Reasoning {
-                                            text: text.clone(),
-                                            signature: None,
-                                        })
-                                    }
-                                    // These are opaque provider payloads. Flattening
-                                    // them to visible text would corrupt replay.
-                                    _ => return Err(unsupported("opaque reasoning content")),
-                                }
-                            }
+                            parts.push(ContentPart::Reasoning {
+                                text: reasoning.text.clone(),
+                                signature: reasoning_signature(item)?,
+                            })
                         }
+                        _ => return Err(unsupported("opaque assistant content")),
                     }
                 }
                 Ok(ConversationMessage {
@@ -135,45 +107,66 @@ pub fn rig_messages_to_solar(messages: &[Message]) -> Result<Vec<ConversationMes
         .collect()
 }
 
-pub fn solar_tool_call_to_rig(call: &ToolCall) -> RigToolCall {
-    RigToolCall::new(
-        call.id.clone(),
-        ToolFunction::new(call.name.clone(), call.arguments.clone()),
-    )
-    .with_call_id(call.id.clone())
+pub fn solar_tool_call_to_rig(call: &ToolCall) -> Result<RigToolCall, AgentError> {
+    Ok(RigToolCall::new(
+        crate::request::call_id(&call.id)?,
+        ToolFunction::new(
+            crate::request::tool_name(&call.name)?,
+            call.arguments.clone(),
+        ),
+    ))
 }
 
 pub fn rig_tool_call_to_solar(call: &RigToolCall) -> ToolCall {
     ToolCall {
-        id: correlation_id(&call.id, call.call_id.as_deref()).to_owned(),
-        name: call.function.name.clone(),
-        arguments: call.function.arguments.clone(),
+        id: call.id.to_string(),
+        name: call.function.name.to_string(),
+        arguments: call
+            .function
+            .invalid_arguments
+            .as_ref()
+            .map(|raw| serde_json::Value::String(raw.clone()))
+            .unwrap_or_else(|| serde_json::Value::Object(call.function.arguments.clone())),
     }
 }
 
-/// A tool result sent back to Rig keeps image data attached to its call.
-/// Error status is carried in model-visible feedback because Rig's message
-/// representation has no separate execution-status field.
-pub fn solar_tool_result_to_rig(result: ToolResult) -> Result<UserContent, AgentError> {
-    let error = !matches!(result.status, ToolResultStatus::Success);
-    let text = if error {
-        format!("[ERROR] {}", result.content)
-    } else {
-        result.content
-    };
-    let mut content = vec![ToolResultContent::text(text)];
+/// Return canonical tool output for a Rig host effect. The call that answers it
+/// supplies identity/name; typed disposition preserves denial and cancellation.
+pub fn solar_tool_result_output(result: ToolResult) -> rig_core::tool::ToolResult {
+    use rig_core::tool::{ToolExecutionError, ToolOutput, ToolResult as Result};
+    let mut content = vec![ToolResultContent::text(result.content)];
     for image in result.images {
-        content.push(ToolResultContent::Image(Image {
-            data: DocumentSourceKind::Raw(image.data),
-            media_type: ImageMediaType::from_mime_type(&image.mime_type),
-            detail: None,
-            additional_params: None,
-        }));
+        content.push(ToolResultContent::Image(crate::request::image(
+            image.data,
+            &image.mime_type,
+            false,
+        )));
     }
+    let output = ToolOutput::content(content).expect("tool output always has one text block");
+    match result.status {
+        ToolResultStatus::Success => Result::success(output),
+        ToolResultStatus::Error => Result::failed(
+            ToolExecutionError::other("Solar tool execution failed").with_model_output(output),
+        ),
+        ToolResultStatus::Denied => Result::failed(
+            ToolExecutionError::refused("Solar denied this tool call").with_model_output(output),
+        ),
+        ToolResultStatus::Cancelled => Result::failed(
+            ToolExecutionError::cancelled("Solar cancelled this tool call")
+                .with_model_output(output),
+        ),
+    }
+}
+
+pub fn solar_tool_result_to_rig(result: ToolResult, name: &str) -> Result<UserContent, AgentError> {
+    let call = crate::request::call_id(&result.call_id)?;
+    let name = crate::request::tool_name(name)?;
+    let output = solar_tool_result_output(result);
     Ok(UserContent::ToolResult(RigToolResult {
-        id: result.call_id.clone(),
-        call_id: Some(result.call_id),
-        content: OneOrMany::many(content).map_err(|_| unsupported("empty tool result"))?,
+        call,
+        name,
+        content: output.output().clone().into_content(),
+        is_error: !output.is_success(),
     }))
 }
 
@@ -182,22 +175,48 @@ pub fn rig_usage_to_solar(usage: RigUsage) -> Usage {
 }
 
 pub fn solar_usage_to_rig(usage: &Usage) -> RigUsage {
-    RigUsage {
-        input_tokens: usage
-            .input_tokens
-            .saturating_add(usage.cached_input_tokens)
-            .saturating_add(usage.cache_creation_input_tokens),
-        output_tokens: usage.output_tokens,
-        total_tokens: usage.total_tokens(),
-        cached_input_tokens: usage.cached_input_tokens,
-        cache_creation_input_tokens: usage.cache_creation_input_tokens,
-        tool_use_prompt_tokens: 0,
-        reasoning_tokens: 0,
-    }
+    RigUsage::new()
+        .input_tokens(
+            usage
+                .input_tokens
+                .saturating_add(usage.cached_input_tokens)
+                .saturating_add(usage.cache_creation_input_tokens),
+        )
+        .output_tokens(usage.output_tokens)
+        .total_tokens(usage.total_tokens())
+        .cached_input_tokens(usage.cached_input_tokens)
+        .cache_creation_input_tokens(usage.cache_creation_input_tokens)
 }
 
-fn correlation_id<'a>(id: &'a str, call_id: Option<&'a str>) -> &'a str {
-    call_id.filter(|value| !value.is_empty()).unwrap_or(id)
+pub(crate) fn reasoning_signature(
+    content: &AssistantContent,
+) -> Result<Option<String>, AgentError> {
+    let AssistantContent::Reasoning(reasoning) = content else {
+        return Ok(None);
+    };
+    if reasoning.redacted {
+        return Err(unsupported("opaque reasoning content"));
+    }
+    if let Some(native) = content.native_item() {
+        if reasoning
+            .native
+            .as_ref()
+            .and_then(|native| native.reasoning_blob())
+            .is_some_and(|blob| blob.key != "/signature")
+        {
+            return Err(unsupported("opaque reasoning content"));
+        }
+        if native.get("encrypted_content").is_some()
+            || native.get("type").and_then(serde_json::Value::as_str) == Some("redacted_thinking")
+        {
+            return Err(unsupported("opaque reasoning content"));
+        }
+        return Ok(native
+            .get("signature")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned));
+    }
+    Ok(None)
 }
 
 fn image_part(image: &Image) -> Result<ContentPart, AgentError> {
@@ -247,7 +266,6 @@ fn collapse(mut parts: Vec<ContentPart>) -> Result<MessageContent, AgentError> {
         part => MessageContent::MultiPart(vec![part]),
     })
 }
-
 fn unsupported(content: &str) -> AgentError {
     AgentError::new(
         AgentErrorKind::InvalidRequest,
@@ -258,7 +276,7 @@ fn unsupported(content: &str) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::Reasoning;
+    use rig_core::message::{AssistantMessage, ImageMediaType, Reasoning};
     use solar_agent_core::ToolResultImage;
 
     #[test]
@@ -304,31 +322,41 @@ mod tests {
 
     #[test]
     fn responses_item_id_does_not_replace_the_tool_correlation_id() {
-        let call = RigToolCall::new(
-            "fc-provider-item".into(),
-            ToolFunction::new("web_fetch".into(), serde_json::json!({})),
-        )
-        .with_call_id("call-correlation".into());
+        let call = solar_tool_call_to_rig(&ToolCall {
+            id: "call-correlation".into(),
+            name: "web_fetch".into(),
+            arguments: serde_json::json!({}),
+        })
+        .unwrap();
+        let content = AssistantContent::ToolCall(call).with_native(serde_json::json!({"id":"fc-provider-item", "call_id":"call-correlation", "type":"function_call"}));
+        let AssistantContent::ToolCall(call) = content else {
+            unreachable!()
+        };
         let converted = rig_tool_call_to_solar(&call);
         assert_eq!(converted.id, "call-correlation");
-        let restored = solar_tool_call_to_rig(&converted);
-        assert_eq!(restored.call_id.as_deref(), Some("call-correlation"));
+        assert_eq!(
+            solar_tool_call_to_rig(&converted).unwrap().id.to_string(),
+            "call-correlation"
+        );
     }
 
     #[test]
-    fn tool_images_and_error_feedback_survive_conversion() {
-        let result = solar_tool_result_to_rig(ToolResult {
-            call_id: "call-screen".into(),
-            content: "Partial capture".into(),
-            status: ToolResultStatus::Error,
-            images: vec![ToolResultImage {
-                data: vec![0, 1, 2],
-                mime_type: "image/png".into(),
-            }],
-        })
+    fn tool_images_and_typed_error_feedback_survive_conversion() {
+        let result = solar_tool_result_to_rig(
+            ToolResult {
+                call_id: "call-screen".into(),
+                content: "Partial capture".into(),
+                status: ToolResultStatus::Error,
+                images: vec![ToolResultImage {
+                    data: vec![0, 1, 2],
+                    mime_type: "image/png".into(),
+                }],
+            },
+            "screen_capture",
+        )
         .unwrap();
         let messages = rig_messages_to_solar(&[Message::User {
-            content: OneOrMany::one(result),
+            content: vec![result],
         }])
         .unwrap();
         assert_eq!(
@@ -336,8 +364,8 @@ mod tests {
             MessageContent::MultiPart(vec![
                 ContentPart::ToolResult {
                     tool_use_id: "call-screen".into(),
-                    content: "[ERROR] Partial capture".into(),
-                    is_error: false
+                    content: "Partial capture".into(),
+                    is_error: true
                 },
                 ContentPart::Text("Images returned by tool call call-screen:".into()),
                 ContentPart::Image {
@@ -346,26 +374,36 @@ mod tests {
                 },
             ])
         );
-        let wire = solar_messages_to_rig(messages).unwrap();
-        let Message::User { content } = &wire[0] else {
-            panic!("expected user message")
-        };
-        let UserContent::ToolResult(result) = content.first() else {
-            panic!("expected tool result")
-        };
-        assert_eq!(
-            result.content.first().as_text(),
-            Some("[ERROR] Partial capture")
-        );
+    }
+
+    #[test]
+    fn effect_results_preserve_failure_kinds_and_literal_content() {
+        for status in [
+            ToolResultStatus::Success,
+            ToolResultStatus::Error,
+            ToolResultStatus::Denied,
+            ToolResultStatus::Cancelled,
+        ] {
+            let result = solar_tool_result_output(ToolResult {
+                call_id: "id".into(),
+                content: "[ERROR] literal source".into(),
+                status,
+                images: vec![],
+            });
+            assert_eq!(result.is_success(), status == ToolResultStatus::Success);
+            assert_eq!(result.output().as_text(), Some("[ERROR] literal source"));
+            assert_eq!(result.is_refused(), status == ToolResultStatus::Denied);
+        }
     }
 
     #[test]
     fn a_literal_error_prefix_is_never_interpreted_as_execution_status() {
         let message = Message::User {
-            content: OneOrMany::one(UserContent::tool_result(
-                "call",
-                OneOrMany::one(ToolResultContent::text("[ERROR] quoted file contents")),
-            )),
+            content: vec![UserContent::tool_result(
+                crate::request::call_id("call").unwrap(),
+                crate::request::tool_name("read").unwrap(),
+                vec![ToolResultContent::text("[ERROR] quoted file contents")],
+            )],
         };
         let converted = rig_messages_to_solar(&[message]).unwrap();
         assert_eq!(
@@ -380,33 +418,33 @@ mod tests {
 
     #[test]
     fn tool_result_batches_keep_images_after_all_correlated_results() {
-        let results: Vec<UserContent> = ["call-a", "call-b"]
+        let results = ["call-a", "call-b"]
             .into_iter()
             .map(|id| {
-                solar_tool_result_to_rig(ToolResult {
-                    call_id: id.into(),
-                    content: id.into(),
-                    status: ToolResultStatus::Success,
-                    images: vec![ToolResultImage {
-                        data: vec![42],
-                        mime_type: "image/png".into(),
-                    }],
-                })
+                solar_tool_result_to_rig(
+                    ToolResult {
+                        call_id: id.into(),
+                        content: id.into(),
+                        status: ToolResultStatus::Success,
+                        images: vec![ToolResultImage {
+                            data: vec![42],
+                            mime_type: "image/png".into(),
+                        }],
+                    },
+                    "read",
+                )
                 .unwrap()
             })
             .collect();
-        let converted = rig_messages_to_solar(&[Message::User {
-            content: OneOrMany::many(results).unwrap(),
-        }])
-        .unwrap();
+        let converted = rig_messages_to_solar(&[Message::User { content: results }]).unwrap();
         let MessageContent::MultiPart(parts) = &converted[0].content else {
-            panic!("expected result batch");
+            panic!("expected result batch")
         };
         assert!(
-            matches!(&parts[0], ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call-a")
+            matches!(&parts[0], ContentPart::ToolResult {tool_use_id,..} if tool_use_id == "call-a")
         );
         assert!(
-            matches!(&parts[1], ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call-b")
+            matches!(&parts[1], ContentPart::ToolResult {tool_use_id,..} if tool_use_id == "call-b")
         );
         assert_eq!(parts.len(), 6);
         assert!(matches!(&parts[2], ContentPart::Text(text) if text.ends_with("call-a:")));
@@ -416,40 +454,38 @@ mod tests {
     #[test]
     fn base64_images_decode_without_changing_bytes_or_media_type() {
         let converted = rig_messages_to_solar(&[Message::User {
-            content: OneOrMany::one(UserContent::image_base64(
+            content: vec![UserContent::image_base64(
                 "AAECAw==",
                 Some(ImageMediaType::PNG),
                 None,
-            )),
+            )],
         }])
         .unwrap();
         assert_eq!(
             converted[0].content,
             MessageContent::MultiPart(vec![ContentPart::Image {
                 data: vec![0, 1, 2, 3],
-                mime_type: "image/png".into(),
+                mime_type: "image/png".into()
             }])
         );
     }
 
     #[test]
     fn unsupported_roles_and_opaque_reasoning_fail_without_silent_data_loss() {
-        assert!(
-            rig_messages_to_solar(&[Message::System {
-                content: "instructions".into()
-            }])
-            .is_err()
-        );
-        let reasoning = Message::Assistant {
-            id: None,
-            content: OneOrMany::one(AssistantContent::Reasoning(Reasoning::encrypted("opaque"))),
-        };
+        assert!(rig_messages_to_solar(&[Message::system("instructions")]).is_err());
+        let reasoning =
+            Message::Assistant(AssistantMessage::new(vec![AssistantContent::Reasoning(
+                Reasoning {
+                    redacted: true,
+                    ..Reasoning::new("")
+                },
+            )]));
         assert!(rig_messages_to_solar(&[reasoning]).is_err());
         let invalid = ConversationMessage {
             role: MessageRole::User,
             content: MessageContent::ToolUse {
                 tool_use_id: "call".into(),
-                name: "files_read".into(),
+                name: "read".into(),
                 input: serde_json::json!({}),
             },
         };

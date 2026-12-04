@@ -8,9 +8,10 @@ use rig_core::http_client::{
     self, HttpClientExt, LazyBody, MultipartForm, Request, Response, StreamingResponse,
 };
 use rig_core::wasm_compat::WasmCompatSend;
+use rig_reqwest::ReqwestClient;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct DiagnosticHttpClient<H = http_client::ReqwestClient> {
+pub(crate) struct DiagnosticHttpClient<H = ReqwestClient> {
     inner: H,
     plain_system_content: bool,
 }
@@ -82,63 +83,44 @@ fn normalize_system_content(body: &mut serde_json::Value) -> bool {
 }
 
 impl<H: HttpClientExt + Clone + 'static> HttpClientExt for DiagnosticHttpClient<H> {
-    fn send<T, U>(
+    fn send(
         &self,
-        request: Request<T>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody<U>>>> + WasmCompatSend + 'static
-    where
-        T: Into<Bytes> + WasmCompatSend,
-        U: From<Bytes> + WasmCompatSend + 'static,
+        request: Request<Bytes>,
+    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
     {
-        let client = self.inner.clone();
-        let request = self.prepare(request);
+        let response = self.inner.send(self.prepare(request));
         async move {
-            let response = client
-                .send(request)
-                .await
-                .map_err(diagnose_transport_error)?;
+            let response = response.await.map_err(diagnose_transport_error)?;
             Ok(response.map(|body| {
-                Box::pin(async move { body.await.map_err(diagnose_transport_error) }) as LazyBody<U>
+                Box::pin(async move { body.await.map_err(diagnose_transport_error) }) as LazyBody
             }))
         }
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         request: Request<MultipartForm>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody<U>>>> + WasmCompatSend + 'static
-    where
-        U: From<Bytes> + WasmCompatSend + 'static,
+    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
     {
-        let client = self.inner.clone();
+        let response = self.inner.send_multipart(request);
         async move {
-            let response = client
-                .send_multipart(request)
-                .await
-                .map_err(diagnose_transport_error)?;
+            let response = response.await.map_err(diagnose_transport_error)?;
             Ok(response.map(|body| {
-                Box::pin(async move { body.await.map_err(diagnose_transport_error) }) as LazyBody<U>
+                Box::pin(async move { body.await.map_err(diagnose_transport_error) }) as LazyBody
             }))
         }
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        request: Request<T>,
-    ) -> impl Future<Output = http_client::Result<StreamingResponse>> + WasmCompatSend
-    where
-        T: Into<Bytes> + WasmCompatSend,
-    {
-        let client = self.inner.clone();
-        let request = self.prepare(request);
+        request: Request<Bytes>,
+    ) -> impl Future<Output = http_client::Result<StreamingResponse>> + WasmCompatSend {
+        let response = self.inner.send_streaming(self.prepare(request));
         async move {
-            let response = client
-                .send_streaming(request)
-                .await
-                .map_err(diagnose_transport_error)?;
+            let response = response.await.map_err(diagnose_transport_error)?;
             Ok(response.map(|body| {
                 Box::pin(body.map(|chunk| chunk.map_err(diagnose_transport_error)))
-                    as http_client::sse::BoxedStream
+                    as http_client::BoxedStream
             }))
         }
     }
@@ -151,9 +133,12 @@ impl<H: HttpClientExt + Clone + 'static> HttpClientExt for DiagnosticHttpClient<
 // and its body-inspection helpers retain their original semantics.
 pub(crate) fn diagnose_transport_error(error: http_client::Error) -> http_client::Error {
     match error {
-        http_client::Error::Instance(source) => http_client::Error::Instance(Box::new(
-            TransportDiagnostic::from_source(source.as_ref()),
-        )),
+        http_client::Error::Transient(source) => {
+            http_client::Error::transient(TransportDiagnostic::from_source(source.as_ref()))
+        }
+        http_client::Error::Permanent(source) => {
+            http_client::Error::permanent(TransportDiagnostic::from_source(source.as_ref()))
+        }
         other => other,
     }
 }

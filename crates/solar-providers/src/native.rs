@@ -4,14 +4,17 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use rig_core::client::CompletionClient;
 use rig_core::http_client::{self, HttpClientExt};
 use solar_agent_core::{
     AgentError, AgentErrorKind, AgentEventStream, AgentRuntime, RuntimeCapabilities,
     RuntimeDescriptor, RuntimeKind, TurnControl, TurnRequest,
 };
 
-use crate::anthropic_auth::{anthropic_client, prepare_subscription_request, restore_tool_names};
+use crate::anthropic_auth::{
+    anthropic_client, anthropic_headers, prepare_subscription_request,
+    restore_signed_reasoning_origin, restore_tool_names,
+};
+use crate::http_client::DiagnosticHttpClient;
 use crate::request::build_completion_request;
 use crate::stream::start_model_turn;
 
@@ -25,17 +28,24 @@ pub struct RigModelInfo {
 }
 
 pub async fn discover_anthropic_models(api_key: &str) -> Result<Vec<RigModelInfo>, String> {
-    let client = anthropic_client(api_key)?;
+    discover_anthropic_models_with_http(api_key, DiagnosticHttpClient::new()).await
+}
+
+async fn discover_anthropic_models_with_http(
+    api_key: &str,
+    client: impl HttpClientExt,
+) -> Result<Vec<RigModelInfo>, String> {
+    let headers = anthropic_headers(api_key)?;
     let mut models = Vec::new();
     let mut cursors = HashSet::new();
     let mut path = "/v1/models?limit=1000".to_string();
     loop {
-        let request = client
-            .get(&path)
-            .and_then(|request| Ok(request.body(http_client::NoBody)?))
+        let mut request = http_client::Request::get(format!("https://api.anthropic.com{path}"))
+            .body(bytes::Bytes::new())
             .map_err(|_| "Could not build the Anthropic models request.".to_string())?;
+        *request.headers_mut() = headers.clone();
         let response = client
-            .send::<_, Vec<u8>>(request)
+            .send(request)
             .await
             .map_err(|_| "Could not retrieve Anthropic models.".to_string())?;
         if !response.status().is_success() {
@@ -213,7 +223,7 @@ impl AgentRuntime for AnthropicRuntime {
         }
         let client = anthropic_client(&credential)
             .map_err(|error| AgentError::new(AgentErrorKind::Configuration, error.to_string()))?;
-        let mut model = client.completion_model(&self.config.model);
+        let mut model = client.completion(&self.config.model);
         let max_output_tokens = request.max_output_tokens.or(self.config.max_output_tokens);
         let mut completion_request = build_completion_request(
             request,
@@ -224,8 +234,9 @@ impl AgentRuntime for AnthropicRuntime {
                 .as_deref()
                 .map(anthropic_reasoning_params),
         )?;
+        restore_signed_reasoning_origin(&mut completion_request, &self.config.model);
         let aliases = if crate::is_claude_subscription_token(&credential) {
-            model = model.with_prompt_caching();
+            model.wire = model.wire.with_prompt_caching();
             Some(prepare_subscription_request(&mut completion_request)?)
         } else {
             None
@@ -259,3 +270,7 @@ fn native_descriptor(provider: &str, model: &str) -> RuntimeDescriptor {
         capabilities: RuntimeCapabilities::provider(),
     }
 }
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

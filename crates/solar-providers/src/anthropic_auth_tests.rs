@@ -9,20 +9,18 @@ use crate::request::build_completion_request;
 fn subscription_auth_is_bearer_only_and_redacted() {
     let token = "sk-ant-oat01-test-subscription-token";
     let client = anthropic_client(token).expect("subscription client");
-    assert_eq!(client.headers()["authorization"], format!("Bearer {token}"));
-    assert!(client.headers()["authorization"].is_sensitive());
-    assert!(!client.headers().contains_key("x-api-key"));
+    let headers = anthropic_headers(token).unwrap();
+    assert_eq!(headers["authorization"], format!("Bearer {token}"));
+    assert!(headers["authorization"].is_sensitive());
+    assert!(!headers.contains_key("x-api-key"));
     assert_eq!(
-        client.headers()["anthropic-beta"],
+        headers["anthropic-beta"],
         "claude-code-20250219,oauth-2025-04-20"
     );
-    assert_eq!(client.headers()["user-agent"], "claude-cli/2.1.280");
-    assert_eq!(
-        client.headers()["anthropic-dangerous-direct-browser-access"],
-        "true"
-    );
-    assert_eq!(client.headers()["x-app"], "cli");
-    assert_eq!(client.headers()["accept"], "application/json");
+    assert_eq!(headers["user-agent"], "claude-cli/2.1.280");
+    assert_eq!(headers["anthropic-dangerous-direct-browser-access"], "true");
+    assert_eq!(headers["x-app"], "cli");
+    assert_eq!(headers["accept"], "application/json");
     assert!(!format!("{client:?}").contains(token));
     let config = crate::AnthropicRuntimeConfig {
         api_key: token.to_string(),
@@ -34,9 +32,9 @@ fn subscription_auth_is_bearer_only_and_redacted() {
 
 #[test]
 fn api_key_keeps_normal_authentication() {
-    let client = anthropic_client("sk-ant-api03-test-key").expect("API client");
-    assert_eq!(client.headers()["x-api-key"], "sk-ant-api03-test-key");
-    assert!(!client.headers().contains_key("authorization"));
+    let headers = anthropic_headers("sk-ant-api03-test-key").expect("API headers");
+    assert_eq!(headers["x-api-key"], "sk-ant-api03-test-key");
+    assert!(!headers.contains_key("authorization"));
 }
 
 #[test]
@@ -142,32 +140,27 @@ fn pi_call_id_normalization_preserves_tool_result_pairing() {
     let mut request = build_completion_request(turn, Some(4096), true, true, None).unwrap();
     prepare_subscription_request(&mut request).unwrap();
     for message in request.chat_history.iter() {
-        match message {
-            Message::Assistant { content, .. } => {
-                let AssistantContent::ToolCall(call) = content.first() else {
+        match message.as_ref() {
+            Message::Assistant(assistant) => {
+                let AssistantContent::ToolCall(call) = assistant.content.first().unwrap() else {
                     panic!("tool call");
                 };
                 assert_eq!(call.function.name, "Grep");
-                assert_eq!(call.call_id.as_deref(), Some("tool_call_1"));
+                assert_eq!(call.id.wire(), "tool_call_1");
             }
             Message::User { content } => {
-                let UserContent::ToolResult(result) = content.first() else {
+                let UserContent::ToolResult(result) = content.first().unwrap() else {
                     panic!("tool result");
                 };
-                assert_eq!(result.call_id.as_deref(), Some("tool_call_1"));
+                assert_eq!(result.call.wire(), "tool_call_1");
+                assert_eq!(result.name, "Grep");
             }
             _ => panic!("unexpected system message on wire history"),
         }
     }
 }
 
-#[tokio::test]
-async fn serialized_subscription_request_matches_pi_auth_and_tool_profile() {
-    use futures::StreamExt;
-    use rig_core::client::CompletionClient;
-    use rig_core::completion::CompletionModel;
-    let http_client = RecordingStreamingClient::new(
-        r#"event: message_start
+const ANTHROPIC_RESPONSE: &str = r#"event: message_start
 data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}
 
 event: content_block_start
@@ -185,14 +178,12 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":
 event: message_stop
 data: {"type":"message_stop"}
 
-"#,
-    );
-    let client = Client::<SubscriptionProvider>::builder()
-        .api_key(SubscriptionToken("sk-ant-oat01-test".to_string()))
-        .http_headers(subscription_headers())
-        .http_client(http_client.clone())
-        .build()
-        .unwrap();
+"#;
+
+#[tokio::test]
+async fn serialized_subscription_request_matches_pi_auth_and_tool_profile() {
+    let http_client = RecordingStreamingClient::new(ANTHROPIC_RESPONSE);
+    let client = anthropic_client_with_http("sk-ant-oat01-test", http_client.clone()).unwrap();
     let mut turn = TurnRequest::new(
         "claude-test".to_string(),
         vec![ConversationMessage {
@@ -208,15 +199,9 @@ data: {"type":"message_stop"}
     }];
     let mut request = build_completion_request(turn, Some(4096), true, true, None).unwrap();
     prepare_subscription_request(&mut request).unwrap();
-    let mut stream = client
-        .completion_model("claude-test")
-        .with_prompt_caching()
-        .stream(request)
-        .await
-        .unwrap();
-    while let Some(event) = stream.next().await {
-        event.unwrap();
-    }
+    let mut model = client.completion("claude-test");
+    model.wire = model.wire.with_prompt_caching();
+    model.stream(request).unwrap().finish().await.unwrap();
     let requests = http_client.recording.requests();
     assert_eq!(requests.len(), 1);
     let sent = &requests[0];
@@ -231,6 +216,8 @@ data: {"type":"message_stop"}
         "claude-code-20250219,oauth-2025-04-20"
     );
     assert!(!sent.headers.contains_key("x-api-key"));
+    assert_eq!(sent.headers["authorization"], "Bearer sk-ant-oat01-test");
+    assert!(sent.headers["authorization"].is_sensitive());
     let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(body["stream"], true);
     assert_eq!(body["system"].as_array().unwrap().len(), 2);
@@ -262,44 +249,32 @@ impl RecordingStreamingClient {
 }
 
 impl HttpClientExt for RecordingStreamingClient {
-    fn send<T, U>(
+    fn send(
         &self,
-        request: http_client::Request<T>,
+        request: http_client::Request<bytes::Bytes>,
     ) -> impl std::future::Future<
-        Output = http_client::Result<http_client::Response<http_client::LazyBody<U>>>,
+        Output = http_client::Result<http_client::Response<http_client::LazyBody>>,
     > + rig_core::wasm_compat::WasmCompatSend
-    + 'static
-    where
-        T: Into<bytes::Bytes> + rig_core::wasm_compat::WasmCompatSend,
-        U: From<bytes::Bytes> + rig_core::wasm_compat::WasmCompatSend + 'static,
-    {
+    + 'static {
         self.recording.send(request)
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         request: http_client::Request<http_client::MultipartForm>,
     ) -> impl std::future::Future<
-        Output = http_client::Result<http_client::Response<http_client::LazyBody<U>>>,
+        Output = http_client::Result<http_client::Response<http_client::LazyBody>>,
     > + rig_core::wasm_compat::WasmCompatSend
-    + 'static
-    where
-        U: From<bytes::Bytes> + rig_core::wasm_compat::WasmCompatSend + 'static,
-    {
+    + 'static {
         self.recording.send_multipart(request)
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        request: http_client::Request<T>,
+        request: http_client::Request<bytes::Bytes>,
     ) -> impl std::future::Future<Output = http_client::Result<http_client::StreamingResponse>>
-    + rig_core::wasm_compat::WasmCompatSend
-    where
-        T: Into<bytes::Bytes> + rig_core::wasm_compat::WasmCompatSend,
-    {
-        let recorded = self
-            .recording
-            .send::<bytes::Bytes, bytes::Bytes>(request.map(Into::into));
+    + rig_core::wasm_compat::WasmCompatSend {
+        let recorded = self.recording.send(request);
         let streaming = self.streaming.clone();
         async move {
             recorded.await?;
@@ -308,4 +283,72 @@ impl HttpClientExt for RecordingStreamingClient {
                 .await
         }
     }
+}
+
+#[test]
+fn malformed_authentication_headers_are_rejected_without_the_secret() {
+    for token in ["sk-ant-oat01-secret\nheader", "sk-ant-api03-secret\rheader"] {
+        let error = anthropic_client(token).unwrap_err();
+        assert_eq!(error, "Could not configure Anthropic authentication.");
+        assert!(!error.contains("secret"));
+    }
+}
+
+#[tokio::test]
+async fn signed_claude_history_is_replayed_natively_for_the_requested_model() {
+    use solar_agent_core::ContentPart;
+
+    let http = RecordingStreamingClient::new(ANTHROPIC_RESPONSE);
+    let client = anthropic_client_with_http("sk-ant-api03-test", http.clone()).unwrap();
+    let mut turn = TurnRequest::new(
+        "claude-test",
+        vec![
+            ConversationMessage {
+                role: MessageRole::User,
+                content: MessageContent::Text("First question".into()),
+            },
+            ConversationMessage {
+                role: MessageRole::Assistant,
+                content: MessageContent::MultiPart(vec![
+                    ContentPart::Reasoning {
+                        text: "kept thought".into(),
+                        signature: Some("signed-blob".into()),
+                    },
+                    ContentPart::Text("Earlier answer".into()),
+                ]),
+            },
+            ConversationMessage {
+                role: MessageRole::User,
+                content: MessageContent::Text("Continue".into()),
+            },
+        ],
+    );
+    turn.system_prompt = Some("Solar".into());
+    let mut request = build_completion_request(turn, Some(4096), true, true, None).unwrap();
+    restore_signed_reasoning_origin(&mut request, "fallback-model");
+    let Message::Assistant(assistant) = request.chat_history[2].as_ref() else {
+        panic!("assistant turn")
+    };
+    assert_eq!(assistant.origin.as_ref().unwrap().model, "claude-test");
+    client
+        .completion("fallback-model")
+        .stream(request)
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    let captured = http.recording.requests();
+    let body: serde_json::Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(body["model"], "claude-test");
+    let assistant = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "assistant")
+        .unwrap();
+    assert!(assistant["content"].as_array().unwrap().iter().any(|part| {
+        part["type"] == "thinking"
+            && part["thinking"] == "kept thought"
+            && part["signature"] == "signed-blob"
+    }));
 }

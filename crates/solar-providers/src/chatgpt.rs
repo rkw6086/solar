@@ -3,8 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use rig_core::client::CompletionClient;
-use rig_core::providers::chatgpt::{self, ChatGPTAuth};
+use rig_core::providers::{chatgpt, openai::OpenAIConfig};
 use solar_agent_core::{
     AgentError, AgentErrorKind, AgentEvent, AgentEventStream, AgentRuntime, ConversationMessage,
     MessageContent, MessageRole, RuntimeCapabilities, RuntimeDescriptor, RuntimeKind, TurnControl,
@@ -71,6 +70,48 @@ fn reasoning_additional_params(reasoning_effort: Option<&str>) -> Option<serde_j
     })
 }
 
+fn chatgpt_config(
+    credentials: &ChatGPTSubscriptionCredentials,
+) -> Result<OpenAIConfig, AgentError> {
+    if credentials.access_token.trim().is_empty()
+        || http::HeaderValue::from_str(&format!("Bearer {}", credentials.access_token)).is_err()
+        || credentials
+            .account_id
+            .as_ref()
+            .is_some_and(|account| http::HeaderValue::from_str(account).is_err())
+    {
+        return Err(AgentError::new(
+            AgentErrorKind::Authentication,
+            "ChatGPT credentials are invalid. Reconnect ChatGPT in Providers.",
+        ));
+    }
+    let mut config = OpenAIConfig::with_key(&chatgpt::DIALECT, credentials.access_token.clone());
+    config.account_id = credentials.account_id.clone();
+    // Preserve the old builder's explicit instruction/user-agent overrides,
+    // while keeping authentication and account selection Solar-owned.
+    if let Ok(instructions) = std::env::var("CHATGPT_DEFAULT_INSTRUCTIONS")
+        && !instructions.trim().is_empty()
+    {
+        config.instructions = Some(instructions);
+    }
+    if let Some(identity) = config.identity.as_mut() {
+        identity.originator = "solar".into();
+        identity.user_agent = identity.user_agent.replace("; rig)", "; solar)");
+        if let Ok(user_agent) = std::env::var("CHATGPT_USER_AGENT")
+            && !user_agent.is_empty()
+        {
+            http::HeaderValue::from_str(&user_agent).map_err(|_| {
+                AgentError::new(
+                    AgentErrorKind::Configuration,
+                    "ChatGPT user agent is invalid.",
+                )
+            })?;
+            identity.user_agent = user_agent;
+        }
+    }
+    Ok(config)
+}
+
 impl ChatGPTSubscriptionRuntime {
     pub fn new(config: ChatGPTSubscriptionRuntimeConfig) -> Self {
         let descriptor = RuntimeDescriptor {
@@ -91,7 +132,7 @@ impl ChatGPTSubscriptionRuntime {
         self
     }
 
-    async fn resolve_auth(&self) -> Result<ChatGPTAuth, AgentError> {
+    async fn resolve_auth(&self) -> Result<ChatGPTSubscriptionCredentials, AgentError> {
         let resolver = self.credential_resolver.as_ref().ok_or_else(|| {
             AgentError::new(
                 AgentErrorKind::Authentication,
@@ -101,10 +142,10 @@ impl ChatGPTSubscriptionRuntime {
         let credentials = resolver()
             .await
             .map_err(|message| AgentError::new(AgentErrorKind::Authentication, message))?;
-        Ok(ChatGPTAuth::AccessToken {
-            access_token: credentials.access_token,
-            account_id: credentials.account_id,
-        })
+        // Solar owns refresh and account selection. Never start Rig's OAuth or
+        // device flow, and reject malformed header values before any request.
+        chatgpt_config(&credentials)?;
+        Ok(credentials)
     }
 
     /// Completes a text-only request for callers such as crosscheck reviewers.
@@ -166,18 +207,9 @@ impl AgentRuntime for ChatGPTSubscriptionRuntime {
         control: TurnControl,
     ) -> Result<AgentEventStream, AgentError> {
         let auth = self.resolve_auth().await?;
-        let credential = match &auth {
-            ChatGPTAuth::AccessToken { access_token, .. } => access_token.clone(),
-            ChatGPTAuth::OAuth => String::new(),
-        };
-        let client = chatgpt::Client::builder()
-            .api_key(auth)
-            .allow_device_flow(false)
-            .originator("solar")
-            .http_client(DiagnosticHttpClient::new())
-            .build()
-            .map_err(|error| AgentError::new(AgentErrorKind::Configuration, error.to_string()))?;
-        let model = client.completion_model(&self.config.model);
+        let credential = auth.access_token.clone();
+        let client = chatgpt_config(&auth)?.connect(DiagnosticHttpClient::new());
+        let model = client.completion(&self.config.model);
         let max_output_tokens = request.max_output_tokens.or(self.config.max_output_tokens);
         let additional_params =
             reasoning_additional_params(self.config.reasoning_effort.as_deref());

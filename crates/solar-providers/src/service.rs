@@ -52,6 +52,28 @@ pub struct ProviderProfile {
     pub experimental: bool,
 }
 
+impl ProviderProfile {
+    /// Published catalog metadata. Custom endpoints can publish arbitrary
+    /// model aliases, so their actual limits cannot be inferred here.
+    pub fn catalog_context_window(&self, model: &str) -> Option<u32> {
+        let vendor = match self.kind {
+            ProviderKind::ChatGpt => "chatgpt",
+            ProviderKind::Claude => "anthropic",
+            ProviderKind::OpenAi => {
+                let url = url::Url::parse(&self.base_url).ok()?;
+                if url.scheme() != "https" || url.host_str() != Some("api.openai.com") {
+                    return None;
+                }
+                "openai"
+            }
+            ProviderKind::LiteLlm => return None,
+        };
+        rig_core::catalog::ModelFacts::default()
+            .for_model(vendor, model)?
+            .context_window
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginStart {
@@ -1098,6 +1120,25 @@ mod tests {
             models: vec![],
             experimental: false,
         }
+    }
+
+    #[test]
+    fn catalog_windows_are_reported_for_known_routes_not_gateway_aliases() {
+        let mut provider = profile();
+        assert_eq!(provider.catalog_context_window("gpt-6.2-sol"), None);
+        provider.base_url = "https://api.openai.com/v1".into();
+        assert_eq!(
+            provider.catalog_context_window("gpt-6.2-sol"),
+            Some(1_050_000)
+        );
+        provider.kind = ProviderKind::ChatGpt;
+        assert_eq!(
+            provider.catalog_context_window("gpt-6.2-sol"),
+            Some(1_050_000)
+        );
+        assert_eq!(provider.catalog_context_window("custom-gpt-6.2-sol"), None);
+        provider.kind = ProviderKind::LiteLlm;
+        assert_eq!(provider.catalog_context_window("gpt-6.2-sol"), None);
     }
 
     #[test]

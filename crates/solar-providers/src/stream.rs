@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use futures::{FutureExt, StreamExt};
-use rig_core::completion::{CompletionError, CompletionModel, CompletionRequest};
-use rig_core::streaming::{StreamedAssistantContent, ToolCallDeltaContent};
+use rig_core::completion::CompletionRequest;
+use rig_core::error::ProviderError as CompletionError;
+use rig_core::streaming::{Item, Part, PartKind, Relayed, StreamEvent};
 use solar_agent_core::{
     AgentError, AgentErrorKind, AgentEvent, AgentEventStream, StopReason, ToolCall, TurnCommand,
     TurnControl, Usage,
@@ -16,24 +17,15 @@ pub(crate) async fn start_model_turn<M>(
     max_output_tokens: Option<u64>,
 ) -> Result<AgentEventStream, AgentError>
 where
-    M: CompletionModel + Send + Sync + 'static,
+    M: Into<rig_core::DynModel<rig_core::operation::Completion>> + Send + 'static,
 {
     let runtime_request_id = Uuid::new_v4().to_string();
-    let stream_future = model.stream(completion_request).fuse();
-    let initial_control = control.clone();
-    let control_future = initial_control.receive().fuse();
-    futures::pin_mut!(stream_future, control_future);
-
-    let stream_result = futures::select_biased! {
-        command = control_future => match command {
-            Ok(TurnCommand::Cancel) => {
-                return Ok(stopped_before_stream(runtime_request_id));
-            }
-            Ok(TurnCommand::Steer { .. }) | Err(_) => stream_future.await,
-        },
-        result = stream_future => result,
-    };
-    let mut rig_stream = match stream_result {
+    while let Ok(command) = control.try_receive() {
+        if matches!(command, TurnCommand::Cancel) {
+            return Ok(stopped_before_stream(runtime_request_id));
+        }
+    }
+    let stream = match model.into().stream(completion_request) {
         Ok(stream) => stream,
         Err(error) => {
             if let Some(reason) = completion_error_stop_reason(&error) {
@@ -42,158 +34,123 @@ where
             return Err(map_completion_error(error));
         }
     };
-
+    let mut rig_stream = stream.into_relay();
     let events = async_stream::stream! {
-        yield Ok(AgentEvent::TurnStarted {
-            runtime_request_id,
-        });
-
+        yield Ok(AgentEvent::TurnStarted { runtime_request_id });
         let mut control_open = true;
-        let mut last_output_tokens = 0;
-        let mut saw_final_response = false;
-        let mut tool_call_progress = HashMap::<String, ToolCallProgressState>::new();
+        let mut last_usage = None;
+        let mut progress = HashMap::<Part, ToolCallProgressState>::new();
         loop {
-            let next_item = rig_stream.next().fuse();
-            let next_command = if control_open {
+            let item = rig_stream.next().fuse();
+            let command = if control_open {
                 futures::future::Either::Left(control.receive())
             } else {
                 futures::future::Either::Right(futures::future::pending())
-            }
-            .fuse();
-            futures::pin_mut!(next_item, next_command);
-
+            }.fuse();
+            futures::pin_mut!(item, command);
             futures::select_biased! {
-                command = next_command => {
-                    match command {
-                        Ok(TurnCommand::Cancel) => {
-                            rig_stream.cancel();
-                            yield Ok(AgentEvent::TurnStopped {
-                                reason: StopReason::Cancelled,
-                            });
-                            return;
-                        }
-                        Ok(TurnCommand::Steer { .. }) => {
-                            // Steering is not advertised by provider runtimes yet.
-                        }
-                        Err(_) => control_open = false,
+                command = command => match command {
+                    Ok(TurnCommand::Cancel) => {
+                        yield Ok(AgentEvent::TurnStopped { reason: StopReason::Cancelled });
+                        return;
                     }
-                }
-                item = next_item => {
+                    Ok(TurnCommand::Steer { .. }) => {},
+                    Err(_) => control_open = false,
+                },
+                item = item => {
                     let Some(item) = item else {
-                        if !saw_final_response {
-                            let mut error = AgentError::new(
-                                AgentErrorKind::Transport,
-                                "Provider stream ended before a final response. The turn is incomplete.",
-                            );
-                            error.recoverable = true;
-                            yield Err(error);
-                            return;
-                        }
-                        yield Ok(AgentEvent::TurnStopped {
-                            reason: if max_output_tokens.is_some_and(|max| {
-                                last_output_tokens >= max
-                            }) {
-                                StopReason::MaxTokens
-                            } else {
-                                StopReason::Completed
-                            },
-                        });
+                        let mut error = AgentError::new(AgentErrorKind::Transport,
+                            "Provider stream ended before a final response. The turn is incomplete.");
+                        error.recoverable = true;
+                        yield Err(error);
                         return;
                     };
-
                     match item {
-                        Ok(StreamedAssistantContent::Text(text)) => {
-                            if !text.text.is_empty() {
-                                yield Ok(AgentEvent::TextDelta { text: text.text });
+                        Ok(Relayed::Origin(_)) => {},
+                        Ok(Relayed::Usage(usage)) => {
+                            let usage = map_usage(usage);
+                            if last_usage.as_ref() != Some(&usage) {
+                                last_usage = Some(usage.clone());
+                                yield Ok(AgentEvent::UsageUpdated { usage });
                             }
                         }
-                        Ok(StreamedAssistantContent::Reasoning(reasoning)) => {
-                            let text = reasoning.display_text();
-                            let signature = reasoning.first_signature().map(str::to_string);
-                            // Some Responses providers send empty reasoning blocks as heartbeats.
-                            // Do not expose them as model progress: doing so continually resets the
-                            // coordinator's idle timeout and can leave a turn stuck forever.
-                            if !text.is_empty() || signature.is_some() {
-                                yield Ok(AgentEvent::ReasoningCompleted { text, signature });
+                        Ok(Relayed::Done(response)) => {
+                            let usage = map_usage(response.usage);
+                            if last_usage.as_ref() != Some(&usage) {
+                                yield Ok(AgentEvent::UsageUpdated { usage: usage.clone() });
                             }
-                        }
-                        Ok(StreamedAssistantContent::ReasoningDelta { reasoning, .. }) => {
-                            if !reasoning.is_empty() {
-                                yield Ok(AgentEvent::ReasoningDelta { text: reasoning });
+                            if let Some(error) = &response.error {
+                                yield Err(map_completion_error(CompletionError::Provider(error.clone())));
+                                return;
                             }
+                            let reason = match response.finish_reason() {
+                                Some(rig_core::completion::FinishReason::Length) => StopReason::MaxTokens,
+                                Some(rig_core::completion::FinishReason::ContentFilter) => StopReason::Refusal,
+                                Some(rig_core::completion::FinishReason::Other(reason)) if !response.accepts_unknown_finish_reasons() => {
+                                    yield Err(map_completion_error(CompletionError::Provider(format!("Provider finish_reason: {reason}"))));
+                                    return;
+                                }
+                                Some(rig_core::completion::FinishReason::Other(reason)) => StopReason::Other(reason),
+                                _ if max_output_tokens.is_some_and(|max| usage.output_tokens >= max) => StopReason::MaxTokens,
+                                _ => StopReason::Completed,
+                            };
+                            yield Ok(AgentEvent::TurnStopped { reason });
+                            return;
                         }
-                        Ok(StreamedAssistantContent::ToolCall {
-                            tool_call,
-                            internal_call_id,
-                        }) => {
-                            tool_call_progress.remove(&internal_call_id);
-                            yield Ok(AgentEvent::Tool {
-                                event: solar_agent_core::ToolEvent::Proposed {
-                                    call: domain_tool_call(tool_call),
-                                },
-                            });
-                        }
-                        Ok(StreamedAssistantContent::ToolCallDelta {
-                            id,
-                            internal_call_id,
-                            content,
-                        }) => {
-                            let progress = tool_call_progress
-                                .entry(internal_call_id.clone())
-                                .or_insert_with(|| ToolCallProgressState {
-                                    call_id: if id.is_empty() {
-                                        internal_call_id
-                                    } else {
-                                        id
-                                    },
-                                    ..ToolCallProgressState::default()
-                                });
-                            match content {
-                                ToolCallDeltaContent::Name(name) => progress.name = Some(name),
-                                ToolCallDeltaContent::Delta(arguments) => {
-                                    progress.arguments_bytes = progress
-                                        .arguments_bytes
-                                        .saturating_add(arguments.len() as u64);
+                        Ok(Relayed::Item(Item::Event(event))) => match event {
+                            StreamEvent::Start { part, kind: PartKind::ToolCall, name } => {
+                                let state = ToolCallProgressState {
+                                    call_id: format!("rig-part:{}", part.index()),
+                                    name: name.map(|name| name.to_string()),
+                                    arguments_bytes: 0,
+                                };
+                                yield Ok(AgentEvent::ToolCallProgress { call_id: state.call_id.clone(), name: state.name.clone(), arguments_bytes: 0 });
+                                progress.insert(part, state);
+                            }
+                            StreamEvent::Start { .. } => {},
+                            StreamEvent::Text { text, .. } if !text.is_empty() => yield Ok(AgentEvent::TextDelta { text }),
+                            StreamEvent::Reasoning { text, .. } if !text.is_empty() => yield Ok(AgentEvent::ReasoningDelta { text }),
+                            StreamEvent::Arguments { part, json } => {
+                                let state = progress.entry(part).or_insert_with(|| ToolCallProgressState { call_id: format!("rig-part:{}", part.index()), ..Default::default() });
+                                state.arguments_bytes = state.arguments_bytes.saturating_add(json.len() as u64);
+                                yield Ok(AgentEvent::ToolCallProgress { call_id: state.call_id.clone(), name: state.name.clone(), arguments_bytes: state.arguments_bytes });
+                            }
+                            StreamEvent::End { part, content: rig_core::message::AssistantContent::ToolCall(call) } => {
+                                let call = domain_tool_call(call);
+                                if let Some(state) = progress.remove(&part) {
+                                    yield Ok(AgentEvent::ToolCallProgress { call_id: call.id.clone(), name: Some(call.name.clone()), arguments_bytes: state.arguments_bytes });
+                                }
+                                yield Ok(AgentEvent::Tool { event: solar_agent_core::ToolEvent::Proposed { call } });
+                            }
+                            StreamEvent::End { content: rig_core::message::AssistantContent::Reasoning(reasoning), .. } => {
+                                let content = rig_core::message::AssistantContent::Reasoning(reasoning.clone());
+                                let signature = crate::rig_conversion::reasoning_signature(&content).ok().flatten().filter(|signature| !signature.is_empty());
+                                if !reasoning.text.is_empty() || signature.is_some() {
+                                    yield Ok(AgentEvent::ReasoningCompleted { text: reasoning.text, signature });
                                 }
                             }
-                            yield Ok(AgentEvent::ToolCallProgress {
-                                call_id: progress.call_id.clone(),
-                                name: progress.name.clone(),
-                                arguments_bytes: progress.arguments_bytes,
-                            });
-                        }
-                        Ok(StreamedAssistantContent::Final(response)) => {
-                            saw_final_response = true;
-                            let mapped_usage = map_usage(response.usage);
-                            last_output_tokens = mapped_usage.output_tokens;
-                            yield Ok(AgentEvent::UsageUpdated {
-                                usage: mapped_usage,
-                            });
-                        }
-                        Ok(StreamedAssistantContent::Unknown(value)) => {
-                            // ChatGPT subscription streams include informational moderation
-                            // metadata that Rig does not map to assistant content.
-                            if value.get("type").and_then(serde_json::Value::as_str)
-                                == Some("response.metadata")
-                            {
-                                continue;
+                            StreamEvent::End { content: rig_core::message::AssistantContent::Text(_), .. } => {},
+                            StreamEvent::End { .. } => {
+                                yield Err(AgentError::new(AgentErrorKind::Protocol, "Rig returned unsupported assistant content"));
+                                return;
                             }
-                            if is_keepalive_event(&value) {
-                                yield Ok(AgentEvent::KeepAlive);
-                            } else {
-                                yield Err(AgentError::new(
-                                    AgentErrorKind::Protocol,
-                                    format!("Rig returned an unsupported provider event: {value}"),
-                                ));
+                            StreamEvent::Text { .. } | StreamEvent::Reasoning { .. } => {},
+                        },
+                        Ok(Relayed::Item(Item::Unknown(payload))) => {
+                            let value = payload.value();
+                            if value.get("type").and_then(serde_json::Value::as_str) == Some("response.metadata") { continue; }
+                            if is_keepalive_event(value) { yield Ok(AgentEvent::KeepAlive); }
+                            else {
+                                let kind = value.get("type").and_then(serde_json::Value::as_str).unwrap_or("unspecified").chars().take(100).collect::<String>();
+                                yield Err(AgentError::new(AgentErrorKind::Protocol, format!("Rig returned an unsupported provider event type: {kind}")));
                                 return;
                             }
                         }
-                        Err(error) => {
+                        Err(report) => {
+                            let error = CompletionError::Relayed(Box::new(report));
                             if let Some(reason) = completion_error_stop_reason(&error) {
                                 yield Ok(AgentEvent::TurnStopped { reason });
-                                return;
-                            }
-                            yield Err(map_completion_error(error));
+                            } else { yield Err(map_completion_error(error)); }
                             return;
                         }
                     }
@@ -201,7 +158,6 @@ where
             }
         }
     };
-
     Ok(Box::pin(events))
 }
 
@@ -228,16 +184,8 @@ pub(crate) fn protect_stream(stream: AgentEventStream, credential: String) -> Ag
     )
 }
 
-fn domain_tool_call(tool_call: rig_core::message::ToolCall) -> ToolCall {
-    ToolCall {
-        // OpenAI Responses uses a separate `call_id` for function-call output
-        // correlation. The domain model has one ID, so preserve that value when
-        // it is available and fall back to the standard tool-call ID for other
-        // OpenAI-compatible providers.
-        id: tool_call.call_id.unwrap_or(tool_call.id),
-        name: tool_call.function.name,
-        arguments: tool_call.function.arguments,
-    }
+fn domain_tool_call(call: rig_core::message::ToolCall) -> ToolCall {
+    crate::rig_conversion::rig_tool_call_to_solar(&call)
 }
 
 fn stopped_before_stream(runtime_request_id: String) -> AgentEventStream {
@@ -252,31 +200,27 @@ fn stopped_with_reason(runtime_request_id: String, reason: StopReason) -> AgentE
 }
 
 pub(crate) fn map_usage(usage: rig_core::completion::Usage) -> Usage {
-    // Rig preserves provider-native input semantics: OpenAI includes cached
-    // tokens in `input_tokens`, while Anthropic reports cache reads/writes
-    // separately. `total_tokens - output_tokens` gives the normalized prompt
-    // size for both shapes, so store only the uncached portion in
-    // `input_tokens` and keep cache reads/writes disjoint.
-    let total_input_tokens = if usage.total_tokens > 0 && usage.total_tokens >= usage.output_tokens
-    {
-        usage.total_tokens - usage.output_tokens
-    } else {
-        usage
-            .input_tokens
-            .saturating_add(usage.cached_input_tokens)
-            .saturating_add(usage.cache_creation_input_tokens)
-    };
+    // Rig47 normalizes all providers to inclusive input tokens. Missing totals
+    // stay unknown in Rig; the smaller Solar projection uses zero for unknown.
+    let cached = usage.cached_input_tokens.unwrap_or(0);
+    let created = usage.cache_creation_input_tokens.unwrap_or(0);
+    let output = usage.output_tokens.unwrap_or(0);
+    let input = usage
+        .input_tokens
+        .or_else(|| usage.total_tokens.map(|total| total.saturating_sub(output)))
+        .unwrap_or_else(|| cached.saturating_add(created));
     Usage {
-        input_tokens: total_input_tokens
-            .saturating_sub(usage.cached_input_tokens)
-            .saturating_sub(usage.cache_creation_input_tokens),
-        output_tokens: usage.output_tokens,
-        cached_input_tokens: usage.cached_input_tokens,
-        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        input_tokens: input.saturating_sub(cached).saturating_sub(created),
+        output_tokens: output,
+        cached_input_tokens: cached,
+        cache_creation_input_tokens: created,
     }
 }
 
 pub(crate) fn completion_error_stop_reason(error: &CompletionError) -> Option<StopReason> {
+    if error.kind() == rig_core::error::ErrorKind::Cancelled {
+        return Some(StopReason::Cancelled);
+    }
     if completion_error_indicates_context_window_exceeded(error) {
         return Some(StopReason::ContextWindowExceeded);
     }
@@ -285,7 +229,7 @@ pub(crate) fn completion_error_stop_reason(error: &CompletionError) -> Option<St
         // rig-bedrock 0.40 currently surfaces Bedrock's MaxTokens stop as a
         // provider error. Normalize it here so the UI sees the same semantic
         // stop reason as every other Rig-backed provider.
-        CompletionError::ProviderError(message) if message == "Exceeded max tokens" => {
+        CompletionError::Provider(message) if message == "Exceeded max tokens" => {
             Some(StopReason::MaxTokens)
         }
         _ => None,
@@ -338,11 +282,23 @@ fn text_indicates_context_window_exceeded(text: &str) -> bool {
 }
 
 fn completion_error_indicates_recoverable_transport(error: &CompletionError) -> bool {
+    if matches!(
+        error,
+        CompletionError::Truncated | CompletionError::Stalled(_)
+    ) {
+        return true;
+    }
+    if matches!(
+        error.kind(),
+        rig_core::error::ErrorKind::Http | rig_core::error::ErrorKind::Timeout
+    ) {
+        return error.is_retryable();
+    }
     match error {
         // Rig flattens non-status SSE transport failures into ProviderError.
         // Preserve their transport semantics so the durable provider run can
         // retry a truncated or otherwise interrupted response stream.
-        CompletionError::ProviderError(message) => {
+        CompletionError::Provider(message) => {
             let normalized = message.to_ascii_lowercase();
             normalized.starts_with("http client error:")
                 || text_indicates_interrupted_stream(&normalized)
@@ -412,16 +368,15 @@ fn map_completion_error(error: CompletionError) -> AgentError {
             Some(400 | 404 | 413 | 422) => AgentErrorKind::InvalidRequest,
             Some(500..=599) => AgentErrorKind::Provider,
             Some(_) => AgentErrorKind::Provider,
-            None => match &error {
-                CompletionError::HttpError(_)
-                | CompletionError::UrlError(_)
-                | CompletionError::RequestError(_) => AgentErrorKind::Transport,
-                CompletionError::JsonError(_) | CompletionError::ResponseError(_) => {
+            None => match error.kind() {
+                rig_core::error::ErrorKind::Http
+                | rig_core::error::ErrorKind::Url
+                | rig_core::error::ErrorKind::Timeout => AgentErrorKind::Transport,
+                rig_core::error::ErrorKind::Request => AgentErrorKind::InvalidRequest,
+                rig_core::error::ErrorKind::Json | rig_core::error::ErrorKind::Response => {
                     AgentErrorKind::Protocol
                 }
-                CompletionError::ProviderError(_) | CompletionError::ProviderResponse(_) => {
-                    AgentErrorKind::Provider
-                }
+                rig_core::error::ErrorKind::Cancelled => AgentErrorKind::Cancelled,
                 _ => AgentErrorKind::Provider,
             },
         }
@@ -433,12 +388,13 @@ fn map_completion_error(error: CompletionError) -> AgentError {
                 .to_string(),
         );
     }
-    mapped.recoverable = matches!(
-        kind,
-        AgentErrorKind::RateLimited | AgentErrorKind::Transport
-    ) || status.is_some_and(|status| {
-        matches!(status, 408 | 425 | 502 | 503 | 504) || (500..=599).contains(&status)
-    }) || is_transient_provider_failure;
+    mapped.recoverable = error.is_retryable()
+        || is_recoverable_transport
+        || matches!(kind, AgentErrorKind::RateLimited)
+        || status.is_some_and(|status| {
+            matches!(status, 408 | 425 | 502 | 503 | 504) || (500..=599).contains(&status)
+        })
+        || is_transient_provider_failure;
     mapped
 }
 

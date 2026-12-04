@@ -1,5 +1,4 @@
 use futures::StreamExt;
-use rig_core::client::CompletionClient;
 use rig_core::completion::{AssistantContent, Message};
 use rig_core::message::{ToolResultContent, UserContent};
 use rig_core::providers::openai;
@@ -40,13 +39,10 @@ async fn rig_stream_maps_reasoning_text_usage_and_stop() {
             "[DONE]",
         ]),
     };
-    let client = openai::CompletionsClient::builder()
-        .api_key("test-key")
-        .base_url("http://localhost/v1")
-        .http_client(http_client)
-        .build()
-        .unwrap();
-    let model = client.completion_model("test-model");
+    let model = openai::OpenAIConfig::new("test-key")
+        .with_base_url("http://localhost/v1")
+        .connect(http_client)
+        .chat("test-model");
     let (_, control) = solar_agent_core::turn_control();
 
     let events = start_model_turn(model, text_request(), control, None, true, None)
@@ -79,6 +75,10 @@ async fn rig_stream_maps_reasoning_text_usage_and_stop() {
                     cache_creation_input_tokens: 0,
                 },
             },
+            AgentEvent::ReasoningCompleted {
+                text: "thinking ".to_string(),
+                signature: None,
+            },
             AgentEvent::TurnStopped {
                 reason: StopReason::Completed,
             },
@@ -95,13 +95,10 @@ async fn rig_stream_ignores_empty_reasoning_heartbeats() {
             "[DONE]",
         ]),
     };
-    let client = openai::CompletionsClient::builder()
-        .api_key("test-key")
-        .base_url("http://localhost/v1")
-        .http_client(http_client)
-        .build()
-        .unwrap();
-    let model = client.completion_model("test-model");
+    let model = openai::OpenAIConfig::new("test-key")
+        .with_base_url("http://localhost/v1")
+        .connect(http_client)
+        .chat("test-model");
     let (_, control) = solar_agent_core::turn_control();
 
     let events = start_model_turn(model, text_request(), control, None, true, None)
@@ -165,13 +162,10 @@ async fn usage_at_the_requested_limit_maps_to_max_tokens() {
             "[DONE]",
         ]),
     };
-    let client = openai::CompletionsClient::builder()
-        .api_key("test-key")
-        .base_url("http://localhost/v1")
-        .http_client(http_client)
-        .build()
-        .unwrap();
-    let model = client.completion_model("test-model");
+    let model = openai::OpenAIConfig::new("test-key")
+        .with_base_url("http://localhost/v1")
+        .connect(http_client)
+        .chat("test-model");
     let (sender, control) = solar_agent_core::turn_control();
     let mut request = text_request();
     request.max_output_tokens = Some(6);
@@ -204,13 +198,10 @@ async fn rig_stream_maps_complete_tool_call_without_executing_it() {
             "[DONE]",
         ]),
     };
-    let client = openai::CompletionsClient::builder()
-        .api_key("test-key")
-        .base_url("http://localhost/v1")
-        .http_client(http_client)
-        .build()
-        .unwrap();
-    let model = client.completion_model("test-model");
+    let model = openai::OpenAIConfig::new("test-key")
+        .with_base_url("http://localhost/v1")
+        .connect(http_client)
+        .chat("test-model");
     let (_, control) = solar_agent_core::turn_control();
     let mut request = text_request();
     request.tools.push(solar_agent_core::ToolDefinition {
@@ -278,7 +269,7 @@ fn request_conversion_preserves_history_tools_and_limits() {
 
     assert_eq!(converted.max_tokens, Some(123));
     assert_eq!(converted.tools.len(), 1);
-    assert_eq!(converted.tools[0].name, "create_plan");
+    assert_eq!(converted.tools[0].name.as_str(), "create_plan");
     assert_eq!(
         converted.tools[0].parameters,
         serde_json::json!({
@@ -289,7 +280,7 @@ fn request_conversion_preserves_history_tools_and_limits() {
     );
     assert_eq!(converted.chat_history.len(), 2);
     assert!(matches!(
-        converted.chat_history.iter().next(),
+        converted.chat_history.first().map(|message| message.as_ref()),
         Some(Message::System { content }) if content == "Be useful"
     ));
 }
@@ -319,16 +310,19 @@ fn request_conversion_preserves_tool_call_and_denied_result_for_the_next_turn() 
     );
 
     let converted = build_completion_request(request, None, true, None).unwrap();
-    let messages = converted.chat_history.iter().collect::<Vec<_>>();
-    let Message::Assistant { content, .. } = messages[0] else {
+    let messages = converted
+        .chat_history
+        .iter()
+        .map(|message| message.as_ref())
+        .collect::<Vec<_>>();
+    let Message::Assistant(assistant) = messages[0] else {
         panic!("expected assistant tool call");
     };
-    let Some(AssistantContent::ToolCall(call)) = content.iter().next() else {
+    let Some(AssistantContent::ToolCall(call)) = assistant.content.first() else {
         panic!("expected assistant tool call content");
     };
-    assert_eq!(call.id, "call-1");
-    assert_eq!(call.call_id.as_deref(), Some("call-1"));
-    assert_eq!(call.function.name, "run_shell_command");
+    assert_eq!(call.id.to_string(), "call-1");
+    assert_eq!(call.function.name.as_str(), "run_shell_command");
 
     let Message::User { content } = messages[1] else {
         panic!("expected user tool result");
@@ -336,8 +330,9 @@ fn request_conversion_preserves_tool_call_and_denied_result_for_the_next_turn() 
     let Some(UserContent::ToolResult(result)) = content.iter().next() else {
         panic!("expected user tool result content");
     };
-    assert_eq!(result.id, "call-1");
-    assert_eq!(result.call_id.as_deref(), Some("call-1"));
+    assert_eq!(result.call.to_string(), "call-1");
+    assert_eq!(result.name.as_str(), "run_shell_command");
+    assert!(result.is_error);
     let Some(ToolResultContent::Text(text)) = result.content.iter().next() else {
         panic!("expected text tool result");
     };
@@ -353,7 +348,11 @@ fn request_conversion_places_system_prompt_in_user_message_when_system_role_is_u
     request.system_prompt = Some("Be useful".to_string());
 
     let converted = build_completion_request(request, None, false, None).unwrap();
-    let messages = converted.chat_history.iter().collect::<Vec<_>>();
+    let messages = converted
+        .chat_history
+        .iter()
+        .map(|message| message.as_ref())
+        .collect::<Vec<_>>();
 
     assert_eq!(messages.len(), 2);
     let Message::User { content } = messages[0] else {
@@ -394,12 +393,15 @@ fn selected_reasoning_effort_is_sent_without_changing_the_model() {
 #[test]
 fn reasoning_effort_survives_openai_request_serialization() {
     let request = build_completion_request(text_request(), None, true, Some("low")).unwrap();
-    let wire = rig_core::providers::openai::completion::CompletionRequest::try_from((
-        "test-model".to_string(),
-        request,
-    ))
-    .unwrap();
-    let json = serde_json::to_value(wire).unwrap();
+    use rig_core::wire::{Mode, Operation, Wire};
+
+    let wire = openai::OpenAIConfig::new("test-key").chat("test-model");
+    let prepared = Completion::prepare(request, &wire.describe()).unwrap();
+    let encoded = wire.encode(prepared, Mode::Streaming).unwrap();
+    let rig_core::wire::Body::Bytes(body) = encoded.request.into_body() else {
+        panic!("expected a JSON request");
+    };
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["model"], "test-model");
     assert_eq!(json["reasoning_effort"], "low");
     assert_eq!(json["stream_options"]["include_usage"], true);

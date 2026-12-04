@@ -1,15 +1,13 @@
 //! Explicit Claude subscription tokens for the direct, Solar-owned runtime.
 //! This is an unsupported authentication path; it never reads Claude Code's credentials.
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use http::{HeaderMap, HeaderValue};
-use rig_core::OneOrMany;
-use rig_core::client::{ApiKey, Client, ClientBuilder, Provider, ProviderBuilder};
 use rig_core::completion::{AssistantContent, CompletionRequest, Message};
-use rig_core::http_client::{self, HttpClientExt};
-use rig_core::message::UserContent;
+use rig_core::http_client::{self, DynHttpClient, Exchange, HttpClientExt, HttpMiddleware};
+use rig_core::message::{CallId, Origin, ToolName, UserContent};
 use rig_core::providers::anthropic;
-use rig_core::providers::anthropic::client::AnthropicExt;
+use rig_core::wasm_compat::WasmBoxedFuture;
 use serde_json::json;
 use solar_agent_core::{AgentError, AgentErrorKind, AgentEvent, ToolEvent};
 
@@ -27,64 +25,82 @@ const PI_CLAUDE_CODE_USER_AGENT: &str = "claude-cli/2.1.280";
 pub(crate) const CLAUDE_CODE_IDENTITY: &str =
     "You are Claude Code, Anthropic's official CLI for Claude.";
 
-// Use Rig's native Messages translation and streaming, but replace its API-key
-// header at client construction rather than sending both authentication methods.
-#[derive(Clone, Default)]
-struct SubscriptionBuilder;
-struct SubscriptionProvider;
-struct SubscriptionToken(String);
-
-impl ApiKey for SubscriptionToken {
-    fn into_header(self) -> Option<http_client::Result<(http::HeaderName, HeaderValue)>> {
-        Some(
-            http_client::make_auth_header(self.0).map(|(name, mut value)| {
-                value.set_sensitive(true);
-                (name, value)
-            }),
-        )
-    }
-}
-
-impl Provider for SubscriptionProvider {
-    type Builder = SubscriptionBuilder;
-    const VERIFY_PATH: &'static str = "/v1/models";
-}
-
-impl ProviderBuilder for SubscriptionBuilder {
-    type Extension<H>
-        = AnthropicExt
-    where
-        H: HttpClientExt;
-    type ApiKey = SubscriptionToken;
-    const BASE_URL: &'static str = "https://api.anthropic.com";
-
-    fn build<H>(_: &ClientBuilder<Self, Self::ApiKey, H>) -> http_client::Result<Self::Extension<H>>
-    where
-        H: HttpClientExt,
-    {
-        Ok(AnthropicExt)
-    }
-}
-
-pub(crate) fn anthropic_client(
-    credential: &str,
-) -> Result<anthropic::Client<DiagnosticHttpClient>, String> {
+/// Validate credentials before constructing a request. Header errors must never
+/// echo a token into a user-visible provider error or remote diagnostics.
+pub(crate) fn anthropic_headers(credential: &str) -> Result<HeaderMap, String> {
     let credential = credential.trim();
-    if !is_claude_subscription_token(credential) {
-        return anthropic::Client::builder()
-            .api_key(credential)
-            .http_client(DiagnosticHttpClient::new())
-            .build()
-            .map_err(|error| error.to_string());
+    let subscription = is_claude_subscription_token(credential);
+    let value = if subscription {
+        format!("Bearer {credential}")
+    } else {
+        credential.to_owned()
+    };
+    let mut value = HeaderValue::from_str(&value)
+        .map_err(|_| "Could not configure Anthropic authentication.".to_string())?;
+    value.set_sensitive(true);
+    let mut headers = if subscription {
+        subscription_headers()
+    } else {
+        HeaderMap::new()
+    };
+    headers.insert(
+        if subscription {
+            "authorization"
+        } else {
+            "x-api-key"
+        },
+        value,
+    );
+    headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+    Ok(headers)
+}
+
+fn anthropic_config(credential: &str) -> Result<anthropic::AnthropicConfig, String> {
+    anthropic_headers(credential)?;
+    let mut config = anthropic::AnthropicConfig::new(credential.trim());
+    if is_claude_subscription_token(credential) {
+        // The native Messages wire owns translation and streaming. OAuth sends
+        // one bearer credential, never the API-key header as well.
+        config.dialect.quirks.auth = anthropic::wire::Auth::OptionalBearer;
+        config.betas = vec!["claude-code-20250219".into(), "oauth-2025-04-20".into()];
     }
-    let headers = subscription_headers();
-    Client::<SubscriptionProvider>::builder()
-        .api_key(SubscriptionToken(credential.to_string()))
-        .http_headers(headers)
-        .http_client(DiagnosticHttpClient::new())
-        .build()
-        // Never include a credential or raw header-validation error in diagnostics.
-        .map_err(|_| "Could not configure Claude subscription authentication.".to_string())
+    Ok(config)
+}
+
+struct SubscriptionHeaders;
+
+impl HttpMiddleware for SubscriptionHeaders {
+    fn before_request_headers<'a>(
+        &'a self,
+        _exchange: Exchange<'a>,
+        headers: &'a mut HeaderMap,
+    ) -> WasmBoxedFuture<'a, http_client::Result<()>> {
+        Box::pin(async move {
+            // Keep any beta flags the native wire adds for the selected model.
+            for (name, value) in &subscription_headers() {
+                if name != "anthropic-beta" || !headers.contains_key(name) {
+                    headers.insert(name.clone(), value.clone());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(crate) fn anthropic_client_with_http(
+    credential: &str,
+    http: impl HttpClientExt + 'static,
+) -> Result<anthropic::Anthropic, String> {
+    let config = anthropic_config(credential)?;
+    let mut http = DynHttpClient::new(http);
+    if is_claude_subscription_token(credential) {
+        http = http.with_middleware(SubscriptionHeaders);
+    }
+    Ok(config.connect(http))
+}
+
+pub(crate) fn anthropic_client(credential: &str) -> Result<anthropic::Anthropic, String> {
+    anthropic_client_with_http(credential, DiagnosticHttpClient::new())
 }
 
 const CLAUDE_CODE_TOOLS: &[&str] = &[
@@ -116,8 +132,13 @@ fn wire_tool_name(name: &str) -> String {
         .to_string()
 }
 
-fn normalize_call_id(id: &mut String) {
-    *id = id
+fn normalize_call_id(id: &mut CallId) {
+    // Locally issued identities already have a safe spelling; keep their kind.
+    let Some(provider) = id.provider() else {
+        return;
+    };
+    let normalized: String = provider
+        .as_str()
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
@@ -128,6 +149,45 @@ fn normalize_call_id(id: &mut String) {
         })
         .take(64)
         .collect();
+    *id = CallId::from_wire(normalized);
+}
+
+/// Solar only passes signed reasoning while the history's saved provider and
+/// model still match this run. Restore that provenance for Rig's native replay
+/// check; unsigned or already attributed turns keep their original treatment.
+pub(crate) fn restore_signed_reasoning_origin(
+    request: &mut CompletionRequest,
+    connected_model: &str,
+) {
+    let model = request
+        .model
+        .as_deref()
+        .filter(|model| !model.is_empty())
+        .unwrap_or(connected_model)
+        .to_owned();
+    for message in &mut request.chat_history {
+        let Message::Assistant(turn) = message.as_ref() else {
+            continue;
+        };
+        if turn.origin.is_some() {
+            continue;
+        }
+        let signed = turn.content.iter().any(|part| match part {
+            AssistantContent::Reasoning(reasoning) => reasoning
+                .native
+                .as_ref()
+                .and_then(|native| native.item.get("signature"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|signature| !signature.is_empty()),
+            _ => false,
+        });
+        if signed {
+            let Message::Assistant(turn) = Arc::make_mut(message) else {
+                unreachable!("only assistant turns reach provenance restoration")
+            };
+            turn.origin = Some(Origin::new("anthropic.messages", "anthropic", &model));
+        }
+    }
 }
 
 pub(crate) fn prepare_subscription_request(
@@ -137,8 +197,11 @@ pub(crate) fn prepare_subscription_request(
     let mut tools = Vec::new();
     let tool_count = request.tools.len();
     for (index, tool) in request.tools.drain(..).enumerate() {
-        let name = wire_tool_name(&tool.name);
-        if aliases.insert(name.clone(), tool.name.clone()).is_some() {
+        let name = wire_tool_name(tool.name.as_str());
+        if aliases
+            .insert(name.clone(), tool.name.to_string())
+            .is_some()
+        {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidRequest,
                 "Claude subscription tool names collide after canonical casing.",
@@ -162,38 +225,42 @@ pub(crate) fn prepare_subscription_request(
     }
     let mut history = Vec::new();
     let mut solar_system = Vec::new();
-    for mut message in request.chat_history.iter().cloned() {
+    for shared in request.chat_history.drain(..) {
+        let mut message = Arc::unwrap_or_clone(shared);
         match &mut message {
             Message::System { content } => {
                 solar_system.push(content.clone());
                 continue;
             }
-            Message::Assistant { content, .. } => {
-                for part in content.iter_mut() {
+            Message::Assistant(assistant) => {
+                for part in &mut assistant.content {
                     if let AssistantContent::ToolCall(call) = part {
-                        call.function.name = wire_tool_name(&call.function.name);
+                        call.function.name =
+                            ToolName::new(wire_tool_name(call.function.name.as_str()))
+                                .expect("a canonical tool name remains nonempty");
                         normalize_call_id(&mut call.id);
-                        if let Some(id) = call.call_id.as_mut() {
-                            normalize_call_id(id);
-                        }
                     }
                 }
             }
             Message::User { content } => {
                 for part in content.iter_mut() {
                     if let UserContent::ToolResult(result) = part {
-                        normalize_call_id(&mut result.id);
-                        if let Some(id) = result.call_id.as_mut() {
-                            normalize_call_id(id);
-                        }
+                        normalize_call_id(&mut result.call);
+                        result.name = ToolName::new(wire_tool_name(result.name.as_str()))
+                            .expect("a canonical tool name remains nonempty");
                     }
                 }
             }
         }
-        history.push(message);
+        history.push(Arc::new(message));
     }
-    request.chat_history = OneOrMany::many(history)
-        .map_err(|error| AgentError::new(AgentErrorKind::InvalidRequest, error.to_string()))?;
+    if history.is_empty() {
+        return Err(AgentError::new(
+            AgentErrorKind::InvalidRequest,
+            "Claude subscription requests require conversation content.",
+        ));
+    }
+    request.chat_history = history;
     let mut system = vec![json!({
         "type": "text", "text": CLAUDE_CODE_IDENTITY,
         "cache_control": {"type": "ephemeral"},

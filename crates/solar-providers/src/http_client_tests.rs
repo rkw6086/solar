@@ -26,7 +26,7 @@ impl Error for SourceError {
 }
 
 fn transport_failure() -> http_client::Error {
-    http_client::Error::Instance(Box::new(SourceError {
+    http_client::Error::Transient(Box::new(SourceError {
         message: "error sending request for url (https://user:password@example.test/v1?api_key=secret-certificate)",
         source: Some(Box::new(SourceError {
             message: "failed to lookup address information: Name or service not known; Authorization: Bearer secret-header",
@@ -46,7 +46,7 @@ fn nested_dns_cause_survives_without_url_credentials_queries_or_headers() {
 
 #[test]
 fn tls_certificate_cause_is_specific_and_contains_only_static_diagnostics() {
-    let error = http_client::Error::Instance(Box::new(SourceError {
+    let error = http_client::Error::Transient(Box::new(SourceError {
         message: "error sending request for url (https://example.test/?token=private)",
         source: Some(Box::new(SourceError {
             message: "invalid peer certificate: UnknownIssuer (private-certificate-content)",
@@ -61,19 +61,21 @@ fn tls_certificate_cause_is_specific_and_contains_only_static_diagnostics() {
 
 #[test]
 fn unrecognized_causes_never_forward_arbitrary_source_text() {
-    let error = http_client::Error::Instance(Box::new(SourceError {
+    let error = http_client::Error::Permanent(Box::new(SourceError {
         message: "Authorization: Bearer secret; api_key=private; password=hidden",
         source: None,
     }));
+    let error = diagnose_transport_error(error);
+    assert!(!error.is_transient());
     assert_eq!(
-        diagnose_transport_error(error).to_string(),
+        error.to_string(),
         "Http client error: provider request transport failed: underlying transport cause unavailable"
     );
 }
 
 #[test]
 fn os_errors_retain_numeric_codes_without_the_original_message() {
-    let message = diagnose_transport_error(http_client::Error::Instance(Box::new(
+    let message = diagnose_transport_error(http_client::Error::Transient(Box::new(
         std::io::Error::from_raw_os_error(111),
     )))
     .to_string();
@@ -112,17 +114,16 @@ fn http_status_and_provider_body_remain_available_for_classification() {
         StatusCode::TOO_MANY_REQUESTS,
         StatusCode::SERVICE_UNAVAILABLE,
     ] {
-        let error = diagnose_transport_error(http_client::Error::InvalidStatusCodeWithMessage(
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", http::HeaderValue::from_static("5"));
+        let error = diagnose_transport_error(http_client::Error::non_success_with_details(
             status,
+            headers,
             "provider error body".to_owned(),
         ));
-        match error {
-            http_client::Error::InvalidStatusCodeWithMessage(actual_status, body) => {
-                assert_eq!(actual_status, status);
-                assert_eq!(body, "provider error body");
-            }
-            other => panic!("HTTP response changed error variant: {other:?}"),
-        }
+        assert_eq!(error.non_success_status(), Some(status));
+        assert_eq!(error.non_success_body(), Some("provider error body"));
+        assert_eq!(error.non_success_headers().unwrap()["retry-after"], "5");
     }
 }
 
@@ -133,48 +134,36 @@ struct FakeHttpClient {
 }
 
 impl HttpClientExt for FakeHttpClient {
-    fn send<T, U>(
+    fn send(
         &self,
-        _request: Request<T>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody<U>>>> + WasmCompatSend + 'static
-    where
-        T: Into<Bytes> + WasmCompatSend,
-        U: From<Bytes> + WasmCompatSend + 'static,
+        _request: Request<Bytes>,
+    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
     {
         self.calls.fetch_add(1, Ordering::Relaxed);
         future::ready(if self.fail_before_response {
             Err(transport_failure())
         } else {
             Ok(Response::new(
-                Box::pin(async { Err(transport_failure()) }) as LazyBody<U>
+                Box::pin(async { Err(transport_failure()) }) as LazyBody
             ))
         })
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         request: Request<MultipartForm>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody<U>>>> + WasmCompatSend + 'static
-    where
-        U: From<Bytes> + WasmCompatSend + 'static,
+    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
     {
         self.send(request.map(|_| Bytes::new()))
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        request: Request<T>,
-    ) -> impl Future<Output = http_client::Result<StreamingResponse>> + WasmCompatSend
-    where
-        T: Into<Bytes> + WasmCompatSend,
-    {
+        request: Request<Bytes>,
+    ) -> impl Future<Output = http_client::Result<StreamingResponse>> + WasmCompatSend {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        // The interceptor must forward the approved payload and credential header unchanged.
         assert_eq!(request.headers()["authorization"], "Bearer synthetic-key");
-        assert_eq!(
-            request.into_body().into(),
-            Bytes::from_static(b"approved request")
-        );
+        assert_eq!(request.into_body(), Bytes::from_static(b"approved request"));
         future::ready(if self.fail_before_response {
             Err(transport_failure())
         } else {
@@ -185,7 +174,7 @@ impl HttpClientExt for FakeHttpClient {
             Ok(Response::builder()
                 .status(StatusCode::OK)
                 .header("x-request-id", "original-request-id")
-                .body(Box::pin(body) as http_client::sse::BoxedStream)
+                .body(Box::pin(body) as http_client::BoxedStream)
                 .unwrap())
         })
     }
@@ -307,7 +296,7 @@ fn adapter_preserves_causes_before_headers_and_during_lazy_body_reads() {
             },
             plain_system_content: false,
         };
-        let response = client.send::<_, Bytes>(request()).await.unwrap();
+        let response = client.send(request()).await.unwrap();
         let error = response.into_body().await.unwrap_err();
         assert!(error.to_string().contains("DNS resolution failed"));
         assert_eq!(calls.load(Ordering::Relaxed), 2);

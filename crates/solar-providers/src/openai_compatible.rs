@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use rig_core::client::CompletionClient;
-use rig_core::completion::{CompletionModel, CompletionRequest};
+use rig_core::completion::CompletionRequest;
 use rig_core::providers::openai;
+use rig_core::{DynModel, operation::Completion};
 use solar_agent_core::{
-    AgentError, AgentErrorKind, AgentEventStream, AgentRuntime, RuntimeCapabilities,
-    RuntimeDescriptor, RuntimeKind, TurnControl, TurnRequest,
+    AgentError, AgentEventStream, AgentRuntime, RuntimeCapabilities, RuntimeDescriptor,
+    RuntimeKind, TurnControl, TurnRequest,
 };
 
 use crate::http_client::DiagnosticHttpClient;
@@ -71,15 +71,11 @@ impl AgentRuntime for OpenAICompatibleRuntime {
         request: TurnRequest,
         control: TurnControl,
     ) -> Result<AgentEventStream, AgentError> {
-        let client = openai::CompletionsClient::builder()
-            // Rig 0.40 requires an API-key builder value. An empty key preserves
-            // compatibility with unauthenticated local OpenAI-compatible servers.
-            .api_key(self.config.api_key.as_deref().unwrap_or_default())
-            .base_url(&self.config.base_url)
-            .http_client(DiagnosticHttpClient::new().with_plain_system_content())
-            .build()
-            .map_err(|error| AgentError::new(AgentErrorKind::Configuration, error.to_string()))?;
-        let model = client.completion_model(&self.config.model);
+        // An empty key keeps unauthenticated local OpenAI-compatible servers usable.
+        let client = openai::OpenAIConfig::new(self.config.api_key.as_deref().unwrap_or_default())
+            .with_base_url(&self.config.base_url)
+            .connect(DiagnosticHttpClient::new().with_plain_system_content());
+        let model = client.chat(&self.config.model);
         let credential = self.config.api_key.clone().unwrap_or_default();
         let stream = start_model_turn(
             model,
@@ -104,7 +100,7 @@ async fn start_model_turn<M>(
     reasoning_effort: Option<&str>,
 ) -> Result<AgentEventStream, AgentError>
 where
-    M: CompletionModel + Send + Sync + 'static,
+    M: Into<DynModel<Completion>> + Send + 'static,
 {
     let max_output_tokens = request.max_output_tokens.or(configured_max_output_tokens);
     let completion_request = build_completion_request(

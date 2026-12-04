@@ -1,0 +1,110 @@
+{
+  "format_version": 1,
+  "id": "rig-v1-run",
+  "rig_run": {
+    "max_turns": 16,
+    "max_invalid_tool_call_retries": 0,
+    "tool_choice": null,
+    "output_tool_name": null,
+    "output_schema": null,
+    "max_output_retries": 0,
+    "output_retries": 0,
+    "chat_history": [],
+    "new_messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Inspect the saved records"
+          }
+        ]
+      }
+    ],
+    "current_turn": 1,
+    "usage": {
+      "input_tokens": 17,
+      "output_tokens": 4,
+      "total_tokens": 21,
+      "cached_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "tool_use_prompt_tokens": 0,
+      "reasoning_tokens": 0
+    },
+    "completion_calls": [
+      {
+        "call_index": 0,
+        "usage": {
+          "input_tokens": 17,
+          "output_tokens": 4,
+          "total_tokens": 21,
+          "cached_input_tokens": 0,
+          "cache_creation_input_tokens": 0,
+          "tool_use_prompt_tokens": 0,
+          "reasoning_tokens": 0
+        }
+      }
+    ],
+    "completion_call_index": 1,
+    "invalid_tool_call_retries": 0,
+    "rollback_pending": false,
+    "streamed_completion_call_recorded": false,
+    "state": {
+      "AwaitingAdvance": {
+        "message_id": null,
+        "items": [
+          {
+            "id": "settled",
+            "call_id": "settled",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "settled"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          {
+            "id": "started",
+            "call_id": "started",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "started"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          {
+            "id": "unstarted",
+            "call_id": "unstarted",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "unstarted"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          }
+        ],
+        "has_tool_calls": true,
+        "skipped": {},
+        "internal_call_ids": []
+      }
+    }
+  },
+  "prior_turns": 0,
+  "prior_usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_creation_input_tokens": 0
+  },
+  "effects": [],
+  "awaiting_model": false,
+  "advance_pending": true,
+  "interruption": null
+}

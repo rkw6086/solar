@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use rig_core::OneOrMany;
-use rig_core::completion::{AssistantContent, CompletionRequest, Message, ToolDefinition};
+use rig_core::completion::{CompletionRequest, ToolDefinition};
 use rig_core::message::{
-    DocumentSourceKind, Image, ImageMediaType, MimeType, Reasoning, ToolResultContent, UserContent,
+    AssistantContent, AssistantMessage, CallId, DocumentSourceKind, Image, ImageMediaType, Message,
+    MimeType, ProviderCallId, ToolName, ToolResult, ToolResultContent, UserContent,
 };
 use solar_agent_core::{
     AgentError, AgentErrorKind, ContentPart, ConversationMessage, MessageContent, MessageRole,
@@ -19,206 +21,293 @@ pub(crate) fn build_completion_request(
 ) -> Result<CompletionRequest, AgentError> {
     let mut messages = Vec::new();
     if let Some(system_prompt) = request.system_prompt {
-        if supports_system_messages {
-            messages.push(Message::System {
-                content: system_prompt,
-            });
+        messages.push(if supports_system_messages {
+            Message::system(system_prompt)
         } else {
-            messages.push(Message::User {
-                content: OneOrMany::one(UserContent::text(system_prompt)),
-            });
-        }
+            Message::user(system_prompt)
+        });
     }
-    for message in request.messages {
-        messages.push(convert_message(message, encode_images_as_base64)?);
-    }
-
-    let chat_history = OneOrMany::many(messages).map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::InvalidRequest,
+    messages.extend(convert_messages(request.messages, encode_images_as_base64)?);
+    if messages.is_empty() {
+        return Err(invalid(
             "a Rig turn requires at least one conversation message",
-        )
-    })?;
-
-    Ok(CompletionRequest {
-        model: Some(request.model.as_str().to_string()),
-        preamble: None,
-        chat_history,
-        documents: Vec::new(),
-        tools: request
-            .tools
-            .into_iter()
-            .map(|tool| ToolDefinition {
-                name: tool.name,
-                description: tool.description,
-                parameters: tool.input_schema,
-            })
-            .collect(),
-        temperature: None,
-        max_tokens: request.max_output_tokens.or(configured_max_output_tokens),
-        tool_choice: None,
-        additional_params,
-        output_schema: None,
-        record_telemetry_content: false,
-    })
+        ));
+    }
+    let tools = request
+        .tools
+        .into_iter()
+        .map(|tool| {
+            Ok(ToolDefinition::new(
+                tool_name(&tool.name)?,
+                tool.description,
+                tool.input_schema,
+            ))
+        })
+        .collect::<Result<Vec<_>, AgentError>>()?;
+    Ok(CompletionRequest::from(messages)
+        .model::<String>(Some(request.model.as_str().to_owned()))
+        .additional_params(additional_params)
+        .tools(tools)
+        .max_tokens(request.max_output_tokens.or(configured_max_output_tokens))
+        .record_content_telemetry(false))
 }
 
-pub(crate) fn convert_message(
-    message: ConversationMessage,
+pub(crate) fn convert_messages(
+    messages: Vec<ConversationMessage>,
     encode_images_as_base64: bool,
-) -> Result<Message, AgentError> {
-    match message.role {
-        MessageRole::User => Ok(Message::User {
-            content: user_content(message.content, encode_images_as_base64)?,
-        }),
-        MessageRole::Assistant => Ok(Message::Assistant {
-            id: None,
-            content: assistant_content(message.content, encode_images_as_base64)?,
-        }),
-    }
+) -> Result<Vec<Message>, AgentError> {
+    let mut calls = HashMap::new();
+    messages
+        .into_iter()
+        .map(|message| match message.role {
+            MessageRole::User => Ok(Message::User {
+                content: user_content(message.content, encode_images_as_base64, &calls)?,
+            }),
+            MessageRole::Assistant => Ok(Message::Assistant(AssistantMessage::new(
+                assistant_content(message.content, encode_images_as_base64, &mut calls)?,
+            ))),
+        })
+        .collect()
 }
 
 fn user_content(
     content: MessageContent,
-    encode_images_as_base64: bool,
-) -> Result<OneOrMany<UserContent>, AgentError> {
+    base64: bool,
+    calls: &HashMap<String, ToolName>,
+) -> Result<Vec<UserContent>, AgentError> {
     let parts = match content {
         MessageContent::Text(text) => vec![UserContent::text(text)],
         MessageContent::ToolResult {
             tool_use_id,
             content,
             is_error,
-        } => vec![UserContent::tool_result_with_call_id(
-            tool_use_id.clone(),
-            tool_use_id,
-            OneOrMany::one(ToolResultContent::text(tool_result_text(content, is_error))),
-        )],
+        } => vec![user_tool_result(tool_use_id, content, is_error, calls)?],
         MessageContent::MultiPart(parts) => parts
             .into_iter()
-            .map(|part| convert_user_part(part, encode_images_as_base64))
-            .collect::<Result<Vec<_>, _>>()?,
-        MessageContent::ToolUse { .. } => {
-            return Err(invalid_role("tool use", "user"));
-        }
+            .map(|part| match part {
+                ContentPart::Text(text) => Ok(UserContent::text(text)),
+                ContentPart::Image { data, mime_type } => {
+                    Ok(UserContent::Image(image(data, &mime_type, base64)))
+                }
+                ContentPart::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => user_tool_result(tool_use_id, content, is_error, calls),
+                ContentPart::ToolUse { .. } => Err(invalid_role("tool use", "user")),
+                ContentPart::Reasoning { .. } => Err(invalid_role("reasoning", "user")),
+            })
+            .collect::<Result<_, _>>()?,
+        MessageContent::ToolUse { .. } => return Err(invalid_role("tool use", "user")),
     };
-    one_or_many(parts, "user")
+    nonempty(parts, "user")
+}
+
+fn user_tool_result(
+    id: String,
+    content: String,
+    is_error: bool,
+    calls: &HashMap<String, ToolName>,
+) -> Result<UserContent, AgentError> {
+    let name = calls
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| invalid("tool result has no preceding matching tool call"))?;
+    Ok(UserContent::ToolResult(ToolResult {
+        call: call_id(&id)?,
+        name,
+        content: vec![ToolResultContent::text(if is_error {
+            format!("[ERROR] {content}")
+        } else {
+            content
+        })],
+        is_error,
+    }))
 }
 
 fn assistant_content(
     content: MessageContent,
-    encode_images_as_base64: bool,
-) -> Result<OneOrMany<AssistantContent>, AgentError> {
+    base64: bool,
+    calls: &mut HashMap<String, ToolName>,
+) -> Result<Vec<AssistantContent>, AgentError> {
     let parts = match content {
         MessageContent::Text(text) => vec![AssistantContent::text(text)],
         MessageContent::ToolUse {
             tool_use_id,
             name,
             input,
-        } => vec![AssistantContent::tool_call_with_call_id(
-            tool_use_id.clone(),
-            tool_use_id,
-            name,
-            input,
-        )],
+        } => vec![assistant_call(tool_use_id, name, input, calls)?],
         MessageContent::MultiPart(parts) => parts
             .into_iter()
-            .map(|part| convert_assistant_part(part, encode_images_as_base64))
-            .collect::<Result<Vec<_>, _>>()?,
-        MessageContent::ToolResult { .. } => {
-            return Err(invalid_role("tool result", "assistant"));
-        }
+            .map(|part| match part {
+                ContentPart::Text(text) => Ok(AssistantContent::text(text)),
+                ContentPart::Reasoning { text, signature } => Ok(reasoning(text, signature)),
+                ContentPart::Image { data, mime_type } => {
+                    Ok(AssistantContent::Image(image(data, &mime_type, base64)))
+                }
+                ContentPart::ToolUse {
+                    tool_use_id,
+                    name,
+                    input,
+                } => assistant_call(tool_use_id, name, input, calls),
+                ContentPart::ToolResult { .. } => Err(invalid_role("tool result", "assistant")),
+            })
+            .collect::<Result<_, _>>()?,
+        MessageContent::ToolResult { .. } => return Err(invalid_role("tool result", "assistant")),
     };
-    one_or_many(parts, "assistant")
+    nonempty(parts, "assistant")
 }
 
-fn convert_user_part(
-    part: ContentPart,
-    encode_images_as_base64: bool,
-) -> Result<UserContent, AgentError> {
-    match part {
-        ContentPart::Text(text) => Ok(UserContent::text(text)),
-        ContentPart::Reasoning { .. } => Err(invalid_role("reasoning", "user")),
-        ContentPart::Image { data, mime_type } => {
-            let media_type = ImageMediaType::from_mime_type(&mime_type);
-            if encode_images_as_base64 {
-                Ok(UserContent::image_base64(
-                    BASE64_STANDARD.encode(data),
-                    media_type,
-                    None,
-                ))
-            } else {
-                Ok(UserContent::image_raw(data, media_type, None))
-            }
-        }
-        ContentPart::ToolResult {
-            tool_use_id,
-            content,
-            is_error,
-        } => Ok(UserContent::tool_result_with_call_id(
-            tool_use_id.clone(),
-            tool_use_id,
-            OneOrMany::one(ToolResultContent::text(tool_result_text(content, is_error))),
-        )),
-        ContentPart::ToolUse { .. } => Err(invalid_role("tool use", "user")),
-    }
-}
-
-fn convert_assistant_part(
-    part: ContentPart,
-    encode_images_as_base64: bool,
+fn assistant_call(
+    id: String,
+    name: String,
+    input: serde_json::Value,
+    calls: &mut HashMap<String, ToolName>,
 ) -> Result<AssistantContent, AgentError> {
-    match part {
-        ContentPart::Text(text) => Ok(AssistantContent::text(text)),
-        ContentPart::Reasoning { text, signature } => Ok(AssistantContent::Reasoning(
-            Reasoning::new_with_signature(&text, signature),
-        )),
-        ContentPart::Image { data, mime_type } => Ok(AssistantContent::Image(Image {
-            data: if encode_images_as_base64 {
-                DocumentSourceKind::Base64(BASE64_STANDARD.encode(data))
-            } else {
-                DocumentSourceKind::Raw(data)
-            },
-            media_type: ImageMediaType::from_mime_type(&mime_type),
-            detail: None,
-            additional_params: None,
-        })),
-        ContentPart::ToolUse {
-            tool_use_id,
-            name,
-            input,
-        } => Ok(AssistantContent::tool_call_with_call_id(
-            tool_use_id.clone(),
-            tool_use_id,
-            name,
-            input,
-        )),
-        ContentPart::ToolResult { .. } => Err(invalid_role("tool result", "assistant")),
+    let name = tool_name(&name)?;
+    let call = rig_core::message::ToolCall::new(
+        call_id(&id)?,
+        rig_core::message::ToolFunction::new(name.clone(), input),
+    );
+    calls.insert(id, name);
+    Ok(AssistantContent::ToolCall(call))
+}
+
+pub(crate) fn image(data: Vec<u8>, mime_type: &str, base64: bool) -> Image {
+    Image {
+        data: if base64 {
+            DocumentSourceKind::Base64(BASE64_STANDARD.encode(data))
+        } else {
+            DocumentSourceKind::Raw(data)
+        },
+        media_type: ImageMediaType::from_mime_type(mime_type),
+        ..Image::default()
     }
 }
 
-fn tool_result_text(content: String, is_error: bool) -> String {
-    // Rig core does not yet carry Bedrock's optional ToolResultStatus. Keep
-    // Solar's structured error state in the domain model and make the error
-    // semantic explicit in the provider-visible result text.
-    if is_error {
-        format!("[ERROR] {content}")
+pub(crate) fn reasoning(text: String, signature: Option<String>) -> AssistantContent {
+    let mut content = AssistantContent::reasoning(text.clone());
+    if let Some(signature) = signature {
+        content = content.with_native(
+            serde_json::json!({"type":"thinking", "thinking":text, "signature":signature}),
+        );
+        if let AssistantContent::Reasoning(reasoning) = &mut content {
+            reasoning
+                .native
+                .as_mut()
+                .expect("native item was just set")
+                .blob_slot = Some("/signature".into());
+        }
+    }
+    content
+}
+
+pub(crate) fn tool_name(name: &str) -> Result<ToolName, AgentError> {
+    ToolName::new(name).map_err(|_| invalid("tool name cannot be empty"))
+}
+
+pub(crate) fn call_id(id: &str) -> Result<CallId, AgentError> {
+    ProviderCallId::new(id)
+        .map(CallId::from)
+        .ok_or_else(|| invalid("tool call id cannot be empty"))
+}
+
+fn nonempty<T>(parts: Vec<T>, role: &str) -> Result<Vec<T>, AgentError> {
+    if parts.is_empty() {
+        Err(invalid(format!("{role} message has no content")))
     } else {
-        content
+        Ok(parts)
     }
 }
 
-fn one_or_many<T: Clone>(parts: Vec<T>, role: &str) -> Result<OneOrMany<T>, AgentError> {
-    OneOrMany::many(parts).map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::InvalidRequest,
-            format!("{role} message has no content"),
-        )
-    })
+fn invalid(message: impl Into<String>) -> AgentError {
+    AgentError::new(AgentErrorKind::InvalidRequest, message)
+}
+fn invalid_role(content: &str, role: &str) -> AgentError {
+    invalid(format!(
+        "{content} content cannot appear in a {role} message"
+    ))
 }
 
-fn invalid_role(content: &str, role: &str) -> AgentError {
-    AgentError::new(
-        AgentErrorKind::InvalidRequest,
-        format!("{content} content cannot appear in a {role} message"),
-    )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_builder_preserves_roles_limits_parameters_and_named_error_results() {
+        let mut request = TurnRequest::new(
+            "model",
+            vec![
+                ConversationMessage {
+                    role: MessageRole::Assistant,
+                    content: MessageContent::ToolUse {
+                        tool_use_id: "call".into(),
+                        name: "read".into(),
+                        input: serde_json::json!({"path":"a"}),
+                    },
+                },
+                ConversationMessage {
+                    role: MessageRole::User,
+                    content: MessageContent::ToolResult {
+                        tool_use_id: "call".into(),
+                        content: "failed".into(),
+                        is_error: true,
+                    },
+                },
+            ],
+        );
+        request.system_prompt = Some("system instructions".into());
+        request.max_output_tokens = Some(25);
+        request.tools.push(solar_agent_core::ToolDefinition {
+            name: "read".into(),
+            description: "Read a file".into(),
+            input_schema: serde_json::json!({"type":"object"}),
+        });
+        let built = build_completion_request(
+            request,
+            Some(50),
+            false,
+            false,
+            Some(serde_json::json!({"custom":"value"})),
+        )
+        .unwrap();
+        assert_eq!(built.model.as_deref(), Some("model"));
+        assert_eq!(built.max_tokens, Some(25));
+        assert_eq!(built.additional_params.unwrap()["custom"], "value");
+        assert!(!built.record_telemetry_content);
+        assert_eq!(built.tools[0].name.as_str(), "read");
+        assert!(matches!(
+            built.chat_history[0].as_ref(),
+            Message::User { .. }
+        ));
+        let Message::User { content } = built.chat_history[2].as_ref() else {
+            panic!("expected result")
+        };
+        let UserContent::ToolResult(result) = &content[0] else {
+            panic!("expected result")
+        };
+        assert_eq!(result.name.as_str(), "read");
+        assert_eq!(result.call.to_string(), "call");
+        assert!(result.is_error);
+        assert_eq!(result.content[0].as_text(), Some("[ERROR] failed"));
+    }
+
+    #[test]
+    fn missing_tool_identity_and_empty_messages_fail_before_the_provider_request() {
+        let orphan = ConversationMessage {
+            role: MessageRole::User,
+            content: MessageContent::ToolResult {
+                tool_use_id: "unknown".into(),
+                content: "result".into(),
+                is_error: false,
+            },
+        };
+        assert!(convert_messages(vec![orphan], false).is_err());
+        assert!(
+            build_completion_request(TurnRequest::new("model", vec![]), None, true, false, None)
+                .is_err()
+        );
+        assert!(tool_name("").is_err());
+        assert!(call_id("").is_err());
+    }
 }

@@ -1,13 +1,12 @@
-use rig_core::completion::CompletionError;
+use rig_core::error::ProviderError as CompletionError;
 use solar_agent_core::AgentErrorKind;
 
 use super::map_completion_error;
 
 #[test]
 fn flattened_sse_http_client_error_is_recoverable_transport() {
-    let error = CompletionError::ProviderError(
-        "Http client error: error decoding response body".to_string(),
-    );
+    let error =
+        CompletionError::Provider("Http client error: error decoding response body".to_string());
 
     let mapped = map_completion_error(error);
 
@@ -18,13 +17,13 @@ fn flattened_sse_http_client_error_is_recoverable_transport() {
 #[test]
 fn safe_transport_diagnostics_survive_rig_flattening_and_remain_retryable() {
     let error = crate::http_client::diagnose_transport_error(
-        rig_core::http_client::Error::Instance(Box::new(std::io::Error::new(
+        rig_core::http_client::Error::Transient(Box::new(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
             "private-token-not-for-diagnostics",
         ))),
     );
     // Rig uses Display text for SSE failures without a provider response status.
-    let mapped = map_completion_error(CompletionError::ProviderError(error.to_string()));
+    let mapped = map_completion_error(CompletionError::Provider(error.to_string()));
     assert_eq!(mapped.kind, AgentErrorKind::Transport);
     assert!(mapped.recoverable);
     assert!(mapped.message.contains("ConnectionRefused"));
@@ -33,7 +32,7 @@ fn safe_transport_diagnostics_survive_rig_flattening_and_remain_retryable() {
 
 #[test]
 fn flattened_streamed_provider_overload_is_recoverable() {
-    let error = CompletionError::ProviderError(
+    let error = CompletionError::Provider(
         r#"{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}"#
             .to_string(),
     );
@@ -77,7 +76,7 @@ fn transient_gateway_upstream_and_overload_messages_are_recoverable() {
         "upstream timed out",
         "The server is overloaded; retry later",
     ] {
-        let mapped = map_completion_error(CompletionError::ProviderError(message.to_string()));
+        let mapped = map_completion_error(CompletionError::Provider(message.to_string()));
 
         assert_eq!(mapped.kind, AgentErrorKind::Provider);
         assert!(mapped.recoverable, "message should be retryable: {message}");
@@ -92,7 +91,7 @@ fn interrupted_stream_messages_are_recoverable_transport() {
         "Http client error: connection reset by peer",
         "unexpected EOF",
     ] {
-        let mapped = map_completion_error(CompletionError::ProviderError(message.to_string()));
+        let mapped = map_completion_error(CompletionError::Provider(message.to_string()));
 
         assert_eq!(mapped.kind, AgentErrorKind::Transport);
         assert!(mapped.recoverable, "message should be retryable: {message}");

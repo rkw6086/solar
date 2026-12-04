@@ -1,0 +1,199 @@
+{
+  "format_version": 1,
+  "id": "rig-v1-run",
+  "rig_run": {
+    "max_turns": 16,
+    "max_invalid_tool_call_retries": 0,
+    "tool_choice": null,
+    "output_tool_name": null,
+    "output_schema": null,
+    "max_output_retries": 0,
+    "output_retries": 0,
+    "chat_history": [],
+    "new_messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Inspect the saved records"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "id": null,
+        "content": [
+          {
+            "id": "settled",
+            "call_id": "settled",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "settled"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          {
+            "id": "started",
+            "call_id": "started",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "started"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          {
+            "id": "unstarted",
+            "call_id": "unstarted",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "unstarted"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          }
+        ]
+      }
+    ],
+    "current_turn": 1,
+    "usage": {
+      "input_tokens": 17,
+      "output_tokens": 4,
+      "total_tokens": 21,
+      "cached_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "tool_use_prompt_tokens": 0,
+      "reasoning_tokens": 0
+    },
+    "completion_calls": [
+      {
+        "call_index": 0,
+        "usage": {
+          "input_tokens": 17,
+          "output_tokens": 4,
+          "total_tokens": 21,
+          "cached_input_tokens": 0,
+          "cache_creation_input_tokens": 0,
+          "tool_use_prompt_tokens": 0,
+          "reasoning_tokens": 0
+        }
+      }
+    ],
+    "completion_call_index": 1,
+    "invalid_tool_call_retries": 0,
+    "rollback_pending": false,
+    "streamed_completion_call_recorded": false,
+    "state": {
+      "ExecutingTools": [
+        {
+          "tool_call": {
+            "id": "settled",
+            "call_id": "settled",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "settled"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          "preresolved_result": null,
+          "internal_call_id": null
+        },
+        {
+          "tool_call": {
+            "id": "started",
+            "call_id": "started",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "started"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          "preresolved_result": null,
+          "internal_call_id": null
+        },
+        {
+          "tool_call": {
+            "id": "unstarted",
+            "call_id": "unstarted",
+            "function": {
+              "name": "files_read",
+              "arguments": {
+                "path": "unstarted"
+              }
+            },
+            "signature": null,
+            "additional_params": null
+          },
+          "preresolved_result": null,
+          "internal_call_id": null
+        }
+      ]
+    }
+  },
+  "prior_turns": 0,
+  "prior_usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_creation_input_tokens": 0
+  },
+  "effects": [
+    {
+      "call": {
+        "id": "settled",
+        "name": "files_read",
+        "arguments": {
+          "path": "settled"
+        }
+      },
+      "started": true,
+      "result": {
+        "call_id": "settled",
+        "content": "receipt from v1",
+        "status": "Success"
+      },
+      "preresolved": null
+    },
+    {
+      "call": {
+        "id": "started",
+        "name": "files_read",
+        "arguments": {
+          "path": "started"
+        }
+      },
+      "started": true,
+      "result": null,
+      "preresolved": null
+    },
+    {
+      "call": {
+        "id": "unstarted",
+        "name": "files_read",
+        "arguments": {
+          "path": "unstarted"
+        }
+      },
+      "started": false,
+      "result": null,
+      "preresolved": null
+    }
+  ],
+  "awaiting_model": false,
+  "advance_pending": false,
+  "interruption": null
+}

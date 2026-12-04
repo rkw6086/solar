@@ -1404,7 +1404,12 @@ impl Engine {
                             json!({
                                 "work_id": format!("{}:{turn}", run.id()),
                                 "provider_id": orbit.provider_id,
+                                "provider_kind": profile.kind,
                                 "model": orbit.model,
+                                "catalog_context_window_tokens": profile.catalog_context_window(&orbit.model),
+                                "solar_working_window_tokens": crate::context_window::WORKING_WINDOW,
+                                "solar_history_budget_tokens": ctx.progress.budget,
+                                "estimated_history_tokens": input_size,
                                 "retry_attempt": retry_attempt,
                                 "tool_count": request.tools.len(),
                             }),
@@ -2037,16 +2042,33 @@ impl Engine {
             task_id: None,
         };
         let mut last_save = Instant::now();
+        // Rig opens the network response while its stream is polled. The local
+        // TurnStarted notification can arrive before any provider data.
+        let first_data_deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let mut received_provider_data = false;
         let exceeded_response_limit = loop {
+            let (deadline, timeout_message) = if received_provider_data {
+                (
+                    tokio::time::Instant::now() + Duration::from_secs(90),
+                    "Model stream stopped responding for 90 seconds",
+                )
+            } else {
+                (
+                    first_data_deadline,
+                    "Model stream sent no data within 120 seconds",
+                )
+            };
             let item = tokio::select! {
                 _ = ctx.token.cancelled() => { let _ = cancel.try_send(TurnCommand::Cancel); break false; }
                 _ = &mut response_limit => { let _ = cancel.try_send(TurnCommand::Cancel); break true; }
-                item = tokio::time::timeout(Duration::from_secs(90), stream.next()) => item.map_err(|_| transport_error("Model stream stopped responding for 90 seconds"))?,
+                item = tokio::time::timeout_at(deadline, stream.next()) => item.map_err(|_| transport_error(timeout_message))?,
             };
             let Some(item) = item else {
                 break false;
             };
-            match item? {
+            let event = item?;
+            received_provider_data |= !matches!(event, AgentEvent::TurnStarted { .. });
+            match event {
                 AgentEvent::TextDelta { text: delta } => {
                     text.push_str(&delta);
                     message.content = text.clone();
@@ -2909,6 +2931,54 @@ mod tests {
             progress: Default::default(),
             model_origin: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lazy_provider_stream_gets_startup_time_then_the_normal_idle_limit() {
+        struct LazyProvider(RuntimeDescriptor);
+
+        #[async_trait::async_trait]
+        impl AgentRuntime for LazyProvider {
+            fn descriptor(&self) -> &RuntimeDescriptor {
+                &self.0
+            }
+
+            async fn start_turn(
+                &self,
+                _: TurnRequest,
+                _: TurnControl,
+            ) -> Result<AgentEventStream, AgentError> {
+                let started = futures::stream::iter([Ok(AgentEvent::TurnStarted {
+                    runtime_request_id: "fixture".into(),
+                })]);
+                let heartbeat = futures::stream::once(async {
+                    tokio::time::sleep(Duration::from_secs(110)).await;
+                    Ok(AgentEvent::KeepAlive)
+                });
+                Ok(Box::pin(
+                    started.chain(heartbeat).chain(futures::stream::pending()),
+                ))
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let ctx = activity_test_context(&engine);
+        let runtime = Arc::new(LazyProvider(RuntimeDescriptor {
+            id: "lazy".into(),
+            display_name: "Lazy stream".into(),
+            kind: RuntimeKind::Provider,
+            capabilities: RuntimeCapabilities::provider(),
+        }));
+        let started = tokio::time::Instant::now();
+        let error = engine
+            .model_turn(&ctx, runtime, TurnRequest::new("fixture", vec![]))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("90 seconds"));
+        assert_eq!(started.elapsed(), Duration::from_secs(200));
+        assert_eq!(*engine.model_active.lock().unwrap(), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -4143,5 +4213,72 @@ mod tests {
     #[test]
     fn rig_restart_terminalizes_pending_tools_and_preserves_their_ids() {
         check_restart_terminalizes_pending_tools(false);
+    }
+
+    #[test]
+    fn restart_recovers_a_rig_041_profile_without_replaying_tool_actions() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let conversation = engine.open_main_thread("assistant").unwrap();
+        let user = engine
+            .message(
+                &conversation.id,
+                None,
+                "user",
+                "Inspect the saved records".into(),
+            )
+            .unwrap();
+        let task = Task {
+            id: "rig-v1-run".into(),
+            conversation_id: conversation.id.clone(),
+            sprite_id: "assistant".into(),
+            status: "running".into(),
+            summary: "Inspecting records".into(),
+            error: None,
+            created_at: now(),
+            user_message_id: Some(user.id.clone()),
+            can_resume: true,
+            resumed_from_task_id: None,
+        };
+        let old_run: Value = serde_json::from_str(include_str!(
+            "../../crates/solar-providers/src/orbit_run/fixtures/v1-partial-tools.json"
+        ))
+        .unwrap();
+        engine.store.put("tasks", &task.id, &task).unwrap();
+        engine
+            .store
+            .put(
+                "runs",
+                &task.id,
+                &json!({
+                    "run": old_run,
+                    "history_key": format!("{}_assistant", conversation.id),
+                    "user_message_id": user.id,
+                }),
+            )
+            .unwrap();
+        drop(engine);
+
+        let restored = Engine::open(root.path().into()).unwrap();
+        let history = restored
+            .store
+            .model_context(&conversation.id, "assistant")
+            .unwrap()
+            .messages;
+        let evidence = serde_json::to_string(&history).unwrap();
+        assert!(evidence.contains("receipt from v1"));
+        assert!(evidence.contains("outcome is unknown"));
+        assert!(evidence.contains("before this action was executed"));
+        let task = restored.bootstrap().unwrap().tasks.pop().unwrap();
+        assert_eq!(task.status, "interrupted");
+        assert!(task.can_resume);
+        assert!(
+            restored
+                .store
+                .get::<Value>("runs", &task.id)
+                .unwrap()
+                .is_none()
+        );
     }
 }
