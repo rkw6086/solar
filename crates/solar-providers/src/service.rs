@@ -56,6 +56,10 @@ impl ProviderProfile {
     /// Published catalog metadata. Custom endpoints can publish arbitrary
     /// model aliases, so their actual limits cannot be inferred here.
     pub fn catalog_context_window(&self, model: &str) -> Option<u32> {
+        self.catalog_model_spec(model)?.context_window
+    }
+
+    pub(crate) fn catalog_model_spec(&self, model: &str) -> Option<rig_core::catalog::ModelSpec> {
         let vendor = match self.kind {
             ProviderKind::ChatGpt => "chatgpt",
             ProviderKind::Claude => "anthropic",
@@ -69,8 +73,8 @@ impl ProviderProfile {
             ProviderKind::LiteLlm => return None,
         };
         rig_core::catalog::ModelFacts::default()
-            .for_model(vendor, model)?
-            .context_window
+            .for_model(vendor, model)
+            .cloned()
     }
 }
 

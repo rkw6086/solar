@@ -36,7 +36,7 @@ enum SpriteRunLock {
     HeldByParent,
 }
 use crate::store::ModelContext;
-use run_context::ContextProgress;
+use run_context::{CompactionAttempt, ContextProgress};
 
 struct RunContext {
     task: Task,
@@ -44,8 +44,8 @@ struct RunContext {
     origin: String,
     ancestry: Vec<String>,
     history: Vec<ConversationMessage>,
+    pending_prompt: Option<usize>,
     progress: ContextProgress,
-    refinement: Option<run_context::Refinement>,
     token: CancellationToken,
     user_message_id: Option<String>,
     model_origin: Option<HistoryOrigin>,
@@ -595,16 +595,10 @@ fn activity_arguments(call: &ToolCall) -> Value {
 
 struct ModelLease {
     engine: Arc<Engine>,
-    background_summary: bool,
 }
 
 impl Drop for ModelLease {
     fn drop(&mut self) {
-        if self.background_summary
-            && let Ok(mut slot) = self.engine.summary_active.lock()
-        {
-            *slot = None;
-        }
         if let Ok(mut active) = self.engine.model_active.lock() {
             *active = active.saturating_sub(1);
         }
@@ -796,8 +790,8 @@ impl Engine {
             origin: ancestry[0].clone(),
             ancestry,
             history: Vec::new(),
+            pending_prompt: None,
             token,
-            refinement: None,
             progress: Default::default(),
             model_origin: None,
         };
@@ -1071,7 +1065,7 @@ impl Engine {
         conversation: &Conversation,
         sprite_id: &str,
         through: &str,
-    ) -> Result<ModelContext, String> {
+    ) -> Result<(ModelContext, usize), String> {
         let mut context = self.store.model_context(&conversation.id, sprite_id)?;
         let orbit = self.orbit(sprite_id)?;
         if context.provider_id.as_ref() != Some(&orbit.provider_id)
@@ -1097,6 +1091,7 @@ impl Engine {
             .map(|(task_id, _)| task_id.clone())
             .collect();
         let cancelled = self.store.excluded_inputs(&conversation.id, &cancelling)?;
+        let pending_prompt = context.messages.len();
         for message in messages {
             if !cancelled.contains(&message.id) {
                 context.messages.push(ConversationMessage {
@@ -1105,7 +1100,7 @@ impl Engine {
                 });
             }
         }
-        Ok(context)
+        Ok((context, pending_prompt))
     }
 
     fn run_agent(self: Arc<Self>, ctx: RunContext) -> BoxFuture<'static, Result<String, String>> {
@@ -1147,7 +1142,9 @@ impl Engine {
                 }
                 ctx.task.status = "running".into();
                 if let Some(user_id) = &ctx.user_message_id {
-                    let saved = self.input_context(&ctx.conversation, &ctx.task.sprite_id, user_id)?;
+                    let (saved, pending_prompt) =
+                        self.input_context(&ctx.conversation, &ctx.task.sprite_id, user_id)?;
+                    ctx.pending_prompt = Some(pending_prompt);
                     ctx.history = saved.messages;
                     if let Some(previous) = &ctx.task.resumed_from_task_id {
                         let previous = self.store.get("tasks", previous)?.ok_or("The stopped run is unavailable.")?;
@@ -1292,6 +1289,8 @@ impl Engine {
             return Err("Choose a model for this Sprite in its settings".into());
         }
         let turn_limit = self.settings()?.model_turn_limit(ctx.ancestry.len() > 1);
+        ctx.pending_prompt
+            .get_or_insert(ctx.history.len().saturating_sub(1));
         let mut run = RigOrbitRun::new(
             ctx.task.id.clone(),
             std::mem::take(&mut ctx.history),
@@ -1310,7 +1309,6 @@ impl Engine {
             run.interrupt(error.clone())?;
         }
         self.persist_history(ctx, &run)?;
-        self.try_refinement(ctx, false);
         result
     }
 
@@ -1345,8 +1343,8 @@ impl Engine {
                     // A transport retry drives the same pending Rig model step. It
                     // never creates another user message or executes a tool twice.
                     let mut retry_attempt = 0u32;
-                    let mut rejected_size = None;
-                    let mut overflow_attempts = 0u32;
+                    let mut compaction = CompactionAttempt::Threshold;
+                    let mut recovered_overflow = false;
                     loop {
                         self.scope_orbits(ctx)?;
                         if ctx.token.is_cancelled() {
@@ -1370,31 +1368,27 @@ impl Engine {
                         if turn.is_multiple_of(24) {
                             system.push_str("\n\nReview progress before calling more tools. What has changed since your earlier checks, and what specific unresolved question or action would the next tool address? If you can answer now or further attempts are unlikely to help, report your best supported result and any remaining blockers. If more work is justified, state the concrete progress made and the next step.");
                         }
-                        let mut budget = run_context::history_budget(&system, &tools);
-                        if let Some(size) = rejected_size {
-                            budget = budget.min(size / 2);
-                        }
-                        let (input, refinement) = self.prepare_model_context(
-                            ctx,
-                            run,
-                            &messages,
-                            budget,
-                            rejected_size.is_some(),
-                        )?;
-                        let input_size = input
-                            .iter()
-                            .map(crate::context_window::message_tokens)
-                            .sum::<usize>();
-                        if rejected_size.is_some_and(|previous| input_size >= previous) {
-                            return Err(run_context::OVERFLOW_MESSAGE.into());
-                        }
-                        if let Some(previous) = refinement {
-                            self.refine_in_background(ctx, &orbit, runtime.clone(), previous);
-                        }
-                        let mut request = TurnRequest::new(orbit.model.clone(), input);
+                        let mut request = TurnRequest::new(orbit.model.clone(), Vec::new());
                         request.system_prompt = Some(system);
                         request.tools = tools;
                         request.conversation_id = Some(ctx.conversation.id.clone());
+                        // A cancelled summary must leave a recoverable checkpoint of
+                        // the pending step. Save a successful cut before the retry.
+                        self.persist_history(ctx, run)?;
+                        let attempt = std::mem::replace(&mut compaction, CompactionAttempt::Skip);
+                        let prepared = self
+                            .prepare_model_context(
+                                ctx,
+                                &runtime,
+                                &profile,
+                                &messages,
+                                &mut request,
+                                attempt,
+                            )
+                            .await?;
+                        if prepared.compacted {
+                            self.persist_history(ctx, run)?;
+                        }
                         let started = Instant::now();
                         task_event(
                             &ctx.task,
@@ -1407,30 +1401,29 @@ impl Engine {
                                 "provider_kind": profile.kind,
                                 "model": orbit.model,
                                 "catalog_context_window_tokens": profile.catalog_context_window(&orbit.model),
-                                "solar_working_window_tokens": crate::context_window::WORKING_WINDOW,
-                                "solar_history_budget_tokens": ctx.progress.budget,
-                                "estimated_history_tokens": input_size,
+                                "model_input_limit_tokens": prepared.input_limit,
+                                "estimated_input_tokens": prepared.estimated_tokens,
                                 "retry_attempt": retry_attempt,
                                 "tool_count": request.tools.len(),
                             }),
                         );
-                        let result = self.model_turn(ctx, runtime.clone(), request).await;
+                        let result = self.model_turn(ctx, runtime, request).await;
                         let overflow = match &result {
                             Ok(turn) => turn.stop_reason == StopReason::ContextWindowExceeded,
                             Err(error) => error.kind == AgentErrorKind::ContextWindowExceeded,
                         };
                         if overflow {
-                            if overflow_attempts >= 2 {
+                            if recovered_overflow {
                                 return Err(run_context::OVERFLOW_MESSAGE.into());
                             }
-                            overflow_attempts += 1;
-                            rejected_size = Some(input_size);
+                            recovered_overflow = true;
+                            compaction = CompactionAttempt::Overflow;
                             task_event(
                                 &ctx.task,
                                 "info",
                                 "context_retry",
                                 "Reducing model context",
-                                json!({"attempt":overflow_attempts}),
+                                json!({"attempt": 1}),
                             );
                             continue;
                         }
@@ -1474,6 +1467,7 @@ impl Engine {
                                 let finishing = completed.tool_calls.is_empty()
                                     && matches!(completed.stop_reason, StopReason::Completed);
                                 run.accept_model_turn(completed)?;
+                                ctx.pending_prompt = None;
                                 if finishing && follow_checklist {
                                     let (tasks, _) = self.store.edit_checklist(
                                         &ctx.conversation.id,
@@ -1858,7 +1852,7 @@ impl Engine {
     /// lead can reach this inbox, including when a different Sprite is delegated.
     fn apply_steering(
         &self,
-        ctx: &RunContext,
+        ctx: &mut RunContext,
         run: &mut RigOrbitRun,
         turn_limit: Option<usize>,
         close_if_empty: bool,
@@ -1886,7 +1880,9 @@ impl Engine {
         if ctx.token.is_cancelled() {
             return Err("Cancelled".into());
         }
+        let pending_prompt = run.history()?.len();
         run.steer(inputs, turn_limit)?;
+        ctx.pending_prompt = Some(pending_prompt);
         self.persist_history(ctx, run)?;
         Ok(true)
     }
@@ -1947,6 +1943,12 @@ impl Engine {
             if index(latest.last_user_id.as_deref())? > index(journal.user_message_id.as_deref())? {
                 return Ok(());
             }
+            // An older build may have refined this checkpoint asynchronously.
+            if !journal.progress.version.is_empty()
+                && journal.progress.version == latest.summary_version
+            {
+                journal.progress.summary = latest.summary;
+            }
         }
         self.persist_journal(task, &journal)
     }
@@ -1974,7 +1976,7 @@ impl Engine {
             if journal.run.interrupted() {
                 messages.push(ConversationMessage {role:MessageRole::User,content:MessageContent::Text("[Solar task state] The preceding task stopped. Its unfinished actions are not authorized to continue automatically. Follow the user's next request and ask before retrying actions with an uncertain outcome.".into())});
             }
-            let mut context = ModelContext {
+            Some(ModelContext {
                 messages,
                 summary: journal.progress.summary.clone(),
                 summary_version: journal.progress.version.clone(),
@@ -1987,11 +1989,7 @@ impl Engine {
                     .as_ref()
                     .map(|origin| origin.model.clone()),
                 last_user_id: journal.user_message_id.clone(),
-            };
-            if journal.progress.budget.is_none() {
-                context.bound_legacy_history();
-            }
-            Some(context)
+            })
         } else {
             None
         };
@@ -2225,10 +2223,8 @@ impl Engine {
                     }
                     return Ok(ModelLease {
                         engine: self.clone(),
-                        background_summary: false,
                     });
                 }
-                self.cancel_summary(None);
             }
             tokio::select! { _=token.cancelled()=>return Err("Cancelled".into()), _=notified=>{} }
         }
@@ -2655,9 +2651,9 @@ impl Engine {
                                 role: MessageRole::User,
                                 content: MessageContent::Text(prompt.into()),
                             }],
+                            pending_prompt: None,
                             token,
                             user_message_id: None,
-                            refinement: None,
                             progress: Default::default(),
                             model_origin: None,
                         },
@@ -2925,12 +2921,130 @@ mod tests {
             origin: "assistant".into(),
             ancestry: vec!["assistant".into()],
             history: vec![],
+            pending_prompt: None,
             token: CancellationToken::new(),
             user_message_id: None,
-            refinement: None,
             progress: Default::default(),
             model_origin: None,
         }
+    }
+
+    #[tokio::test]
+    async fn unknown_model_compacts_only_after_overflow_and_keeps_context_on_failure() {
+        struct SummaryProvider(RuntimeDescriptor, StopReason);
+
+        #[async_trait::async_trait]
+        impl AgentRuntime for SummaryProvider {
+            fn descriptor(&self) -> &RuntimeDescriptor {
+                &self.0
+            }
+
+            async fn start_turn(
+                &self,
+                request: TurnRequest,
+                _: TurnControl,
+            ) -> Result<AgentEventStream, AgentError> {
+                assert_eq!(request.model.as_str(), "unknown-model");
+                assert!(request.tools.is_empty() && request.conversation_id.is_none());
+                let input = serde_json::to_string(&request.messages).unwrap();
+                assert!(input.contains("old discussion"));
+                assert!(!input.contains("new request"));
+                Ok(Box::pin(futures::stream::iter([
+                    Ok(AgentEvent::TextDelta {
+                        text: "## Goal\nKeep the existing disk.".into(),
+                    }),
+                    Ok(AgentEvent::TurnStopped {
+                        reason: self.1.clone(),
+                    }),
+                ])))
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut ctx = activity_test_context(&engine);
+        ctx.pending_prompt = Some(2);
+        let profile = solar_providers::ProviderProfile {
+            id: "test".into(),
+            name: "Test".into(),
+            kind: ProviderKind::LiteLlm,
+            base_url: String::new(),
+            models: Vec::new(),
+            experimental: false,
+        };
+        let provider = |stop| -> Arc<dyn AgentRuntime> {
+            Arc::new(SummaryProvider(
+                RuntimeDescriptor {
+                    id: "test".into(),
+                    display_name: "Test".into(),
+                    kind: RuntimeKind::Provider,
+                    capabilities: RuntimeCapabilities::provider(),
+                },
+                stop,
+            ))
+        };
+        let messages = vec![
+            ConversationMessage {
+                role: MessageRole::User,
+                content: MessageContent::Text("old discussion ".repeat(1_000)),
+            },
+            ConversationMessage {
+                role: MessageRole::Assistant,
+                content: MessageContent::Text("previous answer".into()),
+            },
+            ConversationMessage {
+                role: MessageRole::User,
+                content: MessageContent::Text("new request ".repeat(7_000)),
+            },
+        ];
+        let mut request = TurnRequest::new("unknown-model", Vec::new());
+        let failed = provider(StopReason::MaxTokens);
+        let prepared = engine
+            .prepare_model_context(
+                &mut ctx,
+                &failed,
+                &profile,
+                &messages,
+                &mut request,
+                CompactionAttempt::Threshold,
+            )
+            .await
+            .unwrap();
+        assert!(!prepared.compacted);
+        assert_eq!(request.messages, messages);
+        assert!(
+            engine
+                .prepare_model_context(
+                    &mut ctx,
+                    &failed,
+                    &profile,
+                    &messages,
+                    &mut request,
+                    CompactionAttempt::Overflow,
+                )
+                .await
+                .is_err()
+        );
+        assert!(ctx.progress.summary.is_empty());
+        assert_eq!(ctx.progress.tail(&messages).unwrap(), messages);
+
+        let completed = provider(StopReason::Completed);
+        let prepared = engine
+            .prepare_model_context(
+                &mut ctx,
+                &completed,
+                &profile,
+                &messages,
+                &mut request,
+                CompactionAttempt::Overflow,
+            )
+            .await
+            .unwrap();
+        assert!(prepared.compacted);
+        assert!(ctx.progress.summary.contains("Keep the existing disk."));
+        assert_eq!(ctx.progress.tail(&messages).unwrap(), messages[2..]);
+        assert_eq!(request.messages.last(), messages.last());
     }
 
     #[tokio::test(start_paused = true)]
@@ -3766,9 +3880,9 @@ mod tests {
             origin: "assistant".into(),
             ancestry: vec!["assistant".into(), "child".into()],
             history: vec![],
+            pending_prompt: None,
             token: CancellationToken::new(),
             user_message_id: None,
-            refinement: None,
             progress: Default::default(),
             model_origin: None,
         };
@@ -3974,6 +4088,7 @@ mod tests {
         let history = engine
             .input_context(&chat, "assistant", &next.id)
             .unwrap()
+            .0
             .messages;
         assert_eq!(history.len(), 1);
         assert_eq!(
@@ -4024,6 +4139,7 @@ mod tests {
         let projected = engine
             .input_context(&chat, "assistant", &user.id)
             .unwrap()
+            .0
             .messages;
         assert!(
             !serde_json::to_string(&projected)

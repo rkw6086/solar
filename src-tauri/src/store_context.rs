@@ -18,22 +18,6 @@ pub(crate) struct ModelContext {
     pub last_user_id: Option<String>,
 }
 
-impl ModelContext {
-    pub(crate) fn bound_legacy_history(&mut self) {
-        let view = crate::context_window::compact(
-            &self.summary,
-            &self.messages,
-            crate::context_window::WORKING_WINDOW,
-            false,
-        );
-        if view.folded > 0 || view.summary != self.summary {
-            self.summary_version = crate::model::id();
-        }
-        self.summary = view.summary;
-        self.messages = view.anchor.into_iter().chain(view.messages).collect();
-    }
-}
-
 pub(super) fn initialize(db: &Connection) -> Result<(), String> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS model_contexts (
@@ -276,10 +260,7 @@ fn upsert_context(
     db.execute(
         "INSERT INTO model_contexts(conversation_id,sprite_id,messages,summary,summary_version,provider_id,model,last_user_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(conversation_id,sprite_id) DO UPDATE SET
-          messages=excluded.messages, summary=CASE WHEN excluded.summary_version!=''
-            AND model_contexts.summary_version=excluded.summary_version
-            AND model_contexts.provider_id IS excluded.provider_id AND model_contexts.model IS excluded.model
-            THEN model_contexts.summary ELSE excluded.summary END,
+          messages=excluded.messages, summary=excluded.summary,
           summary_version=excluded.summary_version, provider_id=excluded.provider_id,
           model=excluded.model, last_user_id=excluded.last_user_id",
         params![conversation_id, sprite_id, messages, context.summary, context.summary_version,
@@ -360,7 +341,7 @@ fn load_context(
         .map(|row| serde_json::from_str::<LegacyOrigin>(&row.data))
         .transpose()
         .map_err(|e| e.to_string())?;
-    let mut context = ModelContext {
+    let context = ModelContext {
         messages: history
             .map(|row| serde_json::from_str(&row.data))
             .transpose()
@@ -374,7 +355,6 @@ fn load_context(
             .map_err(|e| e.to_string())?,
         ..ModelContext::default()
     };
-    context.bound_legacy_history();
     let tx = db.transaction().map_err(|e| e.to_string())?;
     upsert_context(&tx, conversation_id, sprite_id, &context)?;
     remove_legacy(&tx, conversation_id, sprite_id)?;
@@ -484,63 +464,6 @@ impl Store {
             serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
         })
         .collect()
-    }
-
-    pub(crate) fn refine_summary(
-        &self,
-        conversation_id: &str,
-        sprite_id: &str,
-        version: &str,
-        provider_id: &str,
-        model: &str,
-        summary: &str,
-    ) -> Result<bool, String> {
-        if version.is_empty() {
-            return Ok(false);
-        }
-        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        if !is_member(&state, conversation_id, sprite_id)? {
-            return Ok(false);
-        }
-        let owner = state.profile.as_ref().map(|_| sprite_id);
-        let count = state
-            .connection(owner)?
-            .execute(
-                "UPDATE model_contexts SET summary=?6 WHERE conversation_id=?1 AND sprite_id=?2
-                AND summary_version=?3 AND provider_id=?4 AND model=?5",
-                params![
-                    conversation_id,
-                    sprite_id,
-                    version,
-                    provider_id,
-                    model,
-                    summary
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(count == 1)
-    }
-
-    pub(crate) fn current_summary(
-        &self,
-        conversation_id: &str,
-        sprite_id: &str,
-        version: &str,
-    ) -> Result<Option<String>, String> {
-        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        if version.is_empty() || !is_member(&state, conversation_id, sprite_id)? {
-            return Ok(None);
-        }
-        let owner = state.profile.as_ref().map(|_| sprite_id);
-        state
-            .connection(owner)?
-            .query_row(
-                "SELECT summary FROM model_contexts WHERE conversation_id=?1 AND sprite_id=?2 AND summary_version=?3",
-                params![conversation_id, sprite_id, version],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn save_model_journal(
@@ -738,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn long_legacy_history_becomes_a_summary_and_tail_before_first_read() {
+    fn long_legacy_history_is_migrated_intact_and_kept_separate_from_the_chat_log() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("solar.sqlite")).unwrap();
         let messages: Vec<_> = (0..90)
@@ -747,16 +670,19 @@ mod tests {
                 content: MessageContent::Text(format!("Note {index} {}", "word ".repeat(290))),
             })
             .collect();
+        let visible = input("chat-log-entry", "dm");
+        store.save_message(&visible).unwrap();
         store.put("history", "dm_sol", &messages).unwrap();
         let context = store.model_context("dm", "sol").unwrap();
-        assert!(!context.summary.is_empty());
-        assert!(!context.summary_version.is_empty());
-        assert!(context.messages.len() < messages.len());
-        assert_eq!(context.messages.last(), messages.last());
-        assert_eq!(
-            store.model_context("dm", "sol").unwrap().summary_version,
-            context.summary_version
-        );
+        assert!(context.summary.is_empty());
+        assert!(context.summary_version.is_empty());
+        assert_eq!(context.messages, messages);
+        assert!(store.get::<Value>("history", "dm_sol").unwrap().is_none());
+        assert_eq!(store.model_context("dm", "sol").unwrap().messages, messages);
+        let displayed = store.messages("dm").unwrap();
+        assert_eq!(displayed.len(), 1);
+        assert_eq!(displayed[0].id, visible.id);
+        assert_eq!(displayed[0].content, visible.content);
         let corrupt = json!([{"role": "unknown", "content": false}]);
         store.put("history", "bad_sol", &corrupt).unwrap();
         assert!(store.model_context("bad", "sol").is_err());
@@ -869,18 +795,12 @@ mod tests {
         store
             .save_model_journal(&b_task, &json!({"state":"committed"}), Some(&b_context))
             .unwrap();
-        assert!(
-            store
-                .refine_summary("dm", "sol", "fold1", "provider", "model", "refined")
-                .unwrap()
-        );
-        assert!(
-            !store
-                .refine_summary("dm", "sol", "fold1", "provider", "other model", "rejected")
-                .unwrap()
-        );
+        let updated = ModelContext {
+            summary: "Updated checkpoint summary".into(),
+            ..b_context
+        };
         store
-            .save_model_journal(&b_task, &json!({"state":"checkpoint"}), Some(&b_context))
+            .save_model_journal(&b_task, &json!({"state":"checkpoint"}), Some(&updated))
             .unwrap();
         store
             .save_model_journal(
@@ -889,21 +809,10 @@ mod tests {
                 Some(&context("first", "old")),
             )
             .unwrap();
-        assert_eq!(
-            store
-                .current_summary("dm", "sol", "fold1")
-                .unwrap()
-                .as_deref(),
-            Some("refined")
-        );
-        assert_eq!(
-            store
-                .model_context("dm", "sol")
-                .unwrap()
-                .last_user_id
-                .as_deref(),
-            Some("second")
-        );
+        let saved = store.model_context("dm", "sol").unwrap();
+        assert_eq!(saved.summary, updated.summary);
+        assert_eq!(saved.summary_version, updated.summary_version);
+        assert_eq!(saved.last_user_id.as_deref(), Some("second"));
         assert_eq!(
             store.get::<Value>("runs", &a_task.id).unwrap().unwrap()["state"],
             "recovered"
@@ -917,16 +826,9 @@ mod tests {
         store
             .save_model_journal(&c_task, &json!({}), Some(&context("third", "fold2")))
             .unwrap();
-        assert!(
-            !store
-                .refine_summary("dm", "sol", "fold1", "provider", "model", "stale")
-                .unwrap()
-        );
-        assert!(
-            store
-                .current_summary("dm", "sol", "fold1")
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            store.model_context("dm", "sol").unwrap().summary_version,
+            "fold2"
         );
         store.save_message(&input("display-only", "dm")).unwrap();
         assert!(store.model_inputs("dm", None, "display-only").is_err());
@@ -1002,18 +904,6 @@ mod tests {
                 .is_empty()
         );
         assert!(store.model_inputs(&group.id, None, "pending").is_err());
-        assert!(
-            !store
-                .refine_summary(
-                    &group.id,
-                    "assistant",
-                    "before",
-                    "provider",
-                    "model",
-                    "stale"
-                )
-                .unwrap()
-        );
         let next = input("after-reset", &group.id);
         store.save_user_input(&next).unwrap();
         assert_eq!(
@@ -1030,18 +920,6 @@ mod tests {
             .unwrap();
         let old_sprite: Orbit = store.get("orbits", "assistant").unwrap().unwrap();
         store.remove("orbits", "assistant").unwrap();
-        assert!(
-            !store
-                .refine_summary(
-                    &group.id,
-                    "assistant",
-                    "fresh",
-                    "provider",
-                    "model",
-                    "stale"
-                )
-                .unwrap()
-        );
         assert!(
             store
                 .save_model_journal(

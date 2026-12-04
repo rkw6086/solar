@@ -37,7 +37,6 @@ impl Engine {
             engine: self,
             sprite_id: sprite_id.to_owned(),
         };
-        self.cancel_summary(Some(sprite_id));
         let tasks: Vec<Task> = self
             .store
             .list::<Task>("tasks")?

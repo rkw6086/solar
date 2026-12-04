@@ -256,9 +256,9 @@ mod tests {
             origin: orbit.into(),
             ancestry: vec![orbit.into()],
             history: vec![],
+            pending_prompt: None,
             token: CancellationToken::new(),
             user_message_id: None,
-            refinement: None,
             progress: Default::default(),
             model_origin: None,
         }

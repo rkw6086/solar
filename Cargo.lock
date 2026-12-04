@@ -4745,6 +4745,7 @@ dependencies = [
  "rig-agent 0.47.2",
  "rig-core 0.41.0",
  "rig-core 0.47.2",
+ "rig-memory",
  "rig-reqwest",
  "serde",
  "serde_json",

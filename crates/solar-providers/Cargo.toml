@@ -19,6 +19,7 @@ rand = "0.8"
 reqwest = { version = "0.13", features = ["json", "form", "query", "stream"] }
 rig-core = { version = "=0.47.2", default-features = false }
 rig-agent = { version = "=0.47.2", default-features = false }
+rig-memory = "=0.47.2"
 rig-reqwest = "=0.47.2"
 # Read outstanding tool receipts from profiles last opened with Rig 0.41.
 rig-core-041 = { git = "https://github.com/0xPlaygrounds/rig.git", rev = "1f9547774edb4c269be991ac42eb043fd7b6e87f", package = "rig-core", default-features = false }

@@ -1,6 +1,7 @@
 //! Native Rig providers adapted from Galaxy, with Solar-owned authentication.
 mod anthropic_auth;
 mod chatgpt;
+mod compaction;
 mod credential_store;
 mod http_client;
 mod native;
@@ -12,6 +13,7 @@ mod service;
 mod stream;
 pub use anthropic_auth::is_claude_subscription_token;
 pub use chatgpt::*;
+pub use compaction::{RigCompactionPlan, RigContext, render_context_summary};
 pub use native::*;
 pub use openai_compatible::*;
 pub use orbit_run::*;

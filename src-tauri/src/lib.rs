@@ -4,7 +4,6 @@ mod chat_attachments;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod checklist;
 mod context_summary;
-mod context_window;
 pub mod engine;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
 mod mcp_setup;

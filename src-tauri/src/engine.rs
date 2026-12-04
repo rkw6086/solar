@@ -27,7 +27,6 @@ pub struct Engine {
     pub(crate) orbit_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) model_active: Mutex<usize>,
     pub(crate) model_notify: Notify,
-    pub(crate) summary_active: Mutex<Option<(String, CancellationToken)>>,
     conversation_creation: Mutex<()>,
     // A write generation also detects deletion and recreation of an identical
     // profile while its model-generated instructions are still in flight.
@@ -137,7 +136,6 @@ impl Engine {
             orbit_locks: Mutex::new(HashMap::new()),
             model_active: Mutex::new(0),
             model_notify: Notify::new(),
-            summary_active: Mutex::new(None),
             conversation_creation: Mutex::new(()),
             orbit_write: Mutex::new(HashMap::new()),
             mcp_connected: Mutex::new(HashSet::new()),
@@ -527,7 +525,6 @@ impl Engine {
     }
 
     fn cancel_orbit_tasks(&self, sprite_id: &str) -> Result<(), String> {
-        self.cancel_summary(Some(sprite_id));
         self.invalidate_workspace_sessions();
         for task in self.store.list::<Task>("tasks")? {
             if task.sprite_id == sprite_id {
@@ -1247,18 +1244,8 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn cancel_summary(&self, sprite_id: Option<&str>) {
-        if let Ok(slot) = self.summary_active.lock()
-            && let Some((owner, token)) = slot.as_ref()
-            && sprite_id.is_none_or(|id| id == owner)
-        {
-            token.cancel();
-        }
-    }
-
     pub async fn shutdown(&self) {
         crate::orbit_prompt::cancel_all_analyses();
-        self.cancel_summary(None);
         if let Ok(active) = self.active.lock() {
             for token in active.values() {
                 token.cancel();

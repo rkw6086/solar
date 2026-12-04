@@ -122,7 +122,7 @@ For a multi-step job, ask your Sprite to track the tasks and follow through. Sel
 
 When the local date changes, Solar removes tasks completed on earlier days. Unfinished tasks carry over at high priority and appear above new tasks. Solar catches up after sleep or restart. Sprites can research unresolved questions, delegate focused items to a sub-thread, and continue the other steps when one is blocked. They still follow your approval settings.
 
-You can reopen the full transcript of any retained thread, including routine runs. Each thread keeps a separate working context for the Sprite. As it grows, Solar summarizes older exchanges and keeps recent messages and active tool results available to the model. The Sprite can refine that summary in the background using its selected model. If you need the exact wording of an older exchange, you can still find it in the transcript.
+You can reopen the full transcript of any retained thread, including routine runs. Each thread keeps a separate working context for the Sprite. When a request nears the selected model's input limit, Rig uses that model to summarize older exchanges and keep recent messages and tool calls with their results. If the input limit is unknown, Solar tries compaction when the provider rejects a request for being too large. The transcript still has the exact wording of older exchanges.
 
 ### Send a message while a Sprite is working
 
