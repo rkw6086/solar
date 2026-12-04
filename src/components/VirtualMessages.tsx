@@ -1,11 +1,13 @@
-import { memo, useCallback, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, native } from "../api";
 import { errorText } from "../types";
-import type { McpServer, Message, Orbit } from "../types";
+import type { McpServer, Message, Orbit, Task } from "../types";
+import { RunRecoveryAction, useRunRecovery } from "./RunRecovery";
+import type { RecoveryState } from "./RunRecovery";
 import { ChatAttachments } from "./ChatAttachments";
 import { Planet } from "./Planet";
 import { ToolActivityPanel } from "./ToolActivityPanel";
@@ -14,17 +16,24 @@ import "./virtualMessages.css";
 type ErrorHandler = (reason: string) => void;
 const time = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
 
-const MessageRow = memo(function MessageRow({ message, author, servers, toolExpansion, onError }: {
+const MessageRow = memo(function MessageRow({ message, author, servers, toolExpansion, recovery, lookup, onResume, onError }: {
   message: Message;
   author?: Orbit;
   servers?: McpServer[];
   toolExpansion: Map<string, boolean>;
+  recovery?: RecoveryState;
+  lookup?: (id: string) => void;
+  onResume: (id: string) => void;
   onError: ErrorHandler;
 }) {
+  const noticeId = message.role === "system" ? message.taskId : undefined;
+  useEffect(() => { if (noticeId && lookup) lookup(noticeId); }, [noticeId, lookup]);
   if (message.role === "tool")
     return <ToolActivityPanel message={message} servers={servers} expansion={toolExpansion} />;
   if (message.role === "system")
-    return <div className="system-message">{message.content}</div>;
+    return <div className="system-message">{message.content}
+      {message.taskId && recovery && <RunRecoveryAction taskId={message.taskId} state={recovery} onResume={onResume} />}
+    </div>;
   const timestamp = Date.parse(message.createdAt);
   return (
     <article className={`message message-${message.role}`}>
@@ -54,7 +63,8 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
   );
 });
 
-export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, orbits, leadOrbit, servers, onError }: {
+export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, orbits, leadOrbit, servers, onError,
+  tasks, conversationId, noticeTaskIds, loaded }: {
   messages: Message[];
   keys: string[];
   scrollPane: RefObject<HTMLDivElement | null>;
@@ -62,7 +72,19 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
   leadOrbit?: Orbit;
   servers?: McpServer[];
   onError: ErrorHandler;
+  tasks: Task[];
+  conversationId: string;
+  noticeTaskIds: ReadonlySet<string>;
+  loaded: boolean;
 }) {
+  const { records, resume, recent, lookup } = useRunRecovery(tasks, conversationId);
+  // Older installations did not link the original notice to its task. Show
+  // the latest actionable run separately so two identical notices cannot
+  // accidentally resume the wrong task.
+  const earlier = useMemo(() => loaded ? tasks.reduce<Task | undefined>((latest, task) =>
+    task.conversationId === conversationId && records.has(task.id) && records.get(task.id)?.status !== "resumed" &&
+    !noticeTaskIds.has(task.id) && (!latest || task.createdAt > latest.createdAt) ? task : latest, undefined) : undefined,
+  [conversationId, loaded, noticeTaskIds, records, tasks]);
   const toolExpansion = useRef(new Map<string, boolean>());
   const getItemKey = useCallback((index: number) => keys[index], [keys]);
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -74,14 +96,23 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
     useFlushSync: false,
   });
 
-  return <div className="virtual-message-list" style={{ height: list.getTotalSize() }}>
+  return <><div className="virtual-message-list" style={{ height: list.getTotalSize() }}>
     {list.getVirtualItems().map(item => {
       const message = messages[item.index];
+      const noticeId = message.role === "system" ? message.taskId : undefined;
       return <div key={item.key} ref={list.measureElement} data-index={item.index}
         className="virtual-message-row" style={{ top: item.start }}>
         <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.spriteId) ?? leadOrbit}
-          servers={servers} toolExpansion={toolExpansion.current} onError={onError} />
+          servers={servers} toolExpansion={toolExpansion.current} onError={onError}
+          recovery={noticeId ? records.get(noticeId) : undefined} onResume={resume}
+          lookup={noticeId && !recent.has(noticeId) && !records.has(noticeId) ? lookup : undefined} />
       </div>;
     })}
-  </div>;
+  </div>
+    {earlier && <div className="system-message earlier-run-notice">
+      Earlier {earlier.status === "cancelled" ? "stopped" : "interrupted"} run
+      {Number.isFinite(Date.parse(earlier.createdAt)) && <time dateTime={earlier.createdAt}> · {new Date(earlier.createdAt).toLocaleString()}</time>}
+      <RunRecoveryAction taskId={earlier.id} state={records.get(earlier.id)!} onResume={resume} />
+    </div>}
+  </>;
 });

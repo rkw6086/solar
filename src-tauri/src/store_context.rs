@@ -641,6 +641,7 @@ mod tests {
             created_at: "same-timestamp".into(),
             attachments: vec![],
             tool_activity: None,
+            task_id: None,
         }
     }
 
@@ -668,6 +669,8 @@ mod tests {
             error: None,
             created_at: now(),
             user_message_id: Some(user.id.clone()),
+            can_resume: false,
+            resumed_from_task_id: None,
         };
         store.put("tasks", &task.id, &task).unwrap();
         task

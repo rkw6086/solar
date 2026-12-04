@@ -167,6 +167,7 @@ impl Engine {
             created_at: created_at.clone(),
             attachments: vec![],
             tool_activity: None,
+            task_id: None,
         };
         let mut task = Task {
             id: format!("item-{child_id}"),
@@ -177,6 +178,8 @@ impl Engine {
             error: None,
             created_at,
             user_message_id: Some(message.id.clone()),
+            can_resume: false,
+            resumed_from_task_id: None,
         };
         let token = ctx.token.child_token();
         {
@@ -329,6 +332,8 @@ mod tests {
             error: Some("Solar stopped before this task finished.".into()),
             created_at: now(),
             user_message_id: None,
+            can_resume: false,
+            resumed_from_task_id: None,
         };
         let receipt = |task: &Task| -> Value {
             serde_json::from_str(&delegation_receipt(task, true, None).content).unwrap()

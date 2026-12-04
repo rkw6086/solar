@@ -1562,6 +1562,80 @@ async fn reply_to_chat(socket: tokio::net::TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn resume_reuses_the_stopped_thread_and_never_approves_the_interrupted_tool() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, true).await;
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let mut settings = engine.settings().unwrap();
+    assert!(!settings.auto_resume_cancelled);
+    settings.auto_resume_cancelled = true;
+    engine.save_settings(settings).unwrap();
+    let original = engine
+        .send_message(&chat.id, "original-resume-request".into())
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    send_response(
+        socket,
+        200,
+        &single_tool_turn(
+            "resume-pending",
+            "memory_save",
+            json!({"content":"should-never-run"}),
+        ),
+    )
+    .await;
+    let approval = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(approval) = engine.bootstrap().unwrap().approvals.into_iter().next() {
+                break approval;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    engine.stop_task(&original.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if engine
+                .bootstrap()
+                .unwrap()
+                .tasks
+                .iter()
+                .any(|task| task.id == original.id && task.status == "cancelled" && task.can_resume)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), receive_request(&listener))
+            .await
+            .is_err()
+    );
+    assert!(engine.resolve_approval(&approval.id, true).is_err());
+    assert!(engine.messages(&chat.id).unwrap().iter().any(|message| {
+        message.role == "system" && message.task_id.as_deref() == Some(original.id.as_str())
+    }));
+    let resumed = engine.resume_task(&original.id).unwrap();
+    assert_eq!(
+        resumed.resumed_from_task_id.as_deref(),
+        Some(original.id.as_str())
+    );
+    assert_eq!(resumed.conversation_id, chat.id);
+    assert!(engine.resume_task(&original.id).is_err());
+    let (socket, request) = busy_chat_request(&listener).await;
+    assert!(wire_user_text(&request).contains("[Solar resume]"));
+    assert!(wire_user_text(&request).contains("original-resume-request"));
+    assert!(tool_result(&request, "resume-pending").contains("before this action was executed"));
+    reply_to_chat(socket, "resumed-complete").await;
+    finished(&engine, &resumed.id).await;
+    assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn busy_chat_queue_runs_messages_in_send_order_without_injecting_them_into_the_active_run() {
     let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
     let chat = engine.open_main_thread("assistant").unwrap();

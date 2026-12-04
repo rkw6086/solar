@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 #[cfg(unix)]
@@ -24,6 +24,30 @@ use tokio::sync::Mutex;
 const MODERN_PROTOCOL: &str = "2026-07-28";
 const LEGACY_PROTOCOL: &str = "2025-11-25";
 const MAX_MESSAGE: usize = 2_097_152;
+const SETUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const TOOL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn request_timeout(method: &str) -> Duration {
+    if method == "tools/call" {
+        TOOL_REQUEST_TIMEOUT
+    } else {
+        SETUP_REQUEST_TIMEOUT
+    }
+}
+
+fn request_timeout_error(method: &str, timeout: Duration) -> String {
+    if method == "tools/call" {
+        format!(
+            "MCP tool call timed out after {}s. Its outcome is unconfirmed; check the service before retrying an action.",
+            timeout.as_secs()
+        )
+    } else {
+        format!(
+            "MCP connection or discovery timed out after {}s. Check that the server is running and reachable.",
+            timeout.as_secs()
+        )
+    }
+}
 
 /// Resolve the same exported environment used by an interactive login shell.
 /// Captured values stay in memory and never enter log messages or launch files.
@@ -273,12 +297,33 @@ struct ScopedClient {
     fingerprint: String,
     generation: u64,
     client: Arc<Mutex<McpClient>>,
+    connected: Arc<AtomicBool>,
+    source: Arc<Mutex<McpClient>>,
+}
+
+#[derive(Clone)]
+struct DiscoveryClient {
+    client: Arc<Mutex<McpClient>>,
+    config: Arc<McpConfig>,
+    definitions: Arc<Vec<ToolDefinition>>,
+    connected: Arc<AtomicBool>,
+}
+
+impl DiscoveryClient {
+    fn new(client: McpClient) -> Self {
+        Self {
+            config: Arc::new(client.config.clone()),
+            definitions: Arc::new(client.definitions()),
+            connected: client.connected.clone(),
+            client: Arc::new(Mutex::new(client)),
+        }
+    }
 }
 
 pub struct McpManager {
     http: reqwest::Client,
     directory: PathBuf,
-    clients: Mutex<HashMap<String, Arc<Mutex<McpClient>>>>,
+    clients: Mutex<HashMap<String, DiscoveryClient>>,
     scoped: Mutex<HashMap<(String, String), ScopedClient>>,
     generation: Arc<AtomicU64>,
 }
@@ -289,7 +334,7 @@ impl McpManager {
         let clients = self.client_list().await;
         self.clients.lock().await.clear();
         for client in clients {
-            client.lock().await.close().await;
+            client.client.lock().await.close().await;
         }
     }
 
@@ -415,10 +460,10 @@ impl McpManager {
             .clients
             .lock()
             .await
-            .insert(config.id.clone(), Arc::new(Mutex::new(client)));
+            .insert(config.id.clone(), DiscoveryClient::new(client));
         self.disconnect_scoped(&config.id).await;
         if let Some(previous) = previous {
-            previous.lock().await.close().await;
+            previous.client.lock().await.close().await;
         }
         Ok(definitions)
     }
@@ -427,19 +472,29 @@ impl McpManager {
         let client = self.clients.lock().await.remove(id);
         self.disconnect_scoped(id).await;
         if let Some(client) = client {
-            client.lock().await.close().await;
+            client.client.lock().await.close().await;
         }
         Ok(())
     }
 
-    async fn client_list(&self) -> Vec<Arc<Mutex<McpClient>>> {
+    async fn client_list(&self) -> Vec<DiscoveryClient> {
         self.clients.lock().await.values().cloned().collect()
+    }
+
+    async fn source_is_current(&self, source: &DiscoveryClient) -> bool {
+        self.clients
+            .lock()
+            .await
+            .get(&source.config.id)
+            .is_some_and(|current| Arc::ptr_eq(&current.client, &source.client))
     }
 
     pub async fn definitions(&self) -> Vec<ToolDefinition> {
         let mut result = Vec::new();
         for client in self.client_list().await {
-            result.extend(client.lock().await.definitions());
+            if client.connected.load(Ordering::SeqCst) {
+                result.extend(client.definitions.iter().cloned());
+            }
         }
         result
     }
@@ -447,12 +502,11 @@ impl McpManager {
     pub async fn servers(&self) -> Vec<McpServerInfo> {
         let mut result = Vec::new();
         for client in self.client_list().await {
-            let client = client.lock().await;
             result.push(McpServerInfo {
                 id: client.config.id.clone(),
                 name: client.config.name.clone(),
-                connected: client.connected,
-                tools: client.tools.len(),
+                connected: client.connected.load(Ordering::SeqCst),
+                tools: client.definitions.len(),
             });
         }
         result.sort_by(|a, b| a.name.cmp(&b.name));
@@ -461,9 +515,10 @@ impl McpManager {
 
     async fn scoped_client(
         &self,
-        config: McpConfig,
+        source: &DiscoveryClient,
         context: &ToolContext,
     ) -> Result<Arc<Mutex<McpClient>>, String> {
+        let config = source.config.as_ref().clone();
         let fingerprint = match crate::shell_scope::fingerprint(context) {
             Ok(value) => value,
             Err(error) => {
@@ -474,18 +529,19 @@ impl McpManager {
         let generation = self.generation.load(Ordering::SeqCst);
         let key = (context.sprite_id.clone(), config.id.clone());
         let mut clients = self.scoped.lock().await;
-        if clients
-            .get(&key)
-            .is_some_and(|value| value.fingerprint != fingerprint || value.generation != generation)
-        {
+        if clients.get(&key).is_some_and(|value| {
+            value.fingerprint != fingerprint
+                || value.generation != generation
+                || !Arc::ptr_eq(&value.source, &source.client)
+        }) {
             if let Some(old) = clients.remove(&key) {
                 old.client.lock().await.close().await;
             }
         }
-        if let Some(existing) = clients.get(&key) {
-            if existing.client.lock().await.connected {
-                return Ok(existing.client.clone());
-            }
+        if let Some(existing) = clients.get(&key)
+            && existing.connected.load(Ordering::SeqCst)
+        {
+            return Ok(existing.client.clone());
         }
         clients.remove(&key);
         let mut client = tokio::select! {
@@ -496,7 +552,14 @@ impl McpManager {
             _ = context.cancellation.cancelled() => { client.close().await; return Err("MCP tool cancelled".into()); },
             result = client.load_tools() => result?,
         }
+        if !self.source_is_current(source).await {
+            client.close().await;
+            return Err(
+                "MCP connection changed while this session was starting; retry the tool".into(),
+            );
+        }
         client.generation = Some(generation);
+        let connected = client.connected.clone();
         let client = Arc::new(Mutex::new(client));
         clients.insert(
             key,
@@ -504,6 +567,8 @@ impl McpManager {
                 fingerprint,
                 generation,
                 client: client.clone(),
+                connected,
+                source: source.client.clone(),
             },
         );
         Ok(client)
@@ -516,19 +581,13 @@ impl McpManager {
         context: &ToolContext,
     ) -> Result<ToolOutput, String> {
         for discovery in self.client_list().await {
-            let client = tokio::select! {
-                _ = context.cancellation.cancelled() => return Err("MCP tool cancelled".into()),
-                client = discovery.lock() => client,
-            };
-            if !client.tools.contains_key(alias) {
+            if !discovery.definitions.iter().any(|tool| tool.name == alias) {
                 continue;
             }
-            if !client.connected {
+            if !discovery.connected.load(Ordering::SeqCst) {
                 return Err("MCP server disconnected; reconnect it in settings".into());
             }
-            let local = client.is_stdio();
-            let config = client.config.clone();
-            drop(client);
+            let local = matches!(discovery.config.transport, McpTransport::Stdio { .. });
             let selected = if local {
                 if !context.allow_host_execution {
                     self.disconnect_orbit(&context.sprite_id).await;
@@ -536,16 +595,24 @@ impl McpManager {
                         "Local MCP executables require an explicit host-execution grant".into(),
                     );
                 }
-                self.scoped_client(config, context).await?
+                self.scoped_client(&discovery, context).await?
             } else {
                 // HTTP services execute remotely. The local workspace sandbox
                 // cannot constrain their filesystem or their account's rights.
-                discovery
+                discovery.client.clone()
             };
             let mut client = tokio::select! {
                 _ = context.cancellation.cancelled() => return Err("MCP tool cancelled".into()),
                 client = selected.lock() => client,
             };
+            if !client.connected.load(Ordering::SeqCst) {
+                return Err("MCP server disconnected; reconnect it in settings".into());
+            }
+            if !self.source_is_current(&discovery).await {
+                return Err(
+                    "MCP connection changed; retry the tool using its current configuration".into(),
+                );
+            }
             if local && client.generation != Some(self.generation.load(Ordering::SeqCst)) {
                 client.close().await;
                 return Err(
@@ -594,7 +661,7 @@ struct McpClient {
     modern: bool,
     next_id: u64,
     tools: BTreeMap<String, RemoteTool>,
-    connected: bool,
+    connected: Arc<AtomicBool>,
     generation: Option<u64>,
 }
 
@@ -766,17 +833,13 @@ impl McpClient {
             modern,
             next_id: 0,
             tools: BTreeMap::new(),
-            connected: true,
+            connected: Arc::new(AtomicBool::new(true)),
             generation: None,
         };
         if !modern {
             client.initialize().await?;
         }
         Ok(client)
-    }
-
-    fn is_stdio(&self) -> bool {
-        matches!(self.transport, Transport::Stdio { .. })
     }
 
     async fn initialize(&mut self) -> Result<(), String> {
@@ -872,7 +935,7 @@ impl McpClient {
     }
 
     fn definitions(&self) -> Vec<ToolDefinition> {
-        if !self.connected {
+        if !self.connected.load(Ordering::SeqCst) {
             return Vec::new();
         }
         self.tools
@@ -887,43 +950,60 @@ impl McpClient {
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
         let message = json!({"jsonrpc":"2.0","method":method,"params":params});
-        match &mut self.transport {
-            Transport::Stdio { input, .. } => {
-                input
-                    .write_all(format!("{message}\n").as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                input.flush().await.map_err(|e| e.to_string())
-            }
-            Transport::Http {
-                client,
-                url,
-                headers,
-                session,
-            } => {
-                let mut request = client
-                    .post(url.clone())
-                    .headers(headers.clone())
-                    .header("Accept", "application/json, text/event-stream")
-                    .header("MCP-Protocol-Version", &self.protocol)
-                    .json(&message);
-                if let Some(session) = session {
-                    request = request.header("Mcp-Session-Id", session.as_str());
+        let request = async {
+            match &mut self.transport {
+                Transport::Stdio { input, .. } => {
+                    input
+                        .write_all(format!("{message}\n").as_bytes())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    input.flush().await.map_err(|e| e.to_string())
                 }
-                let response = request.send().await.map_err(|e| e.to_string())?;
-                if !response.status().is_success() {
-                    return Err(format!("MCP HTTP {}", response.status()));
+                Transport::Http {
+                    client,
+                    url,
+                    headers,
+                    session,
+                } => {
+                    let mut request = client
+                        .post(url.clone())
+                        .timeout(SETUP_REQUEST_TIMEOUT + Duration::from_secs(1))
+                        .headers(headers.clone())
+                        .header("Accept", "application/json, text/event-stream")
+                        .header("MCP-Protocol-Version", &self.protocol)
+                        .json(&message);
+                    if let Some(session) = session {
+                        request = request.header("Mcp-Session-Id", session.as_str());
+                    }
+                    let response = request.send().await.map_err(|e| e.to_string())?;
+                    if !response.status().is_success() {
+                        return Err(format!("MCP HTTP {}", response.status()));
+                    }
+                    Ok(())
                 }
-                Ok(())
             }
-        }
+        };
+        tokio::time::timeout(SETUP_REQUEST_TIMEOUT, request)
+            .await
+            .map_err(|_| request_timeout_error(method, SETUP_REQUEST_TIMEOUT))?
     }
 
     async fn rpc(
         &mut self,
         method: &str,
+        params: Value,
+        schema: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.rpc_with_timeout(method, params, schema, request_timeout(method))
+            .await
+    }
+
+    async fn rpc_with_timeout(
+        &mut self,
+        method: &str,
         mut params: Value,
         schema: Option<&Value>,
+        timeout: Duration,
     ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
@@ -974,6 +1054,9 @@ impl McpClient {
                 } => {
                     let mut request = client
                         .post(url.clone())
+                        // The RPC deadline covers headers and the entire body.
+                        // Override the web-fetch client's shorter default.
+                        .timeout(timeout + Duration::from_secs(1))
                         .headers(headers.clone())
                         .header("Accept", "application/json, text/event-stream")
                         .header("MCP-Protocol-Version", &self.protocol)
@@ -1015,16 +1098,13 @@ impl McpClient {
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(60), request)
+        tokio::time::timeout(timeout, request)
             .await
-            .map_err(|_| {
-                "MCP request timed out; inspect the remote state before retrying an action"
-                    .to_owned()
-            })?
+            .map_err(|_| request_timeout_error(method, timeout))?
     }
 
     async fn close(&mut self) {
-        self.connected = false;
+        self.connected.store(false, Ordering::SeqCst);
         match &mut self.transport {
             Transport::Stdio { child, _group, .. } => {
                 _group.terminate();
@@ -1269,6 +1349,273 @@ fn parameter_headers(schema: &Value, args: &Value) -> Result<Vec<(String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+
+    async fn fixture_http_request(stream: &mut tokio::net::TcpStream) -> Value {
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let count = stream.read(&mut buffer).await.unwrap();
+            assert!(count > 0);
+            bytes.extend_from_slice(&buffer[..count]);
+            if let Some(split) = bytes.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..split]).to_lowercase();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                if bytes.len() >= split + 4 + length {
+                    return serde_json::from_slice(&bytes[split + 4..split + 4 + length]).unwrap();
+                }
+            }
+        }
+    }
+
+    async fn fixture_http_reply(stream: &mut tokio::net::TcpStream, id: &Value, result: Value) {
+        let body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_busy_mcp_server_does_not_block_catalog_or_another_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = fixture_http_request(&mut stream).await;
+            fixture_http_reply(
+                &mut stream,
+                &request["id"],
+                json!({"content":[{"type":"text","text":"other server ready"}]}),
+            )
+            .await;
+        });
+        let storage = tempfile::tempdir().unwrap();
+        let manager = McpManager::new(reqwest::Client::new(), storage.path().join("mcp"));
+        let mut entries = Vec::new();
+        for name in ["busy", "other"] {
+            let mut client = http_deadline_client(url.clone(), reqwest::Client::new());
+            client.config.id = name.into();
+            client.config.name = name.into();
+            client.tools.insert(
+                format!("mcp__{name}__run"),
+                RemoteTool {
+                    name: "run".into(),
+                    description: String::new(),
+                    schema: json!({"type":"object"}),
+                },
+            );
+            entries.push(DiscoveryClient::new(client));
+        }
+        let busy = entries[0].clone();
+        let busy_guard = busy.client.lock().await;
+        for entry in entries {
+            manager
+                .clients
+                .lock()
+                .await
+                .insert(entry.config.id.clone(), entry);
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), manager.definitions())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), manager.servers())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        let context = scoped_context(storage.path(), "caller");
+        let output = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.call("mcp__other__run", json!({}), &context),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.content, "other server ready");
+        drop(busy_guard);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reconnect_replaces_the_catalog_and_dispatches_the_new_tool() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = fixture_http_request(&mut stream).await;
+                let result = if index < 2 {
+                    let name = if index == 0 { "before" } else { "after" };
+                    json!({"tools":[{"name":name,"inputSchema":{"type":"object"}}]})
+                } else {
+                    assert_eq!(request["params"]["name"], "after");
+                    json!({"content":[{"type":"text","text":"new tool result"}]})
+                };
+                fixture_http_reply(&mut stream, &request["id"], result).await;
+            }
+        });
+        let storage = tempfile::tempdir().unwrap();
+        let manager = McpManager::new(reqwest::Client::new(), storage.path().join("mcp"));
+        let config = McpConfig {
+            id: "reload".into(),
+            name: "Reload".into(),
+            transport: McpTransport::Http {
+                url,
+                headers: BTreeMap::new(),
+            },
+        };
+        manager.connect(config.clone(), false).await.unwrap();
+        assert_eq!(manager.definitions().await[0].name, "mcp__reload__before");
+        manager.connect(config, false).await.unwrap();
+        assert_eq!(manager.definitions().await[0].name, "mcp__reload__after");
+        let context = scoped_context(storage.path(), "caller");
+        assert!(
+            manager
+                .call("mcp__reload__before", json!({}), &context)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            manager
+                .call("mcp__reload__after", json!({}), &context)
+                .await
+                .unwrap()
+                .content,
+            "new tool result"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_call_cannot_use_a_replaced_discovery_connection() {
+        let storage = tempfile::tempdir().unwrap();
+        let manager = McpManager::new(reqwest::Client::new(), storage.path().join("mcp"));
+        let mut old = http_deadline_client("http://127.0.0.1:1".into(), reqwest::Client::new());
+        old.tools.insert(
+            "mcp__deadline_fixture__run".into(),
+            RemoteTool {
+                name: "run".into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            },
+        );
+        let old = DiscoveryClient::new(old);
+        manager
+            .clients
+            .lock()
+            .await
+            .insert(old.config.id.clone(), old.clone());
+        let guard = old.client.lock().await;
+        let context = scoped_context(storage.path(), "caller");
+        let call = manager.call("mcp__deadline_fixture__run", json!({}), &context);
+        tokio::pin!(call);
+        tokio::select! {
+            result = &mut call => panic!("call should wait for its connection: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {},
+        }
+        let replacement = DiscoveryClient::new(http_deadline_client(
+            "http://127.0.0.1:1".into(),
+            reqwest::Client::new(),
+        ));
+        manager
+            .clients
+            .lock()
+            .await
+            .insert(replacement.config.id.clone(), replacement);
+        drop(guard);
+        assert!(call.await.unwrap_err().contains("connection changed"));
+    }
+
+    fn http_deadline_client(url: String, client: reqwest::Client) -> McpClient {
+        McpClient {
+            config: McpConfig {
+                id: "deadline-fixture".into(),
+                name: "Deadline fixture".into(),
+                transport: McpTransport::Http {
+                    url: url.clone(),
+                    headers: BTreeMap::new(),
+                },
+            },
+            transport: Transport::Http {
+                client,
+                url: url.parse().unwrap(),
+                headers: reqwest::header::HeaderMap::new(),
+                session: None,
+            },
+            protocol: MODERN_PROTOCOL.into(),
+            modern: true,
+            next_id: 0,
+            tools: BTreeMap::new(),
+            connected: Arc::new(AtomicBool::new(true)),
+            generation: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn http_rpc_uses_its_deadline_for_the_entire_response_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"finished"}]}}"#;
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stream.write_all(body.as_bytes()).await.unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_millis(20))
+            .build()
+            .unwrap();
+        let mut client = http_deadline_client(url, http);
+        let result = client
+            .rpc_with_timeout(
+                "tools/call",
+                json!({"name":"slow"}),
+                None,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["content"][0]["text"], "finished");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rpc_timeout_names_the_stage_and_does_not_suggest_replaying_an_action() {
+        assert_eq!(request_timeout("tools/call"), Duration::from_secs(600));
+        assert_eq!(request_timeout("initialize"), Duration::from_secs(60));
+        assert_eq!(request_timeout("tools/list"), Duration::from_secs(60));
+        for method in ["tools/call", "initialize"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (_stream, _) = listener.accept().await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let mut client = http_deadline_client(url, reqwest::Client::new());
+            let error = client
+                .rpc_with_timeout(method, json!({}), None, Duration::from_millis(40))
+                .await
+                .unwrap_err();
+            if method == "tools/call" {
+                assert!(error.contains("outcome is unconfirmed"), "{error}");
+            } else {
+                assert!(error.contains("connection or discovery"), "{error}");
+            }
+            server.abort();
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1609,7 +1956,7 @@ done"#;
         let next = manager.generation.fetch_add(1, Ordering::SeqCst) + 1;
         manager.invalidate_before(next).await;
         assert!(manager.scoped.lock().await.is_empty());
-        assert!(!original.lock().await.connected);
+        assert!(!original.lock().await.connected.load(Ordering::SeqCst));
         assert_eq!(manager.definitions().await.len(), 1);
         let fresh = manager
             .call("mcp__fixture__scope", json!({}), &first)

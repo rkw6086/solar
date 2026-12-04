@@ -21,6 +21,7 @@ import type {
   Orbit,
   Provider,
   Settings,
+  Task,
   SharedFolder,
   ThreadTask,
 } from "./types";
@@ -55,6 +56,7 @@ function initialPreview(): PreviewState {
       reducedMotion: false,
       maxConcurrent: 2,
       busyMessageMode: "queue",
+      autoResumeCancelled: false,
       unlimitedModelTurns: false,
       routineThreadRetentionHours: 72,
       experimentalClaude: false,
@@ -391,6 +393,7 @@ async function previewCommand(
       const recipient = preview.settings.busyMessageMode === "steer" ? current : undefined;
       const delivery = recipient ? "steered" : busy ? "queued" : "started";
       const taskId = recipient?.id ?? crypto.randomUUID();
+      const userMessageId = crypto.randomUUID();
       const attachments = previewAttachments.commit(conversationId, attachmentIds);
       const withdrew = delivery === "steered" && withdrawPreviewApprovals(taskId);
       if (withdrew && current) {
@@ -398,10 +401,10 @@ async function previewCommand(
         current.summary = "Reviewing new guidance";
       }
       if (delivery === "queued") preview.tasks.push({
-        id: taskId, conversationId, spriteId: conversation.leadSpriteId, status: "queued", summary: "Queued follow-up", createdAt: now(),
+        id: taskId, conversationId, spriteId: conversation.leadSpriteId, status: "queued", summary: "Queued follow-up", createdAt: now(), userMessageId,
       });
       preview.messages.push({
-        id: crypto.randomUUID(),
+        id: userMessageId,
         conversationId,
         role: "user",
         content,
@@ -616,10 +619,36 @@ async function previewCommand(
         const withdrew = withdrawPreviewApprovals(task.id);
         task.status = "cancelled";
         task.summary = "Stopped";
+        task.canResume = Boolean(task.userMessageId);
+        preview.messages.push({ id: crypto.randomUUID(), conversationId: task.conversationId,
+          spriteId: task.spriteId, taskId: task.id, role: "system", content: "Run stopped.", createdAt: now() });
         savePreview();
         if (withdrew) emitPreviewAttention();
       }
       return;
+    }
+    case "get_resumable_task": {
+      const taskId = requiredString(args, "taskId");
+      const task = preview.tasks.find(item => item.id === taskId);
+      return task?.canResume && ["cancelled", "interrupted"].includes(task.status) &&
+        !preview.tasks.some(item => item.resumedFromTaskId === taskId) ? task : null;
+    }
+    case "resume_task": {
+      const taskId = requiredString(args, "taskId");
+      const previous = preview.tasks.find(item => item.resumedFromTaskId === taskId);
+      if (previous) return previous;
+      const task = preview.tasks.find(item => item.id === taskId);
+      if (!task?.canResume || !["cancelled", "interrupted"].includes(task.status)) throw new Error("This run cannot be resumed.");
+      const busy = preview.tasks.some(item => item.spriteId === task.spriteId && activeTask(item));
+      const next: Task = { id: crypto.randomUUID(), conversationId: task.conversationId, spriteId: task.spriteId,
+        userMessageId: task.userMessageId, resumedFromTaskId: task.id, status: busy ? "queued" : "completed",
+        summary: busy ? "Queued to resume" : "Resume preview saved", createdAt: now() };
+      preview.tasks.push(next);
+      task.canResume = false;
+      preview.messages.push({ id: crypto.randomUUID(), conversationId: task.conversationId, spriteId: task.spriteId,
+        role: "system", content: "UI preview — open Solar on your computer to continue this run with your Sprite.", createdAt: now() });
+      savePreview();
+      return next;
     }
     case "resolve_approval":
       return;

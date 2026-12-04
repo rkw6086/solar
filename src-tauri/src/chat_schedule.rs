@@ -132,6 +132,8 @@ mod tests {
             error: None,
             created_at: String::new(),
             user_message_id: Some(format!("message-{id}")),
+            can_resume: false,
+            resumed_from_task_id: None,
         }
     }
 
@@ -145,6 +147,7 @@ mod tests {
             content: text.into(),
             attachments: vec![],
             tool_activity: None,
+            task_id: None,
         }
     }
 

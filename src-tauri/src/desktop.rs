@@ -361,6 +361,31 @@ fn stop_task(engine: AppState<'_>, task_id: String) -> Result<(), String> {
     engine.stop_task(&task_id)
 }
 #[tauri::command]
+fn resume_task(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    task_id: String,
+) -> Result<Task, String> {
+    let task: Task = engine
+        .store
+        .get("tasks", &task_id)?
+        .ok_or("Run not found")?;
+    crate::chat_attachments::require_chat_window(&window, &engine, &task.conversation_id)?;
+    engine.inner().resume_task(&task_id)
+}
+#[tauri::command]
+fn get_resumable_task(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    task_id: String,
+) -> Result<Option<Task>, String> {
+    let Some(task) = engine.store.get::<Task>("tasks", &task_id)? else {
+        return Ok(None);
+    };
+    crate::chat_attachments::require_chat_window(&window, &engine, &task.conversation_id)?;
+    engine.resumable_task(task)
+}
+#[tauri::command]
 fn resolve_approval(engine: AppState<'_>, id: String, allow: bool) -> Result<(), String> {
     engine.resolve_approval(&id, allow)
 }
@@ -1365,6 +1390,7 @@ pub fn run() {
             tauri::async_runtime::spawn({
                 let engine = engine.clone();
                 async move {
+                    engine.resume_recovered_runs();
                     if let Err(error) = engine.start_routines() {
                         crate::remote_logging::event(
                             "error",
@@ -1649,6 +1675,8 @@ pub fn run() {
             crate::chat_attachments::get_chat_attachment_preview,
             crate::chat_attachments::discard_chat_attachment,
             stop_task,
+            resume_task,
+            get_resumable_task,
             resolve_approval,
             get_memories,
             save_memory,

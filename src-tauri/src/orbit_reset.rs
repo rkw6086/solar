@@ -155,6 +155,7 @@ mod tests {
                     created_at: now(),
                     attachments: Vec::new(),
                     tool_activity: None,
+                    task_id: None,
                 })
                 .unwrap();
         }

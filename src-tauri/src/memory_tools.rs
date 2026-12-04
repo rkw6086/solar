@@ -249,6 +249,8 @@ mod tests {
                 error: None,
                 created_at: now(),
                 user_message_id: None,
+                can_resume: false,
+                resumed_from_task_id: None,
             },
             conversation,
             origin: orbit.into(),

@@ -82,6 +82,8 @@ export interface Message {
   id: string;
   conversationId: string;
   spriteId?: string;
+  /** Present on a run's cancellation or interruption notice. */
+  taskId?: string;
   role: "user" | "assistant" | "tool" | "system";
   content: string;
   createdAt: string;
@@ -115,6 +117,9 @@ export interface Task {
   summary: string;
   error?: string;
   createdAt: string;
+  canResume?: boolean;
+  resumedFromTaskId?: string;
+  userMessageId?: string;
 }
 
 export type BusyMessageMode = "queue" | "steer";
@@ -185,6 +190,7 @@ export interface Routine {
 
 export interface Settings {
   busyMessageMode?: BusyMessageMode;
+  autoResumeCancelled?: boolean;
   unlimitedModelTurns?: boolean;
   routineThreadRetentionHours?: number;
   reducedMotion?: boolean;

@@ -65,7 +65,7 @@ export function Chat({
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const { messages, keys } = useConversationMessages(conversation.id, setError);
+  const { messages, keys, noticeTaskIds, loaded } = useConversationMessages(conversation.id, setError);
   const messagePane = useRef<HTMLDivElement>(null);
   const messageContent = useRef<HTMLDivElement>(null);
   const userScrollUntil = useRef(0);
@@ -505,10 +505,11 @@ export function Chat({
             </div>
           </div>
         )}
-        {messages.length > 0 && <VirtualMessages key={conversation.id}
+        <VirtualMessages key={conversation.id}
           messages={messages} keys={keys} scrollPane={messagePane}
           orbits={data.orbits} leadOrbit={orbit} servers={data.mcpServers}
-          onError={setError} />}
+          conversationId={conversation.id} tasks={data.tasks} noticeTaskIds={noticeTaskIds} loaded={loaded}
+          onError={setError} />
         {running.length > 0 && (
           <div className="thinking-indicator">
             <LoaderCircle size={14} className="spin" />

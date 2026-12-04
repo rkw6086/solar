@@ -226,6 +226,7 @@ mod tests {
                 created_at: hours_ago(hours),
                 attachments: vec![],
                 tool_activity: None,
+                task_id: None,
             })
             .unwrap();
     }
@@ -246,6 +247,8 @@ mod tests {
                     error: None,
                     created_at: hours_ago(96),
                     user_message_id: None,
+                    can_resume: false,
+                    resumed_from_task_id: None,
                 },
             )
             .unwrap();

@@ -110,6 +110,8 @@ pub struct Message {
     pub attachments: Vec<ChatAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_activity: Option<ToolActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -148,6 +150,10 @@ pub struct Task {
     pub created_at: String,
     #[serde(default)]
     pub user_message_id: Option<String>,
+    #[serde(default)]
+    pub can_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from_task_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -264,6 +270,7 @@ pub struct Settings {
     /// Opt out of the per-run model turn cap. Tool approvals and deadlines are separate.
     pub unlimited_model_turns: bool,
     pub busy_message_mode: BusyMessageMode,
+    pub auto_resume_cancelled: bool,
     /// Hours since a routine thread's last activity. Zero keeps it indefinitely.
     pub routine_thread_retention_hours: u32,
     pub experimental_claude: bool,
@@ -285,6 +292,7 @@ impl Default for Settings {
             max_concurrent: 2,
             unlimited_model_turns: false,
             busy_message_mode: BusyMessageMode::Queue,
+            auto_resume_cancelled: false,
             routine_thread_retention_hours: 72,
             experimental_claude: false,
             attention_sound: true,

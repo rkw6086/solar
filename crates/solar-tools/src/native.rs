@@ -42,6 +42,52 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ]
 }
 
+#[cfg(any(target_os = "macos", test))]
+async fn helper_request(
+    input: &mut (impl tokio::io::AsyncWrite + Unpin),
+    output: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    id: u64,
+    action: &str,
+    args: Value,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    tokio::time::timeout(timeout, async {
+        input
+            .write_all(
+                format!("{}\n", json!({"id":id,"action":action,"arguments":args})).as_bytes(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        input.flush().await.map_err(|e| e.to_string())?;
+        loop {
+            let mut line = String::new();
+            if output
+                .read_line(&mut line)
+                .await
+                .map_err(|e| e.to_string())?
+                == 0
+            {
+                return Err("Native helper stopped".into());
+            }
+            if line.len() > 24_000_000 {
+                return Err("Native result exceeds size limit".into());
+            }
+            let value: Value =
+                serde_json::from_str(&line).map_err(|_| "Native helper returned invalid JSON")?;
+            if value.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(error.to_owned());
+            }
+            return Ok(value["result"].clone());
+        }
+    })
+    .await
+    .map_err(|_| format!("Native helper timed out after {}s", timeout.as_secs()))?
+}
+
 #[cfg(target_os = "macos")]
 pub struct NativeBridge {
     child: Option<tokio::process::Child>,
@@ -188,7 +234,7 @@ impl NativeBridge {
 
     #[cfg(target_os = "macos")]
     async fn request(&mut self, action: &str, args: Value) -> Result<Value, String> {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::BufReader;
         if self
             .child
             .as_mut()
@@ -227,47 +273,88 @@ impl NativeBridge {
             .input
             .as_mut()
             .ok_or("Native helper input unavailable")?;
-        input
-            .write_all(
-                format!("{}\n", json!({"id":id,"action":action,"arguments":args})).as_bytes(),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        input.flush().await.map_err(|e| e.to_string())?;
         let output = self
             .output
             .as_mut()
             .ok_or("Native helper output unavailable")?;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {
-            loop {
-                let mut line = String::new();
-                if output
-                    .read_line(&mut line)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    == 0
-                {
-                    return Err("Native helper stopped".into());
-                }
-                if line.len() > 24_000_000 {
-                    return Err("Native result exceeds size limit".into());
-                }
-                let value: Value = serde_json::from_str(&line)
-                    .map_err(|_| "Native helper returned invalid JSON")?;
-                if value.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if let Some(error) = value.get("error").and_then(Value::as_str) {
-                    return Err(error.to_owned());
-                }
-                return Ok(value["result"].clone());
-            }
-        })
-        .await
-        .map_err(|_| "Native helper timed out".to_owned())?;
-        if result.is_err() && action == "capture" {
+        let mut result = helper_request(
+            input,
+            output,
+            id,
+            action,
+            args,
+            std::time::Duration::from_secs(120),
+        )
+        .await;
+        let timed_out = result
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.starts_with("Native helper timed out"));
+        if timed_out || (result.is_err() && action == "capture") {
             self.shutdown().await;
         }
+        if timed_out {
+            result = result.map_err(|error| {
+                format!(
+                    "{error}. The helper was reset; restart screen sharing and check the app before retrying an action."
+                )
+            });
+        }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncWriteExt, BufReader};
+
+    #[tokio::test(start_paused = true)]
+    async fn native_deadline_also_covers_a_blocked_request_write() {
+        let (mut input, _unread_input) = tokio::io::duplex(1);
+        let (_writer, output) = tokio::io::duplex(128);
+        let result = helper_request(
+            &mut input,
+            &mut BufReader::new(output),
+            1,
+            "inspect",
+            json!({}),
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(result.unwrap_err().starts_with("Native helper timed out"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn native_deadline_covers_a_missing_response_and_ignores_old_ids() {
+        let (mut input, _unread_input) = tokio::io::duplex(1024);
+        let (mut writer, output) = tokio::io::duplex(1024);
+        writer
+            .write_all(b"{\"id\":1,\"result\":\"old\"}\n{\"id\":2,\"result\":\"ready\"}\n")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(output);
+        let result = helper_request(
+            &mut input,
+            &mut reader,
+            2,
+            "inspect",
+            json!({}),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "ready");
+        let missing = helper_request(
+            &mut input,
+            &mut reader,
+            3,
+            "inspect",
+            json!({}),
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(missing.unwrap_err().starts_with("Native helper timed out"));
     }
 }

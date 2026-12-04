@@ -183,7 +183,14 @@ function failureSummary(activity: ToolActivity): string | undefined {
     if (detail) return detail;
   }
   const text = activity.output.toLowerCase();
-  if (/timed? out|timeout/.test(text)) return "The tool took too long to respond. The Sprite can retry.";
+  if (/timed? out|timeout/.test(text)) {
+    if (text.includes("shell timed out")) return "The command reached its time limit and was stopped. Check its output before trying again.";
+    if (text.includes("mcp connection or discovery") || text.includes("account shell environment")) return "The MCP server did not finish connecting. Check its settings and that the server is available.";
+    if (activity.name.startsWith("mcp__") || text.includes("mcp")) return "The MCP service did not finish in time. Check whether the action completed before trying again.";
+    if (text.includes("native helper") || activity.name.startsWith("computer_")) return "The app did not finish responding. Check its current state and restart screen sharing before trying again.";
+    if (activity.name.startsWith("browser_")) return "The browser did not finish responding. Check the page before trying again.";
+    return "The service did not finish responding. Check its current state before trying again.";
+  }
   if (/not found|no such file/.test(text)) return "The requested file or resource couldn’t be found.";
   if (/permission|not allowed|denied/.test(text)) return "Access was denied. Check the Sprite’s access or permissions.";
   if (/unauthori[sz]ed|authentication|api key|401/.test(text)) return "The service needs a valid connection. Check its sign-in settings.";

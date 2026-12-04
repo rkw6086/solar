@@ -9,8 +9,10 @@ interface History {
   conversationId: string;
   messages: Message[];
   keys: string[];
+  noticeTaskIds: ReadonlySet<string>;
+  loaded: boolean;
 }
-const empty: History = { conversationId: "", messages: [], keys: [] };
+const empty: History = { conversationId: "", messages: [], keys: [], noticeTaskIds: new Set(), loaded: false };
 
 export function useConversationMessages(conversationId: string, onError: (message: string) => void) {
   const [history, setHistory] = useState<History>(empty);
@@ -22,6 +24,8 @@ export function useConversationMessages(conversationId: string, onError: (messag
     let duringRead: Map<string, Message> | undefined;
     let messages: Message[] = [];
     let keys: string[] = [];
+    let noticeTaskIds = new Set<string>();
+    let loaded = false;
     const indices = new Map<string, number>();
     const pending = new Map<string, Message>();
     const streamedText = new Set<string>();
@@ -33,6 +37,9 @@ export function useConversationMessages(conversationId: string, onError: (messag
       messages = messages.slice();
       const appended: string[] = [];
       for (const message of pending.values()) {
+        if (message.role === "system" && message.taskId && !noticeTaskIds.has(message.taskId)) {
+          noticeTaskIds = new Set(noticeTaskIds).add(message.taskId);
+        }
         const index = indices.get(message.id);
         if (index === undefined) {
           indices.set(message.id, messages.length);
@@ -44,7 +51,7 @@ export function useConversationMessages(conversationId: string, onError: (messag
       }
       pending.clear();
       if (appended.length) keys = keys.concat(appended);
-      setHistory({ conversationId, messages, keys });
+      setHistory({ conversationId, messages, keys, noticeTaskIds, loaded });
     }
 
     function receive(message: Message) {
@@ -82,7 +89,10 @@ export function useConversationMessages(conversationId: string, onError: (messag
         indices.clear();
         keys.forEach((key, index) => indices.set(key, index));
         pending.clear();
-        setHistory({ conversationId, messages, keys });
+        noticeTaskIds = new Set();
+        for (const message of messages) if (message.role === "system" && message.taskId) noticeTaskIds.add(message.taskId);
+        loaded = true;
+        setHistory({ conversationId, messages, keys, noticeTaskIds, loaded });
       } catch (failure) {
         if (!disposed && sequence === request) onError(errorText(failure));
       } finally {

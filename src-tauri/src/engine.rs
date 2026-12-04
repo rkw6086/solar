@@ -18,6 +18,7 @@ pub struct Engine {
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
     pub(crate) active: Mutex<HashMap<String, CancellationToken>>,
+    pub(crate) recovered_runs: Mutex<Vec<String>>,
     pub(crate) chat_schedule: Mutex<crate::runs::ChatSchedule>,
     pub(crate) resetting_orbits: Mutex<HashSet<String>>,
     pub(crate) approvals: Mutex<HashMap<String, (Approval, oneshot::Sender<bool>)>>,
@@ -127,6 +128,7 @@ impl Engine {
             data_dir,
             events,
             active: Mutex::new(HashMap::new()),
+            recovered_runs: Mutex::new(Vec::new()),
             chat_schedule: Mutex::new(Default::default()),
             resetting_orbits: Mutex::new(HashSet::new()),
             approvals: Mutex::new(HashMap::new()),
@@ -180,11 +182,51 @@ impl Engine {
     fn recover(&self) -> Result<(), String> {
         for mut task in self.store.list::<Task>("tasks")? {
             if ["queued", "running", "waiting"].contains(&task.status.as_str()) {
-                let recovery_error = self.recover_history(&task).err();
-                task.status = "interrupted".into();
-                task.error = Some(recovery_error.map(|error|format!("This task could not be restored: {error}. Review its activity before continuing.")).unwrap_or_else(||"Solar stopped before this task finished. Review its activity before starting a new request. External actions have not been replayed.".into()));
+                let requested_stop = self
+                    .store
+                    .get::<bool>("stop_requests", &task.id)?
+                    .unwrap_or(false);
+                let recovery = self.recover_history(&task);
+                let mut notice = if requested_stop {
+                    "Cancelled"
+                } else {
+                    "Solar stopped before this run finished."
+                };
+                task.status = if requested_stop {
+                    "cancelled"
+                } else {
+                    "interrupted"
+                }
+                .into();
+                if let Err(error) = &recovery {
+                    task.status = "failed".into();
+                    task.can_resume = false;
+                    notice = "Solar could not restore this run. Review its tool activity before continuing.";
+                    task.error = Some(format!("{notice} {error}"));
+                } else {
+                    task.error = Some(notice.into());
+                }
                 self.store.put("tasks", &task.id, &task)?;
-                self.store.discard_run_journal(&task)?;
+                if recovery.is_ok() {
+                    self.store.discard_run_journal(&task)?;
+                }
+                self.store.remove("stop_requests", &task.id)?;
+                if task.can_resume {
+                    let _ = self.record_stopped_run(&task, notice.into());
+                    if !requested_stop {
+                        self.recovered_runs
+                            .lock()
+                            .map_err(|_| "Run recovery is unavailable")?
+                            .push(task.id.clone());
+                    }
+                } else if recovery.is_err() {
+                    let _ = self.message(
+                        &task.conversation_id,
+                        Some(task.sprite_id.clone()),
+                        "system",
+                        notice.into(),
+                    );
+                }
                 self.block_interrupted_checklist_item(&task)?;
             }
         }
@@ -222,7 +264,7 @@ impl Engine {
         let sprite_ids: HashSet<_> = orbits.iter().map(|sprite| sprite.id.as_str()).collect();
         // Retired Sprites keep their private archives on disk. Group conversations
         // remain available to their other participants.
-        let conversations = self
+        let conversations: Vec<_> = self
             .store
             .list::<Conversation>("conversations")?
             .into_iter()
@@ -239,6 +281,18 @@ impl Engine {
                 ProviderView { profile, connected }
             })
             .collect();
+        let mut tasks = self.store.recent_tasks(100)?;
+        for task in &mut tasks {
+            if matches!(task.status.as_str(), "cancelled" | "interrupted")
+                && task.user_message_id.is_some()
+            {
+                task.can_resume = conversations.iter().any(|chat| {
+                    chat.id == task.conversation_id
+                        && chat.lead_sprite_id == task.sprite_id
+                        && Self::resumable_chat(chat)
+                });
+            }
+        }
         Ok(Bootstrap {
             orbits,
             providers,
@@ -255,7 +309,7 @@ impl Engine {
                     routine
                 })
                 .collect(),
-            tasks: self.store.recent_tasks(100)?,
+            tasks,
             approvals: self
                 .approvals
                 .lock()
@@ -775,6 +829,7 @@ impl Engine {
             created_at: now(),
             attachments,
             tool_activity: None,
+            task_id: None,
         };
         if role == "user" {
             self.store.save_user_input(&message)?;

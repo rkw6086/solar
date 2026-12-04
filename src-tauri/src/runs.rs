@@ -278,6 +278,7 @@ impl ToolActivityRecord {
                 content: call.name.clone(),
                 created_at: now(),
                 attachments: Vec::new(),
+                task_id: None,
                 tool_activity: Some(ToolActivity {
                     task_id: ctx.task.id.clone(),
                     call_id: call.id.clone(),
@@ -712,6 +713,7 @@ impl Engine {
             content,
             attachments,
             tool_activity: None,
+            task_id: None,
         };
         let steering = interactive && self.settings()?.busy_message_mode == BusyMessageMode::Steer;
         let mut schedule = self
@@ -743,6 +745,8 @@ impl Engine {
             error: None,
             created_at: now(),
             user_message_id: Some(user_message.id.clone()),
+            can_resume: interactive && Self::resumable_chat(&conversation),
+            resumed_from_task_id: None,
         };
         // The task and a private chat may live in different SQLite databases.
         // Reserve the task first so a failed reservation cannot leave a model
@@ -760,20 +764,39 @@ impl Engine {
         schedule.enqueue(&task, !busy);
         drop(schedule);
         drop(active);
+        self.spawn_chat_task(runtime, task.clone(), conversation, token, interactive);
+        Ok((
+            task,
+            if busy {
+                ChatDelivery::Queued
+            } else {
+                ChatDelivery::Started
+            },
+        ))
+    }
+
+    fn spawn_chat_task(
+        self: &Arc<Self>,
+        runtime: tokio::runtime::Handle,
+        task: Task,
+        conversation: Conversation,
+        token: CancellationToken,
+        interactive: bool,
+    ) {
         let ancestry = if conversation.delegation_ancestry.is_empty() {
-            vec![orbit.id.clone()]
+            vec![task.sprite_id.clone()]
         } else {
             conversation.delegation_ancestry.clone()
         };
         let allow_completion_routines = interactive && conversation.delegation_ancestry.is_empty();
         let context = RunContext {
-            task: task.clone(),
+            user_message_id: task.user_message_id.clone(),
+            task,
             conversation,
             origin: ancestry[0].clone(),
             ancestry,
             history: Vec::new(),
             token,
-            user_message_id: Some(user_message.id),
             refinement: None,
             progress: Default::default(),
             model_origin: None,
@@ -788,14 +811,198 @@ impl Engine {
             engine.changed();
         });
         self.changed();
-        Ok((
-            task,
-            if busy {
-                ChatDelivery::Queued
-            } else {
-                ChatDelivery::Started
-            },
-        ))
+    }
+
+    pub(crate) fn resumable_chat(conversation: &Conversation) -> bool {
+        !conversation.is_routine()
+            && conversation.delegation_ancestry.is_empty()
+            && conversation.parent_conversation_id.is_none()
+    }
+
+    pub fn resume_task(self: &Arc<Self>, task_id: &str) -> Result<Task, String> {
+        self.enqueue_resume(task_id, false)
+    }
+
+    pub(crate) fn resumable_task(&self, mut task: Task) -> Result<Option<Task>, String> {
+        if !matches!(task.status.as_str(), "cancelled" | "interrupted")
+            || task.user_message_id.is_none()
+            || self.store.has_resume(&task.id)?
+        {
+            return Ok(None);
+        }
+        let chat = self
+            .store
+            .get::<Conversation>("conversations", &task.conversation_id)?;
+        task.can_resume = chat.is_some_and(|chat| {
+            chat.lead_sprite_id == task.sprite_id && Self::resumable_chat(&chat)
+        });
+        Ok(task.can_resume.then_some(task))
+    }
+
+    fn enqueue_resume(self: &Arc<Self>, task_id: &str, automatic: bool) -> Result<Task, String> {
+        let runtime = background_runtime()?;
+        let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+        self.ensure_running()?;
+        let previous: Task = self.store.get("tasks", task_id)?.ok_or("Run not found")?;
+        if !matches!(previous.status.as_str(), "cancelled" | "interrupted")
+            || active.contains_key(task_id)
+        {
+            return Err("This run must finish stopping before you can resume it.".into());
+        }
+        let conversation: Conversation = self
+            .store
+            .get("conversations", &previous.conversation_id)?
+            .ok_or("Conversation not found")?;
+        if !Self::resumable_chat(&conversation)
+            || previous.user_message_id.is_none()
+            || conversation.lead_sprite_id != previous.sprite_id
+        {
+            return Err("This run cannot be resumed from chat.".into());
+        }
+        let sprite = self.orbit(&previous.sprite_id)?;
+        if !sprite.enabled
+            || self
+                .resetting_orbits
+                .lock()
+                .map_err(|_| "Sprite reset state unavailable")?
+                .contains(&sprite.id)
+        {
+            return Err("This Sprite is disabled or resetting.".into());
+        }
+        if self.store.has_resume(task_id)? {
+            return Err("This run has already been resumed.".into());
+        }
+        if automatic
+            && (previous.resumed_from_task_id.is_some()
+                || !self.settings()?.auto_resume_cancelled
+                || self
+                    .store
+                    .get::<bool>("stop_requests", task_id)?
+                    .unwrap_or(false))
+        {
+            return Err("Automatic resume is unavailable for this run.".into());
+        }
+        if automatic
+            && self.store.list::<Task>("tasks")?.iter().any(|task| {
+                task.conversation_id == conversation.id
+                    && task.sprite_id == conversation.lead_sprite_id
+                    && task.user_message_id.is_some()
+                    && (task.created_at.as_str(), task.id.as_str())
+                        > (previous.created_at.as_str(), previous.id.as_str())
+            })
+        {
+            return Err("This conversation already has newer work.".into());
+        }
+        // Validate the archived request before accepting a new pending run.
+        let stopped_task_id = previous.id.clone();
+        self.requests_for_resume(previous)?;
+        let task_id = id();
+        let message = Message {
+            id: id(),
+            conversation_id: conversation.id.clone(),
+            sprite_id: Some(sprite.id.clone()),
+            role: "system".into(),
+            content: "Resuming the stopped run.".into(),
+            created_at: now(),
+            attachments: Vec::new(),
+            tool_activity: None,
+            task_id: None,
+        };
+        let task = Task {
+            id: task_id,
+            conversation_id: conversation.id.clone(),
+            sprite_id: sprite.id,
+            status: "queued".into(),
+            summary: "Resuming run".into(),
+            error: None,
+            created_at: now(),
+            user_message_id: Some(message.id.clone()),
+            can_resume: true,
+            resumed_from_task_id: Some(stopped_task_id),
+        };
+        let mut schedule = self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?;
+        self.store.put("tasks", &task.id, &task)?;
+        if let Err(error) = self.store.save_resume_input(&message) {
+            self.store.remove("tasks", &task.id)?;
+            return Err(error);
+        }
+        self.publish_task(&task);
+        let token = CancellationToken::new();
+        let ready = !schedule.busy(&task.sprite_id);
+        active.insert(task.id.clone(), token.clone());
+        schedule.enqueue(&task, ready);
+        drop(schedule);
+        drop(active);
+        task_event(
+            &task,
+            "info",
+            "task_resume_queued",
+            "Resume queued for stopped Sprite run",
+            json!({"resumed_from_task_id": task.resumed_from_task_id, "automatic": automatic}),
+        );
+        self.spawn_chat_task(runtime, task.clone(), conversation, token, true);
+        Ok(task)
+    }
+
+    fn requests_for_resume(&self, mut previous: Task) -> Result<Vec<Message>, String> {
+        let conversation = previous.conversation_id.clone();
+        let sprite = previous.sprite_id.clone();
+        let mut attempts = BTreeSet::new();
+        loop {
+            if previous.conversation_id != conversation
+                || previous.sprite_id != sprite
+                || !attempts.insert(previous.id.clone())
+            {
+                return Err("The interrupted run history is invalid.".into());
+            }
+            let Some(parent) = &previous.resumed_from_task_id else {
+                break;
+            };
+            previous = self
+                .store
+                .get("tasks", parent)?
+                .ok_or("The original run is unavailable.")?;
+        }
+        let request_id = previous
+            .user_message_id
+            .as_deref()
+            .ok_or("The original request is unavailable.")?;
+        self.store.resume_requests(
+            &conversation,
+            request_id,
+            &attempts.into_iter().collect::<Vec<_>>(),
+        )
+    }
+
+    pub(crate) fn resume_recovered_runs(self: &Arc<Self>) {
+        let recovered = self
+            .recovered_runs
+            .lock()
+            .map(|mut runs| std::mem::take(&mut *runs))
+            .unwrap_or_default();
+        for task_id in recovered {
+            let _ = self.enqueue_resume(&task_id, true);
+        }
+    }
+
+    pub(crate) fn record_stopped_run(&self, task: &Task, content: String) -> Result<(), String> {
+        let message = Message {
+            id: id(),
+            conversation_id: task.conversation_id.clone(),
+            sprite_id: Some(task.sprite_id.clone()),
+            role: "system".into(),
+            content,
+            created_at: now(),
+            attachments: Vec::new(),
+            tool_activity: None,
+            task_id: Some(task.id.clone()),
+        };
+        self.store.save_message(&message)?;
+        let _ = self.events.send(AppEvent::Message(message));
+        Ok(())
     }
 
     pub fn stop_task(&self, task_id: &str) -> Result<(), String> {
@@ -805,6 +1012,7 @@ impl Engine {
             .map_err(|_| "Task lock unavailable")?
             .get(task_id)
         {
+            self.store.put("stop_requests", task_id, &true)?;
             token.cancel();
             crate::remote_logging::event(
                 "info",
@@ -911,7 +1119,7 @@ impl Engine {
     ) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(async move {
             let started = Instant::now();
-            let _cleanup = TaskGuard {
+            let cleanup = TaskGuard {
                 engine: self.clone(),
                 task: ctx.task.clone(),
                 token: ctx.token.clone(),
@@ -941,6 +1149,23 @@ impl Engine {
                 if let Some(user_id) = &ctx.user_message_id {
                     let saved = self.input_context(&ctx.conversation, &ctx.task.sprite_id, user_id)?;
                     ctx.history = saved.messages;
+                    if let Some(previous) = &ctx.task.resumed_from_task_id {
+                        let previous = self.store.get("tasks", previous)?.ok_or("The stopped run is unavailable.")?;
+                        ctx.history.pop().ok_or("The resume instruction is unavailable.")?;
+                        for request in self.requests_for_resume(previous)? {
+                            let request = ConversationMessage {
+                                role: MessageRole::User,
+                                content: self.attachment_message_content(&request)?,
+                            };
+                            ctx.history.push(request);
+                        }
+                        ctx.history.push(ConversationMessage {
+                            role: MessageRole::User,
+                            content: MessageContent::Text(
+                                "[Solar resume] Continue the restored request above using its latest instructions and recorded tool results. Preserve completed work. Check the actual state of any action interrupted in progress. Ask before repeating an action whose effects remain uncertain.".into()
+                            ),
+                        });
+                    }
                     ctx.progress.summary = saved.summary;
                     ctx.progress.version = saved.summary_version;
                 }
@@ -962,12 +1187,21 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Chat scheduling is unavailable")?
                 .close(&ctx.task);
-            self.finish_task(
+            let unexpected_cancel = ctx.task.can_resume
+                && !ctx.token.is_cancelled()
+                && result.as_ref().is_err_and(|error| error == "Cancelled");
+            let result = self.finish_task(
                 &mut ctx.task,
                 result,
                 ctx.ancestry.len() == 1,
                 started.elapsed(),
-            )
+            );
+            drop(cleanup);
+            if unexpected_cancel {
+                let _ = self.enqueue_resume(&ctx.task.id, true);
+            }
+            let _ = self.store.remove("stop_requests", &ctx.task.id);
+            result
         })
     }
 
@@ -997,12 +1231,16 @@ impl Engine {
                     "Needs attention"
                 }
                 .into();
-                self.message(
-                    &task.conversation_id,
-                    Some(task.sprite_id.clone()),
-                    "system",
-                    error.clone(),
-                )?;
+                if task.status == "cancelled" && task.can_resume {
+                    self.record_stopped_run(task, error.clone())?;
+                } else {
+                    self.message(
+                        &task.conversation_id,
+                        Some(task.sprite_id.clone()),
+                        "system",
+                        error.clone(),
+                    )?;
+                }
             }
         }
         self.update_task(task)?;
@@ -1190,6 +1428,9 @@ impl Engine {
                         }
                         match result {
                             Ok(completed) => {
+                                if completed.stop_reason == StopReason::Cancelled {
+                                    return Err("Cancelled".into());
+                                }
                                 task_event(
                                     &ctx.task,
                                     "info",
@@ -1469,6 +1710,22 @@ impl Engine {
                                 .as_object_mut()
                                 .unwrap()
                                 .extend(outcome.shell_diagnostics().as_object().unwrap().clone());
+                        }
+                        if allowed
+                            && let Err(error) = &result
+                            && let Some((_, category)) = [
+                                ("MCP tool call timed out", "mcp_tool_timeout"),
+                                ("MCP connection or discovery timed out", "mcp_setup_timeout"),
+                                ("Native helper timed out", "native_helper_timeout"),
+                                (
+                                    "Loading the account shell environment timed out",
+                                    "shell_startup_timeout",
+                                ),
+                            ]
+                            .into_iter()
+                            .find(|(prefix, _)| error.starts_with(prefix))
+                        {
+                            details["error_kind"] = json!(category);
                         }
                         if call.name == "memory_save" {
                             details["operation"] = json!(memory_action(&call.arguments));
@@ -1771,6 +2028,7 @@ impl Engine {
             created_at: now(),
             attachments: Vec::new(),
             tool_activity: None,
+            task_id: None,
         };
         let mut last_save = Instant::now();
         let exceeded_response_limit = loop {
@@ -2339,6 +2597,8 @@ impl Engine {
                     error: None,
                     created_at: now(),
                     user_message_id: None,
+                    can_resume: false,
+                    resumed_from_task_id: None,
                 };
                 self.update_task(&task)?;
                 self.message(
@@ -2630,6 +2890,8 @@ mod tests {
                 error: None,
                 created_at: now(),
                 user_message_id: None,
+                can_resume: false,
+                resumed_from_task_id: None,
             },
             conversation,
             origin: "assistant".into(),
@@ -3421,6 +3683,8 @@ mod tests {
                 error: None,
                 created_at: now(),
                 user_message_id: None,
+                can_resume: false,
+                resumed_from_task_id: None,
             },
             conversation,
             origin: "assistant".into(),
@@ -3627,6 +3891,8 @@ mod tests {
             error: None,
             created_at: now(),
             user_message_id: Some(skipped.id),
+            can_resume: false,
+            resumed_from_task_id: None,
         };
         engine.store.put("tasks", &task.id, &task).unwrap();
         let history = engine
@@ -3695,6 +3961,74 @@ mod tests {
             .messages;
         assert!(serde_json::to_string(&saved).unwrap().contains("signature"));
     }
+    #[tokio::test]
+    async fn recovery_only_attempts_auto_resume_when_enabled_and_only_once() {
+        for (automatic, stopped) in [(false, false), (true, false), (true, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let engine = Engine::open(root.path().into()).unwrap();
+            crate::test_support::add_assistant(&engine);
+            let mut settings = engine.settings().unwrap();
+            settings.auto_resume_cancelled = automatic;
+            engine.save_settings(settings).unwrap();
+            let chat = engine.open_main_thread("assistant").unwrap();
+            let user = engine
+                .message(&chat.id, None, "user", "Original request".into())
+                .unwrap();
+            let task = Task {
+                id: "interrupted-fixture".into(),
+                conversation_id: chat.id.clone(),
+                sprite_id: "assistant".into(),
+                status: "running".into(),
+                summary: "Working".into(),
+                error: None,
+                created_at: now(),
+                user_message_id: Some(user.id),
+                can_resume: true,
+                resumed_from_task_id: None,
+            };
+            engine.store.put("tasks", &task.id, &task).unwrap();
+            if stopped {
+                engine
+                    .active
+                    .lock()
+                    .unwrap()
+                    .insert(task.id.clone(), CancellationToken::new());
+                engine.stop_task(&task.id).unwrap();
+            }
+            drop(engine);
+
+            let engine = Engine::open(root.path().into()).unwrap();
+            assert_eq!(engine.settings().unwrap().auto_resume_cancelled, automatic);
+            let interrupted: Task = engine.store.get("tasks", &task.id).unwrap().unwrap();
+            assert_eq!(
+                interrupted.status,
+                if stopped { "cancelled" } else { "interrupted" }
+            );
+            assert!(
+                engine
+                    .messages(&chat.id)
+                    .unwrap()
+                    .iter()
+                    .any(|message| message.task_id.as_deref() == Some(task.id.as_str()))
+            );
+            engine.resume_recovered_runs();
+            engine.resume_recovered_runs();
+            assert_eq!(
+                engine
+                    .store
+                    .list::<Task>("tasks")
+                    .unwrap()
+                    .iter()
+                    .filter(
+                        |attempt| attempt.resumed_from_task_id.as_deref() == Some(task.id.as_str())
+                    )
+                    .count(),
+                usize::from(automatic && !stopped)
+            );
+            engine.shutdown().await;
+        }
+    }
+
     fn check_restart_terminalizes_pending_tools(legacy: bool) {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().into()).unwrap();
@@ -3719,6 +4053,8 @@ mod tests {
             error: None,
             created_at: now(),
             user_message_id: Some(user.id.clone()),
+            can_resume: false,
+            resumed_from_task_id: None,
         };
         engine.store.put("tasks", &task.id, &task).unwrap();
         let history = vec![ConversationMessage {

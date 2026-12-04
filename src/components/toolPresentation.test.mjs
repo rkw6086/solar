@@ -6,6 +6,21 @@ function message(name, args, output, status = "completed", extra = {}) {
   return { id: "m", conversationId: "c", createdAt: "", role: "tool", content: "", toolActivity: { callId: "call", name, arguments: args, output, status, truncated: false, diffs: [], ...extra } };
 }
 
+test("timeout recovery distinguishes stopped commands from unconfirmed remote actions", () => {
+  for (const [name, error, expected] of [
+    ["shell_run", "Shell timed out after 12s. The command was stopped.", /command.*stopped/],
+    ["mcp__service__action", "MCP tool call timed out after 600s. Its outcome is unconfirmed.", /whether the action completed/],
+    ["mcp__service__action", "MCP connection or discovery timed out after 60s.", /finish connecting/],
+    ["mcp__service__action", "Loading the account shell environment timed out", /finish connecting/],
+    ["computer_click", "Native helper timed out after 120s.", /current state/],
+    ["browser_open", "Browser operation timed out", /Check the page/],
+  ]) {
+    const view = presentTool(message(name, {}, error, "failed"));
+    assert.match(view.failure, expected);
+    assert.doesNotMatch(view.failure, /Sprite can retry/);
+  }
+});
+
 test("a checklist card reports completed steps and keeps the saved order", () => {
   const steps = [{ title: "Gather records", status: "completed" }, { title: "Verify totals", status: "in_progress" }];
   const view = presentTool(message("task_checklist", {}, JSON.stringify({ steps })));

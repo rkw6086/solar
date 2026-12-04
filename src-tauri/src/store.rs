@@ -605,6 +605,57 @@ impl Store {
         self.persist_message(message, true, None)
     }
 
+    pub(crate) fn save_resume_input(&self, message: &Message) -> Result<(), String> {
+        // Display the continuation as a system action, while Rig receives it as
+        // the new user-side turn. Both use the normal durable input cursor.
+        self.persist_message(message, true, None)
+    }
+
+    pub(crate) fn has_resume(&self, task_id: &str) -> Result<bool, String> {
+        let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        state.main.query_row(
+            "SELECT EXISTS (SELECT 1 FROM documents WHERE kind='tasks' AND json_extract(data,'$.resumedFromTaskId')=?1)",
+            [task_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn resume_requests(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+        attempt_ids: &[String],
+    ) -> Result<Vec<Message>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(conversation_id)?;
+        let attempt_ids = serde_json::to_string(attempt_ids).map_err(|e| e.to_string())?;
+        let mut statement = state
+            .connection(owner.as_deref())?
+            .prepare(
+                "SELECT data FROM messages
+             WHERE conversation_id=?1 AND (id=?2 OR json_extract(data,'$.steeringTaskId') IN
+                 (SELECT value FROM json_each(?3)))
+             ORDER BY created_at,rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let messages: Vec<Message> = statement
+            .query_map(params![conversation_id, request_id, attempt_ids], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?
+            .map(|row| {
+                serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+            })
+            .collect::<Result<_, _>>()?;
+        if !messages
+            .iter()
+            .any(|message| message.id == request_id && message.role == "user")
+        {
+            return Err("The original chat request is unavailable.".into());
+        }
+        Ok(messages)
+    }
+
     fn persist_message(
         &self,
         message: &Message,
@@ -1058,6 +1109,7 @@ mod tests {
                     created_at: now(),
                     attachments: Vec::new(),
                     tool_activity: None,
+                    task_id: None,
                 })
                 .unwrap();
             assert_eq!(store.messages(conversation_id).unwrap().len(), 1);

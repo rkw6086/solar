@@ -133,6 +133,10 @@ Choose **Settings → Work and connections → Messages sent while working**. Th
 
 You can include attachments in either mode. Messages already queued keep their place if you switch modes. The chat confirms how Solar handled your message. **Stop** remains available separately.
 
+Select **Resume** on a cancelled or interrupted run to continue its request in the same chat. Solar feeds the Sprite the saved instructions and tool results. It asks the Sprite to check the outcome of interrupted actions before repeating them.
+
+Under **Settings → Work and connections**, enable **Automatically resume interrupted Sprite runs** to try once after an unexpected interruption or a restart that left work running. The setting starts off. Pressing **Stop** keeps the run stopped until you select **Resume**.
+
 ## Use the desktop companions
 
 The desktop sun and Sprite planets appear while the main Solar window is hidden. Opening the main window hides the companions and closes their popup chats.
@@ -220,6 +224,8 @@ Control is limited to the shared display. You can stop sharing through Solar or 
 MCP connects Solar to additional tool services. Add a server in **Connections**, enable it, and connect it. Solar supports local stdio servers and remote Streamable HTTP services.
 
 Use the literal `{workspace}` placeholder when a local MCP server should start in the requesting Sprite’s working folder. Local servers use your account environment and permissions; their explicit environment settings can override inherited values. Remote services use their own authentication and access rules.
+
+Connection and tool-discovery requests have a one-minute limit. An individual MCP tool call can run for up to ten minutes, and the chat’s stop control can cancel the wait. If a remote action times out, check the service before repeating it: the action may have completed even though Solar did not receive its result.
 
 ## Memories and routines
 
