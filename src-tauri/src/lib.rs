@@ -7,6 +7,7 @@ mod context_summary;
 pub mod engine;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
 mod mcp_setup;
+mod memory_index;
 pub mod model;
 mod onboarding;
 mod orbit_cli;

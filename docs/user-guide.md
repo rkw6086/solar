@@ -239,6 +239,8 @@ Use **Memory** for useful preferences, decisions, and project context that shoul
 
 You can create or edit memories in the Memory screen, or ask a Sprite to update them. Be clear about who should be able to read a memory. A useful example is: “Remember for this project that exported reports must include a date and use plain language.”
 
+Sprites can find memories by exact terms and related meaning. The first time Solar indexes memories, it downloads an English-focused embedding model of about 91 MB to `~/.solar/models/memory`. Solar indexes existing memories in the background when you open the app and indexes new or edited memories as you save them. The original memories keep their sharing settings, and memory text stays on your computer during indexing. Keyword search works while the model downloads and whenever it is unavailable. Semantic search works offline once the model and index are ready. [Model details](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41)
+
 ### Routines
 
 Ask a Sprite to create a routine; the app does not provide a separate manual routine-creation form. For example:

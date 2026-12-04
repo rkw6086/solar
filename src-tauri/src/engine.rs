@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 pub struct Engine {
     pub(crate) store: Store,
     pub(crate) providers: ProviderService,
+    pub(crate) memory_index: Arc<crate::memory_index::MemoryIndex>,
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
@@ -124,6 +125,7 @@ impl Engine {
         let engine = Arc::new(Self {
             store: settings_store,
             providers: ProviderService::new(&data_dir)?,
+            memory_index: Arc::new(crate::memory_index::MemoryIndex::new(&data_dir)),
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
             events,
@@ -887,6 +889,8 @@ impl Engine {
             memory.created_at = now();
         }
         self.store.put("memories", &memory.id, &memory)?;
+        #[cfg(feature = "desktop")]
+        self.memory_index.changed.notify_one();
         self.changed();
         Ok(memory)
     }
@@ -1256,6 +1260,8 @@ impl Engine {
     pub(crate) async fn shutdown_for_exit(&self) {
         self.exiting
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "desktop")]
+        self.memory_index.stopped.cancel();
         self.shutdown().await;
     }
 

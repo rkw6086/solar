@@ -4,6 +4,7 @@ mod chatgpt;
 mod compaction;
 mod credential_store;
 mod http_client;
+mod memory_embedding;
 mod native;
 mod openai_compatible;
 mod orbit_run;
@@ -14,6 +15,9 @@ mod stream;
 pub use anthropic_auth::is_claude_subscription_token;
 pub use chatgpt::*;
 pub use compaction::{RigCompactionPlan, RigContext, render_context_summary};
+pub use memory_embedding::{
+    LocalMemoryEmbedder, MEMORY_EMBEDDING_DIMENSIONS, MEMORY_EMBEDDING_MODEL,
+};
 pub use native::*;
 pub use openai_compatible::*;
 pub use orbit_run::*;

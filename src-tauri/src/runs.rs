@@ -2171,7 +2171,7 @@ impl Engine {
             ),
             (
                 "memory_search",
-                "Search the memories available to this task by text. Omit query or send null to list recent memories. Results include the exact id to pass as memoryId when updating.",
+                "Search accessible memories by keywords and meaning. Omit query or send null to list recent memories. Results include the exact id to pass as memoryId when updating.",
                 json!({"type":"object","properties":{"query":{"type":["string","null"]}},"additionalProperties":false}),
             ),
         ] {
@@ -2693,17 +2693,8 @@ impl Engine {
                     None | Some(Value::Null) => "",
                     Some(Value::String(text)) => text,
                     _ => return Err("Use text or null for the memory search query".into()),
-                }
-                .to_lowercase();
-                let terms: Vec<_> = query.split_whitespace().take(12).collect();
-                let mut memories = self.memories_for_task(ctx)?;
-                if !terms.is_empty() {
-                    memories.retain(|memory| {
-                        let content = memory.content.to_lowercase();
-                        terms.iter().any(|term| content.contains(term))
-                    });
-                }
-                memories.truncate(30);
+                };
+                let memories = self.search_task_memories(ctx, query).await?;
                 Ok(ToolOutput::json(Value::Array(
                     memories.iter().map(memory_tools::model_memory).collect(),
                 )))

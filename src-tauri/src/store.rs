@@ -18,6 +18,8 @@ pub struct Store(Mutex<StoreState>);
 mod checklists;
 #[path = "store_context.rs"]
 mod context;
+#[path = "store_memory_vectors.rs"]
+mod memory_vectors;
 #[path = "store_migration.rs"]
 mod migration;
 #[path = "store_retention.rs"]
@@ -47,6 +49,7 @@ fn private_kind(kind: &str) -> bool {
 }
 
 fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
+    memory_vectors::register_extension()?;
     if private {
         secure_file(path)?;
         for suffix in ["-wal", "-shm", "-journal"] {
@@ -96,6 +99,7 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
         .map_err(|e| e.to_string())?;
     migration::upgrade(&mut connection)?;
     context::initialize(&connection)?;
+    memory_vectors::initialize(&mut connection)?;
     Ok(connection)
 }
 
@@ -779,12 +783,7 @@ impl Store {
         sprite_id: Option<&str>,
         project_id: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let query = query
-            .split_whitespace()
-            .take(12)
-            .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let query = memory_vectors::keyword_query(query);
         if query.is_empty() {
             return Ok(vec![]);
         }

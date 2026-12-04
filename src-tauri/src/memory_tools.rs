@@ -6,7 +6,12 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use solar_agent_core::ToolDefinition;
+use solar_providers::MEMORY_EMBEDDING_MODEL;
 use solar_tools::ToolOutput;
+use std::{collections::HashMap, time::Duration};
+
+const RESULT_LIMIT: usize = 30;
+const MAX_SEMANTIC_DISTANCE: f32 = 0.72;
 
 pub(super) fn save_definition() -> ToolDefinition {
     ToolDefinition {
@@ -98,6 +103,105 @@ impl Engine {
                     .all(|sprite_id| memory.visible_to(sprite_id, &projects))
             })
             .collect())
+    }
+
+    pub(super) async fn search_task_memories(
+        &self,
+        ctx: &RunContext,
+        query: &str,
+    ) -> Result<Vec<Memory>, String> {
+        let query = query.trim();
+        if query.is_empty() {
+            let mut memories = self.memories_for_task(ctx)?;
+            memories.truncate(RESULT_LIMIT);
+            return Ok(memories);
+        }
+        let query = &query[..query.floor_char_boundary(4_096)];
+        let embedder = &self.memory_index.embedder;
+        let embedding = if embedder.is_ready() {
+            tokio::select! {
+                biased;
+                _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                result = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    embedder.embed(vec![query.to_owned()]),
+                ) => {
+                    result.ok().and_then(Result::ok).and_then(|mut embeddings| embeddings.pop())
+                }
+            }
+        } else {
+            None
+        };
+        // Determine visibility after inference so changes to access or memory
+        // sharing while the query was running are reflected in both searches.
+        let eligible = self.memories_for_task(ctx)?;
+        Ok(self.rank_task_memories(&eligible, query, embedding.as_deref()))
+    }
+
+    fn rank_task_memories(
+        &self,
+        eligible: &[Memory],
+        query: &str,
+        embedding: Option<&[f32]>,
+    ) -> Vec<Memory> {
+        let mut keywords = self
+            .store
+            .rank_memory_keywords(eligible, query, RESULT_LIMIT)
+            .unwrap_or_default();
+        if keywords.is_empty() {
+            // Preserve partial-word searches when FTS has no token match.
+            let query = query.to_lowercase();
+            let terms: Vec<_> = query.split_whitespace().take(12).collect();
+            keywords = eligible
+                .iter()
+                .filter(|memory| {
+                    let content = memory.content.to_lowercase();
+                    terms.iter().any(|term| content.contains(term))
+                })
+                .take(RESULT_LIMIT)
+                .map(|memory| memory.id.clone())
+                .collect();
+        }
+        let semantic = embedding
+            .and_then(|embedding| {
+                self.store
+                    .rank_memory_embeddings(
+                        eligible,
+                        MEMORY_EMBEDDING_MODEL,
+                        embedding,
+                        RESULT_LIMIT,
+                    )
+                    .ok()
+            })
+            .unwrap_or_default();
+        let positions: HashMap<_, _> = eligible
+            .iter()
+            .enumerate()
+            .map(|(index, memory)| (memory.id.as_str(), index))
+            .collect();
+        // Reciprocal ranks combine lexical and semantic scores on comparable
+        // scales and favor memories found by both.
+        let mut scores = HashMap::new();
+        let semantic = semantic
+            .iter()
+            .filter(|(_, distance)| *distance <= MAX_SEMANTIC_DISTANCE)
+            .map(|(id, _)| id);
+        for (rank, id) in keywords.iter().enumerate().chain(semantic.enumerate()) {
+            if let Some(&index) = positions.get(id.as_str()) {
+                *scores.entry(index).or_insert(0.0) += 1.0_f64 / (10 + rank) as f64;
+            }
+        }
+        let mut ranked: Vec<_> = scores.into_iter().collect();
+        ranked.sort_unstable_by(|(left_index, left), (right_index, right)| {
+            right
+                .total_cmp(left)
+                .then_with(|| left_index.cmp(right_index))
+        });
+        ranked
+            .into_iter()
+            .take(RESULT_LIMIT)
+            .map(|(index, _)| eligible[index].clone())
+            .collect()
     }
 
     pub(super) fn save_task_memory(
@@ -517,5 +621,53 @@ mod tests {
                 .save_task_memory(&delegated, &json!({"content":"A private child note"}))
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn memory_search_combines_keyword_and_semantic_hits_with_current_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut other = engine.orbit("assistant").unwrap();
+        other.id = "other".into();
+        engine.save_orbit(other).unwrap();
+        let ctx = context(&engine, "assistant");
+        let restricted = context(&engine, "other");
+        for (scope, content, embedding) in [
+            (&ctx, "Billing checklist", None),
+            (&ctx, "Invoices go out on Fridays", Some([0.8, 0.6])),
+            (&ctx, "Garden planting schedule", Some([0.0, 1.0])),
+            (&restricted, "Private billing procedure", Some([1.0, 0.0])),
+        ] {
+            let value = engine
+                .save_task_memory(scope, &json!({"content":content}))
+                .unwrap();
+            let memory_id = serde_json::from_str::<Value>(&value.content).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if let Some(embedding) = embedding {
+                let stored: Memory = engine.store.get("memories", &memory_id).unwrap().unwrap();
+                assert!(
+                    engine
+                        .store
+                        .save_memory_embedding(&stored, MEMORY_EMBEDDING_MODEL, &embedding)
+                        .unwrap()
+                );
+            }
+        }
+        let lexical = engine.search_task_memories(&ctx, "billing").await.unwrap();
+        assert_eq!(lexical.len(), 1);
+        assert_eq!(lexical[0].content, "Billing checklist");
+
+        let eligible = engine.memories_for_task(&ctx).unwrap();
+        let combined = engine.rank_task_memories(&eligible, "billing", Some(&[1.0, 0.0]));
+        let hits: Vec<_> = combined
+            .iter()
+            .map(|memory| memory.content.as_str())
+            .collect();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.contains(&"Billing checklist"));
+        assert!(hits.contains(&"Invoices go out on Fridays"));
     }
 }
