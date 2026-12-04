@@ -16,3 +16,8 @@ test("a reply missing from a recovery snapshot stays before newer persisted mess
   const later = { ...message("tool", "result"), createdAt: "2026-11-19T00:00:02Z" };
   assert.deepEqual(mergeChatMessages([later], [reply], "chat"), [reply, later]);
 });
+test("legacy internal resume markers stay out of chat history and live messages", () => {
+  const marker = { ...message("resume", "Resuming the stopped run."), role: "system" };
+  const stopped = { ...message("notice", "Run stopped."), role: "system", taskId: "task" };
+  assert.deepEqual(mergeChatMessages([stopped, marker], [{ ...marker, id: "live" }], "chat"), [stopped]);
+});

@@ -1627,12 +1627,27 @@ async fn resume_reuses_the_stopped_thread_and_never_approves_the_interrupted_too
     );
     assert_eq!(resumed.conversation_id, chat.id);
     assert!(engine.resume_task(&original.id).is_err());
+    assert!(
+        engine
+            .bootstrap()
+            .unwrap()
+            .tasks
+            .iter()
+            .any(|task| task.id == original.id && !task.can_resume)
+    );
     let (socket, request) = busy_chat_request(&listener).await;
     assert!(wire_user_text(&request).contains("[Solar resume]"));
     assert!(wire_user_text(&request).contains("original-resume-request"));
     assert!(tool_result(&request, "resume-pending").contains("before this action was executed"));
     reply_to_chat(socket, "resumed-complete").await;
     finished(&engine, &resumed.id).await;
+    assert!(
+        engine
+            .messages(&chat.id)
+            .unwrap()
+            .iter()
+            .all(|message| Some(&message.id) != resumed.user_message_id.as_ref())
+    );
     assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
 }
 

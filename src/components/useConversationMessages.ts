@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, native } from "../api";
 import { errorText } from "../types";
 import type { Message } from "../types";
-import { mergeChatMessages } from "./chatMessages";
+import { isChatMessageVisible, mergeChatMessages } from "./chatMessages";
 
 interface History {
   conversationId: string;
@@ -55,7 +55,7 @@ export function useConversationMessages(conversationId: string, onError: (messag
     }
 
     function receive(message: Message) {
-      if (disposed || message.conversationId !== conversationId) return;
+      if (disposed || message.conversationId !== conversationId || !isChatMessageVisible(message)) return;
       if (message.role === "assistant") streamedText.add(message.id);
       duringRead?.set(message.id, message);
       pending.set(message.id, message);

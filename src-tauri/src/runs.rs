@@ -233,6 +233,7 @@ impl Drop for TaskGuard {
         self.engine.clear_approval_attention(&self.task.id);
         if let Ok(Some(mut task)) = self.engine.store.get::<Task>("tasks", &self.task.id)
             && ["queued", "running", "waiting"].contains(&task.status.as_str())
+            && !self.engine.defer_run_recovery(&task)
         {
             task.status = "cancelled".into();
             task.summary = "Stopped".into();
@@ -741,6 +742,7 @@ impl Engine {
             user_message_id: Some(user_message.id.clone()),
             can_resume: interactive && Self::resumable_chat(&conversation),
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         // The task and a private chat may live in different SQLite databases.
         // Reserve the task first so a failed reservation cannot leave a model
@@ -867,7 +869,7 @@ impl Engine {
             return Err("This run has already been resumed.".into());
         }
         if automatic
-            && (previous.resumed_from_task_id.is_some()
+            && (previous.automatic_resume
                 || !self.settings()?.auto_resume_cancelled
                 || self
                     .store
@@ -913,6 +915,7 @@ impl Engine {
             user_message_id: Some(message.id.clone()),
             can_resume: true,
             resumed_from_task_id: Some(stopped_task_id),
+            automatic_resume: automatic,
         };
         let mut schedule = self
             .chat_schedule
@@ -938,6 +941,7 @@ impl Engine {
             json!({"resumed_from_task_id": task.resumed_from_task_id, "automatic": automatic}),
         );
         self.spawn_chat_task(runtime, task.clone(), conversation, token, true);
+        self.changed();
         Ok(task)
     }
 
@@ -1184,6 +1188,22 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Chat scheduling is unavailable")?
                 .close(&ctx.task);
+            if self.defer_run_recovery(&ctx.task)
+                && result
+                    .as_ref()
+                    .is_err_and(|error| ctx.token.is_cancelled() || error == "Cancelled")
+            {
+                // Startup uses the checkpoint and any durable Stop request to
+                // distinguish an interrupted run from a deliberate stop.
+                task_event(
+                    &ctx.task,
+                    "info",
+                    "task_recovery_deferred",
+                    "Sprite run will be recovered at startup",
+                    json!({}),
+                );
+                return result;
+            }
             let unexpected_cancel = ctx.task.can_resume
                 && !ctx.token.is_cancelled()
                 && result.as_ref().is_err_and(|error| error == "Cancelled");
@@ -2623,6 +2643,7 @@ impl Engine {
                     user_message_id: None,
                     can_resume: false,
                     resumed_from_task_id: None,
+                    automatic_resume: false,
                 };
                 self.update_task(&task)?;
                 self.message(
@@ -2916,6 +2937,7 @@ mod tests {
                 user_message_id: None,
                 can_resume: false,
                 resumed_from_task_id: None,
+                automatic_resume: false,
             },
             conversation,
             origin: "assistant".into(),
@@ -3875,6 +3897,7 @@ mod tests {
                 user_message_id: None,
                 can_resume: false,
                 resumed_from_task_id: None,
+                automatic_resume: false,
             },
             conversation,
             origin: "assistant".into(),
@@ -4083,6 +4106,7 @@ mod tests {
             user_message_id: Some(skipped.id),
             can_resume: false,
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         engine.store.put("tasks", &task.id, &task).unwrap();
         let history = engine
@@ -4177,6 +4201,7 @@ mod tests {
                 user_message_id: Some(user.id),
                 can_resume: true,
                 resumed_from_task_id: None,
+                automatic_resume: false,
             };
             engine.store.put("tasks", &task.id, &task).unwrap();
             if stopped {
@@ -4221,6 +4246,94 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn graceful_quit_recovers_a_manual_resume_and_limits_automatic_retries() {
+        async fn drain(engine: &Engine) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !engine.active.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        engine
+            .save_provider(crate::engine::ProviderDraft {
+                profile: solar_providers::ProviderProfile {
+                    id: "resume-fixture".into(),
+                    name: "Resume fixture".into(),
+                    kind: ProviderKind::OpenAi,
+                    base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    models: vec!["fixture-model".into()],
+                    experimental: false,
+                },
+                api_key: Some("fixture-key".into()),
+            })
+            .unwrap();
+        let mut sprite = engine.orbit("assistant").unwrap();
+        sprite.provider_id = "resume-fixture".into();
+        sprite.model = "fixture-model".into();
+        engine.save_orbit(sprite).unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.auto_resume_cancelled = true;
+        engine.save_settings(settings).unwrap();
+        let chat = engine.open_main_thread("assistant").unwrap();
+        let original = engine
+            .send_message(&chat.id, "Original work".into())
+            .unwrap();
+        let socket = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        engine.stop_task(&original.id).unwrap();
+        drain(&engine).await;
+        drop(socket);
+        assert!(!engine.store.has_resume(&original.id).unwrap());
+
+        let manual = engine.resume_task(&original.id).unwrap();
+        assert!(!manual.automatic_resume);
+        let socket = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        engine.shutdown_for_exit().await;
+        drain(&engine).await;
+        drop(socket);
+        drop(engine);
+
+        let engine = Engine::open(root.path().into()).unwrap();
+        let interrupted: Task = engine.store.get("tasks", &manual.id).unwrap().unwrap();
+        assert_eq!(interrupted.status, "interrupted");
+        engine.resume_recovered_runs();
+        let socket = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let automatic = engine
+            .store
+            .list::<Task>("tasks")
+            .unwrap()
+            .into_iter()
+            .find(|task| task.resumed_from_task_id.as_deref() == Some(manual.id.as_str()))
+            .unwrap();
+        assert!(automatic.automatic_resume);
+        engine.shutdown_for_exit().await;
+        drain(&engine).await;
+        drop(socket);
+        drop(engine);
+
+        let engine = Engine::open(root.path().into()).unwrap();
+        engine.resume_recovered_runs();
+        let interrupted: Task = engine.store.get("tasks", &automatic.id).unwrap().unwrap();
+        assert_eq!(interrupted.status, "interrupted");
+        assert!(!engine.store.has_resume(&automatic.id).unwrap());
+    }
+
     fn check_restart_terminalizes_pending_tools(legacy: bool) {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().into()).unwrap();
@@ -4247,6 +4360,7 @@ mod tests {
             user_message_id: Some(user.id.clone()),
             can_resume: false,
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         engine.store.put("tasks", &task.id, &task).unwrap();
         let history = vec![ConversationMessage {
@@ -4356,6 +4470,7 @@ mod tests {
             user_message_id: Some(user.id.clone()),
             can_resume: true,
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         let old_run: Value = serde_json::from_str(include_str!(
             "../../crates/solar-providers/src/orbit_run/fixtures/v1-partial-tools.json"

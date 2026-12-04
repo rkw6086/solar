@@ -180,6 +180,7 @@ impl Engine {
             user_message_id: Some(message.id.clone()),
             can_resume: false,
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         let token = ctx.token.child_token();
         {
@@ -334,6 +335,7 @@ mod tests {
             user_message_id: None,
             can_resume: false,
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         let receipt = |task: &Task| -> Value {
             serde_json::from_str(&delegation_receipt(task, true, None).content).unwrap()

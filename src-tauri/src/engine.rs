@@ -41,6 +41,7 @@ pub struct Engine {
     pub(crate) attachment_write: Mutex<()>,
     pub(crate) resetting: std::sync::atomic::AtomicBool,
     pub(crate) updating: std::sync::atomic::AtomicBool,
+    exiting: std::sync::atomic::AtomicBool,
     #[cfg_attr(not(any(feature = "desktop", test)), allow(dead_code))]
     pub(crate) maintenance: tokio::sync::Mutex<()>,
     pub(crate) reset_operations: tokio::sync::RwLock<()>,
@@ -148,6 +149,7 @@ impl Engine {
             attachment_write: Mutex::new(()),
             resetting: std::sync::atomic::AtomicBool::new(false),
             updating: std::sync::atomic::AtomicBool::new(false),
+            exiting: std::sync::atomic::AtomicBool::new(false),
             maintenance: tokio::sync::Mutex::new(()),
             reset_operations: tokio::sync::RwLock::new(()),
         });
@@ -246,6 +248,8 @@ impl Engine {
             Err("Solar is installing an update. Please wait for it to restart.".into())
         } else if self.resetting.load(std::sync::atomic::Ordering::SeqCst) {
             Err("Solar is resetting. Wait for setup to restart.".into())
+        } else if self.exiting.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("Solar is quitting.".into())
         } else {
             Ok(())
         }
@@ -288,7 +292,7 @@ impl Engine {
                     chat.id == task.conversation_id
                         && chat.lead_sprite_id == task.sprite_id
                         && Self::resumable_chat(chat)
-                });
+                }) && !self.store.has_resume(&task.id)?;
             }
         }
         Ok(Bootstrap {
@@ -1242,6 +1246,17 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn defer_run_recovery(&self, task: &Task) -> bool {
+        self.exiting.load(std::sync::atomic::Ordering::SeqCst) && task.can_resume
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) async fn shutdown_for_exit(&self) {
+        self.exiting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shutdown().await;
     }
 
     pub async fn shutdown(&self) {

@@ -154,6 +154,8 @@ pub struct Task {
     pub can_resume: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from_task_id: Option<String>,
+    #[serde(default)]
+    pub automatic_resume: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

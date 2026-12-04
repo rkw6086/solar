@@ -134,6 +134,7 @@ mod tests {
             user_message_id: Some(format!("message-{id}")),
             can_resume: false,
             resumed_from_task_id: None,
+            automatic_resume: false,
         }
     }
 

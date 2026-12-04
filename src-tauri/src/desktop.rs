@@ -1725,8 +1725,11 @@ pub fn run() {
                         let engine = app.state::<Arc<Engine>>().inner().clone();
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = tokio::time::timeout(Duration::from_secs(5), engine.shutdown())
-                                .await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                engine.shutdown_for_exit(),
+                            )
+                            .await;
                             crate::remote_logging::event(
                                 "info",
                                 "app_stopped",

@@ -251,6 +251,7 @@ mod tests {
                 user_message_id: None,
                 can_resume: false,
                 resumed_from_task_id: None,
+                automatic_resume: false,
             },
             conversation,
             origin: orbit.into(),

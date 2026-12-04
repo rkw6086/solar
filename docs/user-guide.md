@@ -133,9 +133,9 @@ Choose **Settings → Work and connections → Messages sent while working**. Th
 
 You can include attachments in either mode. Messages already queued keep their place if you switch modes. The chat confirms how Solar handled your message. **Stop** remains available separately.
 
-Select **Resume** on a cancelled or interrupted run to continue its request in the same chat. Solar feeds the Sprite the saved instructions and tool results. It asks the Sprite to check the outcome of interrupted actions before repeating them.
+Select **Resume** on a cancelled or interrupted run to continue its request in the same chat. The button disappears when you select it and returns if Solar cannot start the continuation. Solar feeds the Sprite the saved instructions and tool results. It asks the Sprite to check the outcome of interrupted actions before repeating them.
 
-Under **Settings → Work and connections**, enable **Automatically resume interrupted Sprite runs** to try once after an unexpected interruption or a restart that left work running. The setting starts off. Pressing **Stop** keeps the run stopped until you select **Resume**.
+Under **Settings → Work and connections**, enable **Automatically resume interrupted Sprite runs** to try once after an unexpected interruption or a restart that left work running, including when you quit and reopen Solar. A run you resumed manually can also recover once. The setting starts off. Pressing **Stop** keeps the run stopped until you select **Resume**.
 
 ## Use the desktop companions
 

@@ -82,7 +82,7 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
   // the latest actionable run separately so two identical notices cannot
   // accidentally resume the wrong task.
   const earlier = useMemo(() => loaded ? tasks.reduce<Task | undefined>((latest, task) =>
-    task.conversationId === conversationId && records.has(task.id) && records.get(task.id)?.status !== "resumed" &&
+    task.conversationId === conversationId && records.has(task.id) &&
     !noticeTaskIds.has(task.id) && (!latest || task.createdAt > latest.createdAt) ? task : latest, undefined) : undefined,
   [conversationId, loaded, noticeTaskIds, records, tasks]);
   const toolExpansion = useRef(new Map<string, boolean>());

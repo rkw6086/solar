@@ -70,6 +70,7 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
              kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
              updated_at TEXT NOT NULL, PRIMARY KEY(kind,id));
          CREATE INDEX IF NOT EXISTS tasks_recent ON documents(updated_at DESC,id) WHERE kind='tasks';
+         CREATE INDEX IF NOT EXISTS tasks_resumed_from ON documents(json_extract(data,'$.resumedFromTaskId')) WHERE kind='tasks';
          CREATE INDEX IF NOT EXISTS routine_threads ON documents(kind)
              WHERE kind='conversations' AND COALESCE(json_extract(data,'$.mainThread'),0)=0
              AND (json_extract(data,'$.routineRun')=1 OR json_type(data,'$.routineId')='text');
@@ -606,9 +607,12 @@ impl Store {
     }
 
     pub(crate) fn save_resume_input(&self, message: &Message) -> Result<(), String> {
-        // Display the continuation as a system action, while Rig receives it as
-        // the new user-side turn. Both use the normal durable input cursor.
-        self.persist_message(message, true, None)
+        // A resume needs a durable queue position for Rig and restart recovery.
+        // Keep its internal prompt out of the visible chat transcript.
+        let data = serde_json::to_string(message).map_err(|e| e.to_string())?;
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(&message.conversation_id)?;
+        context::save_input(state.connection(owner.as_deref())?, message, &data)
     }
 
     pub(crate) fn has_resume(&self, task_id: &str) -> Result<bool, String> {

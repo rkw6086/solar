@@ -594,6 +594,7 @@ mod tests {
             user_message_id: Some(user.id.clone()),
             can_resume: false,
             resumed_from_task_id: None,
+            automatic_resume: false,
         };
         store.put("tasks", &task.id, &task).unwrap();
         task
@@ -753,6 +754,34 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, queued.id);
         assert!(store.input_order("dm", &steer.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn resume_input_keeps_its_queue_position_after_reopen_without_a_chat_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solar.sqlite");
+        let original = input("original", "dm");
+        let mut resume = input("resume", "dm");
+        resume.role = "system".into();
+        let next = input("next", "dm");
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_user_input(&original).unwrap();
+            store.save_resume_input(&resume).unwrap();
+            store.save_user_input(&next).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let pending = store
+            .model_inputs("dm", Some(&original.id), &next.id)
+            .unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].id, resume.id);
+        assert_eq!(pending[0].content, resume.content);
+        assert_eq!(pending[1].id, next.id);
+        let displayed = store.messages("dm").unwrap();
+        assert_eq!(displayed.len(), 2);
+        assert_eq!(displayed[0].id, original.id);
+        assert_eq!(displayed[1].id, next.id);
     }
 
     #[test]

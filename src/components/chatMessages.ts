@@ -1,13 +1,18 @@
 import type { Message } from "../types";
 
+export function isChatMessageVisible(message: Message): boolean {
+  // Earlier versions persisted this internal continuation marker as a chat row.
+  return !(message.role === "system" && !message.taskId && message.content === "Resuming the stopped run.");
+}
+
 // Streaming events can be newer than the persisted 150 ms snapshot. Keep the
 // event content when a concurrent history refresh finishes a little later.
 export function mergeChatMessages(stored: Message[], live: Iterable<Message>, conversationId: string): Message[] {
-  const merged = new Map(stored.filter(message => message.conversationId === conversationId).map(message => [message.id, message]));
+  const merged = new Map(stored.filter(message => message.conversationId === conversationId && isChatMessageVisible(message)).map(message => [message.id, message]));
   let latest = stored.at(-1)?.createdAt ?? "";
   let outOfOrder = false;
   for (const message of live) {
-    if (message.conversationId !== conversationId) continue;
+    if (message.conversationId !== conversationId || !isChatMessageVisible(message)) continue;
     if (!merged.has(message.id)) {
       if (message.createdAt < latest) outOfOrder = true;
       else latest = message.createdAt;

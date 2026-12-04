@@ -16,10 +16,4 @@
   gap: 8px;
   margin-top: 8px;
 }
-.run-recovery-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-}
 .run-recovery-error { color: #f4baaa; }

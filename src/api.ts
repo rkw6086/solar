@@ -645,8 +645,6 @@ async function previewCommand(
         summary: busy ? "Queued to resume" : "Resume preview saved", createdAt: now() };
       preview.tasks.push(next);
       task.canResume = false;
-      preview.messages.push({ id: crypto.randomUUID(), conversationId: task.conversationId, spriteId: task.spriteId,
-        role: "system", content: "UI preview — open Solar on your computer to continue this run with your Sprite.", createdAt: now() });
       savePreview();
       return next;
     }
