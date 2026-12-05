@@ -1,0 +1,663 @@
+use crate::{
+    journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX},
+    relay::{Relay, RelayStatus, Trust, active_device, identity, learn_trust},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use base64::{
+    Engine as _,
+    prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
+};
+use serde_json::{Value, json};
+use solar_lib::{
+    AttachmentUpload,
+    engine::{Engine, McpServerDraft, ProviderDraft},
+    model::{AppEvent, Bootstrap, Conversation, Orbit},
+};
+use solar_providers::{ProviderKind, ProviderProfile};
+use solar_relay_protocol::{Attachment, Envelope, Payload, Role, Roster, TaskAction};
+use std::{collections::HashMap, env, fs::File, io::Read, path::Path, sync::Arc, time::Duration};
+use tokio::{sync::broadcast, time};
+
+const PROVIDER_ID: &str = "remote-provider";
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+pub(crate) struct Worker {
+    engine: Arc<Engine>,
+    sprite: Orbit,
+    journal: Journal,
+    events: broadcast::Receiver<AppEvent>,
+    dirty: bool,
+}
+
+pub(crate) async fn run(
+    data: &Path,
+    configured_url: Option<&str>,
+    transport: Option<&str>,
+    trust_file: Option<&Path>,
+    allow_http: bool,
+) -> Result<()> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join("worker.lock"))?;
+    lock.try_lock()
+        .context("Solar Sprite is already running for this data volume")?;
+    let identity = identity(data, Role::Sprite)?;
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        bail!("Cannot protect the Sprite process from local inspection");
+    }
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    let enrollment = async {
+        let mut waiting_logged = false;
+        loop {
+            if let Some(trust) = learn_trust(data, trust_file, allow_http)? {
+                return Ok::<_, anyhow::Error>(trust);
+            }
+            if !waiting_logged {
+                eprintln!("Waiting for the Solar Relay owner to enroll this Sprite");
+                waiting_logged = true;
+            }
+            time::sleep(POLL_INTERVAL).await;
+        }
+    };
+    let trust = tokio::select! {
+        result = enrollment => result?,
+        _ = &mut shutdown => return Ok(()),
+    };
+    if let Some(configured_url) = configured_url {
+        ensure!(
+            crate::relay::canonical_url(configured_url, allow_http)? == trust.audience,
+            "Configured Relay URL differs from the pinned owner record"
+        );
+    }
+    let relay = Relay::new(identity, trust.audience.clone(), transport, allow_http)?;
+    let mut worker = Worker::open(data, &relay.identity.public().id).await?;
+    let result = tokio::select! {
+        result = worker.poll(&relay, data, &trust) => result,
+        _ = &mut shutdown => Ok(()),
+    };
+    worker.engine.shutdown_for_exit().await;
+    result
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut signals) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => (),
+            _ = signals.recv() => (),
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+fn env_value(key: &str) -> Option<String> {
+    env::var(key).ok().filter(|value| !value.trim().is_empty())
+}
+
+fn provider_key() -> Result<Option<String>> {
+    if let Some(path) = env::var_os("SOLAR_SPRITE_API_KEY_FILE") {
+        let mut key = String::new();
+        File::open(path)
+            .context("Cannot open the Sprite provider key file")?
+            .take(32_769)
+            .read_to_string(&mut key)
+            .context("Cannot read the Sprite provider key file")?;
+        ensure!(
+            key.len() <= 32_768 && !key.trim().is_empty(),
+            "The Sprite provider key file is empty or too large"
+        );
+        return Ok(Some(key.trim().to_owned()));
+    }
+    Ok(env_value("SOLAR_SPRITE_API_KEY"))
+}
+
+impl Worker {
+    async fn open(data: &Path, sprite_id: &str) -> Result<Self> {
+        let data_dir = crate::relay::private_dir(&data.join("engine"))?;
+        let engine = Engine::open_headless(data_dir).map_err(as_error)?;
+        let existing = engine.orbit(sprite_id).ok();
+        let mut sprite = existing.clone().unwrap_or_else(|| Orbit {
+            id: sprite_id.into(),
+            name: "Remote Sprite".into(),
+            role: "Assistant".into(),
+            tasks: String::new(),
+            personality: "Curious, clear and thoughtful".into(),
+            instructions: String::new(),
+            color: "#86a5d7".into(),
+            avatar_seed: Some(sprite_id.into()),
+            model: String::new(),
+            provider_id: String::new(),
+            autonomy: "workspace".into(),
+            tool_grants: Vec::new(),
+            project_ids: Vec::new(),
+            x: None,
+            y: None,
+            enabled: true,
+        });
+        if let Some(name) = env_value("SOLAR_SPRITE_NAME") {
+            sprite.name = name;
+        }
+        if let Some(model) = env_value("SOLAR_SPRITE_MODEL") {
+            sprite.model = model;
+        }
+        if let Some(role) = env_value("SOLAR_SPRITE_ROLE") {
+            sprite.role = role;
+        }
+        if let Some(instructions) = env_value("SOLAR_SPRITE_INSTRUCTIONS") {
+            sprite.instructions = instructions;
+        }
+        if let Some(personality) = env_value("SOLAR_SPRITE_PERSONALITY") {
+            sprite.personality = personality;
+        }
+        if let Some(tasks) = env_value("SOLAR_SPRITE_TASKS") {
+            sprite.tasks = tasks;
+        }
+        if let Some(autonomy) = env_value("SOLAR_SPRITE_AUTONOMY") {
+            sprite.autonomy = autonomy;
+        }
+        if !sprite.model.is_empty() {
+            let profile = engine.provider(PROVIDER_ID).ok();
+            let base_url = env_value("SOLAR_SPRITE_PROVIDER_URL")
+                .or_else(|| profile.as_ref().map(|profile| profile.base_url.clone()))
+                .unwrap_or_else(|| "https://api.openai.com/v1".into());
+            let draft = ProviderProfile {
+                id: PROVIDER_ID.into(),
+                name: "Container provider".into(),
+                kind: ProviderKind::OpenAi,
+                base_url,
+                models: vec![sprite.model.clone()],
+                experimental: false,
+            };
+            let key = provider_key()?;
+            if profile.as_ref() != Some(&draft) || key.is_some() {
+                engine
+                    .save_provider(ProviderDraft {
+                        profile: draft,
+                        api_key: key,
+                    })
+                    .map_err(as_error)?;
+            }
+            sprite.provider_id = PROVIDER_ID.into();
+        }
+        if let Some(previous) = existing
+            && serde_json::to_value(previous)? == serde_json::to_value(&sprite)?
+        {
+            // Preserve recovered task state when no provisioning field changed.
+        } else {
+            sprite = engine.save_orbit(sprite).map_err(as_error)?;
+        }
+        if let Some(path) = env::var_os("SOLAR_SPRITE_MCP_CONFIG_FILE") {
+            let drafts: Vec<McpServerDraft> = crate::relay::read_record(Path::new(&path))?;
+            ensure!(
+                drafts.len() <= 32,
+                "Configure at most 32 MCP servers on one Sprite"
+            );
+            for draft in drafts {
+                engine.save_mcp_server(draft).await.map_err(as_error)?;
+            }
+        }
+        for server in engine.bootstrap().map_err(as_error)?.mcp_servers {
+            if server.enabled && engine.connect_mcp(&server.id).await.is_err() {
+                // Connection errors can contain private provider details.
+                eprintln!("A configured MCP server did not connect");
+            }
+        }
+        let events = engine.subscribe();
+        engine.start_background_services().map_err(as_error)?;
+        let journal = Journal::open(&data.join("mailbox.sqlite3"))?;
+        Ok(Self {
+            engine,
+            sprite,
+            journal,
+            events,
+            dirty: true,
+        })
+    }
+
+    async fn poll(&mut self, relay: &Relay, data: &Path, trust: &Trust) -> Result<()> {
+        let mut delay = POLL_INTERVAL;
+        let mut connected = false;
+        let mut failure = false;
+        loop {
+            match self.sync(relay, data, trust).await {
+                Ok(()) => {
+                    if !connected {
+                        eprintln!("Solar Sprite connected to its Relay");
+                        connected = true;
+                    } else if failure {
+                        eprintln!("Solar Sprite reconnected to its Relay");
+                    }
+                    failure = false;
+                    delay = POLL_INTERVAL;
+                }
+                Err(error) => {
+                    if !failure {
+                        eprintln!("Solar Sprite could not sync with its Relay: {error:#}");
+                    }
+                    failure = true;
+                    delay = (delay * 2).min(Duration::from_secs(30));
+                }
+            }
+            time::sleep(delay).await;
+        }
+    }
+
+    async fn sync(&mut self, relay: &Relay, data: &Path, trust: &Trust) -> Result<()> {
+        let roster = relay.roster(data, trust).await?;
+        self.journal
+            .remove_expired(chrono::Utc::now().timestamp())?;
+        self.flush(relay, &roster).await?;
+        for envelope in relay.inbox().await? {
+            let Some(sender) =
+                active_device(&roster, &envelope.from).filter(|peer| is_client(peer.role))
+            else {
+                // Queue delivery must not make an untrusted or revoked identity
+                // a source of executable commands.
+                relay.ack(&envelope.id).await?;
+                continue;
+            };
+            let Ok(payload) = relay.identity.open(&envelope, sender, &relay.audience) else {
+                relay.ack(&envelope.id).await?;
+                continue;
+            };
+            let response = match self.journal.receive(&envelope)? {
+                Receipt::Complete => {
+                    relay.ack(&envelope.id).await?;
+                    continue;
+                }
+                Receipt::Uncertain => Some(error_response(
+                    &envelope.id,
+                    "The Sprite received this request but could not confirm its result. Check the current conversation or task state before retrying.",
+                )),
+                Receipt::New => match self.handle(&envelope, payload) {
+                    Ok(result) => result,
+                    Err(error) => Some(error_response(&envelope.id, &error.to_string())),
+                },
+            };
+            let response = if let Some(response) = response {
+                Some(relay.identity.seal(sender, &relay.audience, &response).or_else(|_| {
+                    relay.identity.seal(sender, &relay.audience, &error_response(&envelope.id, "The response is too large to relay. Request a smaller history page."))
+                })?)
+            } else {
+                None
+            };
+            self.journal.complete(&envelope.id, response.as_ref())?;
+            relay.ack(&envelope.id).await?;
+        }
+        self.flush(relay, &roster).await?;
+        self.publish_updates(relay, &roster).await
+    }
+
+    async fn flush(&self, relay: &Relay, roster: &Roster) -> Result<()> {
+        let mut after = 0;
+        for _ in 0..32 {
+            let Some((rowid, envelope)) = self.journal.pending_after(after)? else {
+                break;
+            };
+            after = rowid;
+            if active_device(roster, &envelope.to).is_some()
+                && let Err(error) = relay.post("/v1/messages", &envelope).await
+            {
+                if error
+                    .downcast_ref::<RelayStatus>()
+                    .is_some_and(|error| error.0 == reqwest::StatusCode::INSUFFICIENT_STORAGE)
+                {
+                    continue;
+                }
+                return Err(error);
+            }
+            self.journal.sent(&envelope.id)?;
+        }
+        Ok(())
+    }
+
+    async fn publish_updates(&mut self, relay: &Relay, roster: &Roster) -> Result<()> {
+        let mut messages = HashMap::new();
+        for _ in 0..256 {
+            match self.events.try_recv() {
+                Ok(AppEvent::Message(message)) => {
+                    self.dirty = true;
+                    messages.insert(message.id.clone(), message);
+                }
+                Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => self.dirty = true,
+                Err(_) => break,
+            }
+        }
+        if !self.dirty {
+            return Ok(());
+        }
+        let state = self.bootstrap()?;
+        let mut recent: Vec<_> = messages
+            .into_values()
+            .filter(|message| {
+                state
+                    .conversations
+                    .iter()
+                    .any(|thread| thread.id == message.conversation_id)
+            })
+            .collect();
+        recent.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        let after = recent.len().saturating_sub(12);
+        let payload = self.state(
+            None,
+            json!({
+                "kind": "activity",
+                "tasks": state.tasks.into_iter().take(20).collect::<Vec<_>>(),
+                "approvals": state.approvals,
+                "attentionItems": state.attention_items,
+                "messages": &recent[after..],
+            }),
+        );
+        for peer in std::iter::once(&roster.owner)
+            .chain(
+                roster
+                    .members
+                    .iter()
+                    .filter(|entry| entry.active)
+                    .map(|entry| &entry.device),
+            )
+            .filter(|peer| is_client(peer.role))
+        {
+            let envelope = relay.identity.seal(peer, &relay.audience, &payload)?;
+            // Events can be reconstructed from an encrypted status request.
+            // A full offline peer mailbox must not block command receipts.
+            let _ = relay.post("/v1/messages", &envelope).await;
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn bootstrap(&self) -> Result<Bootstrap> {
+        let mut state = self.engine.bootstrap().map_err(as_error)?;
+        state
+            .conversations
+            .retain(|thread| thread.lead_sprite_id == self.sprite.id);
+        state.tasks.retain(|task| task.sprite_id == self.sprite.id);
+        state
+            .approvals
+            .retain(|approval| approval.sprite_id == self.sprite.id);
+        state
+            .attention_items
+            .retain(|item| item.sprite_id == self.sprite.id);
+        state
+            .routines
+            .retain(|routine| routine.sprite_id == self.sprite.id);
+        Ok(state)
+    }
+
+    fn conversation(&self, requested: Option<&str>) -> Result<String> {
+        if let Some(id) = requested {
+            ensure!(
+                self.bootstrap()?
+                    .conversations
+                    .iter()
+                    .any(|thread| thread.id == id),
+                "The requested conversation is unavailable on this Sprite"
+            );
+            Ok(id.to_owned())
+        } else {
+            Ok(self
+                .engine
+                .open_main_thread(&self.sprite.id)
+                .map_err(as_error)?
+                .id)
+        }
+    }
+
+    fn state(&self, request_id: Option<String>, details: Value) -> Payload {
+        Payload::State {
+            request_id,
+            name: self.sprite.name.clone(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            details,
+        }
+    }
+
+    fn handle(&mut self, envelope: &Envelope, payload: Payload) -> Result<Option<Payload>> {
+        let id = &envelope.id;
+        let reply = match payload {
+            Payload::Ping => Payload::Pong {
+                request_id: id.clone(),
+            },
+            Payload::Status {
+                conversation_id,
+                before,
+                limit,
+            } => {
+                let conversation_id = self.conversation(conversation_id.as_deref())?;
+                let state = self.bootstrap()?;
+                let mut conversations = ordered_threads(state.conversations);
+                conversations.truncate(64);
+                let messages = self
+                    .engine
+                    .message_page(&conversation_id, before.as_deref(), limit.unwrap_or(24))
+                    .map_err(as_error)?;
+                self.state(Some(id.clone()), json!({
+                    "kind": "status",
+                    "spriteId": self.sprite.id,
+                    "avatarSeed": self.sprite.avatar_seed,
+                    "color": self.sprite.color,
+                    "role": self.sprite.role,
+                    "model": self.sprite.model,
+                    "providerConnected": state.providers.iter().any(|provider| provider.profile.id == self.sprite.provider_id && provider.connected),
+                    "conversationId": conversation_id,
+                    "conversations": conversations,
+                    "messages": messages,
+                    "tasks": state.tasks,
+                    "approvals": state.approvals,
+                    "routines": state.routines,
+                    "attentionItems": state.attention_items,
+                }))
+            }
+            Payload::Threads { before, limit } => {
+                let threads = ordered_threads(self.bootstrap()?.conversations);
+                let start = if let Some(cursor) = before {
+                    threads
+                        .iter()
+                        .position(|thread| thread.id == cursor)
+                        .context("That thread cursor expired. Request the first page again.")?
+                        + 1
+                } else {
+                    0
+                };
+                let last =
+                    (start + usize::from(limit.unwrap_or(64).clamp(1, 100))).min(threads.len());
+                let next_cursor = (last < threads.len()).then(|| &threads[last - 1].id);
+                self.state(
+                    Some(id.clone()),
+                    json!({
+                        "kind": "threads",
+                        "conversations": &threads[start..last],
+                        "nextCursor": next_cursor,
+                    }),
+                )
+            }
+            Payload::Chat {
+                text,
+                conversation_id,
+                attachments,
+                attachment_transfers,
+            } => {
+                ensure!(
+                    !self.sprite.model.is_empty(),
+                    "Configure SOLAR_SPRITE_MODEL and provider credentials on this Sprite to start a chat"
+                );
+                let conversation_id = self.conversation(conversation_id.as_deref())?;
+                let uploads = self.uploads(&envelope.from, attachments, &attachment_transfers)?;
+                let ids = if uploads.is_empty() {
+                    Vec::new()
+                } else {
+                    self.engine
+                        .stage_chat_files(&conversation_id, uploads)
+                        .map_err(as_error)?
+                        .into_iter()
+                        .map(|attachment| attachment.id)
+                        .collect()
+                };
+                let submission = self
+                    .engine
+                    .submit_chat_message(&conversation_id, text, ids)
+                    .map_err(as_error)?;
+                if !attachment_transfers.is_empty() {
+                    let _ = self
+                        .journal
+                        .delete_files(&envelope.from, &attachment_transfers);
+                }
+                self.state(Some(id.clone()), json!({
+                    "kind": "chatAccepted", "conversationId": conversation_id, "submission": submission,
+                }))
+            }
+            Payload::FilePart {
+                transfer_id,
+                index,
+                total,
+                name,
+                data,
+            } => {
+                let bytes = decode(&data, CHUNK_MAX)?;
+                self.journal.write_part(Part {
+                    owner: &envelope.from,
+                    transfer_id: &transfer_id,
+                    index,
+                    total,
+                    name: &name,
+                    bytes: &bytes,
+                    now: chrono::Utc::now().timestamp(),
+                })?;
+                return Ok(None);
+            }
+            Payload::AttachmentRequest {
+                conversation_id,
+                attachment_id,
+            } => {
+                self.conversation(Some(&conversation_id))?;
+                let (record, bytes) = self
+                    .engine
+                    .read_chat_file(&conversation_id, &attachment_id)
+                    .map_err(as_error)?;
+                Payload::File {
+                    request_id: Some(id.clone()),
+                    name: record.name,
+                    data: BASE64_URL_SAFE_NO_PAD.encode(bytes),
+                }
+            }
+            Payload::Approval { approval_id, allow } => {
+                ensure!(
+                    self.bootstrap()?
+                        .approvals
+                        .iter()
+                        .any(|approval| approval.id == approval_id),
+                    "This approval is no longer pending"
+                );
+                self.engine
+                    .resolve_approval(&approval_id, allow)
+                    .map_err(as_error)?;
+                self.state(
+                    Some(id.clone()),
+                    json!({"kind":"approvalResolved","approvalId":approval_id}),
+                )
+            }
+            Payload::Action { task_id, action } => {
+                ensure!(
+                    self.engine
+                        .task(&task_id)
+                        .map_err(as_error)?
+                        .is_some_and(|task| task.sprite_id == self.sprite.id),
+                    "The requested task is unavailable on this Sprite"
+                );
+                match action {
+                    TaskAction::Stop => {
+                        self.engine.stop_task(&task_id).map_err(as_error)?;
+                        self.state(
+                            Some(id.clone()),
+                            json!({"kind":"stopRequested","taskId":task_id}),
+                        )
+                    }
+                    TaskAction::Resume => {
+                        let task = self.engine.resume_task(&task_id).map_err(as_error)?;
+                        self.state(Some(id.clone()), json!({"kind":"taskResumed","task":task}))
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(reply))
+    }
+
+    fn uploads(
+        &self,
+        sender: &str,
+        inline: Vec<Attachment>,
+        transfers: &[String],
+    ) -> Result<Vec<AttachmentUpload>> {
+        ensure!(
+            inline.len().saturating_add(transfers.len()) <= 8,
+            "Attach at most eight files per message"
+        );
+        let mut budget = TOTAL_MAX;
+        let mut uploads = Vec::new();
+        for attachment in inline {
+            let bytes = decode(&attachment.data, FILE_MAX)?;
+            budget = budget
+                .checked_sub(bytes.len())
+                .context("Attachments total more than 20 MiB")?;
+            uploads.push(AttachmentUpload {
+                name: attachment.name,
+                data_base64: BASE64_STANDARD.encode(bytes),
+            });
+        }
+        for (name, bytes) in self.journal.read_files(sender, transfers, budget)? {
+            uploads.push(AttachmentUpload {
+                name,
+                data_base64: BASE64_STANDARD.encode(bytes),
+            });
+        }
+        Ok(uploads)
+    }
+}
+
+pub(crate) fn is_client(role: Role) -> bool {
+    matches!(role, Role::Owner | Role::Client)
+}
+
+fn ordered_threads(mut threads: Vec<Conversation>) -> Vec<Conversation> {
+    threads.sort_by(|a, b| {
+        b.main_thread
+            .cmp(&a.main_thread)
+            .then(b.created_at.cmp(&a.created_at))
+            .then(a.id.cmp(&b.id))
+    });
+    threads
+}
+
+fn decode(data: &str, limit: usize) -> Result<Vec<u8>> {
+    ensure!(
+        data.len() <= limit.div_ceil(3) * 4,
+        "Attachment exceeds its byte limit"
+    );
+    let bytes = BASE64_URL_SAFE_NO_PAD
+        .decode(data)
+        .context("Invalid attachment encoding")?;
+    ensure!(bytes.len() <= limit, "Attachment exceeds its byte limit");
+    Ok(bytes)
+}
+
+fn as_error(error: String) -> anyhow::Error {
+    anyhow!(error)
+}
+
+fn error_response(id: &str, error: &str) -> Payload {
+    Payload::ChatResult {
+        request_id: id.into(),
+        conversation_id: None,
+        text: String::new(),
+        error: Some(error.into()),
+    }
+}

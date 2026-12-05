@@ -1404,9 +1404,7 @@ pub fn run() {
             tauri::async_runtime::spawn({
                 let engine = engine.clone();
                 async move {
-                    engine.start_memory_index();
-                    engine.resume_recovered_runs();
-                    if let Err(error) = engine.start_routines() {
+                    if let Err(error) = engine.start_background_services() {
                         crate::remote_logging::event(
                             "error",
                             "routine_scheduler_failed",

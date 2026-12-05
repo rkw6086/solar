@@ -1,0 +1,144 @@
+{{- $root := . }}
+{{- range $name, $cfg := dict "relay" .Values.relay "sprite" .Values.sprite }}
+{{- $relay := eq $name "relay" }}
+{{- if $cfg.enabled }}
+{{- if not (hasPrefix (printf "%s/" (trimSuffix "/" $cfg.persistence.mountPath)) $cfg.dataDirectory) }}
+{{- fail (printf "%s.dataDirectory must be inside %s.persistence.mountPath" $name $name) }}
+{{- end }}
+{{- $fullName := printf "%s-%s" (include "solar.name" $root) $name }}
+{{- $claim := and $relay $root.Values.relay.claimTokenSecret }}
+{{- $trust := and (not $relay) $root.Values.sprite.trustSecret }}
+{{- $provider := and (not $relay) $root.Values.sprite.apiKeySecret }}
+{{- $mcp := and (not $relay) $root.Values.sprite.mcpConfigSecret }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "solar.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "solar.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "solar.podSecurity" $root | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $cfg.image | quote }}
+          imagePullPolicy: {{ $cfg.imagePullPolicy }}
+          securityContext:
+            {{- include "solar.containerSecurity" $root | nindent 12 }}
+          {{- if $relay }}
+          ports:
+            - name: http
+              containerPort: {{ $cfg.port }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 15
+          {{- end }}
+          env:
+            - name: HOME
+              value: {{ $cfg.dataDirectory | quote }}
+            {{- if $relay }}
+            - name: SOLAR_RELAY_LISTEN
+              value: {{ printf "0.0.0.0:%v" $cfg.port | quote }}
+            - name: SOLAR_RELAY_PUBLIC_URL
+              value: {{ $cfg.publicUrl | quote }}
+            - name: SOLAR_RELAY_DATA_DIR
+              value: {{ $cfg.dataDirectory | quote }}
+            - name: SOLAR_RELAY_MAX_INBOX_MESSAGES
+              value: {{ $cfg.maxInboxMessages | quote }}
+            - name: SOLAR_RELAY_MAX_INBOX_MIB
+              value: {{ $cfg.maxInboxMiB | quote }}
+            - name: SOLAR_RELAY_MAX_DEVICES
+              value: {{ $cfg.maxDevices | quote }}
+            {{- if $claim }}
+            - name: SOLAR_RELAY_CLAIM_TOKEN_FILE
+              value: /run/solar-claim/token
+            {{- end }}
+            {{- else }}
+            - name: SOLAR_SPRITE_RELAY_URL
+              {{- if not $root.Values.relay.enabled }}
+              value: {{ required "sprite.relayUrl is required in a Sprite-only release" $cfg.relayUrl | quote }}
+              {{- else }}
+              value: {{ default $root.Values.relay.publicUrl $cfg.relayUrl | quote }}
+              {{- end }}
+            - name: SOLAR_SPRITE_DATA_DIR
+              value: {{ $cfg.dataDirectory | quote }}
+            - name: SOLAR_SPRITE_AUTONOMY
+              value: {{ $cfg.autonomy | quote }}
+            {{- range $envName, $value := dict "SOLAR_SPRITE_TRANSPORT_URL" $cfg.transportUrl "SOLAR_SPRITE_NAME" $cfg.name "SOLAR_SPRITE_MODEL" $cfg.model "SOLAR_SPRITE_PROVIDER_URL" $cfg.providerUrl }}
+            {{- if $value }}
+            - name: {{ $envName }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $trust }}
+            - name: SOLAR_SPRITE_TRUST_FILE
+              value: /run/solar-trust/trust.json
+            {{- end }}
+            {{- if $provider }}
+            - name: SOLAR_SPRITE_API_KEY_FILE
+              value: /run/solar-provider/api-key
+            {{- end }}
+            {{- if $mcp }}
+            - name: SOLAR_SPRITE_MCP_CONFIG_FILE
+              value: /run/solar-mcp/mcp.json
+            {{- end }}
+            {{- with $cfg.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $cfg.persistence.mountPath | quote }}
+            - name: tmp
+              mountPath: /tmp
+            {{- range $secretType, $secret := dict "claim" $claim "trust" $trust "provider" $provider "mcp" $mcp }}
+            {{- if $secret }}
+            - name: {{ $secretType }}
+              mountPath: /run/solar-{{ $secretType }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" $fullName) $cfg.persistence.existingClaim }}
+        - name: tmp
+          emptyDir: {}
+        {{- range $secretType, $secret := dict "claim" (list $claim $root.Values.relay.claimTokenKey "token") "trust" (list $trust $root.Values.sprite.trustKey "trust.json") "provider" (list $provider $root.Values.sprite.apiKeyKey "api-key") "mcp" (list $mcp $root.Values.sprite.mcpConfigKey "mcp.json") }}
+        {{- if index $secret 0 }}
+        - name: {{ $secretType }}
+          secret:
+            secretName: {{ index $secret 0 | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ index $secret 1 | quote }}
+                path: {{ index $secret 2 | quote }}
+        {{- end }}
+        {{- end }}
+{{- end }}
+{{- end }}

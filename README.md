@@ -237,7 +237,7 @@ Source and downloads are available on [GitHub](https://github.com/rkw6086/solar)
 
 ## Architecture and license
 
-Remote Sprite hosting is planned in [the native host and relay design](docs/remote-orbits.md), including guided SSH setup using existing SSH configuration, password fallback, launchd services, encrypted pairing, activity, and notifications. The [CloudFormation host template](infra/cloudformation/README.md) prepares an AWS machine for later deployment. Remote services are not implemented or deployed by this change.
+Remote Sprites run in Docker and connect to Solar Relay for encrypted messaging. See the [Solar Relay and Sprite guide](docs/relay.md) for Docker Compose, Helm, pairing, and provider setup.
 
 - `crates/solar-agent-core` contains Galaxy-derived, UI-independent runtime contracts. Its old provider-run format remains readable for interrupted-task recovery; new Sprite tasks use Rig’s agent state machine.
 - `crates/solar-providers` contains selected Rig adapters, request/stream translation, credential services, and provider regression fixtures. `RigOrbitRun` uses Rig’s serializable `AgentRun` for the model/tool loop and canonical conversation history, with a small receipt journal for host actions.

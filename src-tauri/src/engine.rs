@@ -12,6 +12,7 @@ use tokio::sync::{Notify, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
 pub struct Engine {
+    pub(crate) headless: bool,
     pub(crate) store: Store,
     pub(crate) providers: ProviderService,
     pub(crate) memory_index: Arc<crate::memory_index::MemoryIndex>,
@@ -125,10 +126,21 @@ pub(crate) fn background_runtime() -> Result<tokio::runtime::Handle, String> {
 
 impl Engine {
     pub fn open(data_dir: PathBuf) -> Result<Arc<Self>, String> {
+        Self::open_with_mode(data_dir, false)
+    }
+
+    /// Open a standalone Engine whose process tools are confined to the
+    /// container Sprite's private workspace and tool state.
+    pub fn open_headless(data_dir: PathBuf) -> Result<Arc<Self>, String> {
+        Self::open_with_mode(data_dir, true)
+    }
+
+    fn open_with_mode(data_dir: PathBuf, headless: bool) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let settings_store = Store::open_profile(&data_dir)?;
         let (events, _) = broadcast::channel(256);
         let engine = Arc::new(Self {
+            headless,
             store: settings_store,
             providers: ProviderService::new(&data_dir)?,
             memory_index: Arc::new(crate::memory_index::MemoryIndex::new(&data_dir)),
@@ -179,6 +191,12 @@ impl Engine {
             eprintln!("Solar daily task rollover: {error}");
         }
         Ok(engine)
+    }
+
+    pub fn start_background_services(self: &Arc<Self>) -> Result<(), String> {
+        self.start_memory_index();
+        self.resume_recovered_runs();
+        self.start_routines()
     }
 
     fn initialize_profile(&self) -> Result<(), String> {
@@ -827,6 +845,20 @@ impl Engine {
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<Message>, String> {
         self.store.messages(conversation_id)
     }
+
+    pub fn message_page(
+        &self,
+        conversation_id: &str,
+        before: Option<&str>,
+        limit: u16,
+    ) -> Result<Vec<Message>, String> {
+        self.store.message_page(conversation_id, before, limit)
+    }
+
+    pub fn task(&self, task_id: &str) -> Result<Option<Task>, String> {
+        self.store.get("tasks", task_id)
+    }
+
     pub(crate) fn message(
         &self,
         conversation_id: &str,
@@ -911,7 +943,6 @@ impl Engine {
             memory.created_at = now();
         }
         self.store.put("memories", &memory.id, &memory)?;
-        #[cfg(feature = "desktop")]
         self.memory_index.changed.notify_one();
         self.changed();
         Ok(memory)
@@ -1244,6 +1275,7 @@ impl Engine {
         };
         let definitions = match authorization {
             Some(authorization) => self.tools.connect_mcp_authorized(config, authorization).await,
+            None if self.headless => self.tools.connect_container_mcp(config).await,
             None => self.tools.connect_mcp(config, true).await,
         }.map_err(|error| {
             if remote && error.starts_with("MCP HTTP 401") {
@@ -1300,11 +1332,9 @@ impl Engine {
         self.exiting.load(std::sync::atomic::Ordering::SeqCst) && task.can_resume
     }
 
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) async fn shutdown_for_exit(&self) {
+    pub async fn shutdown_for_exit(&self) {
         self.exiting
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        #[cfg(feature = "desktop")]
         self.memory_index.stopped.cancel();
         self.shutdown().await;
     }

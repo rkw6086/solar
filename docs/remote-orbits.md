@@ -1,5 +1,7 @@
 # Remote Sprites: native Rust host and relay
 
+> This is the original native-host proposal. Current remote Sprites use Docker. [Solar Relay and Sprite guide](relay.md)
+
 Status: proposed remote runtime and guided installer; not an implemented or deployed remote service. The EC2 infrastructure template linked below is present, but has not been deployed. The current desktop app runs Sprites locally. Binary names, installer actions, commands, and TOML fields below are proposed interfaces unless stated otherwise.
 
 ## Product behavior

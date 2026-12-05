@@ -719,6 +719,42 @@ impl Store {
         .collect()
     }
 
+    pub(crate) fn message_page(
+        &self,
+        conversation_id: &str,
+        before: Option<&str>,
+        limit: u16,
+    ) -> Result<Vec<Message>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let owner = state.message_owner(conversation_id)?;
+        let connection = state.connection(owner.as_deref())?;
+        let mut statement = connection
+            .prepare(
+                "SELECT data FROM messages
+                   WHERE conversation_id=?1 AND (
+                      ?2 IS NULL OR (created_at,rowid) <
+                        (SELECT created_at,rowid FROM messages
+                         WHERE conversation_id=?1 AND id=?2)
+                   )
+                   ORDER BY created_at DESC,rowid DESC LIMIT ?3",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![conversation_id, before, limit.clamp(1, 100)],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|err| err.to_string())?;
+        let mut messages: Vec<Message> = rows
+            .map(|row| {
+                serde_json::from_str(&row.map_err(|err| err.to_string())?)
+                    .map_err(|err| err.to_string())
+            })
+            .collect::<Result<_, _>>()?;
+        messages.reverse();
+        Ok(messages)
+    }
+
     pub(crate) fn visit_routine_receipts(
         &self,
         sprite_ids: &HashSet<&str>,

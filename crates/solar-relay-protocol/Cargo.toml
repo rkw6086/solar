@@ -1,0 +1,18 @@
+[package]
+name = "solar-relay-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+age = { version = "0.13.0", default-features = false }
+base64 = "0.22"
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"

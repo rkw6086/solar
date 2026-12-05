@@ -1,6 +1,7 @@
 mod attention;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod chat_attachments;
+pub use chat_attachments::AttachmentUpload;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod checklist;
 mod context_summary;
@@ -11,6 +12,7 @@ mod mcp_setup;
 mod memory_index;
 pub mod model;
 mod onboarding;
+#[cfg(any(feature = "desktop", test))]
 mod orbit_cli;
 mod orbit_prompt;
 mod orbit_reset;

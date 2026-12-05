@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Run Solar Relay and headless Sprites in Docker. Pair clients to exchange encrypted chat, thread history, tool approvals, and attachments. Deploy with Compose or Helm.
 - Publish **Solar Nightly Beta** on pushes to `main`. Superseded beta package builds are cancelled. Manual rebuilds remain available and the overnight schedule has been removed.
 - Choose **Queue** or **Steer** for messages sent to a busy Sprite. Queue starts a new run when the Sprite is free. Steer lets you redirect the active run in the same thread, including with attachments. Sending a follow-up and stopping work now have separate controls.
 - Choose **Unlimited** in Settings to let Sprite runs continue past the default 32 model turns, or 16 in delegated work. Existing workspaces keep their limits until you opt in.

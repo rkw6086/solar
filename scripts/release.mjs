@@ -5,7 +5,17 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const localPackages = ['solar', 'solar-agent-core', 'solar-providers', 'solar-tools'];
+const localPackages = [
+  'solar',
+  'solar-agent-core',
+  'solar-providers',
+  'solar-relay',
+  'solar-relay-protocol',
+  'solar-sprite',
+  'solar-tools',
+];
+const chartPath = 'deploy/helm/solar/Chart.yaml';
+const chartAppVersion = /^(appVersion:\s*")[^"]+("\s*$)/m;
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function parseVersion(value) {
@@ -51,6 +61,7 @@ export function versionState(directory = root) {
     ['Cargo.toml', workspaceVersion(read('Cargo.toml'))],
     ['package.json', JSON.parse(read('package.json')).version],
     ['src-tauri/tauri.conf.json', JSON.parse(read('src-tauri/tauri.conf.json')).version],
+    [chartPath, read(chartPath).match(/^appVersion:\s*"([^"]+)"\s*$/m)?.[1]],
     ...[...lockVersions(read('Cargo.lock'))].map(([name, version]) => [`Cargo.lock:${name}`, version]),
   ]);
 }
@@ -62,7 +73,8 @@ export function checkVersions(directory = root, expected) {
   for (const [file, value] of versions) {
     if (value !== version) throw new Error(`${file} has ${value}; expected ${version}. Run release:prepare.`);
   }
-  for (const folder of ['src-tauri', 'crates/solar-agent-core', 'crates/solar-providers', 'crates/solar-tools']) {
+  for (const name of localPackages) {
+    const folder = name === 'solar' ? 'src-tauri' : `crates/${name}`;
     const manifest = fs.readFileSync(path.join(directory, folder, 'Cargo.toml'), 'utf8');
     if (!/^version\.workspace\s*=\s*true\s*$/m.test(manifest)) {
       throw new Error(`${folder}/Cargo.toml must inherit the workspace version.`);
@@ -108,6 +120,8 @@ export function prepareVersion(directory, target) {
     /(^\[workspace\.package\]\s*\n[\s\S]*?^version\s*=\s*")[^"]+("\s*$)/m,
     (_, before, after) => `${before}${version}${after}`,
   ));
+  const chart = fs.readFileSync(path.join(directory, chartPath), 'utf8');
+  updates.set(chartPath, chart.replace(chartAppVersion, (_, before, after) => `${before}${version}${after}`));
   const lock = fs.readFileSync(path.join(directory, 'Cargo.lock'), 'utf8');
   updates.set('Cargo.lock', lock.split(/(?=^\[\[package\]\]$)/m).map((block) => {
     const name = block.match(/^name = "([^"]+)"$/m)?.[1];

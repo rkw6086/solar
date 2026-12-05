@@ -1,22 +1,19 @@
 use solar_providers::LocalMemoryEmbedder;
 use std::path::Path;
 
-#[cfg(any(feature = "desktop", test))]
 mod worker {
     use super::MemoryIndex;
     use crate::engine::Engine;
     use solar_providers::MEMORY_EMBEDDING_MODEL;
-    use std::sync::Weak;
-    #[cfg(feature = "desktop")]
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{Arc, Weak},
+        time::Duration,
+    };
 
     const BATCH_SIZE: usize = 8;
-    #[cfg(feature = "desktop")]
     const RECHECK_DELAY: Duration = Duration::from_secs(30);
-    #[cfg(feature = "desktop")]
     const RETRY_DELAY: Duration = Duration::from_secs(120);
 
-    #[cfg(feature = "desktop")]
     impl Engine {
         pub(crate) fn start_memory_index(self: &Arc<Self>) {
             let engine = Arc::downgrade(self);
@@ -159,9 +156,7 @@ mod worker {
 
 pub(crate) struct MemoryIndex {
     pub(crate) embedder: LocalMemoryEmbedder,
-    #[cfg(feature = "desktop")]
     pub(crate) changed: tokio::sync::Notify,
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) stopped: tokio_util::sync::CancellationToken,
 }
 
@@ -169,9 +164,7 @@ impl MemoryIndex {
     pub(crate) fn new(data_dir: &Path) -> Self {
         Self {
             embedder: LocalMemoryEmbedder::new(data_dir.join("models").join("memory")),
-            #[cfg(feature = "desktop")]
             changed: tokio::sync::Notify::new(),
-            #[cfg(any(feature = "desktop", test))]
             stopped: tokio_util::sync::CancellationToken::new(),
         }
     }

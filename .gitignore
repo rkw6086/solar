@@ -8,5 +8,6 @@ __pycache__/
 .env
 .env.*
 !/.env.example
+/compose.override.yaml
 /src-tauri/gen/
 /src-tauri/binaries/

@@ -445,7 +445,20 @@ impl McpManager {
         config: McpConfig,
         allow_host_execution: bool,
     ) -> Result<Vec<ToolDefinition>, String> {
-        self.connect_with_authorization(config, allow_host_execution, None)
+        self.connect_with_authorization(
+            config,
+            allow_host_execution,
+            None,
+            crate::LocalAccess::UserAccount,
+        )
+        .await
+    }
+
+    pub async fn connect_container(
+        &self,
+        config: McpConfig,
+    ) -> Result<Vec<ToolDefinition>, String> {
+        self.connect_with_authorization(config, true, None, crate::LocalAccess::Container)
             .await
     }
 
@@ -457,8 +470,13 @@ impl McpManager {
         if !matches!(&config.transport, McpTransport::Http { .. }) {
             return Err("Browser authorization is only available for HTTP MCP.".into());
         }
-        self.connect_with_authorization(config, false, Some(authorization))
-            .await
+        self.connect_with_authorization(
+            config,
+            false,
+            Some(authorization),
+            crate::LocalAccess::UserAccount,
+        )
+        .await
     }
 
     async fn connect_with_authorization(
@@ -466,6 +484,7 @@ impl McpManager {
         config: McpConfig,
         allow_host_execution: bool,
         authorization: Option<McpAuthorization>,
+        discovery_access: crate::LocalAccess,
     ) -> Result<Vec<ToolDefinition>, String> {
         if config.id.is_empty()
             || config.id.len() > 48
@@ -485,8 +504,8 @@ impl McpManager {
         {
             return Err("This MCP id collides with an existing server's tool namespace".into());
         }
-        // Discovery uses the user's CLI environment and a service-owned working
-        // directory. Its connection is never reused for Sprite tool calls.
+        // Discovery has its own working directory and uses the configured
+        // host policy. Its connection is never reused for Sprite tool calls.
         let mut client = McpClient::connect_with_authorization(
             config.clone(),
             self.http.clone(),
@@ -494,6 +513,7 @@ impl McpManager {
             &self.directory,
             None,
             authorization,
+            discovery_access,
         )
         .await?;
         client
@@ -591,7 +611,7 @@ impl McpManager {
         clients.remove(&key);
         let mut client = tokio::select! {
             _ = context.cancellation.cancelled() => return Err("MCP tool cancelled".into()),
-            client = McpClient::connect_with_authorization(config, self.http.clone(), true, &self.directory, Some(context), None) => client?,
+            client = McpClient::connect_with_authorization(config, self.http.clone(), true, &self.directory, Some(context), None, context.local_access) => client?,
         };
         tokio::select! {
             _ = context.cancellation.cancelled() => { client.close().await; return Err("MCP tool cancelled".into()); },
@@ -755,6 +775,7 @@ impl McpClient {
         directory: &Path,
         context: Option<&ToolContext>,
         authorization: Option<McpAuthorization>,
+        discovery_access: crate::LocalAccess,
     ) -> Result<Self, String> {
         let transport = match &config.transport {
             McpTransport::Stdio { command, args, env } => {
@@ -771,7 +792,7 @@ impl McpClient {
                     managed_subdirectory(directory, &config.id)?
                 };
                 let discovery_context = ToolContext {
-                    local_access: crate::LocalAccess::UserAccount,
+                    local_access: discovery_access,
                     sprite_id: format!("mcp-discovery-{}", config.id),
                     data_directory: home.clone(),
                     workspace: home.clone(),

@@ -1,0 +1,59 @@
+services:
+  relay:
+    image: ${SOLAR_RELAY_IMAGE:-solar-relay:local}
+    build:
+      context: .
+      target: relay
+    environment:
+      SOLAR_RELAY_LISTEN: 0.0.0.0:8080
+      SOLAR_RELAY_PUBLIC_URL: ${SOLAR_RELAY_PUBLIC_URL:-http://localhost:8080}
+      SOLAR_RELAY_DATA_DIR: /data
+    ports:
+      - "${SOLAR_RELAY_BIND_ADDRESS:-127.0.0.1}:${SOLAR_RELAY_HOST_PORT:-8080}:8080"
+    volumes:
+      - relay_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  sprite:
+    image: ${SOLAR_SPRITE_IMAGE:-solar-sprite:local}
+    build:
+      context: .
+      target: sprite
+    profiles: [sprite]
+    environment:
+      SOLAR_SPRITE_DATA_DIR: /data
+      SOLAR_SPRITE_RELAY_URL: ${SOLAR_RELAY_PUBLIC_URL:-http://localhost:8080}
+      SOLAR_SPRITE_TRANSPORT_URL: ${SOLAR_SPRITE_TRANSPORT_URL:-http://relay:8080}
+      SOLAR_SPRITE_ALLOW_HTTP: ${SOLAR_SPRITE_ALLOW_HTTP:-true}
+    volumes:
+      - sprite_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    init: true
+
+  client:
+    extends:
+      service: sprite
+    profiles: [tools]
+    volumes:
+      - client_data:/data
+    restart: "no"
+
+volumes:
+  relay_data:
+  sprite_data:
+  client_data:

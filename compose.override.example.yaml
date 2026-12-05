@@ -1,0 +1,38 @@
+services:
+  relay:
+    environment:
+      SOLAR_RELAY_PUBLIC_URL: https://solar.example.net
+    ports: !override
+      - "127.0.0.1:9080:8080"
+    volumes: !override
+      - type: bind
+        source: /srv/solar/relay
+        target: /data
+
+  sprite:
+    environment:
+      SOLAR_SPRITE_RELAY_URL: https://solar.example.net
+      SOLAR_SPRITE_NAME: Research Sprite
+      # SOLAR_SPRITE_MODEL: model-id
+      # SOLAR_SPRITE_PROVIDER_URL: https://provider.example.net/v1
+      # SOLAR_SPRITE_API_KEY_FILE: /run/secrets/solar-model-key
+      # SOLAR_SPRITE_MCP_CONFIG_FILE: /run/secrets/solar-mcp-config
+    volumes: !override
+      - type: bind
+        source: /srv/solar/sprite
+        target: /data
+    # secrets: [solar-model-key, solar-mcp-config]
+
+  client:
+    environment:
+      SOLAR_SPRITE_RELAY_URL: https://solar.example.net
+    volumes: !override
+      - type: bind
+        source: /srv/solar/client
+        target: /data
+
+# secrets:
+#   solar-model-key:
+#     file: /srv/solar/secrets/model-key
+#   solar-mcp-config:
+#     file: /srv/solar/secrets/mcp.json

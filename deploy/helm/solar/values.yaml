@@ -1,0 +1,63 @@
+nameOverride: ""
+imagePullSecrets: []
+
+relay:
+  enabled: true
+  image: solar-relay:local
+  imagePullPolicy: IfNotPresent
+  publicUrl: http://localhost:8080
+  dataDirectory: /data/state
+  port: 8080
+  servicePort: 80
+  # Use an existing Secret or let Relay generate a claim token on its PVC.
+  claimTokenSecret: ""
+  claimTokenKey: claim-token
+  maxInboxMessages: 2048
+  maxInboxMiB: 128
+  maxDevices: 128
+  persistence:
+    mountPath: /data
+    existingClaim: ""
+    storageClassName: null
+    size: 4Gi
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+
+sprite:
+  enabled: false
+  image: solar-sprite:local
+  imagePullPolicy: IfNotPresent
+  # An empty value uses relay.publicUrl.
+  relayUrl: ""
+  transportUrl: ""
+  dataDirectory: /data/state
+  name: ""
+  model: ""
+  providerUrl: ""
+  autonomy: workspace
+  trustSecret: ""
+  trustKey: trust.json
+  apiKeySecret: ""
+  apiKeyKey: api-key
+  mcpConfigSecret: ""
+  mcpConfigKey: mcp.json
+  extraEnv: []
+  persistence:
+    mountPath: /data
+    existingClaim: ""
+    storageClassName: null
+    size: 10Gi
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 2Gi}
+
+ingress:
+  enabled: false
+  className: ""
+  host: solar.example.net
+  path: /
+  annotations: {}
+  tls:
+    enabled: true
+    secretName: ""

@@ -1,0 +1,10 @@
+.git
+.codex-attachments
+.env
+.env.*
+**/node_modules
+**/target
+dist
+**/*.key
+**/*.pem
+compose.override.yaml

@@ -1,0 +1,39 @@
+{{- if .Values.ingress.enabled }}
+{{- if not .Values.relay.enabled }}
+{{- fail "ingress requires relay.enabled" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "solar.name" . }}-relay
+  labels:
+    {{- include "solar.labels" . | nindent 4 }}
+    app.kubernetes.io/component: relay
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      {{- with .Values.ingress.tls.secretName }}
+      secretName: {{ . | quote }}
+      {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "solar.name" . }}-relay
+                port:
+                  name: http
+{{- end }}

@@ -40,12 +40,13 @@ pub struct ToolDefinition {
 pub enum LocalAccess {
     #[default]
     Workspace,
+    Container,
     UserAccount,
 }
 
 impl LocalAccess {
     pub fn uses_user_environment(self) -> bool {
-        self != Self::Workspace
+        self == Self::UserAccount
     }
 
     pub fn has_user_file_access(self) -> bool {
@@ -244,6 +245,13 @@ impl ToolBroker {
         allow_host_execution: bool,
     ) -> Result<Vec<ToolDefinition>, String> {
         self.mcp.connect(config, allow_host_execution).await
+    }
+
+    pub async fn connect_container_mcp(
+        &self,
+        config: McpConfig,
+    ) -> Result<Vec<ToolDefinition>, String> {
+        self.mcp.connect_container(config).await
     }
     pub async fn connect_mcp_authorized(
         &self,

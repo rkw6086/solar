@@ -1,5 +1,13 @@
 [workspace]
-members = ["crates/solar-agent-core", "crates/solar-providers", "crates/solar-tools", "src-tauri"]
+members = [
+    "crates/solar-agent-core",
+    "crates/solar-providers",
+    "crates/solar-relay",
+    "crates/solar-relay-protocol",
+    "crates/solar-sprite",
+    "crates/solar-tools",
+    "src-tauri",
+]
 resolver = "2"
 
 [workspace.package]

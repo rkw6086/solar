@@ -24,9 +24,9 @@ const MAX_IMAGE_PIXELS: u64 = 25_000_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AttachmentUpload {
-    name: String,
-    data_base64: String,
+pub struct AttachmentUpload {
+    pub name: String,
+    pub data_base64: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -251,7 +251,7 @@ impl Engine {
         Ok((record, directory))
     }
 
-    pub(crate) fn stage_chat_files(
+    pub fn stage_chat_files(
         &self,
         conversation_id: &str,
         files: Vec<AttachmentUpload>,
@@ -322,6 +322,26 @@ impl Engine {
             }
         }
         outcome
+    }
+
+    /// Load a privately stored attachment, verifying the size and digest before
+    /// handing it to an authenticated endpoint.
+    pub fn read_chat_file(
+        &self,
+        conversation_id: &str,
+        attachment_id: &str,
+    ) -> Result<(ChatAttachment, Vec<u8>), String> {
+        let _gate = self
+            .attachment_write
+            .lock()
+            .map_err(|_| "Attachment storage is busy.")?;
+        self.attachment_conversation(conversation_id)?;
+        let (record, directory) = self.stored_attachment(conversation_id, attachment_id)?;
+        let bytes = read_file(&directory.join("content"), MAX_FILE_BYTES)?;
+        if bytes.len() != record.attachment.size || digest(&bytes) != record.sha256 {
+            return Err("An attachment changed on disk. Please attach it again.".into());
+        }
+        Ok((record.attachment, bytes))
     }
 
     pub(crate) fn attachment_preview(

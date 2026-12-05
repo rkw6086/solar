@@ -27,7 +27,7 @@ pub(crate) fn fingerprint(context: &ToolContext) -> Result<String, String> {
         }
     }
     serde_json::to_string(&(
-        context.local_access.uses_user_environment(),
+        format!("{:?}", context.local_access),
         &context.workspace,
         &context.data_directory,
         &context.mounts,
@@ -57,6 +57,9 @@ pub(crate) fn command(
         return Err("The executable is inside an unassigned project".into());
     }
     let scope = scope(context, &executable, extra_writable)?;
+    if context.local_access == crate::LocalAccess::Container {
+        return container_command(&executable, arguments, &scope);
+    }
     scoped_command(&executable, arguments, &scope, false)
 }
 
@@ -102,6 +105,9 @@ pub(crate) fn captured_shell_command(
         return Ok(command);
     }
     let scope = scope(context, Path::new(&wrapped[3]), &[])?;
+    if context.local_access == crate::LocalAccess::Container {
+        return container_command(&launcher, &wrapped, &scope);
+    }
     scoped_command(&launcher, &wrapped, &scope, false)
 }
 
@@ -720,6 +726,93 @@ fn runtime_paths(executable: &Path) -> BTreeSet<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn container_command(
+    executable: &Path,
+    arguments: &[OsString],
+    scope: &Scope,
+) -> Result<tokio::process::Command, String> {
+    use landlock::{
+        ABI, Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
+        RulesetCreatedAttr, RulesetStatus,
+    };
+
+    // Container workers only expose their own workspace and tool state. Reject
+    // additional mounts rather than weakening the rule set to resolve overlap.
+    if !scope.denied.is_empty() || !scope.readonly.is_empty() {
+        return Err("Direct shared mounts are unavailable in Solar Sprite containers.".into());
+    }
+    let all = AccessFs::from_all(ABI::V3);
+    let read = AccessFs::from_read(ABI::V3);
+    let unavailable = |_: landlock::RulesetError| {
+        "Container process isolation requires Linux Landlock ABI v3 and allowed Landlock syscalls. No command was started.".to_owned()
+    };
+    let mut rules = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(all)
+        .map_err(unavailable)?
+        .create()
+        .map_err(unavailable)?;
+    let devices = ["/dev/null", "/dev/urandom", "/dev/random"];
+    let mut paths = scope.reads.clone();
+    paths.extend(
+        devices
+            .iter()
+            .map(PathBuf::from)
+            .filter(|path| path.exists()),
+    );
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        let rights = if scope.writes.iter().any(|root| path.starts_with(root)) {
+            all
+        } else if path.is_dir() {
+            read
+        } else if path == Path::new("/dev/null") {
+            AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::Truncate
+        } else {
+            AccessFs::ReadFile | AccessFs::Execute
+        };
+        let rule = PathBeneath::new(
+            PathFd::new(&path).map_err(|err| format!("Cannot scope a container path: {err}"))?,
+            rights,
+        );
+        rules = rules.add_rule(rule).map_err(unavailable)?;
+    }
+    let mut command = tokio::process::Command::new(executable);
+    command
+        .args(arguments)
+        .current_dir(&scope.working_directory);
+    let mut rules = Some(rules);
+    // The child applies the prebuilt rule set with prctl/landlock syscalls
+    // and closes it on the way into exec. No parent-thread state is changed.
+    unsafe {
+        command.pre_exec(move || {
+            let rules = rules
+                .take()
+                .ok_or_else(|| std::io::Error::from_raw_os_error(libc::EPERM))?;
+            if matches!(
+                rules.restrict_self(),
+                Ok(status) if status.ruleset == RulesetStatus::FullyEnforced && status.no_new_privs
+            ) {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+            }
+        });
+    }
+    Ok(command)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn container_command(
+    _: &Path,
+    _: &[OsString],
+    _: &Scope,
+) -> Result<tokio::process::Command, String> {
+    Err("Solar Sprite container tools require Linux.".into())
+}
+
+#[cfg(target_os = "linux")]
 fn scoped_command(
     executable: &Path,
     arguments: &[OsString],
@@ -936,6 +1029,59 @@ fn profile_path(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn container_process_can_write_workspace_and_cannot_read_peer_identity() {
+        use landlock::{ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr};
+        if Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_all(ABI::V3))
+            .and_then(|rules| rules.create())
+            .is_err()
+        {
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let data_directory = root.path().join("sprite");
+        let workspace = data_directory.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let identity = root.path().join("identity.json");
+        std::fs::write(&identity, "test identity").unwrap();
+        let context = ToolContext {
+            local_access: crate::LocalAccess::Container,
+            sprite_id: "container-test".into(),
+            data_directory,
+            workspace: workspace.clone(),
+            allowed_roots: vec![workspace.clone()],
+            mounts: vec![],
+            denied_roots: vec![],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let output = command(
+            Path::new("/bin/sh"),
+            &[
+                "-ce".into(),
+                "if cat \"$1\" 2>/dev/null; then exit 1; fi; if cat /proc/1/environ 2>/dev/null; then exit 1; fi; printf scoped > result; cat result"
+                    .into(),
+                "scope-check".into(),
+                identity.into_os_string(),
+            ],
+            &context,
+            &[],
+        )
+        .unwrap()
+        .output()
+        .await
+        .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert_eq!(output.stdout, b"scoped");
+        assert_eq!(std::fs::read(workspace.join("result")).unwrap(), b"scoped");
+    }
 
     #[cfg(unix)]
     fn node_fixture(root: &Path, node: &Path) -> PathBuf {

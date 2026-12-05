@@ -1,0 +1,40 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #f7f5ef;
+  background: #15181b;
+}
+
+body {
+  display: grid;
+  min-block-size: 100dvh;
+  margin: 0;
+  place-items: center;
+}
+
+main {
+  box-sizing: border-box;
+  inline-size: min(100%, 34rem);
+  padding: 2rem;
+  text-align: center;
+}
+
+.sun {
+  color: #f5b969;
+  font-size: 3rem;
+}
+
+h1 {
+  margin-block: .3em;
+}
+
+p {
+  color: #adb9c0;
+  line-height: 1.55;
+}
+
+img {
+  max-inline-size: 100%;
+  block-size: auto;
+  margin-block-start: 1rem;
+  border-radius: .5rem;
+}

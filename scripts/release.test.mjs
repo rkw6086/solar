@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseVersion, compareVersions, checkVersions, prepareVersion, releaseNotes, createReleaseTag } from './release.mjs';
 
-const packages = ['solar', 'solar-agent-core', 'solar-providers', 'solar-tools'];
+const packages = ['solar', 'solar-agent-core', 'solar-providers', 'solar-relay', 'solar-relay-protocol', 'solar-sprite', 'solar-tools'];
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'solar-version-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -18,7 +18,9 @@ function fixture(t) {
   write('Cargo.toml', '[workspace]\nmembers = ["src-tauri"]\n\n[workspace.package]\nversion = "0.1.0"\nedition = "2024"\n\n[profile.release]\nlto = "thin"\n');
   write('package.json', '{"name":"solar-desktop","version":"0.1.0","private":true}\n');
   write('src-tauri/tauri.conf.json', '{"productName":"Solar","version":"0.1.0"}\n');
-  for (const folder of ['src-tauri', 'crates/solar-agent-core', 'crates/solar-providers', 'crates/solar-tools']) {
+  write('deploy/helm/solar/Chart.yaml', 'name: solar\nversion: 0.1.0\nappVersion: "0.1.0"\n');
+  for (const name of packages) {
+    const folder = name === 'solar' ? 'src-tauri' : `crates/${name}`;
     write(`${folder}/Cargo.toml`, '[package]\nversion.workspace = true\n');
   }
   write('Cargo.lock', 'version = 4\n\n' + [...packages.map((name) => `[[package]]\nname = "${name}"\nversion = "0.1.0"\n`), '[[package]]\nname = "external"\nversion = "0.1.0"\nsource = "registry+https://example.com"\nchecksum = "leave-me"\n'].join('\n'));

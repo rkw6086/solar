@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Pair Solar Relay</title>
+    <link rel="stylesheet" href="setup.css">
+    <script src="setup.js" defer></script>
+  </head>
+  <body data-claimed="{{CLAIMED}}">
+    <main>
+      <span class="sun" aria-hidden="true">☀</span>
+      <h1>Solar Relay</h1>
+      <p id="status" role="status">{{MESSAGE}}</p>
+      <img id="qr" alt="Solar Relay pairing QR code" width="288" height="288" hidden>
+    </main>
+  </body>
+</html>

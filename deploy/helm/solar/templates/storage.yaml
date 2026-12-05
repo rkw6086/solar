@@ -1,0 +1,23 @@
+{{- $root := . }}
+{{- range $name, $config := dict "relay" .Values.relay "sprite" .Values.sprite }}
+{{- if and $config.enabled (not $config.persistence.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "solar.name" $root }}-{{ $name }}-data
+  labels:
+    {{- include "solar.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if ne $config.persistence.storageClassName nil }}
+  storageClassName: {{ $config.persistence.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $config.persistence.size }}
+{{- end }}
+{{- end }}
