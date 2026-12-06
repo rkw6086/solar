@@ -3,9 +3,10 @@ import type { RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Download } from "lucide-react";
 import { api, native } from "../api";
 import { errorText } from "../types";
-import type { McpServer, Message, Orbit, Task } from "../types";
+import type { ChatAttachment, McpServer, Message, Orbit, Task } from "../types";
 import { RunRecoveryAction, useRunRecovery } from "./RunRecovery";
 import type { RecoveryState } from "./RunRecovery";
 import { ChatAttachments } from "./ChatAttachments";
@@ -14,17 +15,21 @@ import { ToolActivityPanel } from "./ToolActivityPanel";
 import "./virtualMessages.css";
 
 type ErrorHandler = (reason: string) => void;
+type MessageAuthor = Pick<Orbit, "id" | "name" | "color" | "avatarSeed">;
+type RemoteAttachment = (attachment: ChatAttachment, conversationId: string) => void;
 const time = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
 
-const MessageRow = memo(function MessageRow({ message, author, servers, toolExpansion, recovery, lookup, onResume, onError }: {
+const MessageRow = memo(function MessageRow({ message, author, servers, toolExpansion, recovery, lookup, onResume, onError, onRemoteAttachment, remoteAttachmentDisabled }: {
   message: Message;
-  author?: Orbit;
+  author?: MessageAuthor;
   servers?: McpServer[];
   toolExpansion: Map<string, boolean>;
   recovery?: RecoveryState;
   lookup?: (id: string) => void;
   onResume: (id: string) => void;
   onError: ErrorHandler;
+  onRemoteAttachment?: RemoteAttachment;
+  remoteAttachmentDisabled?: boolean;
 }) {
   const noticeId = message.role === "system" ? message.taskId : undefined;
   useEffect(() => { if (noticeId && lookup) lookup(noticeId); }, [noticeId, lookup]);
@@ -47,7 +52,12 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
           <strong>{message.role === "assistant" ? author?.name ?? "Sprite" : "You"}</strong>
           {Number.isFinite(timestamp) && <time dateTime={message.createdAt}>{time.format(timestamp)}</time>}
         </header>
-        <ChatAttachments attachments={message.attachments ?? []} conversationId={message.conversationId} />
+        {onRemoteAttachment ? (message.attachments ?? []).map(attachment => <button
+          className="button button-secondary button-small remote-attachment" key={attachment.id} type="button"
+          aria-label={`Download ${attachment.name}`} disabled={remoteAttachmentDisabled}
+          onClick={() => onRemoteAttachment(attachment, message.conversationId)}>
+          <Download size={14} /> {attachment.name}
+        </button>) : <ChatAttachments attachments={message.attachments ?? []} conversationId={message.conversationId} />}
         <div className="markdown">
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
             a: (props) => <a {...props} target="_blank" rel="noreferrer noopener"
@@ -64,12 +74,12 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
 });
 
 export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, orbits, leadOrbit, servers, onError,
-  tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, recoveryPaused, loaded }: {
+  tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, recoveryPaused, loaded, onRemoteAttachment, remoteAttachmentDisabled }: {
   messages: Message[];
   keys: string[];
   scrollPane: RefObject<HTMLDivElement | null>;
-  orbits: Orbit[];
-  leadOrbit?: Orbit;
+  orbits: MessageAuthor[];
+  leadOrbit?: MessageAuthor;
   servers?: McpServer[];
   onError: ErrorHandler;
   tasks: Task[];
@@ -79,6 +89,8 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
   dismissedRecoveryIds: ReadonlySet<string>;
   recoveryPaused: boolean;
   loaded: boolean;
+  onRemoteAttachment?: RemoteAttachment;
+  remoteAttachmentDisabled?: boolean;
 }) {
   const { records, resume, recent, lookup } = useRunRecovery({
     tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, paused: recoveryPaused, onError,
@@ -109,8 +121,9 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
         className="virtual-message-row" style={{ top: item.start }}>
         <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.spriteId) ?? leadOrbit}
           servers={servers} toolExpansion={toolExpansion.current} onError={onError}
-          recovery={noticeId ? records.get(noticeId) : undefined} onResume={resume}
-          lookup={noticeId && !recent.has(noticeId) && !records.has(noticeId) ? lookup : undefined} />
+          recovery={!onRemoteAttachment && noticeId ? records.get(noticeId) : undefined} onResume={resume}
+          onRemoteAttachment={onRemoteAttachment} remoteAttachmentDisabled={remoteAttachmentDisabled}
+          lookup={!onRemoteAttachment && noticeId && !recent.has(noticeId) && !records.has(noticeId) ? lookup : undefined} />
       </div>;
     })}
   </div>

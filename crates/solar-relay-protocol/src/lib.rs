@@ -28,7 +28,7 @@ pub use pairing::{
     PairingResult, PairingStatus, PendingPairing, claim_link, owner_link, pairing_code,
     valid_pairing_id,
 };
-pub use payload::{Attachment, Payload, TaskAction};
+pub use payload::{Attachment, DISCOVERY_TTL_SECS, HostedSprite, Payload, TaskAction};
 
 mod pairing;
 mod payload;

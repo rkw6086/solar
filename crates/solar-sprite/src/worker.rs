@@ -1,4 +1,3 @@
-use crate::journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{
     Engine as _,
@@ -11,6 +10,7 @@ use solar_lib::{
     model::{AppEvent, Bootstrap, Conversation, Orbit},
 };
 use solar_providers::{ProviderKind, ProviderProfile};
+use solar_relay_client::journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX};
 use solar_relay_client::{Relay, RelayStatus, Trust, active_device, identity, learn_trust};
 use solar_relay_protocol::{Attachment, Envelope, Payload, Role, Roster, TaskAction};
 use std::{collections::HashMap, env, fs::File, io::Read, path::Path, sync::Arc, time::Duration};

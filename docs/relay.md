@@ -1,6 +1,6 @@
 # Solar Relay and Solar Sprite
 
-Solar Relay delivers encrypted messages between paired devices. Solar Sprite runs the Solar engine in a headless Linux container and uses its own data volume. Solar desktop pairs from **Connections**. The native mobile pairing screen scans QR codes. Messaging, activity, thread history, tool approvals, and file attachments are available through the command-line client.
+Solar Relay delivers encrypted messages between paired devices. Solar desktop pairs from **Connections** and can chat with Sprites hosted by other paired devices. Solar Sprite runs the Solar engine in a headless Linux container and uses its own data volume. The native mobile pairing screen scans QR codes.
 
 ## Docker Compose
 
@@ -40,6 +40,12 @@ For the first owner, open the private setup link supplied by the Relay administr
 To add a device, open **Add a device** on the owner’s Solar screen. On mobile, scan its QR code in Solar. On another desktop, paste the copied pairing link or enter the Relay’s HTTPS address in **Connections**. The new device displays a code, and the owner approves the request with the matching code. When pairing with a plain address, enter the code from the owner’s screen to verify the owner as well. Requests expire after ten minutes.
 
 Back up the owner’s Solar data before resetting or deleting that installation. The Relay uses the original owner’s signing key to authorize new devices.
+
+### Use Sprites from another computer
+
+Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. Enabled Sprites show up automatically under **Direct messages** and **Your Sprites** on the other computer with a **Remote** badge. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.
+
+Work runs on the Sprite’s host using that host’s workspace, model connections, and tool permissions. Keep Solar running and the host online while you use its Sprites. Only devices in the Relay’s approved membership can access the shared Sprites.
 
 ### Build the mobile pairing screen
 

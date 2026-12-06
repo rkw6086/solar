@@ -23,9 +23,29 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const STATE_FILE: &str = "connection.json";
 
+#[derive(Clone)]
 pub(crate) struct RelayConnections {
     data_dir: PathBuf,
     operation: Arc<Mutex<()>>,
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) struct ConnectedRelay {
+    pub(crate) data: PathBuf,
+    pub(crate) relay: Relay,
+    pub(crate) trust: Trust,
+    state_path: PathBuf,
+}
+
+#[cfg(feature = "desktop")]
+impl ConnectedRelay {
+    pub(crate) fn is_current(&self) -> bool {
+        matches!(read_local_record(&self.state_path), Ok(SavedPairing::Connected { trust, role, device_id })
+            if trust.audience == self.trust.audience && trust.owner == self.trust.owner
+                && role == self.relay.identity.public().role
+                && device_id == self.relay.identity.public().id)
+            && self.data.join("identity.json").is_file()
+    }
 }
 
 impl RelayConnections {
@@ -53,6 +73,60 @@ impl RelayConnections {
             _lock: lock,
             _operation: operation,
         })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn connected_relay(&self) -> Result<Option<ConnectedRelay>, String> {
+        let storage = self.open().await?;
+        let Some(SavedPairing::Connected {
+            trust,
+            role,
+            device_id,
+        }) = storage.load()?
+        else {
+            return Ok(None);
+        };
+        let data = storage.device_path(&trust.audience, role, Some(&device_id))?;
+        let identity = load_identity(&data).map_err(local_error)?;
+        if identity.public().id != device_id || identity.public().role != role {
+            return Err("Solar’s saved Relay pairing belongs to a different device.".into());
+        }
+        let pin = solar_relay_client::read_trust(&data).map_err(local_error)?;
+        if pin.audience != trust.audience || pin.owner != trust.owner {
+            return Err("Solar’s saved Relay owner differs from its private owner pin.".into());
+        }
+        let relay =
+            Relay::new(identity, trust.audience.clone(), None, false).map_err(network_error)?;
+        Ok(Some(ConnectedRelay {
+            data,
+            relay,
+            trust,
+            state_path: storage.data.join(STATE_FILE),
+        }))
+    }
+
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) async fn fixture_connection(&self, relay: Relay, trust: Trust) -> ConnectedRelay {
+        let storage = self.open().await.unwrap();
+        let device = relay.identity.public();
+        let data = storage
+            .device_path(&trust.audience, device.role, Some(&device.id))
+            .unwrap();
+        store_identity(&data, &relay.identity).unwrap();
+        pin_trust(&data, &trust, false).unwrap();
+        storage
+            .save(&SavedPairing::Connected {
+                trust: trust.clone(),
+                role: device.role,
+                device_id: device.id.clone(),
+            })
+            .unwrap();
+        ConnectedRelay {
+            data,
+            relay,
+            trust,
+            state_path: storage.data.join(STATE_FILE),
+        }
     }
 }
 

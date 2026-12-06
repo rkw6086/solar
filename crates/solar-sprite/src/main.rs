@@ -1,10 +1,10 @@
-mod journal;
 mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use solar_relay_client::journal;
 use solar_relay_client::{
     Relay, Trust, active_device, canonical_url, claim_url, identity, load_identity, next_revision,
     pin_trust, private_dir, read_record, read_trust,

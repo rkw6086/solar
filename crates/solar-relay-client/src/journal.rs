@@ -3,33 +3,33 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use solar_relay_protocol::Envelope;
 use std::{collections::HashSet, path::Path, time::Duration};
 
-pub(crate) const FILE_MAX: usize = 10 * 1024 * 1024;
-pub(crate) const CHUNK_MAX: usize = 1024 * 1024;
-pub(crate) const TOTAL_MAX: usize = 20 * 1024 * 1024;
+pub const FILE_MAX: usize = 10 * 1024 * 1024;
+pub const CHUNK_MAX: usize = 1024 * 1024;
+pub const TOTAL_MAX: usize = 20 * 1024 * 1024;
 const INCOMING_MAX: usize = 128 * 1024 * 1024;
 const OUTBOX_MAX: usize = 128 * 1024 * 1024;
 const CHUNK_TTL: i64 = 60 * 60;
 
-pub(crate) struct Journal(Connection);
+pub struct Journal(Connection);
 
-pub(crate) enum Receipt {
+pub enum Receipt {
     New,
     Uncertain,
     Complete,
 }
 
-pub(crate) struct Part<'a> {
-    pub(crate) owner: &'a str,
-    pub(crate) transfer_id: &'a str,
-    pub(crate) index: u16,
-    pub(crate) total: u16,
-    pub(crate) name: &'a str,
-    pub(crate) bytes: &'a [u8],
-    pub(crate) now: i64,
+pub struct Part<'a> {
+    pub owner: &'a str,
+    pub transfer_id: &'a str,
+    pub index: u16,
+    pub total: u16,
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+    pub now: i64,
 }
 
 impl Journal {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
@@ -52,7 +52,7 @@ impl Journal {
         Ok(Self(db))
     }
 
-    pub(crate) fn receive(&self, envelope: &Envelope) -> Result<Receipt> {
+    pub fn receive(&self, envelope: &Envelope) -> Result<Receipt> {
         let inserted = self.0.execute(
             "INSERT OR IGNORE INTO relay_receipts (id, completed) VALUES (?1, 0)",
             [&envelope.id],
@@ -72,7 +72,7 @@ impl Journal {
         })
     }
 
-    pub(crate) fn complete(&mut self, id: &str, response: Option<&Envelope>) -> Result<()> {
+    pub fn complete(&mut self, id: &str, response: Option<&Envelope>) -> Result<()> {
         let tx = self.0.transaction()?;
         if let Some(response) = response {
             queue(&tx, response)?;
@@ -82,7 +82,7 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn pending_after(&self, after: i64) -> Result<Option<(i64, Envelope)>> {
+    pub fn pending_after(&self, after: i64) -> Result<Option<(i64, Envelope)>> {
         let pending: Option<(i64, Vec<u8>)> = self
             .0
             .query_row(
@@ -100,13 +100,13 @@ impl Journal {
             .transpose()
     }
 
-    pub(crate) fn sent(&self, id: &str) -> Result<()> {
+    pub fn sent(&self, id: &str) -> Result<()> {
         self.0
             .execute("DELETE FROM relay_outbox WHERE id=?1", [id])?;
         Ok(())
     }
 
-    pub(crate) fn remove_expired(&self, now: i64) -> Result<()> {
+    pub fn remove_expired(&self, now: i64) -> Result<()> {
         self.0.execute(
             "DELETE FROM relay_parts WHERE created_at < ?1",
             [now - CHUNK_TTL],
@@ -114,7 +114,7 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn write_part(&mut self, part: Part<'_>) -> Result<()> {
+    pub fn write_part(&mut self, part: Part<'_>) -> Result<()> {
         ensure!(
             uuid::Uuid::parse_str(part.transfer_id).is_ok()
                 && part.total > 0
@@ -183,7 +183,7 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn read_files(
+    pub fn read_files(
         &self,
         sender: &str,
         transfers: &[String],
@@ -233,7 +233,7 @@ impl Journal {
         Ok(result)
     }
 
-    pub(crate) fn delete_files(&mut self, sender: &str, transfers: &[String]) -> Result<()> {
+    pub fn delete_files(&mut self, sender: &str, transfers: &[String]) -> Result<()> {
         let tx = self.0.transaction()?;
         for id in transfers {
             tx.execute(

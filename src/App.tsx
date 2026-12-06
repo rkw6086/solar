@@ -60,6 +60,8 @@ import { SharedFoldersPanel } from "./components/SharedFoldersPanel";
 import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
+import { RemoteChat } from "./components/RemoteChat";
+import { remoteSpriteKey, useRemoteSprites, type RemoteSprite } from "./components/remoteSprites";
 import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
 import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
@@ -82,6 +84,7 @@ type Page =
   | "home"
   | "orbits"
   | "chat"
+  | "remoteChat"
   | "projects"
   | "connections"
   | "memory"
@@ -158,6 +161,11 @@ export function App() {
   const appVersion = useAppVersion();
   const [page, setPage] = useState<Page>("home");
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [selectedRemote, setSelectedRemote] = useState<RemoteSprite | null>(null);
+  const remoteSprites = useRemoteSprites();
+  const remote = selectedRemote && (remoteSprites.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
+    ?? { ...selectedRemote, online: false });
+  const spriteCount = data.orbits.length + remoteSprites.length;
   const [threadBrowserSpriteId, setThreadBrowserSpriteId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [requestedOrbitSettings, setRequestedOrbitSettings] = useState<string | null>(null);
@@ -340,6 +348,10 @@ export function App() {
     setConversationId(null);
     setSearch("");
   }
+  function openRemote(sprite: RemoteSprite) {
+    setSelectedRemote(sprite);
+    go("remoteChat");
+  }
   const closeDialog = useCallback(() => setDialog(null), []);
   function openThread(conversation: Conversation) {
     setDialog(null);
@@ -433,6 +445,9 @@ export function App() {
   const filteredOrbits = data.orbits.filter((orbit) =>
     `${orbit.name} ${orbit.role}`.toLowerCase().includes(search.toLowerCase()),
   );
+  const filteredRemote = remoteSprites.filter(sprite =>
+    `${sprite.name} ${sprite.role} ${sprite.hostName ?? ""}`.toLowerCase().includes(search.toLowerCase()),
+  );
 
   if (loading && !data.orbits.length) {
     return <div className="startup-black" aria-label="Starting Solar" aria-busy="true" />;
@@ -480,7 +495,7 @@ export function App() {
                 <Icon size={18} />
                 <span>{label}</span>
                 {id === "orbits" && (
-                  <span className="nav-count">{data.orbits.length}</span>
+                  <span className="nav-count">{spriteCount}</span>
                 )}
 
               </button>
@@ -503,8 +518,21 @@ export function App() {
                   <span aria-hidden="true" className={`tiny-dot ${running.some(task => task.spriteId === orbit.id) ? "working" : ""}`} />
                 </button>
               ))}
+              {remoteSprites.map(sprite => {
+                const key = remoteSpriteKey(sprite);
+                const active = page === "remoteChat" && remote && remoteSpriteKey(remote) === key;
+                return <button className={`sidebar-chat ${active ? "selected" : ""}`} key={key}
+                  aria-label={`Chat with remote Sprite ${sprite.name} on ${sprite.hostName || "a paired computer"}`}
+                  aria-current={active ? "page" : undefined}
+                  title={`${sprite.name} · ${sprite.hostName || "Remote computer"}${sprite.online ? "" : " · Offline"}`}
+                  onClick={() => openRemote(sprite)}>
+                  <Planet identity={sprite.avatarSeed || sprite.spriteId} color={sprite.color} name={sprite.name} size={32} />
+                  <span className="sidebar-chat-name">{sprite.name}</span>
+                  <span className="remote-sprite-badge">Remote</span>
+                </button>;
+              })}
             </nav>
-            {!sidebarChats.directMessages.length && (
+            {!sidebarChats.directMessages.length && !remoteSprites.length && (
               <button className="sidebar-chat sidebar-chat-add" aria-label="Create your first Sprite" onClick={() => setDialog({ kind: "orbit" })}>
                 <Plus size={18} />
                 <span className="sidebar-chat-name">Create your first Sprite</span>
@@ -577,7 +605,7 @@ export function App() {
             Workspace
             <ChevronRight size={12} />
             <span>
-              {page === "chat" ? currentConversation?.title || "Chat" : navigation.find((item) => item.id === page)?.label ??
+              {page === "chat" ? currentConversation?.title || "Chat" : page === "remoteChat" ? remote?.name || "Remote chat" : navigation.find((item) => item.id === page)?.label ??
                 (page === "connections" ? "Connections" : "Settings")}
             </span>
           </div>
@@ -585,7 +613,7 @@ export function App() {
             {!native && <span className="preview-badge">Browser preview</span>}
             <span className="local-badge">
               <LockKeyhole size={12} />
-              Local workspace
+              {page === "remoteChat" ? "Paired computer" : "Local workspace"}
             </span>
             <button
               className="notification-button"
@@ -637,7 +665,7 @@ export function App() {
                 <PageHeading
                   eyebrow="YOUR PERSONAL TEAM"
                   title="Your Sprites"
-                  description={data.orbits.length ? "Choose a Sprite to chat, or bring a team together." : "Create your first Sprite and make it your own."}
+                  description={spriteCount ? "Choose a Sprite to chat, or bring a team together." : "Create your first Sprite and make it your own."}
                 >
                   <button
                     className="button button-quiet"
@@ -714,8 +742,8 @@ export function App() {
                     <span className="stat-icon">
                       <OrbitIcon size={17} />
                     </span>
-                    <strong>{data.orbits.length}</strong>
-                    <span>{data.orbits.length === 1 ? "Sprite" : "Sprites"} in your team</span>
+                    <strong>{spriteCount}</strong>
+                    <span>{spriteCount === 1 ? "Sprite" : "Sprites"} in your team</span>
                   </div>
                   <div>
                     <span className="stat-icon green">
@@ -736,7 +764,7 @@ export function App() {
                 </div>
                 <div className="section-heading">
                   <h2>
-                    Meet your team <span>{data.orbits.length}</span>
+                    Meet your team <span>{spriteCount}</span>
                   </h2>
                   <div className="section-actions">
                     <div className="search-input">
@@ -871,6 +899,24 @@ export function App() {
                       </article>
                     );
                   })}
+                  {filteredRemote.map(sprite => <article className="orbit-card remote-sprite-card" key={remoteSpriteKey(sprite)}
+                    style={{ "--orbit-color": sprite.color } as CSSProperties}>
+                    <div className="orbit-card-top">
+                      <span className="status-pill"><span />{sprite.online ? "Host online" : "Host offline"}</span>
+                      <span className="remote-sprite-badge">Remote</span>
+                    </div>
+                    <div className="card-planet">
+                      <Planet identity={sprite.avatarSeed || sprite.spriteId} color={sprite.color} name={sprite.name} size={103} />
+                    </div>
+                    <h3>{sprite.name}</h3>
+                    {sprite.role && <span className="orbit-role">{sprite.role}</span>}
+                    {sprite.hostName && <p className="orbit-personality">{sprite.hostName}</p>}
+                    <div className="orbit-card-footer">
+                      <button onClick={() => openRemote(sprite)}>
+                        <MessageCircle size={15} /> Chat with {sprite.name} <ArrowRight size={14} />
+                      </button>
+                    </div>
+                  </article>)}
                   <button
                     className="add-orbit-card"
                     onClick={() => setDialog({ kind: "orbit" })}
@@ -888,7 +934,7 @@ export function App() {
                     </span>
                   </button>
                 </div>
-                {search && filteredOrbits.length === 0 && (
+                {search && filteredOrbits.length === 0 && filteredRemote.length === 0 && (
                   <p className="muted centered">No Sprites match “{search}”.</p>
                 )}
                 <div className="bottom-note">
@@ -918,6 +964,8 @@ export function App() {
                 </Empty>
               </div>
             ))}
+            {page === "remoteChat" && remote && <RemoteChat key={remoteSpriteKey(remote)} sprite={remote}
+              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")} />}
             {page === "projects" && (
               <div className="page-content">
                 <PageHeading

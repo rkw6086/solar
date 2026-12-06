@@ -26,11 +26,15 @@ mod project_location;
     )
 ))]
 mod relay_connections;
+#[cfg(feature = "desktop")]
+mod relay_host;
 #[cfg(all(
     feature = "relay-mobile",
     any(target_os = "android", target_os = "ios")
 ))]
 mod relay_mobile;
+#[cfg(feature = "desktop")]
+mod relay_remote;
 #[cfg(all(
     feature = "relay-mobile",
     any(target_os = "android", target_os = "ios")

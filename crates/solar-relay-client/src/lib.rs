@@ -1,3 +1,5 @@
+pub mod journal;
+
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

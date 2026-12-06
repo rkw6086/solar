@@ -573,6 +573,34 @@ impl Store {
         .collect()
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn recent_sprite_thread_tasks(
+        &self,
+        sprite_id: &str,
+        conversation_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Task>, String> {
+        let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let mut statement = state
+            .main
+            .prepare(
+                "SELECT data FROM documents WHERE kind='tasks'
+             AND json_extract(data,'$.spriteId')=?1 AND json_extract(data,'$.conversationId')=?2
+             ORDER BY updated_at DESC,id LIMIT ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![sprite_id, conversation_id, limit],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        })
+        .collect()
+    }
+
     pub fn remove(&self, kind: &str, id: &str) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         state.detach_memory_audience(kind, id)?;

@@ -337,3 +337,91 @@ fn pairing_approval_requires_the_pinned_owner_and_exact_applicant_certificate() 
             .is_err()
     );
 }
+
+#[test]
+fn desktop_targets_use_existing_sprite_request_payloads_without_changing_headless_json() {
+    let status = Payload::Status {
+        conversation_id: None,
+        before: None,
+        limit: Some(24),
+    };
+    let plain = serde_json::json!({ "type": "status", "limit": 24 });
+    assert_eq!(serde_json::to_value(&status).unwrap(), plain);
+
+    let addressed = Payload::for_sprite("sprite-one".into(), status.clone()).unwrap();
+    let wire = serde_json::to_value(&addressed).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "type": "forSprite", "spriteId": "sprite-one", "payload": plain,
+        })
+    );
+    let decoded: Payload = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        decoded.sprite_request().unwrap(),
+        Some(("sprite-one", &status))
+    );
+    assert_eq!(status.sprite_request().unwrap(), None);
+    assert!(Payload::for_sprite("../sprite-one".into(), Payload::Ping).is_err());
+    assert!(Payload::for_sprite("sprite-two".into(), addressed.clone()).is_err());
+    let invalid = Payload::ForSprite {
+        sprite_id: "sprite-two".into(),
+        payload: Box::new(addressed),
+    };
+    assert!(invalid.sprite_request().is_err());
+    assert!(
+        Payload::for_sprite("sprite-one".into(), Payload::Discover { expires_at: 100 }).is_err()
+    );
+}
+
+#[test]
+fn paired_hosts_encrypt_their_inventory_and_correlate_it_to_discovery() {
+    let client = Identity::generate(Role::Client);
+    let host = Identity::generate(Role::Owner);
+    let outsider = Identity::generate(Role::Client);
+    let request = client
+        .seal(host.public(), RELAY, &Payload::Discover { expires_at: 100 })
+        .unwrap();
+    assert_eq!(
+        host.open(&request, client.public(), RELAY).unwrap(),
+        Payload::Discover { expires_at: 100 }
+    );
+
+    let inventory = Payload::HostInventory {
+        request_id: request.id.clone(),
+        host_name: "Example personal desktop".into(),
+        version: "1.0.9".into(),
+        sprites: vec![
+            HostedSprite {
+                id: "sprite-one".into(),
+                name: "Private research Sprite".into(),
+                role: "Research".into(),
+                color: "#aabbcc".into(),
+                avatar_seed: "research".into(),
+            },
+            HostedSprite {
+                id: "sprite-two".into(),
+                name: "Private notes Sprite".into(),
+                role: "Notes".into(),
+                color: "#ccbbdd".into(),
+                avatar_seed: "notes".into(),
+            },
+        ],
+    };
+    let response = host.seal(client.public(), RELAY, &inventory).unwrap();
+    let wire = serde_json::to_string(&response).unwrap();
+    assert!(
+        !wire.contains("Private research Sprite") && !wire.contains("Example personal desktop")
+    );
+    assert!(outsider.open(&response, host.public(), RELAY).is_err());
+    let decoded = client.open(&response, host.public(), RELAY).unwrap();
+    assert_eq!(decoded.response_to(), Some(request.id.as_str()));
+    assert_eq!(decoded, inventory);
+    assert_eq!(
+        Payload::HostActivity {
+            sprite_ids: vec!["sprite-one".into()]
+        }
+        .response_to(),
+        None
+    );
+}

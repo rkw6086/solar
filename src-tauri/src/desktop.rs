@@ -1362,9 +1362,9 @@ pub fn run() {
                 crate::storage_root::prepare(&home_dir).map_err(std::io::Error::other)?;
             }
             crate::remote_logging::init(Some(&data_dir));
-            app.manage(crate::relay_connections::RelayConnections::new(
-                data_dir.join("relay"),
-            ));
+            let relay_connections =
+                crate::relay_connections::RelayConnections::new(data_dir.join("relay"));
+            app.manage(relay_connections.clone());
             let engine = Engine::open(data_dir).map_err(std::io::Error::other)?;
             crate::remote_logging::event(
                 "info",
@@ -1374,6 +1374,13 @@ pub fn run() {
             );
             let mut events = engine.subscribe();
             app.manage(engine.clone());
+            let remote = crate::relay_remote::RelayRemote::default();
+            app.manage(remote.clone());
+            remote.start(
+                app.handle().clone(),
+                relay_connections,
+                Arc::new(crate::relay_host::RelayHost::new(engine.clone())),
+            );
             crate::updates::setup(app.handle(), &engine);
             start_orbital_clock(app.handle().clone());
             let app_handle = app.handle().clone();
@@ -1669,6 +1676,13 @@ pub fn run() {
             crate::relay_connections::relay_approve_pairing,
             crate::relay_connections::relay_pairing_link,
             crate::relay_connections::relay_pairing_qr,
+            crate::relay_remote::relay_remote_sprites,
+            crate::relay_remote::relay_remote_threads,
+            crate::relay_remote::relay_remote_history,
+            crate::relay_remote::relay_remote_send,
+            crate::relay_remote::relay_remote_action,
+            crate::relay_remote::relay_remote_approval,
+            crate::relay_remote::relay_remote_attachment,
             widget_ready,
             get_bootstrap,
             get_orbit_cli_setup,

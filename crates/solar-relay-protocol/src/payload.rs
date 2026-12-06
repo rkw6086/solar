@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use crate::Error;
+
+/// How long a discovery request remains useful after it leaves a client.
+pub const DISCOVERY_TTL_SECS: i64 = 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachment {
@@ -17,6 +22,17 @@ pub enum TaskAction {
     Resume,
 }
 
+/// Display information published only inside a host's encrypted discovery response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostedSprite {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub color: String,
+    pub avatar_seed: String,
+}
+
 /// Endpoint-to-endpoint message. Serialize this only inside an encrypted envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -26,6 +42,24 @@ pub enum TaskAction {
     deny_unknown_fields
 )]
 pub enum Payload {
+    Discover {
+        expires_at: i64,
+    },
+    HostInventory {
+        request_id: String,
+        host_name: String,
+        version: String,
+        sprites: Vec<HostedSprite>,
+    },
+    /// A host can ask connected clients to refresh the affected Sprites' views.
+    HostActivity {
+        sprite_ids: Vec<String>,
+    },
+    /// Address one of the multiple Sprites on a paired desktop host.
+    ForSprite {
+        sprite_id: String,
+        payload: Box<Payload>,
+    },
     Ping,
     Pong {
         request_id: String,
@@ -95,4 +129,64 @@ pub enum Payload {
         task_id: String,
         action: TaskAction,
     },
+}
+
+impl Payload {
+    /// Identifies a reply to an earlier request envelope. Activity hints are unsolicited.
+    pub fn response_to(&self) -> Option<&str> {
+        match self {
+            Self::HostInventory { request_id, .. }
+            | Self::Pong { request_id }
+            | Self::ChatResult { request_id, .. } => Some(request_id),
+            Self::State { request_id, .. } | Self::File { request_id, .. } => request_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// A desktop host dispatches only ordinary Sprite requests inside `ForSprite`.
+    pub fn is_sprite_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Ping
+                | Self::Chat { .. }
+                | Self::Status { .. }
+                | Self::Threads { .. }
+                | Self::AttachmentRequest { .. }
+                | Self::FilePart { .. }
+                | Self::Approval { .. }
+                | Self::Action { .. }
+        )
+    }
+
+    pub fn for_sprite(sprite_id: String, payload: Self) -> Result<Self, Error> {
+        if !valid_sprite_target(&sprite_id) || !payload.is_sprite_request() {
+            return Err(Error::InvalidPayload);
+        }
+        Ok(Self::ForSprite {
+            sprite_id,
+            payload: Box::new(payload),
+        })
+    }
+
+    /// Validate routing after decoding an authenticated envelope from a peer.
+    pub fn sprite_request(&self) -> Result<Option<(&str, &Self)>, Error> {
+        match self {
+            Self::ForSprite { sprite_id, payload } => {
+                if !valid_sprite_target(sprite_id) || !payload.is_sprite_request() {
+                    return Err(Error::InvalidPayload);
+                }
+                Ok(Some((sprite_id, payload)))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn valid_sprite_target(id: &str) -> bool {
+    !id.is_empty()
+        && id == id.trim()
+        && id.len() <= 128
+        && !id.chars().any(char::is_control)
+        && !id.contains(['/', '\\'])
+        && !matches!(id, "." | "..")
 }

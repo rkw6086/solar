@@ -1,0 +1,121 @@
+.remote-sprite-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: .16rem .42rem;
+  border-radius: .33rem;
+  background: rgba(130, 176, 219, .13);
+  color: #b2cce4;
+  font-size: .67rem;
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.remote-sprite-card .orbit-card-top {
+  justify-content: space-between;
+}
+
+.remote-sprite-card .orbit-card-footer {
+  margin-top: auto;
+}
+
+.remote-chat .chat-header {
+  gap: .6rem;
+}
+
+.remote-thread-picker,
+.remote-history-control,
+.remote-run-row,
+.remote-approval,
+.remote-chat-status {
+  padding: .55rem 1.2rem;
+}
+
+.remote-thread-picker,
+.remote-thread-picker label,
+.remote-run-row,
+.remote-chat-status,
+.remote-composer-footer,
+.remote-draft-files li {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+
+.remote-thread-picker,
+.remote-thread-picker label,
+.remote-approval,
+.remote-composer {
+  min-width: 0;
+}
+
+.remote-thread-picker select {
+  max-width: min(22rem, 38vw);
+}
+
+.remote-thread-picker p,
+.remote-chat-error {
+  margin: .35rem 1.2rem;
+}
+
+.remote-approval {
+  border-top: 1px solid var(--border);
+}
+
+.remote-chat-status,
+.remote-run-row {
+  color: var(--muted, #9babb3);
+  font-size: .85rem;
+}
+
+.remote-attachment {
+  margin: .22rem .35rem .25rem 0;
+}
+
+.remote-composer {
+  display: grid;
+  gap: .42rem;
+  margin: .65rem 1.2rem 1rem;
+  padding: .64rem;
+  background: var(--surface, #1c2428);
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+}
+
+.remote-composer textarea {
+  width: 100%;
+  min-height: 3.5rem;
+  max-height: 10rem;
+  padding: .25rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.remote-composer-footer {
+  justify-content: space-between;
+}
+
+.remote-draft-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.remote-draft-files li {
+  max-width: 100%;
+  padding-left: .5rem;
+  background: rgba(130, 176, 219, .1);
+  border-radius: .32rem;
+  font-size: .78rem;
+}
+
+.remote-draft-files span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
