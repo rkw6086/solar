@@ -1376,11 +1376,9 @@ pub fn run() {
             app.manage(engine.clone());
             let remote = crate::relay_remote::RelayRemote::default();
             app.manage(remote.clone());
-            remote.start(
-                app.handle().clone(),
-                relay_connections,
-                Arc::new(crate::relay_host::RelayHost::new(engine.clone())),
-            );
+            let relay_host = Arc::new(crate::relay_host::RelayHost::new(engine.clone()));
+            app.manage(relay_host.clone());
+            remote.start(app.handle().clone(), relay_connections, relay_host);
             crate::updates::setup(app.handle(), &engine);
             start_orbital_clock(app.handle().clone());
             let app_handle = app.handle().clone();
@@ -1676,6 +1674,8 @@ pub fn run() {
             crate::relay_connections::relay_approve_pairing,
             crate::relay_connections::relay_pairing_link,
             crate::relay_connections::relay_pairing_qr,
+            crate::relay_remote::synchronization::relay_sync_status,
+            crate::relay_remote::synchronization::relay_sync,
             crate::relay_remote::relay_remote_sprites,
             crate::relay_remote::relay_remote_threads,
             crate::relay_remote::relay_remote_history,

@@ -430,7 +430,20 @@ impl Worker {
                 limit,
             } => {
                 let conversation_id = self.conversation(conversation_id.as_deref())?;
-                let state = self.bootstrap()?;
+                let mut state = self.bootstrap()?;
+                let resumable = self
+                    .engine
+                    .relay_thread_tasks(&self.sprite.id, &conversation_id)
+                    .map_err(as_error)?
+                    .into_iter()
+                    .find(|task| task.can_resume);
+                for task in &mut state.tasks {
+                    if task.conversation_id == conversation_id {
+                        task.can_resume = resumable
+                            .as_ref()
+                            .is_some_and(|resumable| resumable.id == task.id);
+                    }
+                }
                 let mut conversations = ordered_threads(state.conversations);
                 conversations.truncate(64);
                 let messages = self

@@ -39,6 +39,7 @@ import { useSolar } from "./useSolar";
 import { useAppVersion } from "./useAppVersion";
 import { McpConnectionCard } from "./components/McpConnectionCard";
 import { RelayPairingPanel } from "./components/RelayPairingPanel";
+import { RelaySyncControls } from "./components/RelaySyncControls";
 import { useUpdates } from "./components/useUpdates";
 import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
 import { activeTask, errorText, isProviderConfigured } from "./types";
@@ -965,7 +966,8 @@ export function App() {
               </div>
             ))}
             {page === "remoteChat" && remote && <RemoteChat key={remoteSpriteKey(remote)} sprite={remote}
-              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")} />}
+              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")}
+              syncControls={<RelaySyncControls compact />} />}
             {page === "projects" && (
               <div className="page-content">
                 <PageHeading

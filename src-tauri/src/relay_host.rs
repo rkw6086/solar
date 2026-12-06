@@ -59,7 +59,7 @@ impl RelayHost {
                 }
                 Ok(Some(Payload::HostInventory {
                     request_id: request_id.to_owned(),
-                    host_name: format!("Solar Desktop · {}", &host.id[..6]),
+                    host_name: host_name(&host.id),
                     version: env!("CARGO_PKG_VERSION").into(),
                     sprites: self.inventory()?,
                 }))
@@ -87,7 +87,7 @@ impl RelayHost {
             .collect())
     }
 
-    fn inventory(&self) -> Result<Vec<HostedSprite>, String> {
+    pub(crate) fn inventory(&self) -> Result<Vec<HostedSprite>, String> {
         let mut sprites = self.enabled_sprites()?;
         sprites.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         Ok(sprites
@@ -344,15 +344,9 @@ impl RelayHost {
         limit: Option<u16>,
     ) -> Result<Payload, String> {
         let conversation = self.conversation(&sprite.id, conversation_id)?;
-        let mut tasks: Vec<Task> =
-            self.engine
-                .store
-                .recent_sprite_thread_tasks(&sprite.id, &conversation.id, 100)?;
-        for task in &mut tasks {
-            if matches!(task.status.as_str(), "cancelled" | "interrupted") {
-                task.can_resume = self.engine.resumable_task(task.clone())?.is_some();
-            }
-        }
+        let tasks = self
+            .engine
+            .relay_thread_tasks(&sprite.id, &conversation.id)?;
         let task_ids: HashSet<_> = tasks.iter().map(|task| task.id.as_str()).collect();
         let approvals: Vec<_> = self
             .engine
@@ -465,6 +459,10 @@ fn belongs_to_sprite(conversation: &Conversation, sprite_id: &str) -> bool {
             .sprite_ids
             .iter()
             .any(|participant| participant == sprite_id)
+}
+
+pub(crate) fn host_name(host_id: &str) -> String {
+    format!("Solar Desktop · {}", host_id.get(..6).unwrap_or(host_id))
 }
 
 fn state(sprite: &Orbit, request_id: &str, details: Value) -> Payload {

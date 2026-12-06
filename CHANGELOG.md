@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- See Relay sync progress in Connections and remote chats. Sync immediately or use Force Resync to send, receive, or refresh the shared Sprite list in both directions.
+- Show only the current, recoverable run’s Resume button in remote chats, and refresh open chats when updates arrive during an earlier request.
 - Use Sprites from any desktop paired with the same Relay. Remote Sprites appear in Direct messages and Your Sprites, with access to chat, thread history, attachments, run controls, and tool approvals.
 - Pair Solar with a Relay from Connections using its URL. The mobile pairing screen can scan an owner-approved QR link.
 - Run Solar Relay and headless Sprites in Docker. Pair clients to exchange encrypted chat, thread history, tool approvals, and attachments. Deploy with Compose or Helm.

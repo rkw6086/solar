@@ -1,5 +1,7 @@
 use super::RemoteSprite;
 use crate::{relay_connections::ConnectedRelay, relay_host::RelayHost};
+use futures::{StreamExt, stream};
+use serde::Serialize;
 use serde_json::Value;
 use solar_relay_client::{
     RelayStatus, active_device,
@@ -9,7 +11,7 @@ use solar_relay_protocol::{
     DISCOVERY_TTL_SECS, Envelope, HostedSprite, Payload, PublicDevice, Role, Roster,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     sync::{
         Arc, Mutex,
@@ -17,7 +19,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::{Notify as Wake, RwLock, oneshot};
 
 pub(super) type Notify = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
 
@@ -26,10 +28,41 @@ const OFFLINE_PROBE_INTERVAL: Duration = Duration::from_secs(120);
 const ACTIVE_FOR: Duration = Duration::from_secs(50);
 const MAX_PENDING: usize = 128;
 const MAX_SPRITES_PER_HOST: usize = 128;
+const ROSTER_INTERVAL: Duration = Duration::from_secs(8);
+const ACTIVE_POLL: Duration = Duration::from_millis(300);
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(3);
+const MANUAL_PULL_TIMEOUT: Duration = Duration::from_secs(8);
+const MANUAL_CONCURRENCY: usize = 16;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "stage", rename_all = "camelCase")]
+pub(crate) enum ManualSyncProgress {
+    Checking,
+    Pulling { completed: usize, total: usize },
+    Publishing { completed: usize, total: usize },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManualSyncReport {
+    pub(super) peer_count: usize,
+    pub(super) pull_attempted: usize,
+    pub(super) responded: usize,
+    pub(super) publish_attempted: usize,
+    pub(super) published: usize,
+}
+
+struct ManualSync {
+    pull: bool,
+    publish: Option<Payload>,
+    progress: Arc<dyn Fn(ManualSyncProgress) + Send + Sync>,
+    result: oneshot::Sender<Result<ManualSyncReport, String>>,
+}
 
 struct Pending {
     sender: String,
     reply: oneshot::Sender<Payload>,
+    interactive: bool,
 }
 
 struct PendingRequest<'a> {
@@ -48,16 +81,34 @@ impl Drop for PendingRequest<'_> {
 struct Inventory {
     sprites: Vec<RemoteSprite>,
     checked_at: Instant,
+    sampled_at: i64,
+}
+
+struct VerifiedRoster {
+    roster: Arc<Roster>,
+    checked_at: Instant,
+}
+
+#[derive(Default)]
+struct InitialDiscovery {
+    started: bool,
+    pending: HashSet<String>,
+    total: usize,
 }
 
 pub(super) struct Session {
     pub(super) connection: ConnectedRelay,
     _inbox_lock: File,
     reachable: AtomicBool,
-    roster: RwLock<Option<Roster>>,
+    roster: RwLock<Option<VerifiedRoster>>,
     inventory: Mutex<HashMap<String, Inventory>>,
     probes: Mutex<HashMap<String, Instant>>,
     pending: Mutex<HashMap<String, Pending>>,
+    wake: Wake,
+    manual: Mutex<Option<ManualSync>>,
+    manual_running: AtomicBool,
+    activity_running: AtomicBool,
+    initial_discovery: Mutex<InitialDiscovery>,
 }
 
 impl Session {
@@ -81,6 +132,11 @@ impl Session {
                 inventory: Mutex::new(HashMap::new()),
                 probes: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
+                wake: Wake::new(),
+                manual: Mutex::new(None),
+                manual_running: AtomicBool::new(false),
+                activity_running: AtomicBool::new(false),
+                initial_discovery: Mutex::new(InitialDiscovery::default()),
             }),
             journal,
         ))
@@ -111,6 +167,65 @@ impl Session {
         result
     }
 
+    pub(super) fn initial_discovery_progress(&self) -> Option<(usize, usize)> {
+        let initial = self.initial_discovery.lock().ok()?;
+        if initial.pending.is_empty() {
+            return None;
+        }
+        Some((initial.total - initial.pending.len(), initial.total))
+    }
+
+    fn settle_initial_peer(&self, notify: &Notify, id: &str) {
+        if let Ok(mut initial) = self.initial_discovery.lock()
+            && initial.pending.remove(id)
+        {
+            notify("", None);
+        }
+    }
+
+    pub(super) fn request_sync(
+        &self,
+        pull: bool,
+        publish: Option<Payload>,
+        progress: Arc<dyn Fn(ManualSyncProgress) + Send + Sync>,
+    ) -> Result<oneshot::Receiver<Result<ManualSyncReport, String>>, String> {
+        self.require_current()?;
+        if self.manual_running.swap(true, Ordering::AcqRel) {
+            return Err("A Solar Relay sync is already in progress.".into());
+        }
+        let Ok(mut queued) = self.manual.lock() else {
+            self.manual_running.store(false, Ordering::Release);
+            return Err("Solar could not schedule the Relay sync.".into());
+        };
+        let (result, receiver) = oneshot::channel();
+        progress(ManualSyncProgress::Checking);
+        *queued = Some(ManualSync {
+            pull,
+            publish,
+            progress,
+            result,
+        });
+        self.wake.notify_one();
+        Ok(receiver)
+    }
+
+    pub(super) async fn wait_for_work(&self, delay: Duration) {
+        let interactive = self.manual_running.load(Ordering::Acquire)
+            || self
+                .pending
+                .lock()
+                .is_ok_and(|pending| pending.values().any(|request| request.interactive));
+        let delay = if interactive && self.reachable.load(Ordering::Acquire) {
+            delay.min(ACTIVE_POLL)
+        } else {
+            delay
+        };
+        tokio::select! {
+            _ = self.wake.notified() => (),
+            _ = tokio::time::sleep(delay) => (),
+        }
+    }
+
     pub(super) async fn target(
         &self,
         host_id: &str,
@@ -123,7 +238,7 @@ impl Session {
         let roster = self.roster.read().await;
         let peer = roster
             .as_ref()
-            .and_then(|roster| active_device(roster, host_id))
+            .and_then(|verified| active_device(&verified.roster, host_id))
             .ok_or("This host is no longer paired with Solar Relay.")?;
         let inventory = self
             .inventory
@@ -153,6 +268,11 @@ impl Session {
         if let Ok(mut pending) = self.pending.lock() {
             pending.clear();
         }
+        if let Ok(mut queued) = self.manual.lock()
+            && let Some(manual) = queued.take()
+        {
+            self.finish_manual(manual, Err("The Solar Relay connection changed.".into()));
+        }
         self.set_reachable(notify, false);
     }
 
@@ -163,6 +283,9 @@ impl Session {
         }
         if let Ok(mut probes) = self.probes.lock() {
             probes.clear();
+        }
+        if let Ok(mut initial) = self.initial_discovery.lock() {
+            *initial = InitialDiscovery::default();
         }
         self.retire(notify);
         notify("", None);
@@ -181,6 +304,16 @@ impl Session {
         request: Payload,
         wait: Duration,
     ) -> Result<Payload, String> {
+        self.call_inner(to, request, wait, true).await
+    }
+
+    async fn call_inner(
+        &self,
+        to: &PublicDevice,
+        request: Payload,
+        wait: Duration,
+        interactive: bool,
+    ) -> Result<Payload, String> {
         let envelope = self.seal(to, &request)?;
         let (sender, receiver) = oneshot::channel();
         {
@@ -196,6 +329,7 @@ impl Session {
                 Pending {
                     sender: to.id.clone(),
                     reply: sender,
+                    interactive,
                 },
             );
         }
@@ -205,6 +339,7 @@ impl Session {
         };
         let reply = tokio::time::timeout(wait, async {
             self.post(&envelope).await?;
+            self.wake.notify_one();
             receiver.await.map_err(|_| "The Relay request ended before the Sprite replied.".to_owned())
         }).await.map_err(|_| "The remote Sprite did not respond. Refresh its history before retrying a message or action.")??;
         self.require_current()?;
@@ -250,55 +385,125 @@ impl Session {
         host: &RelayHost,
         journal: &mut Journal,
     ) -> anyhow::Result<()> {
+        let manual = self.manual.lock().ok().and_then(|mut queued| queued.take());
+        let (roster, reconnected) = match self
+            .pull_mail(notify, host, journal, manual.is_some())
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(manual) = manual {
+                    self.finish_manual(
+                        manual,
+                        Err("Solar could not reach or verify Relay.".into()),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if let Some(manual) = manual {
+            let session = self.clone();
+            let notify = notify.clone();
+            let roster = roster.clone();
+            tokio::spawn(async move { session.run_manual(&notify, &roster, manual).await });
+        } else if !self.manual_running.load(Ordering::Acquire) {
+            self.probe_peers(notify, &roster);
+        }
+        self.publish_activity(host, &roster, reconnected);
+        Ok(())
+    }
+
+    async fn pull_mail(
+        &self,
+        notify: &Notify,
+        host: &RelayHost,
+        journal: &mut Journal,
+        force: bool,
+    ) -> anyhow::Result<(Arc<Roster>, bool)> {
         let relay = &self.connection.relay;
-        let roster = relay
-            .roster(&self.connection.data, &self.connection.trust)
-            .await?;
-        self.update_roster(notify, &roster).await;
+        let received = relay.inbox().await?;
         let reconnected = !self.reachable.load(Ordering::Acquire);
+        // Idle polls can reuse the verified roster. Before opening any queued
+        // envelope, re-check membership and revocations, as in the original pump.
+        let roster = self
+            .verified_roster(notify, force || reconnected || !received.is_empty())
+            .await?;
         self.set_reachable(notify, true);
-        self.probe_peers(notify, &roster);
         journal.remove_expired(chrono::Utc::now().timestamp())?;
-        self.flush(journal, &roster).await?;
-        for envelope in relay.inbox().await? {
+        let mut ack_ids = Vec::with_capacity(received.len());
+        let mut read_replies = Vec::new();
+        for envelope in received {
             self.require_current().map_err(anyhow::Error::msg)?;
             let sender = active_device(&roster, &envelope.from)
                 .filter(|peer| peer.id != relay.identity.public().id);
             if let Some(sender) = sender
                 && let Ok(payload) = relay.identity.open(&envelope, sender, &relay.audience)
+                && let Some(reply) = self
+                    .receive(notify, host, journal, &envelope, sender, payload)
+                    .await?
             {
-                self.receive(notify, host, journal, &envelope, sender, payload)
-                    .await?;
+                read_replies.push(reply);
             }
-            relay.ack(&envelope.id).await?;
+            ack_ids.push(envelope.id);
         }
-        self.flush(journal, &roster).await?;
-        let update = host.updates().ok().flatten().or_else(|| {
-            reconnected.then(|| Payload::HostActivity {
-                sprite_ids: Vec::new(),
-            })
-        });
-        if let Some(update) = update {
-            for peer in
-                peers(&roster, &relay.identity.public().id).filter(|peer| peer.role != Role::Sprite)
-            {
-                if let Ok(envelope) = self.seal(peer, &update) {
-                    // These are refresh hints. Durable replies have already been flushed.
-                    if let Err(error) = relay.post("/v1/messages", &envelope).await
-                        && error
-                            .downcast_ref::<RelayStatus>()
-                            .is_none_or(|status| status.0.is_server_error())
-                    {
-                        break;
-                    }
-                }
+
+        let send_reads = async {
+            let deliveries = stream::iter(read_replies)
+                .map(|reply: Envelope| async move { self.deliver(&reply).await })
+                .buffer_unordered(4);
+            tokio::pin!(deliveries);
+            while let Some(result) = deliveries.next().await {
+                result?;
             }
+            Ok::<_, anyhow::Error>(())
+        };
+        let durable = self.flush(journal, &roster);
+        tokio::try_join!(send_reads, durable)?;
+        if !ack_ids.is_empty() {
+            relay
+                .post("/v1/ack", &solar_relay_protocol::Ack { ids: ack_ids })
+                .await?;
+            // Drain a backlog without waiting a full idle poll between batches.
+            self.wake.notify_one();
         }
-        Ok(())
+        Ok((roster, reconnected))
     }
 
-    async fn update_roster(&self, notify: &Notify, roster: &Roster) {
-        *self.roster.write().await = Some(roster.clone());
+    async fn verified_roster(&self, notify: &Notify, refresh: bool) -> anyhow::Result<Arc<Roster>> {
+        if !refresh
+            && let Some(verified) = self.roster.read().await.as_ref()
+            && verified.checked_at.elapsed() < ROSTER_INTERVAL
+        {
+            return Ok(verified.roster.clone());
+        }
+        let relay = &self.connection.relay;
+        let roster = Arc::new(
+            relay
+                .roster(&self.connection.data, &self.connection.trust)
+                .await?,
+        );
+        self.update_roster(notify, &roster).await;
+        Ok(roster)
+    }
+
+    async fn update_roster(&self, notify: &Notify, roster: &Arc<Roster>) {
+        *self.roster.write().await = Some(VerifiedRoster {
+            roster: roster.clone(),
+            checked_at: Instant::now(),
+        });
+        if let Ok(mut initial) = self.initial_discovery.lock() {
+            if initial.started {
+                initial
+                    .pending
+                    .retain(|id| active_device(roster, id).is_some());
+            } else {
+                initial.started = true;
+                initial.pending = peers(roster, &self.connection.relay.identity.public().id)
+                    .map(|peer| peer.id.clone())
+                    .collect();
+                initial.total = initial.pending.len();
+            }
+        }
         if let Ok(mut probes) = self.probes.lock() {
             probes.retain(|id, _| active_device(roster, id).is_some());
         }
@@ -319,7 +524,7 @@ impl Session {
         envelope: &Envelope,
         sender: &PublicDevice,
         payload: Payload,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<Envelope>> {
         if let Some(id) = payload.response_to() {
             if let Ok(mut pending) = self.pending.lock()
                 && pending
@@ -329,7 +534,7 @@ impl Session {
             {
                 let _ = request.reply.send(payload);
             }
-            return Ok(());
+            return Ok(None);
         }
         match payload {
             Payload::Discover { .. } | Payload::ForSprite { .. } if sender.role != Role::Sprite => {
@@ -347,7 +552,7 @@ impl Session {
                 };
                 let receipt = durable.then(|| journal.receive(envelope)).transpose()?;
                 let reply = match receipt {
-                    Some(Receipt::Complete) => return Ok(()),
+                    Some(Receipt::Complete) => return Ok(None),
                     Some(Receipt::Uncertain) => Some(request_error(
                         &envelope.id,
                         "The host could not confirm the previous request. Refresh the Sprite before retrying.",
@@ -380,9 +585,26 @@ impl Session {
                 };
                 if durable {
                     journal.complete(&envelope.id, reply.as_ref())?;
-                } else if let Some(reply) = reply {
-                    // Read-only requests can be repeated without recording a receipt.
-                    let _ = relay.post("/v1/messages", &reply).await;
+                } else {
+                    // Read replies are delivered together before acknowledging the batch.
+                    return Ok(reply);
+                }
+            }
+            snapshot @ Payload::HostSnapshot { expires_at, .. } if sender.role != Role::Sprite => {
+                let now = chrono::Utc::now().timestamp();
+                if expires_at > now
+                    && expires_at <= now + DISCOVERY_TTL_SECS + 10
+                    && self
+                        .record_inventory(
+                            notify,
+                            sender,
+                            snapshot,
+                            expires_at - DISCOVERY_TTL_SECS,
+                            true,
+                        )
+                        .await
+                {
+                    self.settle_initial_peer(notify, &sender.id);
                 }
             }
             Payload::HostActivity { sprite_ids } if sender.role != Role::Sprite => {
@@ -391,6 +613,7 @@ impl Session {
                         probes.remove(&sender.id);
                     }
                     notify(&sender.id, None);
+                    self.wake.notify_one();
                 }
                 if let Ok(inventory) = self.inventory.lock()
                     && let Some(host) = inventory.get(&sender.id)
@@ -412,31 +635,199 @@ impl Session {
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
+    }
+
+    async fn deliver(&self, envelope: &Envelope) -> anyhow::Result<bool> {
+        self.require_current().map_err(anyhow::Error::msg)?;
+        // Leave time for large attachment replies without letting failed small
+        // deliveries hold up the next batch.
+        let extra = (envelope.ciphertext.len() / (256 * 1024)).min(27) as u64;
+        let delivery = self.connection.relay.post("/v1/messages", envelope);
+        match tokio::time::timeout(DELIVERY_TIMEOUT + Duration::from_secs(extra), delivery).await {
+            Ok(Ok(())) => Ok(true),
+            Ok(Err(error))
+                if error.downcast_ref::<RelayStatus>().is_some_and(|status| {
+                    matches!(
+                        status.0,
+                        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                    )
+                }) =>
+            {
+                Err(error)
+            }
+            _ => Ok(false),
+        }
     }
 
     async fn flush(&self, journal: &mut Journal, roster: &Roster) -> anyhow::Result<()> {
-        let relay = &self.connection.relay;
         let mut after = 0;
-        for _ in 0..32 {
+        let mut pending = Vec::new();
+        // Only the oldest reply per recipient is selected by Journal. Deliver
+        // across recipients concurrently, preserving each recipient's order.
+        for _ in 0..8 {
             let Some((rowid, envelope)) = journal.pending_after(after)? else {
                 break;
             };
             after = rowid;
-            if active_device(roster, &envelope.to).is_some()
-                && let Err(error) = relay.post("/v1/messages", &envelope).await
-            {
-                if error
-                    .downcast_ref::<RelayStatus>()
-                    .is_some_and(|status| status.0 == reqwest::StatusCode::INSUFFICIENT_STORAGE)
-                {
-                    continue;
-                }
-                return Err(error);
+            if active_device(roster, &envelope.to).is_some() {
+                pending.push(envelope);
+            } else {
+                journal.sent(&envelope.id)?;
             }
-            journal.sent(&envelope.id)?;
+        }
+        let deliveries = stream::iter(pending)
+            .map(|envelope| async move {
+                self.deliver(&envelope)
+                    .await
+                    .map(|delivered| (envelope.id, delivered))
+            })
+            .buffer_unordered(4);
+        tokio::pin!(deliveries);
+        while let Some(result) = deliveries.next().await {
+            let (id, delivered) = result?;
+            if delivered {
+                journal.sent(&id)?;
+                self.wake.notify_one();
+            }
         }
         Ok(())
+    }
+
+    fn publish_activity(self: &Arc<Self>, host: &RelayHost, roster: &Roster, reconnected: bool) {
+        if self.activity_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let update = host.updates().ok().flatten().or_else(|| {
+            reconnected.then(|| Payload::HostActivity {
+                sprite_ids: Vec::new(),
+            })
+        });
+        let Some(update) = update else {
+            self.activity_running.store(false, Ordering::Release);
+            return;
+        };
+        let recipients = peers(roster, &self.connection.relay.identity.public().id)
+            .filter(|peer| peer.role != Role::Sprite)
+            .cloned()
+            .collect::<Vec<_>>();
+        let session = self.clone();
+        tokio::spawn(async move {
+            let update = Arc::new(update);
+            let sends = stream::iter(recipients)
+                .map(|peer: PublicDevice| {
+                    let session = session.clone();
+                    let update = update.clone();
+                    async move { session.publish_to(&peer, &update).await }
+                })
+                .buffer_unordered(8);
+            tokio::pin!(sends);
+            while sends.next().await.is_some() {}
+            session.activity_running.store(false, Ordering::Release);
+        });
+    }
+
+    async fn publish_to(&self, peer: &PublicDevice, snapshot: &Payload) -> bool {
+        if self
+            .roster
+            .read()
+            .await
+            .as_ref()
+            .and_then(|state| active_device(&state.roster, &peer.id))
+            != Some(peer)
+        {
+            return false;
+        }
+        match self.seal(peer, snapshot) {
+            Ok(envelope) => self.deliver(&envelope).await.unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
+    async fn run_manual(self: &Arc<Self>, notify: &Notify, roster: &Roster, manual: ManualSync) {
+        let peers = peers(roster, &self.connection.relay.identity.public().id)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut report = ManualSyncReport {
+            peer_count: peers.len(),
+            pull_attempted: 0,
+            responded: 0,
+            publish_attempted: 0,
+            published: 0,
+        };
+        if let Some(snapshot) = &manual.publish {
+            let snapshot = Arc::new(snapshot.clone());
+            let desktops = peers
+                .iter()
+                .filter(|peer| peer.role != Role::Sprite)
+                .cloned()
+                .collect::<Vec<_>>();
+            let total = desktops.len();
+            (manual.progress)(ManualSyncProgress::Publishing {
+                completed: 0,
+                total,
+            });
+            let sends = stream::iter(desktops)
+                .map(|peer: PublicDevice| {
+                    let session = self.clone();
+                    let snapshot = snapshot.clone();
+                    async move { session.publish_to(&peer, &snapshot).await }
+                })
+                .buffer_unordered(MANUAL_CONCURRENCY);
+            tokio::pin!(sends);
+            while let Some(published) = sends.next().await {
+                report.publish_attempted += 1;
+                report.published += usize::from(published);
+                (manual.progress)(ManualSyncProgress::Publishing {
+                    completed: report.publish_attempted,
+                    total,
+                });
+            }
+        }
+        if manual.pull {
+            let total = peers.len();
+            (manual.progress)(ManualSyncProgress::Pulling {
+                completed: 0,
+                total,
+            });
+            let probes = stream::iter(peers)
+                .map(|peer: PublicDevice| {
+                    let session = self.clone();
+                    let notify = notify.clone();
+                    async move {
+                        let now = chrono::Utc::now().timestamp();
+                        let responded = match session
+                            .call(&peer, discovery_request(&peer, now), MANUAL_PULL_TIMEOUT)
+                            .await
+                        {
+                            Ok(reply) => {
+                                session
+                                    .record_inventory(&notify, &peer, reply, now, true)
+                                    .await
+                            }
+                            Err(_) => false,
+                        };
+                        session.settle_initial_peer(&notify, &peer.id);
+                        responded
+                    }
+                })
+                .buffer_unordered(MANUAL_CONCURRENCY);
+            tokio::pin!(probes);
+            while let Some(responded) = probes.next().await {
+                report.pull_attempted += 1;
+                report.responded += usize::from(responded);
+                (manual.progress)(ManualSyncProgress::Pulling {
+                    completed: report.pull_attempted,
+                    total,
+                });
+            }
+        }
+        self.finish_manual(manual, self.require_current().map(|()| report));
+    }
+
+    fn finish_manual(&self, manual: ManualSync, result: Result<ManualSyncReport, String>) {
+        self.manual_running.store(false, Ordering::Release);
+        let _ = manual.result.send(result);
     }
 
     fn probe_peers(self: &Arc<Self>, notify: &Notify, roster: &Roster) {
@@ -455,31 +846,39 @@ impl Session {
             let session = self.clone();
             let notify = notify.clone();
             tokio::spawn(async move {
-                let request = if peer.role == Role::Sprite {
-                    Payload::Status {
-                        conversation_id: None,
-                        before: None,
-                        limit: Some(1),
-                    }
-                } else {
-                    Payload::Discover {
-                        expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
-                    }
-                };
-                if let Ok(reply) = session.call(&peer, request, Duration::from_secs(18)).await {
-                    session.record_inventory(&notify, &peer, reply).await;
+                let now = chrono::Utc::now().timestamp();
+                let request = discovery_request(&peer, now);
+                if let Ok(reply) = session
+                    .call_inner(&peer, request, Duration::from_secs(18), false)
+                    .await
+                {
+                    session
+                        .record_inventory(&notify, &peer, reply, now, false)
+                        .await;
                 } else if let Ok(mut probes) = session.probes.lock()
                     && probes.get(&peer.id) == Some(&next)
                 {
-                    probes.insert(peer.id, Instant::now() + OFFLINE_PROBE_INTERVAL);
+                    probes.insert(peer.id.clone(), Instant::now() + OFFLINE_PROBE_INTERVAL);
                 }
+                session.settle_initial_peer(&notify, &peer.id);
             });
         }
     }
 
-    async fn record_inventory(&self, notify: &Notify, peer: &PublicDevice, reply: Payload) {
+    async fn record_inventory(
+        &self,
+        notify: &Notify,
+        peer: &PublicDevice,
+        reply: Payload,
+        sampled_at: i64,
+        force_notify: bool,
+    ) -> bool {
+        let snapshot = matches!(&reply, Payload::HostSnapshot { .. });
         let sprites: Vec<RemoteSprite> = match reply {
             Payload::HostInventory {
+                host_name, sprites, ..
+            }
+            | Payload::HostSnapshot {
                 host_name, sprites, ..
             } if peer.role != Role::Sprite => {
                 let host_name = display_text(&host_name, 80, "Solar desktop");
@@ -493,7 +892,7 @@ impl Session {
                 if peer.role == Role::Sprite && details["kind"] == "status" =>
             {
                 let Some(id) = member_string(&details, "spriteId") else {
-                    return;
+                    return false;
                 };
                 display_sprite(
                     &peer.id,
@@ -515,19 +914,30 @@ impl Session {
                 .into_iter()
                 .collect()
             }
-            _ => return,
+            _ => return false,
         };
         let roster = self.roster.read().await;
         if roster
             .as_ref()
-            .and_then(|roster| active_device(roster, &peer.id))
+            .and_then(|state| active_device(&state.roster, &peer.id))
             != Some(peer)
         {
-            return;
+            return false;
         }
         let Ok(mut inventory) = self.inventory.lock() else {
-            return;
+            return false;
         };
+        if let Some(previous) = inventory.get_mut(&peer.id)
+            && (previous.sampled_at > sampled_at || (snapshot && previous.sampled_at == sampled_at))
+        {
+            if !snapshot {
+                previous.checked_at = Instant::now();
+                if force_notify {
+                    notify(&peer.id, None);
+                }
+            }
+            return !snapshot;
+        }
         let changed = inventory.get(&peer.id).is_none_or(|previous| {
             previous.sprites != sprites || previous.checked_at.elapsed() >= ACTIVE_FOR
         });
@@ -536,10 +946,26 @@ impl Session {
             Inventory {
                 sprites,
                 checked_at: Instant::now(),
+                sampled_at,
             },
         );
-        if changed {
+        if changed || force_notify {
             notify(&peer.id, None);
+        }
+        true
+    }
+}
+
+fn discovery_request(peer: &PublicDevice, now: i64) -> Payload {
+    if peer.role == Role::Sprite {
+        Payload::Status {
+            conversation_id: None,
+            before: None,
+            limit: Some(1),
+        }
+    } else {
+        Payload::Discover {
+            expires_at: now + DISCOVERY_TTL_SECS,
         }
     }
 }

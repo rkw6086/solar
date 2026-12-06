@@ -573,7 +573,6 @@ impl Store {
         .collect()
     }
 
-    #[cfg(feature = "desktop")]
     pub(crate) fn recent_sprite_thread_tasks(
         &self,
         sprite_id: &str,

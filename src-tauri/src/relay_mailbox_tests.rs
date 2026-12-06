@@ -1,7 +1,11 @@
-use super::{RelayConnections, RelayHost, Session, mailbox::Notify, sprite_call};
+use super::{
+    RelayConnections, RelayHost, Session,
+    mailbox::{ManualSyncProgress, Notify},
+    sprite_call,
+};
 use crate::{engine::Engine, test_support::add_assistant};
 use solar_relay_client::{Relay, Trust};
-use solar_relay_protocol::Payload;
+use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedSprite, Payload};
 use std::{
     collections::HashSet,
     path::Path,
@@ -96,8 +100,112 @@ pub(crate) async fn verify_pairing_mailboxes(
         assert!(status["conversationId"].as_str().is_some());
         assert_eq!(threads["kind"], "threads");
         assert_eq!(threads["conversations"][0]["leadSpriteId"], "assistant");
-        let announced = announced.lock().unwrap();
-        assert!(announced.contains(&owner_id) && announced.contains(&viewer_id));
+        assert!({
+            let announced = announced.lock().unwrap();
+            announced.contains(&owner_id) && announced.contains(&viewer_id)
+        });
+
+        // Wait for a new timestamp so the genuinely newer directed push is
+        // distinguishable from the preceding discovery sample.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sent_at = chrono::Utc::now().timestamp();
+        let snapshot = |name: &str, time: i64| Payload::HostSnapshot {
+            host_name: "Test owner".into(),
+            version: "test".into(),
+            sprites: vec![HostedSprite {
+                id: expected_sprite.into(),
+                name: name.into(),
+                role: "Assistant".into(),
+                color: "#445566".into(),
+                avatar_seed: expected_sprite.into(),
+            }],
+            expires_at: time + DISCOVERY_TTL_SECS,
+        };
+        let progress = Arc::new(Mutex::new(Vec::new()));
+        let updates = progress.clone();
+        let capture = Arc::new(move |event| updates.lock().unwrap().push(event));
+        let publish = owner
+            .request_sync(
+                false,
+                Some(snapshot("Published Sprite", sent_at)),
+                capture.clone(),
+            )
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                publish.peer_count,
+                publish.pull_attempted,
+                publish.publish_attempted,
+                publish.published
+            ),
+            (1, 0, 1, 1)
+        );
+        assert!(progress.lock().unwrap().iter().any(|event| matches!(
+            event,
+            ManualSyncProgress::Publishing {
+                completed: 1,
+                total: 1
+            }
+        )));
+        while !viewer
+            .sprites()
+            .iter()
+            .any(|sprite| sprite.name == "Published Sprite")
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+
+        let publish = owner
+            .request_sync(
+                false,
+                Some(snapshot("Older Sprite", sent_at - 1)),
+                capture.clone(),
+            )
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(publish.published, 1);
+        while !viewer.connection.relay.inbox().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(
+            viewer
+                .sprites()
+                .iter()
+                .any(|sprite| sprite.name == "Published Sprite")
+        );
+
+        let pull = viewer
+            .request_sync(true, None, capture)
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                pull.peer_count,
+                pull.pull_attempted,
+                pull.responded,
+                pull.publish_attempted
+            ),
+            (1, 1, 1, 0)
+        );
+        assert!(progress.lock().unwrap().iter().any(|event| matches!(
+            event,
+            ManualSyncProgress::Pulling {
+                completed: 1,
+                total: 1
+            }
+        )));
+        assert!(viewer.sprites().iter().any(|sprite| {
+            sprite.host_id == owner_id
+                && sprite.sprite_id == expected_sprite
+                && sprite.name != "Published Sprite"
+        }));
     };
     let pump = async {
         loop {

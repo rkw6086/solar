@@ -51,6 +51,13 @@ pub enum Payload {
         version: String,
         sprites: Vec<HostedSprite>,
     },
+    /// A fresh full inventory published by a paired desktop without a request.
+    HostSnapshot {
+        host_name: String,
+        version: String,
+        sprites: Vec<HostedSprite>,
+        expires_at: i64,
+    },
     /// A host can ask connected clients to refresh the affected Sprites' views.
     HostActivity {
         sprite_ids: Vec<String>,

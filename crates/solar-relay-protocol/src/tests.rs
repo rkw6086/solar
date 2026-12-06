@@ -425,3 +425,24 @@ fn paired_hosts_encrypt_their_inventory_and_correlate_it_to_discovery() {
         None
     );
 }
+
+#[test]
+fn a_full_push_is_encrypted_and_does_not_need_a_pending_request() {
+    let host = Identity::generate(Role::Owner);
+    let client = Identity::generate(Role::Client);
+    let snapshot = Payload::HostSnapshot {
+        host_name: "Example desktop".into(),
+        version: "1.0.9".into(),
+        sprites: Vec::new(),
+        expires_at: 100,
+    };
+    let envelope = host.seal(client.public(), RELAY, &snapshot).unwrap();
+    assert!(
+        !serde_json::to_string(&envelope)
+            .unwrap()
+            .contains("Example desktop")
+    );
+    let decoded = client.open(&envelope, host.public(), RELAY).unwrap();
+    assert_eq!(decoded.response_to(), None);
+    assert_eq!(decoded, snapshot);
+}

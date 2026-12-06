@@ -1,6 +1,8 @@
 //! One mailbox for a paired desktop, shared by the viewer and the Sprite host.
 #[path = "relay_mailbox.rs"]
 mod mailbox;
+#[path = "relay_sync.rs"]
+pub(crate) mod synchronization;
 #[cfg(test)]
 #[path = "relay_mailbox_tests.rs"]
 mod tests;
@@ -34,6 +36,7 @@ use std::{
     },
     time::Duration,
 };
+use synchronization::{SyncPhase, Synchronization};
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tokio::sync::RwLock;
 
@@ -47,6 +50,7 @@ pub(crate) struct RelayRemote(Arc<RemoteInner>);
 struct RemoteInner {
     started: AtomicBool,
     session: RwLock<Option<Arc<Session>>>,
+    synchronization: Synchronization,
 }
 
 impl RelayRemote {
@@ -60,8 +64,10 @@ impl RelayRemote {
             return;
         }
         let remote = self.clone();
-        let notify: mailbox::Notify =
-            Arc::new(move |host_id, sprite_id| announce(&app, host_id, sprite_id));
+        let notify: mailbox::Notify = {
+            let app = app.clone();
+            Arc::new(move |host_id, sprite_id| announce(&app, host_id, sprite_id))
+        };
         tauri::async_runtime::spawn(async move {
             let mut open_failure = None;
             loop {
@@ -79,12 +85,18 @@ impl RelayRemote {
                     }
                     Ok(None) => {
                         open_failure = None;
+                        remote.0.synchronization.background(
+                            &app,
+                            SyncPhase::Unpaired,
+                            "Pair this computer to sync Sprites.",
+                        );
                         tokio::time::sleep(POLL_INTERVAL).await;
                         continue;
                     }
                     Err(phase) => {
                         if open_failure != Some(phase) {
                             report_mailbox(false, phase);
+                            remote.0.synchronization.background(&app, SyncPhase::Unavailable, "Solar could not open the Relay connection. It will retry automatically.");
                             open_failure = Some(phase);
                         }
                         tokio::time::sleep(POLL_INTERVAL).await;
@@ -92,12 +104,32 @@ impl RelayRemote {
                     }
                 };
                 *remote.0.session.write().await = Some(session.clone());
+                remote.0.synchronization.background(
+                    &app,
+                    SyncPhase::Connecting,
+                    "Connecting to Relay and checking paired devices…",
+                );
                 let mut delay = POLL_INTERVAL;
                 let mut previous = None;
                 while session.connection.is_current() {
                     let result = session.sync(&notify, &host, &mut journal).await;
                     let ok = result.is_ok();
                     if previous != Some(ok) {
+                        if ok {
+                            if previous.is_some() {
+                                remote.0.synchronization.background(
+                                    &app,
+                                    SyncPhase::Connecting,
+                                    "Relay reconnected. Checking for remote Sprites…",
+                                );
+                            }
+                        } else {
+                            remote.0.synchronization.background(
+                                &app,
+                                SyncPhase::Unavailable,
+                                "Solar can’t reach Relay. It will retry automatically.",
+                            );
+                        }
                         report_mailbox(
                             ok,
                             if previous.is_none() {
@@ -107,6 +139,12 @@ impl RelayRemote {
                             },
                         );
                         previous = Some(ok);
+                    }
+                    if ok {
+                        remote
+                            .0
+                            .synchronization
+                            .initial_discovery(&app, session.initial_discovery_progress());
                     }
                     if let Err(error) = result {
                         session.set_reachable(&notify, false);
@@ -122,11 +160,16 @@ impl RelayRemote {
                     } else {
                         delay = POLL_INTERVAL;
                     }
-                    tokio::time::sleep(delay).await;
+                    session.wait_for_work(delay).await;
                 }
                 *remote.0.session.write().await = None;
                 session.retire(&notify);
                 notify("", None);
+                remote.0.synchronization.background(
+                    &app,
+                    SyncPhase::Unpaired,
+                    "Pair this computer to sync Sprites.",
+                );
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
         });

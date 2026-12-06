@@ -828,6 +828,57 @@ impl Engine {
         self.enqueue_resume(task_id, false)
     }
 
+    pub fn relay_thread_tasks(
+        &self,
+        sprite_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<Task>, String> {
+        let mut tasks = self
+            .store
+            .recent_sprite_thread_tasks(sprite_id, conversation_id, 100)?;
+        for task in &mut tasks {
+            task.can_resume = false;
+        }
+        let conversation = self
+            .store
+            .get::<Conversation>("conversations", conversation_id)?;
+        if !conversation
+            .is_some_and(|chat| chat.lead_sprite_id == sprite_id && Self::resumable_chat(&chat))
+        {
+            return Ok(tasks);
+        }
+
+        // Each remote thread offers one recovery action for its newest eligible input.
+        let mut latest: Option<(usize, Option<i64>)> = None;
+        for (index, task) in tasks.iter().enumerate() {
+            let Some(input_id) = task.user_message_id.as_deref() else {
+                continue;
+            };
+            if !matches!(task.status.as_str(), "cancelled" | "interrupted")
+                || self.store.resume_superseded(task)?
+            {
+                continue;
+            }
+            let order = self.store.input_order(conversation_id, input_id)?;
+            if latest.is_none_or(|(previous, previous_order)| {
+                let previous = &tasks[previous];
+                (order, &task.created_at, &task.id)
+                    > (previous_order, &previous.created_at, &previous.id)
+            }) {
+                latest = Some((index, order));
+            }
+        }
+        if let Some((index, _)) = latest {
+            let task = &mut tasks[index];
+            task.can_resume = !self
+                .active
+                .lock()
+                .map_err(|_| "Task lock unavailable")?
+                .contains_key(&task.id);
+        }
+        Ok(tasks)
+    }
+
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn resumable_task(&self, mut task: Task) -> Result<Option<Task>, String> {
         if !matches!(task.status.as_str(), "cancelled" | "interrupted")
@@ -4137,6 +4188,79 @@ mod tests {
             history[0].content,
             MessageContent::Text("Current instruction".into())
         );
+    }
+
+    #[test]
+    fn relay_thread_offers_only_the_latest_eligible_stopped_run() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let chat = engine.open_main_thread("assistant").unwrap();
+        let old = engine
+            .message(&chat.id, None, "user", "Earlier request".into())
+            .unwrap();
+        let current = engine
+            .message(&chat.id, None, "user", "Current request".into())
+            .unwrap();
+        for (id, status, input, created_at) in [
+            ("stale", "cancelled", &old.id, "2099-01-04T00:00:00Z"),
+            (
+                "duplicate",
+                "cancelled",
+                &current.id,
+                "2099-01-01T00:00:00Z",
+            ),
+            ("latest", "interrupted", &current.id, "2099-01-02T00:00:00Z"),
+            (
+                "completed",
+                "completed",
+                &current.id,
+                "2099-01-03T00:00:00Z",
+            ),
+        ] {
+            let task = Task {
+                id: id.into(),
+                conversation_id: chat.id.clone(),
+                sprite_id: "assistant".into(),
+                status: status.into(),
+                summary: String::new(),
+                error: None,
+                created_at: created_at.into(),
+                user_message_id: Some(input.clone()),
+                can_resume: true,
+                resumed_from_task_id: None,
+                automatic_resume: false,
+            };
+            engine.store.put("tasks", &task.id, &task).unwrap();
+        }
+
+        let projected = engine.relay_thread_tasks("assistant", &chat.id).unwrap();
+        assert_eq!(projected.len(), 4);
+        assert_eq!(
+            projected
+                .iter()
+                .filter(|task| task.can_resume)
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["latest"]
+        );
+
+        engine
+            .active
+            .lock()
+            .unwrap()
+            .insert("latest".into(), CancellationToken::new());
+        let projected = engine.relay_thread_tasks("assistant", &chat.id).unwrap();
+        assert!(projected.iter().all(|task| !task.can_resume));
+        engine.active.lock().unwrap().remove("latest");
+
+        engine
+            .message(&chat.id, None, "user", "A newer accepted request".into())
+            .unwrap();
+        let projected = engine.relay_thread_tasks("assistant", &chat.id).unwrap();
+        assert_eq!(projected.len(), 4);
+        assert!(projected.iter().all(|task| !task.can_resume));
+        assert!(engine.task("completed").unwrap().unwrap().can_resume);
     }
 
     #[test]
