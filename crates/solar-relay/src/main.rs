@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod pairing;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -62,6 +63,7 @@ enum RelayError {
     Conflict(&'static str),
     Missing(&'static str),
     Full(&'static str),
+    RateLimited(&'static str),
     TooLarge,
     UploadTimeout,
     Storage(rusqlite::Error),
@@ -91,6 +93,7 @@ impl IntoResponse for RelayError {
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Missing(message) => (StatusCode::NOT_FOUND, message),
             Self::Full(message) => (StatusCode::INSUFFICIENT_STORAGE, message),
+            Self::RateLimited(message) => (StatusCode::TOO_MANY_REQUESTS, message),
             Self::TooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Message exceeds the relay limit.",
@@ -182,6 +185,7 @@ fn router(state: AppState) -> Router {
         )
         .route("/v1/setup/qr", post(setup_qr))
         .route("/v1/claim", post(claim))
+        .merge(pairing::routes())
         .route("/v1/members", get(list_members).post(set_member))
         .route("/v1/inbox", get(inbox))
         .route("/v1/ack", post(acknowledge))
@@ -211,7 +215,7 @@ async fn setup(State(state): State<AppState>) -> Result<Response> {
         .transaction(|connection| Ok(store::owner(connection)?.is_some()))
         .await?;
     let message = if claimed {
-        "This Relay is paired. Use a paired Solar client to add another device."
+        "Enter this Relay URL in Solar. Confirm the matching pairing code on the owner device."
     } else {
         "Open the private pairing link from your administrator to show the QR code."
     };
@@ -287,10 +291,7 @@ async fn set_member(
     state
         .store
         .transaction(move |connection| {
-            let owner = signed.authorize(connection, &config.public_url, &body)?;
-            if owner.role != Role::Owner {
-                return Err(RelayError::Forbidden);
-            }
+            let owner = signed.authorize_owner(connection, &config.public_url, &body)?;
             let certificate: Membership = parse(&body)?;
             certificate
                 .verify(&owner, &config.public_url)
@@ -449,15 +450,36 @@ impl SignedRequest {
         audience: &str,
         body: &[u8],
     ) -> Result<PublicDevice> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| RelayError::Internal)?
-            .as_secs() as i64;
         let device = store::active_member(connection, &self.credentials.device)?
             .ok_or(RelayError::Unauthorized)?;
+        self.authorize_device(connection, audience, body, &device, unix_time()?)?;
+        Ok(device)
+    }
+
+    fn authorize_owner(
+        &self,
+        connection: &Connection,
+        audience: &str,
+        body: &[u8],
+    ) -> Result<PublicDevice> {
+        let device = self.authorize(connection, audience, body)?;
+        if device.role != Role::Owner {
+            return Err(RelayError::Forbidden);
+        }
+        Ok(device)
+    }
+
+    fn authorize_device(
+        &self,
+        connection: &Connection,
+        audience: &str,
+        body: &[u8],
+        device: &PublicDevice,
+        now: i64,
+    ) -> Result<()> {
         self.credentials
             .verify(
-                &device,
+                device,
                 audience,
                 &self.method,
                 &self.path_and_query,
@@ -473,9 +495,15 @@ impl SignedRequest {
                 .time
                 .saturating_add(REQUEST_CLOCK_SKEW_SECS as i64),
             now,
-        )?;
-        Ok(device)
+        )
     }
+}
+
+fn unix_time() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| RelayError::Internal)?
+        .as_secs() as i64)
 }
 
 fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {

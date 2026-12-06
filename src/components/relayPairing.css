@@ -1,0 +1,132 @@
+.relay-pairing {
+  display: grid;
+  gap: 1rem;
+  padding: 1.1rem;
+}
+
+.relay-pairing-header,
+.relay-form-row {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+}
+
+.relay-pairing-header > div,
+.relay-form-row input {
+  min-width: 0;
+  flex: 1;
+}
+
+.relay-pairing h2,
+.relay-pairing h3,
+.relay-pairing p {
+  margin: 0;
+}
+
+.relay-pairing p {
+  overflow-wrap: anywhere;
+}
+
+.relay-pairing-header h2 {
+  font-size: 1.12rem;
+}
+
+.relay-pairing-header p,
+.relay-pairing-message p,
+.relay-owner-devices p {
+  margin-top: .3rem;
+  font-size: .88rem;
+}
+
+.relay-form {
+  display: grid;
+  gap: .42rem;
+}
+
+.relay-form label {
+  font-weight: 600;
+  font-size: .83rem;
+}
+
+.relay-form input {
+  padding: .65rem .75rem;
+  border-radius: .45rem;
+  border: 1px solid var(--border, #353d42);
+  background: var(--input, #151b20);
+  color: inherit;
+  font: inherit;
+}
+
+.relay-form input:focus-visible {
+  outline: 2px solid var(--accent, #edb470);
+  outline-offset: 2px;
+}
+
+.relay-pairing > button,
+.relay-owner-actions > button {
+  justify-self: start;
+}
+
+.relay-pairing-message {
+  padding: .85rem;
+  background: rgba(125, 154, 175, .08);
+  border-radius: .5rem;
+}
+
+.relay-comparison {
+  display: inline-block;
+  margin-top: .45rem;
+  color: var(--accent, #edb470);
+  font-size: 1rem;
+  letter-spacing: .07em;
+  overflow-wrap: anywhere;
+}
+
+.relay-owner-devices {
+  display: grid;
+  grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr);
+  gap: 1.2rem;
+  align-items: start;
+  margin-top: 1rem;
+}
+
+.relay-qr {
+  display: block;
+  width: min(100%, 14rem);
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+  border-radius: .35rem;
+}
+
+.relay-request {
+  margin-top: .55rem;
+  padding: .65rem 0;
+}
+
+.relay-request .button-row {
+  margin-top: .55rem;
+}
+
+.relay-copy {
+  margin-top: .4rem;
+}
+
+.relay-mobile {
+  height: 100dvh;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: calc(1rem + env(safe-area-inset-top)) 1rem calc(1rem + env(safe-area-inset-bottom));
+}
+
+@media (max-width: 550px) {
+  .relay-owner-devices {
+    grid-template-columns: 1fr;
+  }
+
+  .relay-pairing-header {
+    flex-wrap: wrap;
+  }
+}

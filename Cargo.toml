@@ -3,6 +3,7 @@ members = [
     "crates/solar-agent-core",
     "crates/solar-providers",
     "crates/solar-relay",
+    "crates/solar-relay-client",
     "crates/solar-relay-protocol",
     "crates/solar-sprite",
     "crates/solar-tools",

@@ -10,6 +10,7 @@ const localPackages = [
   'solar-agent-core',
   'solar-providers',
   'solar-relay',
+  'solar-relay-client',
   'solar-relay-protocol',
   'solar-sprite',
   'solar-tools',

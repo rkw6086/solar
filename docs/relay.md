@@ -1,6 +1,6 @@
 # Solar Relay and Solar Sprite
 
-Solar Relay delivers encrypted messages between paired devices. Solar Sprite runs the Solar engine in a headless Linux container and uses its own data volume. A separate container command acts as the owner or client. This release supports pairing, messaging, activity, thread history, tool approvals, and file attachments through the command line. Desktop and mobile Relay interfaces are a later integration.
+Solar Relay delivers encrypted messages between paired devices. Solar Sprite runs the Solar engine in a headless Linux container and uses its own data volume. Solar desktop pairs from **Connections**. The native mobile pairing screen scans QR codes. Messaging, activity, thread history, tool approvals, and file attachments are available through the command-line client.
 
 ## Docker Compose
 
@@ -33,7 +33,26 @@ The sample maps host port 9080 to Relay and replaces the three named volumes wit
 | `SOLAR_SPRITE_MCP_CONFIG_FILE` | Path to a mounted MCP JSON configuration |
 | `SOLAR_SPRITE_AUTONOMY` | Default `workspace` requests approval for shell and other sensitive tools. Set through the Sprite service environment |
 
-## Pair and use a Sprite
+## Pair a device in Solar
+
+For the first owner, open the private setup link supplied by the Relay administrator. The setup page displays a QR code and a **Copy setup link** button. On desktop, paste the link in **Connections → Solar Relay**. On mobile, open Solar and tap **Scan pairing QR**. The first claim sets the owner for future requests.
+
+To add a device, open **Add a device** on the owner’s Solar screen. On mobile, scan its QR code in Solar. On another desktop, paste the copied pairing link or enter the Relay’s HTTPS address in **Connections**. The new device displays a code, and the owner approves the request with the matching code. When pairing with a plain address, enter the code from the owner’s screen to verify the owner as well. Requests expire after ten minutes.
+
+Back up the owner’s Solar data before resetting or deleting that installation. The Relay uses the original owner’s signing key to authorize new devices.
+
+### Build the mobile pairing screen
+
+Mobile uses Tauri’s native camera plugin. Set up the platform SDK before initializing its generated project. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+```sh
+corepack pnpm tauri android init
+corepack pnpm tauri android build --apk --target aarch64 --features relay-mobile -- --no-default-features
+```
+
+On a Mac with Xcode, use `corepack pnpm tauri ios init` and build with the `relay-mobile` feature. Open the installed Solar app to scan. The pairing QR contains an HTTPS Relay address with the owner’s fingerprint or the first-owner setup token.
+
+## Pair and use a Sprite with the CLI
 
 The initial setup link is a one-time bearer secret. Use the operator's terminal for the following commands. The pipe keeps the link out of shell history and terminal output.
 
@@ -46,7 +65,7 @@ docker compose exec -T sprite solar-sprite init --role sprite |
   docker compose exec -T sprite solar-sprite trust -
 ```
 
-To display a QR code, open the full private setup link in a trusted browser. The regular `/setup` URL shows setup status without exposing the claim secret. The link fragment is excluded from ordinary page requests. After the first successful claim only the owner can enroll and revoke devices. To add a client, use `init --role client`, send its public device record to the owner, then pass the owner's pairing record to `trust -` on that client.
+The public `/setup` URL shows whether the Relay has been claimed. The private claim secret is in a URL fragment. After the first successful claim only the owner can enroll and revoke devices. To add a CLI client, use `init --role client`, send its public device record to the owner, then pass the owner's pairing record to `trust -` on that client.
 
 List paired devices with `peers` and substitute the Sprite's device ID in the subsequent commands.
 

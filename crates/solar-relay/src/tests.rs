@@ -2,7 +2,10 @@ use std::path::Path;
 
 use axum::body::{Body, to_bytes};
 use serde::{Serialize, de::DeserializeOwned};
-use solar_relay_protocol::{Identity, Payload};
+use solar_relay_protocol::{
+    Identity, PAIRING_REQUEST_TTL_SECS, PairingDiscovery, PairingRequests, PairingResult,
+    PairingStatus, Payload,
+};
 use tower::ServiceExt;
 
 use super::*;
@@ -298,4 +301,145 @@ async fn message_uploads_can_exceed_the_control_request_limit() {
             .status(),
         StatusCode::NO_CONTENT
     );
+}
+
+#[tokio::test]
+async fn plain_url_pairing_requires_an_owner_and_owner_approval() {
+    const REQUESTS: &str = "/v1/pairing/requests";
+    let directory = tempfile::tempdir().unwrap();
+    let relay = test_relay(directory.path()).await;
+    let owner = Identity::generate(Role::Owner);
+    let applicant = Identity::generate(Role::Client);
+    let outsider = Identity::generate(Role::Client);
+    let new_request = applicant
+        .pairing_request(&owner.public().id, AUDIENCE, unix_time().unwrap())
+        .unwrap();
+    let request_body = json(&new_request);
+
+    let discovery: PairingDiscovery =
+        read(call(&relay, "GET", "/v1/pairing", vec![], None).await).await;
+    assert_eq!(discovery.public_url, AUDIENCE);
+    assert!(discovery.owner.is_none());
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", REQUESTS, request_body.clone())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let owner_claim = json(&owner.claim(TOKEN.to_owned(), AUDIENCE).unwrap());
+    assert_eq!(
+        call(&relay, "POST", "/v1/claim", owner_claim, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let discovery: PairingDiscovery =
+        read(call(&relay, "GET", "/v1/pairing", vec![], None).await).await;
+    assert_eq!(discovery.owner.as_ref(), Some(owner.public()));
+
+    let expired = applicant
+        .pairing_request(
+            &owner.public().id,
+            AUDIENCE,
+            unix_time().unwrap() - PAIRING_REQUEST_TTL_SECS,
+        )
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", REQUESTS, json(&expired))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        signed_call(&relay, &outsider, "POST", REQUESTS, request_body.clone())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", REQUESTS, request_body.clone())
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", REQUESTS, request_body)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let duplicate = applicant
+        .pairing_request(&owner.public().id, AUDIENCE, unix_time().unwrap())
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", REQUESTS, json(&duplicate))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        signed_call(&relay, &applicant, "GET", "/v1/members", vec![])
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let poll = format!("{REQUESTS}/{}", new_request.id);
+    let approve = format!("{poll}/approve");
+    assert_eq!(
+        signed_call(&relay, &outsider, "GET", &poll, vec![])
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let pending: PairingResult =
+        read(signed_call(&relay, &applicant, "GET", &poll, vec![]).await).await;
+    assert_eq!(pending.status, PairingStatus::Pending);
+    assert!(
+        pending
+            .verify(&new_request, owner.public(), AUDIENCE, unix_time().unwrap())
+            .unwrap()
+            .is_none()
+    );
+
+    drop(relay);
+    let relay = test_relay(directory.path()).await;
+    let requests: PairingRequests =
+        read(signed_call(&relay, &owner, "GET", REQUESTS, vec![]).await).await;
+    assert_eq!(requests.requests, vec![new_request.clone()]);
+    let wrong_cert = owner
+        .membership(outsider.public().clone(), true, 1, AUDIENCE)
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &owner, "POST", &approve, json(&wrong_cert))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let cert = owner
+        .membership(applicant.public().clone(), true, 1, AUDIENCE)
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &owner, "POST", &approve, json(&cert))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        signed_call(&relay, &applicant, "GET", REQUESTS, vec![])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let approved: PairingResult =
+        read(signed_call(&relay, &applicant, "GET", &poll, vec![]).await).await;
+    assert_eq!(approved.status, PairingStatus::Approved);
+    assert_eq!(
+        approved
+            .verify(&new_request, owner.public(), AUDIENCE, unix_time().unwrap())
+            .unwrap(),
+        Some(&cert)
+    );
+    let roster: Roster =
+        read(signed_call(&relay, &applicant, "GET", "/v1/members", vec![]).await).await;
+    assert_eq!(roster.members, vec![cert]);
 }

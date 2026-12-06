@@ -26,6 +26,20 @@ const SCHEMA: &str = "
         PRIMARY KEY (device, nonce)
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS request_nonces_expiry ON request_nonces (expires);
+    CREATE TABLE IF NOT EXISTS pairing_requests (
+        id_hash BLOB PRIMARY KEY,
+        device_id TEXT NOT NULL UNIQUE,
+        expires INTEGER NOT NULL,
+        request TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+        membership TEXT,
+        CHECK ((status = 'approved') = (membership IS NOT NULL))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS pairing_requests_expiry ON pairing_requests (expires);
+    CREATE TABLE IF NOT EXISTS pairing_admissions (
+        minute INTEGER PRIMARY KEY,
+        count INTEGER NOT NULL CHECK (count > 0)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS messages (
         sequence INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -254,10 +268,10 @@ pub fn acknowledge(connection: &Connection, recipient: &str, ids: &[String]) -> 
     Ok(())
 }
 
-fn encode(value: &impl Serialize) -> Result<String> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(RelayError::Serialization)
 }
 
-fn decode<T: DeserializeOwned>(value: &str) -> Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(value: &str) -> Result<T> {
     serde_json::from_str(value).map_err(RelayError::Serialization)
 }

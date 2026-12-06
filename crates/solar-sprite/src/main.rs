@@ -1,15 +1,14 @@
 mod journal;
-mod relay;
 mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
 use clap::{Parser, Subcommand, ValueEnum};
-use relay::{
+use serde::Serialize;
+use solar_relay_client::{
     Relay, Trust, active_device, canonical_url, claim_url, identity, load_identity, next_revision,
     pin_trust, private_dir, read_record, read_trust,
 };
-use serde::Serialize;
 use solar_relay_protocol::{Payload, PublicDevice, Role, Roster, TaskAction};
 use std::{
     fs::{File, OpenOptions},

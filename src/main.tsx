@@ -9,6 +9,7 @@ import "./styles.css";
 const App = lazy(() => import("./App").then(module => ({ default: module.App })));
 const DesktopWidget = lazy(() => import("./DesktopWidget").then(module => ({ default: module.DesktopWidget })));
 const AttentionWidget = lazy(() => import("./AttentionWidget").then(module => ({ default: module.AttentionWidget })));
+const RelayPairingPanel = lazy(() => import("./components/RelayPairingPanel").then(module => ({ default: module.RelayPairingPanel })));
 
 function Root() {
   useEffect(installClickSounds, []);
@@ -40,6 +41,8 @@ function Root() {
     <AttentionWidget />
   ) : widget ? (
     <DesktopWidget type={type as "sun" | "orbit" | "chat"} spriteId={id} />
+  ) : type === "relay-mobile" ? (
+    <main className="relay-mobile"><RelayPairingPanel mobile /></main>
   ) : (
     <App />
   );

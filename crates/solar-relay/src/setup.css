@@ -38,3 +38,14 @@ img {
   margin-block-start: 1rem;
   border-radius: .5rem;
 }
+
+button {
+  padding: .7em 1em;
+  border: 1px solid #f5b969;
+  border-radius: .5rem;
+  color: #15181b;
+  background: #f5b969;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}

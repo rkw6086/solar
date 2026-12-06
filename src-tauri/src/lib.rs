@@ -18,6 +18,24 @@ mod orbit_prompt;
 mod orbit_reset;
 mod profile_config;
 mod project_location;
+#[cfg(any(
+    feature = "desktop",
+    all(
+        feature = "relay-mobile",
+        any(target_os = "android", target_os = "ios")
+    )
+))]
+mod relay_connections;
+#[cfg(all(
+    feature = "relay-mobile",
+    any(target_os = "android", target_os = "ios")
+))]
+mod relay_mobile;
+#[cfg(all(
+    feature = "relay-mobile",
+    any(target_os = "android", target_os = "ios")
+))]
+pub use relay_mobile::run;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod remote_logging;
 #[cfg(any(feature = "desktop", test))]
@@ -66,7 +84,10 @@ mod desktop_pointer;
 mod desktop_popup;
 #[cfg(any(feature = "desktop", test))]
 mod sound_effects;
-#[cfg(feature = "desktop")]
+#[cfg(all(
+    feature = "desktop",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 pub use desktop::run;
 
 #[cfg(test)]

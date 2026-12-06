@@ -1,7 +1,10 @@
 async function showPairingCode() {
   const token = new URLSearchParams(location.hash.slice(1)).get("claim");
-  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-  if (!token || document.body.dataset.claimed === "true") return;
+  if (!token) return;
+  const page = new URL(location.href);
+  page.hash = "";
+  history.replaceState(null, "", page.href);
+  if (document.body.dataset.claimed === "true") return;
 
   const status = document.getElementById("status");
   status.textContent = "Preparing pairing code…";
@@ -25,7 +28,23 @@ async function showPairingCode() {
     image.addEventListener("load", () => URL.revokeObjectURL(qr), { once: true });
     image.src = qr;
     image.hidden = false;
-    status.textContent = "Scan this code to pair the first Solar device.";
+    status.textContent = "Pair the first Solar device.";
+    document.getElementById("instructions").hidden = false;
+    const copy = document.getElementById("copy-link");
+    const copyStatus = document.getElementById("copy-status");
+    const link = new URL(page.href);
+    link.search = "";
+    link.hash = new URLSearchParams({ claim: token }).toString();
+    copy.addEventListener("click", async () => {
+      copyStatus.hidden = false;
+      try {
+        await navigator.clipboard.writeText(link.href);
+        copyStatus.textContent = "Setup link copied.";
+      } catch {
+        copyStatus.textContent = "Could not copy the link. You can still scan the code.";
+      }
+    });
+    copy.hidden = false;
   } catch {
     status.textContent = "Could not open this pairing link. Request a fresh link from your administrator.";
   }

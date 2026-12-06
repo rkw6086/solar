@@ -1362,6 +1362,9 @@ pub fn run() {
                 crate::storage_root::prepare(&home_dir).map_err(std::io::Error::other)?;
             }
             crate::remote_logging::init(Some(&data_dir));
+            app.manage(crate::relay_connections::RelayConnections::new(
+                data_dir.join("relay"),
+            ));
             let engine = Engine::open(data_dir).map_err(std::io::Error::other)?;
             crate::remote_logging::event(
                 "info",
@@ -1658,6 +1661,14 @@ pub fn run() {
             crate::desktop_attention::dismiss_attention,
             crate::desktop_attention::open_attention,
             crate::desktop_attention::preview_attention,
+            crate::relay_connections::relay_pair,
+            crate::relay_connections::relay_pairing_status,
+            crate::relay_connections::relay_confirm_pairing,
+            crate::relay_connections::relay_cancel_pairing,
+            crate::relay_connections::relay_pairing_requests,
+            crate::relay_connections::relay_approve_pairing,
+            crate::relay_connections::relay_pairing_link,
+            crate::relay_connections::relay_pairing_qr,
             widget_ready,
             get_bootstrap,
             get_orbit_cli_setup,

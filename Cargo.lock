@@ -6291,6 +6291,7 @@ dependencies = [
 name = "solar"
 version = "1.0.9"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.22.1",
  "cap-std",
@@ -6304,6 +6305,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "pdf-extract",
+ "qrcode",
  "regex",
  "reqwest",
  "rmcp",
@@ -6314,10 +6316,13 @@ dependencies = [
  "sha2 0.10.9",
  "solar-agent-core",
  "solar-providers",
+ "solar-relay-client",
+ "solar-relay-protocol",
  "solar-tools",
  "sqlite-vec",
  "tauri",
  "tauri-build",
+ "tauri-plugin-barcode-scanner",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-updater",
@@ -6397,6 +6402,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "solar-relay-client"
+version = "1.0.9"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "solar-relay-protocol",
+ "url",
+ "uuid",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "solar-relay-protocol"
 version = "1.0.9"
 dependencies = [
@@ -6408,6 +6429,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "url",
  "uuid",
  "zeroize",
 ]
@@ -6427,10 +6449,10 @@ dependencies = [
  "serde_json",
  "solar",
  "solar-providers",
+ "solar-relay-client",
  "solar-relay-protocol",
  "tempfile",
  "tokio",
- "url",
  "uuid",
 ]
 
@@ -6925,6 +6947,20 @@ dependencies = [
  "serde_json",
  "tauri-utils",
  "walkdir",
+]
+
+[[package]]
+name = "tauri-plugin-barcode-scanner"
+version = "2.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b57ad7e6ed3e8927205dade785400d9829b8208f59cfe24324fcb324f61482b2"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

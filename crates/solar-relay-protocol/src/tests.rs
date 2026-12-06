@@ -179,3 +179,161 @@ fn payload_wire_uses_camel_case_and_defaults_for_optional_inputs() {
         })
     );
 }
+
+#[test]
+fn pairing_links_share_one_https_format_without_exposing_claim_tokens_in_debug() {
+    let owner = Identity::generate(Role::Owner);
+    let owner_id = &owner.public().id;
+    let token = URL_SAFE_NO_PAD.encode([17; 32]);
+    let audience = "https://relay.example.net/solar/team";
+    let owner_url = owner_link(audience, owner_id).unwrap();
+    assert_eq!(owner_url, format!("{audience}/setup#owner={owner_id}"));
+    assert_eq!(
+        PairingLink::parse(&owner_url, false).unwrap(),
+        PairingLink::Owner {
+            audience: audience.into(),
+            owner_id: owner_id.clone()
+        }
+    );
+    let claim_url = claim_link(audience, &token).unwrap();
+    let claim = PairingLink::parse(&claim_url, false).unwrap();
+    assert_eq!(claim.audience(), audience);
+    assert!(!format!("{claim:?}").contains(&token));
+    assert_eq!(
+        claim,
+        PairingLink::Claim {
+            audience: audience.into(),
+            token
+        }
+    );
+    assert_eq!(
+        PairingLink::parse(" https://RELAY.example.net/solar/team/setup ", false).unwrap(),
+        PairingLink::Relay {
+            audience: audience.into()
+        }
+    );
+    assert!(PairingLink::parse("http://localhost:8080", false).is_err());
+    assert!(PairingLink::parse("http://[::1]:8080", true).is_ok());
+    for invalid in [
+        "http://relay.example.net",
+        "https://user:pass@relay.example.net",
+        "https://relay.example.net?token=unexpected",
+        "https://relay.example.net/#unexpected=true",
+        "https://relay.example.net/setup#claim=too-short",
+        "https://relay.example.net/setup#owner=too-short",
+    ] {
+        assert!(PairingLink::parse(invalid, true).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn pairing_request_proof_and_display_code_bind_the_owner_applicant_and_relay() {
+    let owner = Identity::generate(Role::Owner);
+    let other_owner = Identity::generate(Role::Owner);
+    let client = Identity::generate(Role::Client);
+    let now = 1_800_000_000;
+    let request = client
+        .pairing_request(&owner.public().id, RELAY, now)
+        .unwrap();
+    assert!(request.verify(owner.public(), RELAY, now).is_ok());
+    let code = request.short_code(RELAY);
+    assert_eq!(code, pairing_code(RELAY, owner.public(), &request));
+    assert_eq!(code.len(), 19);
+    assert_ne!(code, pairing_code(RELAY, other_owner.public(), &request));
+    assert_ne!(code, request.short_code("https://untrusted.test"));
+    assert!(request.verify(other_owner.public(), RELAY, now).is_err());
+    assert!(
+        request
+            .verify(owner.public(), "https://untrusted.test", now)
+            .is_err()
+    );
+    assert!(
+        request
+            .verify(owner.public(), RELAY, request.expires_at)
+            .is_err()
+    );
+
+    let mut forged = request.clone();
+    forged.id = Uuid::new_v4().to_string();
+    assert_ne!(code, forged.short_code(RELAY));
+    assert!(forged.verify(owner.public(), RELAY, now).is_err());
+    let mut forged = request;
+    forged.expires_at += 1;
+    assert!(forged.verify(owner.public(), RELAY, now).is_err());
+}
+
+#[test]
+fn pairing_approval_requires_the_pinned_owner_and_exact_applicant_certificate() {
+    let owner = Identity::generate(Role::Owner);
+    let other_owner = Identity::generate(Role::Owner);
+    let client = Identity::generate(Role::Client);
+    let other_client = Identity::generate(Role::Client);
+    let now = 1_800_000_000;
+    let discovery = PairingDiscovery {
+        public_url: RELAY.into(),
+        owner: Some(owner.public().clone()),
+    };
+    assert_eq!(
+        discovery
+            .verified_owner(RELAY, Some(&owner.public().id))
+            .unwrap(),
+        Some(owner.public())
+    );
+    assert!(
+        discovery
+            .verified_owner(RELAY, Some(&other_owner.public().id))
+            .is_err()
+    );
+    let mut substituted = discovery;
+    substituted.owner.as_mut().unwrap().recipient = other_owner.public().recipient.clone();
+    assert!(
+        substituted
+            .verified_owner(RELAY, Some(&owner.public().id))
+            .is_err()
+    );
+
+    let request = client
+        .pairing_request(&owner.public().id, RELAY, now)
+        .unwrap();
+    let mut approval = PairingResult {
+        owner: owner.public().clone(),
+        expires_at: request.expires_at,
+        status: PairingStatus::Approved,
+        membership: Some(
+            owner
+                .membership(client.public().clone(), true, 1, RELAY)
+                .unwrap(),
+        ),
+    };
+    assert!(
+        approval
+            .verify(&request, owner.public(), RELAY, now)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        approval
+            .verify(&request, other_owner.public(), RELAY, now)
+            .is_err()
+    );
+    approval.membership = Some(
+        owner
+            .membership(other_client.public().clone(), true, 1, RELAY)
+            .unwrap(),
+    );
+    assert!(
+        approval
+            .verify(&request, owner.public(), RELAY, now)
+            .is_err()
+    );
+    approval.membership = Some(
+        other_owner
+            .membership(client.public().clone(), true, 1, RELAY)
+            .unwrap(),
+    );
+    assert!(
+        approval
+            .verify(&request, owner.public(), RELAY, now)
+            .is_err()
+    );
+}

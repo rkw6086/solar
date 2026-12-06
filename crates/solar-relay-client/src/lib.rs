@@ -3,7 +3,8 @@ use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use solar_relay_protocol::{
     Ack, Envelope, HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME, Identity, Inbox,
-    MAX_ENVELOPE_BYTES, PublicDevice, Role, Roster,
+    MAX_ENVELOPE_BYTES, Membership, PairingDiscovery, PairingRequest, PairingRequests,
+    PairingResult, PublicDevice, Role, Roster,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -17,7 +18,7 @@ const RECORD_LIMIT: u64 = 1024 * 1024;
 const ROSTER_LIMIT: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug)]
-pub(crate) struct RelayStatus(pub(crate) StatusCode);
+pub struct RelayStatus(pub StatusCode);
 
 impl std::fmt::Display for RelayStatus {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -29,12 +30,12 @@ impl std::error::Error for RelayStatus {}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Trust {
-    pub(crate) audience: String,
-    pub(crate) owner: PublicDevice,
+pub struct Trust {
+    pub audience: String,
+    pub owner: PublicDevice,
 }
 
-pub(crate) fn canonical_url(value: &str, allow_http: bool) -> Result<String> {
+pub fn canonical_url(value: &str, allow_http: bool) -> Result<String> {
     let url = Url::parse(value).context("Enter a valid Solar Relay URL")?;
     ensure!(
         (url.scheme() == "https" || (allow_http && url.scheme() == "http"))
@@ -48,7 +49,7 @@ pub(crate) fn canonical_url(value: &str, allow_http: bool) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-pub(crate) fn claim_url(value: &str, allow_http: bool) -> Result<(String, String)> {
+pub fn claim_url(value: &str, allow_http: bool) -> Result<(String, String)> {
     let mut url = Url::parse(value).context("Enter a valid Relay setup link")?;
     let token = url
         .fragment()
@@ -66,26 +67,48 @@ pub(crate) fn claim_url(value: &str, allow_http: bool) -> Result<(String, String
     Ok((canonical_url(url.as_str(), allow_http)?, token))
 }
 
-pub(crate) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    read_limited_record(path, RECORD_LIMIT)
+pub fn read_record<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    if path == Path::new("-") {
+        return read_limited_record(io::stdin().lock(), RECORD_LIMIT);
+    }
+    read_limited_record(
+        File::open(path).context("Cannot open the requested record")?,
+        RECORD_LIMIT,
+    )
 }
 
-fn read_limited_record<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
-    let mut bytes = Vec::new();
-    let file = if path == Path::new("-") {
-        io::stdin().lock().take(limit + 1).read_to_end(&mut bytes)?;
-        None
-    } else {
-        Some(File::open(path).context("Cannot open the requested record")?)
-    };
-    if let Some(file) = file {
-        file.take(limit + 1).read_to_end(&mut bytes)?;
+pub fn read_local_record<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    read_limited_record(open_local_record(path)?, RECORD_LIMIT)
+}
+
+fn open_local_record(path: &Path) -> Result<File> {
+    ensure!(
+        fs::symlink_metadata(path)?.is_file(),
+        "Solar pairing data must be stored in a regular file"
+    );
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    let file = options.open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "Solar pairing data must be stored in a regular file"
+    );
+    Ok(file)
+}
+
+fn read_limited_record<T: DeserializeOwned>(file: impl Read, limit: u64) -> Result<T> {
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= limit, "Record is too large");
     serde_json::from_slice(&bytes).context("Cannot read the Solar pairing record")
 }
 
-pub(crate) fn private_dir(path: &Path) -> Result<PathBuf> {
+pub fn private_dir(path: &Path) -> Result<PathBuf> {
     fs::create_dir_all(path).context("Create the Solar Sprite data directory")?;
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
@@ -140,13 +163,33 @@ fn save_record<T: Serialize>(path: &Path, value: &T, replace: bool) -> Result<()
     result
 }
 
-pub(crate) fn load_identity(data: &Path) -> Result<Identity> {
-    let identity: Identity = read_record(&data.join("identity.json"))?;
+pub fn write_local_record<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    save_record(path, value, true)
+}
+
+pub fn load_identity(data: &Path) -> Result<Identity> {
+    let file = open_local_record(&data.join("identity.json"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    let identity: Identity = read_limited_record(file, RECORD_LIMIT)?;
     identity.validate()?;
     Ok(identity)
 }
 
-pub(crate) fn identity(data: &Path, role: Role) -> Result<Identity> {
+pub fn store_identity(data: &Path, identity: &Identity) -> Result<()> {
+    identity.validate()?;
+    save_record(&data.join("identity.json"), identity, false)?;
+    ensure!(
+        load_identity(data)?.public() == identity.public(),
+        "This data directory already contains a different Solar identity"
+    );
+    Ok(())
+}
+
+pub fn identity(data: &Path, role: Role) -> Result<Identity> {
     let path = data.join("identity.json");
     if !path.exists() {
         save_record(&path, &Identity::generate(role), false)?;
@@ -159,11 +202,11 @@ pub(crate) fn identity(data: &Path, role: Role) -> Result<Identity> {
     Ok(identity)
 }
 
-pub(crate) fn read_trust(data: &Path) -> Result<Trust> {
-    read_record(&data.join("relay.json"))
+pub fn read_trust(data: &Path) -> Result<Trust> {
+    read_local_record(&data.join("relay.json"))
 }
 
-pub(crate) fn pin_trust(data: &Path, trust: &Trust, allow_http: bool) -> Result<()> {
+pub fn pin_trust(data: &Path, trust: &Trust, allow_http: bool) -> Result<()> {
     ensure!(
         trust.owner.role == Role::Owner,
         "Pairing requires the Relay owner's public identity"
@@ -182,7 +225,7 @@ pub(crate) fn pin_trust(data: &Path, trust: &Trust, allow_http: bool) -> Result<
     Ok(())
 }
 
-pub(crate) fn learn_trust(
+pub fn learn_trust(
     data: &Path,
     configured: Option<&Path>,
     allow_http: bool,
@@ -198,15 +241,15 @@ pub(crate) fn learn_trust(
     }
 }
 
-pub(crate) struct Relay {
-    pub(crate) identity: Identity,
-    pub(crate) audience: String,
+pub struct Relay {
+    pub identity: Identity,
+    pub audience: String,
     transport: String,
     client: reqwest::Client,
 }
 
 impl Relay {
-    pub(crate) fn new(
+    pub fn new(
         identity: Identity,
         audience: String,
         transport: Option<&str>,
@@ -217,11 +260,7 @@ impl Relay {
             .map(|value| canonical_url(value, allow_http))
             .transpose()?
             .unwrap_or_else(|| audience.clone());
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(35))
-            .build()?;
+        let client = http_client()?;
         Ok(Self {
             identity,
             audience,
@@ -259,39 +298,60 @@ impl Relay {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let response = request.send().await.context("Cannot reach Solar Relay")?;
-        if !response.status().is_success() {
-            return Err(RelayStatus(response.status()).into());
-        }
-        Ok(response)
+        checked_response(request).await
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str, limit: usize) -> Result<T> {
-        let mut response = self.request(Method::GET, path, Vec::new(), true).await?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(
-                bytes.len().saturating_add(chunk.len()) <= limit,
-                "Relay response exceeded its size limit"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&bytes).context("Invalid Relay response")
+        decode_response(
+            self.request(Method::GET, path, Vec::new(), true).await?,
+            limit,
+        )
+        .await
     }
 
-    pub(crate) async fn post<T: Serialize>(&self, path: &str, value: &T) -> Result<()> {
+    pub async fn post<T: Serialize>(&self, path: &str, value: &T) -> Result<()> {
         let body = serde_json::to_vec(value)?;
         self.request(Method::POST, path, body, true).await?;
         Ok(())
     }
 
-    pub(crate) async fn claim(&self, token: String) -> Result<()> {
+    pub async fn claim(&self, token: String) -> Result<()> {
         let body = serde_json::to_vec(&self.identity.claim(token, &self.audience)?)?;
         self.request(Method::POST, "/v1/claim", body, false).await?;
         Ok(())
     }
 
-    pub(crate) async fn roster(&self, data: &Path, trust: &Trust) -> Result<Roster> {
+    pub async fn discover(audience: &str) -> Result<PairingDiscovery> {
+        let audience = canonical_url(audience, false)?;
+        let request = http_client()?.get(format!("{audience}/v1/pairing"));
+        decode_response(checked_response(request).await?, RECORD_LIMIT as usize).await
+    }
+
+    pub async fn request_pairing(&self, request: &PairingRequest) -> Result<()> {
+        self.post("/v1/pairing/requests", request).await
+    }
+
+    pub async fn pairing_requests(&self) -> Result<PairingRequests> {
+        self.get("/v1/pairing/requests", RECORD_LIMIT as usize)
+            .await
+    }
+
+    pub async fn pairing_result(&self, id: &str) -> Result<PairingResult> {
+        self.get(&pairing_path(id)?, RECORD_LIMIT as usize).await
+    }
+
+    pub async fn decide_pairing(&self, id: &str, membership: Option<&Membership>) -> Result<()> {
+        let path = pairing_path(id)?;
+        if let Some(membership) = membership {
+            self.post(&format!("{path}/approve"), membership).await
+        } else {
+            self.request(Method::POST, &format!("{path}/reject"), Vec::new(), true)
+                .await?;
+            Ok(())
+        }
+    }
+
+    pub async fn roster(&self, data: &Path, trust: &Trust) -> Result<Roster> {
         ensure!(
             self.audience == trust.audience,
             "Relay URL differs from the pinned owner record"
@@ -308,7 +368,7 @@ impl Relay {
         lock.lock()?;
         let mut changed = true;
         if path.exists() {
-            let cached: Roster = read_limited_record(&path, ROSTER_LIMIT)?;
+            let cached: Roster = read_limited_record(open_local_record(&path)?, ROSTER_LIMIT)?;
             cached.verify(&trust.owner, &trust.audience)?;
             let current_by_device: std::collections::HashMap<_, _> = roster
                 .members
@@ -337,7 +397,7 @@ impl Relay {
         Ok(roster)
     }
 
-    pub(crate) async fn inbox(&self) -> Result<Vec<Envelope>> {
+    pub async fn inbox(&self) -> Result<Vec<Envelope>> {
         let inbox: Inbox = self
             .get(
                 "/v1/inbox?limit=4",
@@ -347,7 +407,7 @@ impl Relay {
         Ok(inbox.messages)
     }
 
-    pub(crate) async fn ack(&self, id: &str) -> Result<()> {
+    pub async fn ack(&self, id: &str) -> Result<()> {
         self.post(
             "/v1/ack",
             &Ack {
@@ -358,7 +418,49 @@ impl Relay {
     }
 }
 
-pub(crate) fn active_device<'a>(roster: &'a Roster, id: &str) -> Option<&'a PublicDevice> {
+fn http_client() -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(35));
+    // Reqwest's Android platform verifier requires a companion JNI bootstrap.
+    // Use normal hostname and chain validation with the Mozilla public roots.
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|cert| reqwest::Certificate::from_der(cert.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    Ok(builder.build()?)
+}
+
+async fn checked_response(request: reqwest::RequestBuilder) -> Result<Response> {
+    let response = request.send().await.context("Cannot reach Solar Relay")?;
+    if !response.status().is_success() {
+        return Err(RelayStatus(response.status()).into());
+    }
+    Ok(response)
+}
+
+async fn decode_response<T: DeserializeOwned>(mut response: Response, limit: usize) -> Result<T> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len().saturating_add(chunk.len()) <= limit,
+            "Relay response exceeded its size limit"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).context("Invalid Relay response")
+}
+
+fn pairing_path(id: &str) -> Result<String> {
+    let id = uuid::Uuid::parse_str(id).context("Invalid Relay pairing request ID")?;
+    Ok(format!("/v1/pairing/requests/{id}"))
+}
+
+pub fn active_device<'a>(roster: &'a Roster, id: &str) -> Option<&'a PublicDevice> {
     if roster.owner.id == id {
         return Some(&roster.owner);
     }
@@ -369,7 +471,7 @@ pub(crate) fn active_device<'a>(roster: &'a Roster, id: &str) -> Option<&'a Publ
         .map(|entry| &entry.device)
 }
 
-pub(crate) fn next_revision(roster: &Roster, device: &PublicDevice) -> Result<u64> {
+pub fn next_revision(roster: &Roster, device: &PublicDevice) -> Result<u64> {
     let Some(previous) = roster
         .members
         .iter()

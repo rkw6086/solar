@@ -32,6 +32,6 @@ fn main() {
     {
         println!("cargo:rustc-env=SOLAR_SOURCE_MODIFIED={modified}");
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
     tauri_build::build();
 }

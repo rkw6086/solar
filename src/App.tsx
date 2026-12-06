@@ -38,6 +38,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSolar } from "./useSolar";
 import { useAppVersion } from "./useAppVersion";
 import { McpConnectionCard } from "./components/McpConnectionCard";
+import { RelayPairingPanel } from "./components/RelayPairingPanel";
 import { useUpdates } from "./components/useUpdates";
 import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
 import { activeTask, errorText, isProviderConfigured } from "./types";
@@ -995,6 +996,7 @@ export function App() {
                     Add model connection
                   </button>
                 </PageHeading>
+                <RelayPairingPanel />
                 <div className="section-heading">
                   <h2>Model connections</h2>
                   <span className="subtle-label">

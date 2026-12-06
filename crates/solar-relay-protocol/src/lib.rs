@@ -23,8 +23,14 @@ use thiserror::Error;
 use uuid::{Uuid, Variant, Version};
 use zeroize::Zeroizing;
 
+pub use pairing::{
+    PAIRING_REQUEST_TTL_SECS, PairingDiscovery, PairingLink, PairingRequest, PairingRequests,
+    PairingResult, PairingStatus, PendingPairing, claim_link, owner_link, pairing_code,
+    valid_pairing_id,
+};
 pub use payload::{Attachment, Payload, TaskAction};
 
+mod pairing;
 mod payload;
 mod secrets;
 
@@ -67,6 +73,12 @@ pub enum Error {
     Decryption,
     #[error("Invalid Relay payload")]
     InvalidPayload,
+    #[error("Enter an HTTPS Relay URL or a valid Solar pairing link")]
+    InvalidPairingLink,
+    #[error("Invalid Relay pairing request")]
+    InvalidPairingRequest,
+    #[error("Relay pairing request has expired or has an invalid expiry")]
+    StalePairingRequest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

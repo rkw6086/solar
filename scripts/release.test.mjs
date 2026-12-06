@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseVersion, compareVersions, checkVersions, prepareVersion, releaseNotes, createReleaseTag } from './release.mjs';
 
-const packages = ['solar', 'solar-agent-core', 'solar-providers', 'solar-relay', 'solar-relay-protocol', 'solar-sprite', 'solar-tools'];
+const packages = ['solar', 'solar-agent-core', 'solar-providers', 'solar-relay', 'solar-relay-client', 'solar-relay-protocol', 'solar-sprite', 'solar-tools'];
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'solar-version-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

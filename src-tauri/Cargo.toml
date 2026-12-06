@@ -16,7 +16,8 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
+relay-mobile = ["dep:tauri", "dep:tauri-plugin-barcode-scanner", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,7 +25,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 solar-agent-core = { path = "../crates/solar-agent-core" }
 solar-providers = { path = "../crates/solar-providers" }
+solar-relay-client = { path = "../crates/solar-relay-client", optional = true }
+solar-relay-protocol = { path = "../crates/solar-relay-protocol", optional = true }
 solar-tools = { path = "../crates/solar-tools" }
+anyhow = { version = "1", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 cap-std = "4.0.3"
@@ -33,6 +37,7 @@ futures = "0.3"
 regex = "1"
 minisign-verify = "0.2.5"
 oauth2 = { version = "=5.0.0", default-features = false }
+qrcode = { version = "0.14", default-features = false, optional = true }
 semver = "1"
 sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
@@ -58,6 +63,9 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSApplication", "NSScreen", "NSResponder", "NSView", "NSSound"] }
 objc2-foundation = { version = "0.3", features = ["NSData"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+tauri-plugin-barcode-scanner = { version = "=2.5.3", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

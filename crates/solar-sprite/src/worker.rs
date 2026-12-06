@@ -1,7 +1,4 @@
-use crate::{
-    journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX},
-    relay::{Relay, RelayStatus, Trust, active_device, identity, learn_trust},
-};
+use crate::journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{
     Engine as _,
@@ -14,6 +11,7 @@ use solar_lib::{
     model::{AppEvent, Bootstrap, Conversation, Orbit},
 };
 use solar_providers::{ProviderKind, ProviderProfile};
+use solar_relay_client::{Relay, RelayStatus, Trust, active_device, identity, learn_trust};
 use solar_relay_protocol::{Attachment, Envelope, Payload, Role, Roster, TaskAction};
 use std::{collections::HashMap, env, fs::File, io::Read, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time};
@@ -69,7 +67,7 @@ pub(crate) async fn run(
     };
     if let Some(configured_url) = configured_url {
         ensure!(
-            crate::relay::canonical_url(configured_url, allow_http)? == trust.audience,
+            solar_relay_client::canonical_url(configured_url, allow_http)? == trust.audience,
             "Configured Relay URL differs from the pinned owner record"
         );
     }
@@ -120,7 +118,7 @@ fn provider_key() -> Result<Option<String>> {
 
 impl Worker {
     async fn open(data: &Path, sprite_id: &str) -> Result<Self> {
-        let data_dir = crate::relay::private_dir(&data.join("engine"))?;
+        let data_dir = solar_relay_client::private_dir(&data.join("engine"))?;
         let engine = Engine::open_headless(data_dir).map_err(as_error)?;
         let existing = engine.orbit(sprite_id).ok();
         let mut sprite = existing.clone().unwrap_or_else(|| Orbit {
@@ -194,7 +192,7 @@ impl Worker {
             sprite = engine.save_orbit(sprite).map_err(as_error)?;
         }
         if let Some(path) = env::var_os("SOLAR_SPRITE_MCP_CONFIG_FILE") {
-            let drafts: Vec<McpServerDraft> = crate::relay::read_record(Path::new(&path))?;
+            let drafts: Vec<McpServerDraft> = solar_relay_client::read_record(Path::new(&path))?;
             ensure!(
                 drafts.len() <= 32,
                 "Configure at most 32 MCP servers on one Sprite"
