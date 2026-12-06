@@ -1,3 +1,14 @@
+.chat-messages {
+  /* The virtualizer preserves the visible message when items above it resize.
+     A second browser anchor on a footer can pull a reader to the bottom. */
+  overflow-anchor: none;
+}
+
+.chat-message-content {
+  /* Include the outer margins of status/approval cards in observed height. */
+  display: flow-root;
+}
+
 .virtual-message-list {
   position: relative;
   overflow-anchor: none;

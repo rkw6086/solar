@@ -63,6 +63,7 @@ import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
 import { RemoteChat } from "./components/RemoteChat";
 import { remoteSpriteKey, useRemoteSprites, type RemoteSprite } from "./components/remoteSprites";
+import { useRemoteNotifications } from "./components/remoteNotifications";
 import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
 import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
@@ -163,10 +164,15 @@ export function App() {
   const [page, setPage] = useState<Page>("home");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<RemoteSprite | null>(null);
+  const [selectedRemoteThread, setSelectedRemoteThread] = useState<string>();
   const remoteSprites = useRemoteSprites();
+  const remoteNotices = useRemoteNotifications();
   const remote = selectedRemote && (remoteSprites.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
     ?? { ...selectedRemote, online: false });
   const spriteCount = data.orbits.length + remoteSprites.length;
+  const localNotices = (data.attentionItems ?? []).filter(item => !item.id.startsWith("preview:") &&
+    !data.approvals.some(approval => item.id === `approval:${approval.id}`));
+  const notificationCount = data.approvals.length + localNotices.length + remoteNotices.length;
   const [threadBrowserSpriteId, setThreadBrowserSpriteId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [requestedOrbitSettings, setRequestedOrbitSettings] = useState<string | null>(null);
@@ -242,6 +248,24 @@ export function App() {
       cleanup?.();
     };
   }, [refresh]);
+
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    void listen<{ sprite: RemoteSprite; conversationId: string }>("solar://navigate-remote", ({ payload }) => {
+      setDialog(null);
+      setSelectedRemote(payload.sprite);
+      setSelectedRemoteThread(payload.conversationId);
+      setConversationId(null);
+      setSearch("");
+      setPage("remoteChat");
+    }).then(unlisten => {
+      if (disposed) unlisten();
+      else cleanup = unlisten;
+    }).catch(() => {});
+    return () => { disposed = true; cleanup?.(); };
+  }, []);
 
   useEffect(() => {
     if (!native) {
@@ -351,6 +375,7 @@ export function App() {
   }
   function openRemote(sprite: RemoteSprite) {
     setSelectedRemote(sprite);
+    setSelectedRemoteThread(undefined);
     go("remoteChat");
   }
   const closeDialog = useCallback(() => setDialog(null), []);
@@ -618,16 +643,19 @@ export function App() {
             </span>
             <button
               className="notification-button"
-              aria-label="View pending approvals"
+              aria-label="View notifications"
               onClick={() => {
                 const pending = data.approvals[0];
                 const task = data.tasks.find(task => task.id === pending?.taskId);
+                const notice = localNotices[0] ?? remoteNotices[0];
                 if (task) { setPage("chat"); setConversationId(task.conversationId); }
+                else if (notice) void api("open_attention", { id: notice.id })
+                  .catch(failure => setError(errorText(failure)));
               }}
             >
               <Bell size={17} />
-              {data.approvals.length > 0 && (
-                <span>{data.approvals.length}</span>
+              {notificationCount > 0 && (
+                <span>{notificationCount}</span>
               )}
             </button>
           </div>
@@ -965,9 +993,9 @@ export function App() {
                 </Empty>
               </div>
             ))}
-            {page === "remoteChat" && remote && <RemoteChat key={remoteSpriteKey(remote)} sprite={remote}
-              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")}
-              syncControls={<RelaySyncControls compact />} />}
+            {page === "remoteChat" && remote && <RemoteChat key={`${remoteSpriteKey(remote)}:${selectedRemoteThread ?? ""}`}
+              sprite={remote} initialThreadId={selectedRemoteThread}
+              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")} />}
             {page === "projects" && (
               <div className="page-content">
                 <PageHeading
@@ -1268,6 +1296,10 @@ export function App() {
                   title="Settings"
                   description="Make Solar comfortable on your desktop."
                 />
+                {native && <section className="settings-section">
+                  <h2>Solar Relay</h2>
+                  <RelaySyncControls onConnections={() => go("connections")} />
+                </section>}
                 <section className="settings-section">
                   <h2>Desktop companions</h2>
                   <SettingsRow

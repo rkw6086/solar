@@ -154,6 +154,7 @@ export interface AttentionItem {
   kind: "approval" | "failed" | "message";
   title: string;
   createdAt: string;
+  remote?: import("./components/remoteSprites").RemoteSprite;
 }
 
 export interface AttentionState {

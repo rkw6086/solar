@@ -47,7 +47,9 @@ Install a Solar build with remote Sprite sharing on both computers and pair them
 
 Work runs on the Sprite’s host using that host’s workspace, model connections, and tool permissions. Keep Solar running and the host online while you use its Sprites. Only devices in the Relay’s approved membership can access the shared Sprites.
 
-Use **Sync** in a remote chat or under **Connections → Solar Relay** to check for updates right away. The status shows each stage, how many devices are being checked, and how many responded. **Force Resync** can send this computer’s entire shared Sprite list through Relay, rebuild the incoming list from paired devices, or do both. Open remote chats refresh from their hosts. Conversation history and files stay on the Sprite’s host and load as you need them.
+Paired desktops receive a Sprite’s notifications through Relay. Open a notification to jump to its remote conversation. A desktop that already shows the conversation treats the update as seen on that device.
+
+Use **Sync** under **Settings → Solar Relay** to check for updates right away. The status shows each stage, how many devices are being checked, and how many responded. **Force Resync** can send this computer’s entire shared Sprite list through Relay, rebuild the incoming list from paired devices, or do both. Open remote chats refresh from their hosts. Conversation history and files stay on the Sprite’s host and load as you need them.
 
 ### Build the mobile pairing screen
 

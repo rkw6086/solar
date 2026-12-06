@@ -65,9 +65,12 @@ impl Engine {
             if !self.orbit(&item.sprite_id)?.enabled {
                 return Ok(());
             }
-            queue.push(item)
+            queue.push(item.clone())
         };
         if added {
+            if !item.id.starts_with("preview:") {
+                let _ = self.attention_created.send(item);
+            }
             self.attention_changed();
         }
         Ok(())

@@ -3,10 +3,15 @@ use super::{
     mailbox::{ManualSyncProgress, Notify},
     sprite_call,
 };
-use crate::{engine::Engine, test_support::add_assistant};
+use crate::{
+    engine::Engine,
+    model::{Approval, AttentionItem, now},
+    test_support::add_assistant,
+};
 use solar_relay_client::{Relay, Trust};
 use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedSprite, Payload};
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::Path,
     sync::{Arc, Mutex},
@@ -25,7 +30,7 @@ pub(crate) async fn verify_pairing_mailboxes(
 ) {
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
     add_assistant(&viewer_engine);
-    viewer_engine.open_main_thread("assistant").unwrap();
+    let viewer_thread = viewer_engine.open_main_thread("assistant").unwrap();
     let viewer_host = RelayHost::new(viewer_engine.clone());
     let owner_id = owner.identity.public().id.clone();
     let viewer_id = client.identity.public().id.clone();
@@ -42,6 +47,15 @@ pub(crate) async fn verify_pairing_mailboxes(
     let notify: Notify = Arc::new(move |host_id, _| {
         observed.lock().unwrap().insert(host_id.to_owned());
     });
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let capture = received.clone();
+    owner.set_attention_notify(Arc::new(move |host, items, approvals| {
+        capture
+            .lock()
+            .unwrap()
+            .push((host.to_owned(), items, approvals));
+    }));
+    let stage = Cell::new("mutual discovery");
 
     let verify = async {
         // Separate device identities must discover and control each other even
@@ -61,6 +75,7 @@ pub(crate) async fn verify_pairing_mailboxes(
         assert!(owner.sprites().iter().any(|sprite| {
             sprite.host_id == viewer_id && sprite.sprite_id == "assistant" && sprite.online
         }));
+        stage.set("correlated history and thread requests");
         let (status, threads) = tokio::try_join!(
             sprite_call(
                 &viewer,
@@ -105,8 +120,72 @@ pub(crate) async fn verify_pairing_mailboxes(
             announced.contains(&owner_id) && announced.contains(&viewer_id)
         });
 
+        stage.set("approval notification after local dismissal");
+        let approval = Approval {
+            id: "shared-approval".to_owned(),
+            task_id: "shared-task".to_owned(),
+            sprite_id: "assistant".to_owned(),
+            tool: "fixture".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        let (decision, response) = tokio::sync::oneshot::channel();
+        viewer_engine
+            .approvals
+            .lock()
+            .unwrap()
+            .insert(approval.id.clone(), (approval.clone(), decision));
+        let item = AttentionItem {
+            id: format!("approval:{}", approval.id),
+            sprite_id: approval.sprite_id.clone(),
+            task_id: approval.task_id.clone(),
+            conversation_id: viewer_thread.id.clone(),
+            kind: "approval".to_owned(),
+            title: "Permission needed to continue".to_owned(),
+            created_at: now(),
+        };
+        viewer_engine.request_attention(item.clone()).unwrap();
+        viewer_engine.dismiss_attention(&item.id).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if received.lock().unwrap().iter().any(|(host, items, ids)| {
+                    host == &viewer_id
+                        && ids.as_deref() == Some(std::slice::from_ref(&approval.id))
+                        && items.iter().any(|notice| {
+                            notice.id == item.id
+                                && notice.sprite.id == item.sprite_id
+                                && notice.conversation_id == item.conversation_id
+                        })
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("paired owner received a scoped approval alert even after local dismissal");
+        assert!(owner.authorized_hosts().unwrap().contains(&viewer_id));
+        received.lock().unwrap().clear();
+        stage.set("resolved approval notification");
+        viewer_engine.resolve_approval(&approval.id, false).unwrap();
+        assert!(!response.await.unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if received.lock().unwrap().iter().any(|(host, items, ids)| {
+                    host == &viewer_id
+                        && items.is_empty()
+                        && ids.as_ref().is_some_and(Vec::is_empty)
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("paired owner received the resolved approval state");
+
         // Wait for a new timestamp so the genuinely newer directed push is
         // distinguishable from the preceding discovery sample.
+        stage.set("forced inventory publication");
         tokio::time::sleep(Duration::from_secs(1)).await;
         let sent_at = chrono::Utc::now().timestamp();
         let snapshot = |name: &str, time: i64| Payload::HostSnapshot {
@@ -158,6 +237,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
 
+        stage.set("stale inventory replay");
         let publish = owner
             .request_sync(
                 false,
@@ -179,6 +259,7 @@ pub(crate) async fn verify_pairing_mailboxes(
                 .any(|sprite| sprite.name == "Published Sprite")
         );
 
+        stage.set("forced inventory pull");
         let pull = viewer
             .request_sync(true, None, capture)
             .unwrap()
@@ -209,25 +290,27 @@ pub(crate) async fn verify_pairing_mailboxes(
     };
     let pump = async {
         loop {
-            owner
-                .sync(&notify, &host, &mut owner_journal)
-                .await
-                .unwrap();
-            viewer
-                .sync(&notify, &viewer_host, &mut viewer_journal)
-                .await
-                .unwrap();
+            tokio::try_join!(
+                owner.sync(&notify, &host, &mut owner_journal),
+                viewer.sync(&notify, &viewer_host, &mut viewer_journal),
+            )
+            .expect("owner and viewer mailbox pump sync");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         tokio::select! {
             () = verify => (),
             _ = pump => unreachable!(),
         }
     })
     .await
-    .expect("paired desktop discovery and correlated request timed out");
+    .unwrap_or_else(|error| {
+        panic!(
+            "paired desktop Relay timed out during {}: {error}",
+            stage.get()
+        )
+    });
     for endpoint in [&owner, &viewer] {
         let database =
             rusqlite::Connection::open(endpoint.connection.data.join("mailbox.sqlite3")).unwrap();

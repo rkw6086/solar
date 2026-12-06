@@ -1,5 +1,8 @@
 use super::RemoteSprite;
-use crate::{relay_connections::ConnectedRelay, relay_host::RelayHost};
+use crate::{
+    engine::validate_id, model::AttentionItem, relay_connections::ConnectedRelay,
+    relay_host::RelayHost,
+};
 use futures::{StreamExt, stream};
 use serde::Serialize;
 use serde_json::Value;
@@ -8,13 +11,13 @@ use solar_relay_client::{
     journal::{Journal, Receipt},
 };
 use solar_relay_protocol::{
-    DISCOVERY_TTL_SECS, Envelope, HostedSprite, Payload, PublicDevice, Role, Roster,
+    DISCOVERY_TTL_SECS, Envelope, HostedSprite, Payload, PublicDevice, RelayAttention, Role, Roster,
 };
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -22,6 +25,8 @@ use std::{
 use tokio::sync::{Notify as Wake, RwLock, oneshot};
 
 pub(super) type Notify = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
+pub(super) type AttentionNotify =
+    Arc<dyn Fn(&str, Vec<RelayAttention>, Option<Vec<String>>) + Send + Sync>;
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(20);
 const OFFLINE_PROBE_INTERVAL: Duration = Duration::from_secs(120);
@@ -33,6 +38,8 @@ const ACTIVE_POLL: Duration = Duration::from_millis(300);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(3);
 const MANUAL_PULL_TIMEOUT: Duration = Duration::from_secs(8);
 const MANUAL_CONCURRENCY: usize = 16;
+const ATTENTION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const ATTENTION_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(tag = "stage", rename_all = "camelCase")]
@@ -109,6 +116,9 @@ pub(super) struct Session {
     manual_running: AtomicBool,
     activity_running: AtomicBool,
     initial_discovery: Mutex<InitialDiscovery>,
+    attention_notify: OnceLock<AttentionNotify>,
+    published_approval_ids: Mutex<Option<Vec<String>>>,
+    attention_approvals: Mutex<HashMap<String, (i64, Vec<String>)>>,
 }
 
 impl Session {
@@ -137,9 +147,26 @@ impl Session {
                 manual_running: AtomicBool::new(false),
                 activity_running: AtomicBool::new(false),
                 initial_discovery: Mutex::new(InitialDiscovery::default()),
+                attention_notify: OnceLock::new(),
+                published_approval_ids: Mutex::new(None),
+                attention_approvals: Mutex::new(HashMap::new()),
             }),
             journal,
         ))
+    }
+
+    pub(super) fn set_attention_notify(&self, callback: AttentionNotify) {
+        let _ = self.attention_notify.set(callback);
+    }
+
+    pub(super) fn authorized_hosts(&self) -> Option<Vec<String>> {
+        let roster = self.roster.try_read().ok()?;
+        let roster = roster.as_ref()?;
+        Some(
+            peers(&roster.roster, &self.connection.relay.identity.public().id)
+                .map(|peer| peer.id.clone())
+                .collect(),
+        )
     }
 
     pub(super) fn sprites(&self) -> Vec<RemoteSprite> {
@@ -410,6 +437,7 @@ impl Session {
             self.probe_peers(notify, &roster);
         }
         self.publish_activity(host, &roster, reconnected);
+        let _ = self.queue_attention(host, &roster, journal);
         Ok(())
     }
 
@@ -507,12 +535,22 @@ impl Session {
         if let Ok(mut probes) = self.probes.lock() {
             probes.retain(|id, _| active_device(roster, id).is_some());
         }
-        if let Ok(mut inventory) = self.inventory.lock() {
+        let revoked_attention = if let Ok(mut approvals) = self.attention_approvals.lock() {
+            let count = approvals.len();
+            approvals.retain(|id, _| active_device(roster, id).is_some());
+            approvals.len() != count
+        } else {
+            false
+        };
+        let revoked_inventory = if let Ok(mut inventory) = self.inventory.lock() {
             let count = inventory.len();
             inventory.retain(|id, _| active_device(roster, id).is_some());
-            if inventory.len() != count {
-                notify("", None);
-            }
+            inventory.len() != count
+        } else {
+            false
+        };
+        if revoked_attention || revoked_inventory {
+            notify("", None);
         }
     }
 
@@ -628,14 +666,178 @@ impl Session {
                     }
                 }
             }
-            Payload::State { details, .. }
+            Payload::HostAttention {
+                items,
+                approval_ids,
+                sampled_at,
+            } => {
+                self.notify_attention(sender, items, approval_ids, sampled_at);
+            }
+            Payload::State { name, details, .. }
                 if sender.role == Role::Sprite && details["kind"] == "activity" =>
             {
                 notify(&sender.id, None);
+                self.notify_worker_attention(sender, name, &details);
             }
             _ => {}
         }
         Ok(None)
+    }
+
+    fn queue_attention(
+        &self,
+        host: &RelayHost,
+        roster: &Roster,
+        journal: &mut Journal,
+    ) -> anyhow::Result<()> {
+        self.require_current().map_err(anyhow::Error::msg)?;
+        let recipients = peers(roster, &self.connection.relay.identity.public().id)
+            .filter(|peer| peer.role != Role::Sprite)
+            .collect::<Vec<_>>();
+        if recipients.is_empty() {
+            return Ok(());
+        }
+        host.publish_attention(|items, ids| {
+            let mut previous = self
+                .published_approval_ids
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Relay approval state is unavailable"))?;
+            if items.is_empty() && previous.as_ref() == Some(&ids) {
+                return Ok(());
+            }
+            let payload = Payload::HostAttention {
+                items,
+                approval_ids: Some(ids.clone()),
+                sampled_at: chrono::Utc::now().timestamp_millis(),
+            };
+            let envelopes = recipients
+                .iter()
+                .map(|peer| self.seal(peer, &payload))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(anyhow::Error::msg)?;
+            journal.enqueue(&envelopes)?;
+            *previous = Some(ids);
+            self.wake.notify_one();
+            Ok(())
+        })
+    }
+
+    fn notify_attention(
+        &self,
+        sender: &PublicDevice,
+        items: Vec<RelayAttention>,
+        approval_ids: Option<Vec<String>>,
+        sampled_at: i64,
+    ) {
+        let Some(callback) = self.attention_notify.get() else {
+            return;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        if sampled_at < now - ATTENTION_TTL_MS || sampled_at > now + ATTENTION_CLOCK_SKEW_MS {
+            return;
+        }
+        let (changed, active) = {
+            let Ok(mut states) = self.attention_approvals.lock() else {
+                return;
+            };
+            let changed = approval_ids
+                .filter(|_| {
+                    states
+                        .get(&sender.id)
+                        .is_none_or(|(last, _)| sampled_at >= *last)
+                })
+                .map(|ids| {
+                    let mut ids: Vec<_> = ids
+                        .into_iter()
+                        .take(256)
+                        .filter(|id| validate_id(id).is_ok())
+                        .collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    states.insert(sender.id.clone(), (sampled_at, ids.clone()));
+                    ids
+                });
+            (changed, states.get(&sender.id).map(|(_, ids)| ids.clone()))
+        };
+        let items = items
+            .into_iter()
+            .take(64)
+            .filter_map(|mut item| {
+                let (prefix, id) = item.id.split_once(':')?;
+                if !matches!(
+                    (prefix, item.kind.as_str()),
+                    ("task", "failed" | "message") | ("approval", "approval")
+                ) || validate_id(id).is_err()
+                    || validate_id(&item.sprite.id).is_err()
+                    || validate_id(&item.conversation_id).is_err()
+                    || (sender.role == Role::Sprite && sender.id != item.sprite.id)
+                    || (item.kind == "approval"
+                        && active.as_ref().is_some_and(|ids| {
+                            ids.binary_search_by(|known| known.as_str().cmp(id))
+                                .is_err()
+                        }))
+                {
+                    return None;
+                }
+                let created = chrono::DateTime::parse_from_rfc3339(&item.created_at)
+                    .ok()?
+                    .timestamp_millis();
+                if created < now - ATTENTION_TTL_MS || created > now + ATTENTION_CLOCK_SKEW_MS {
+                    return None;
+                }
+                item.title = display_text(&item.title, 160, "Your Sprite needs attention");
+                Some(item)
+            })
+            .collect::<Vec<_>>();
+        if !items.is_empty() || changed.is_some() {
+            callback(&sender.id, items, changed);
+        }
+    }
+
+    fn notify_worker_attention(&self, sender: &PublicDevice, name: String, details: &Value) {
+        if self.attention_notify.get().is_none() {
+            return;
+        }
+        let sprite = HostedSprite {
+            id: sender.id.clone(),
+            name,
+            role: member_string(details, "role")
+                .unwrap_or("Assistant")
+                .to_owned(),
+            color: member_string(details, "color")
+                .unwrap_or("#86a5d7")
+                .to_owned(),
+            avatar_seed: member_string(details, "avatarSeed")
+                .unwrap_or(&sender.id)
+                .to_owned(),
+        };
+        let items = details["attentionItems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(64)
+            .filter_map(|item| serde_json::from_value::<AttentionItem>(item.clone()).ok())
+            .filter(|item| item.sprite_id == sender.id)
+            .map(|item| RelayAttention {
+                id: item.id,
+                sprite: sprite.clone(),
+                conversation_id: item.conversation_id,
+                kind: item.kind,
+                title: item.title,
+                created_at: item.created_at,
+            })
+            .collect();
+        let ids = details["approvals"].as_array().map(|approvals| {
+            approvals
+                .iter()
+                .take(256)
+                .filter_map(|approval| member_string(approval, "id").map(str::to_owned))
+                .collect()
+        });
+        let at = details["sampledAt"]
+            .as_i64()
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        self.notify_attention(sender, items, ids, at);
     }
 
     async fn deliver(&self, envelope: &Envelope) -> anyhow::Result<bool> {
@@ -1008,7 +1210,7 @@ fn display_text(value: &str, max: usize, default: &str) -> String {
     }
 }
 
-fn display_sprite(
+pub(super) fn display_sprite(
     host_id: &str,
     host_name: Option<&str>,
     sprite: HostedSprite,

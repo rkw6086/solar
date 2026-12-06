@@ -82,6 +82,15 @@ impl Journal {
         Ok(())
     }
 
+    pub fn enqueue(&mut self, envelopes: &[Envelope]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for envelope in envelopes {
+            queue(&tx, envelope)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn pending_after(&self, after: i64) -> Result<Option<(i64, Envelope)>> {
         let pending: Option<(i64, Vec<u8>)> = self
             .0

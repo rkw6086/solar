@@ -33,6 +33,17 @@ pub struct HostedSprite {
     pub avatar_seed: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelayAttention {
+    pub id: String,
+    pub sprite: HostedSprite,
+    pub conversation_id: String,
+    pub kind: String,
+    pub title: String,
+    pub created_at: String,
+}
+
 /// Endpoint-to-endpoint message. Serialize this only inside an encrypted envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -61,6 +72,13 @@ pub enum Payload {
     /// A host can ask connected clients to refresh the affected Sprites' views.
     HostActivity {
         sprite_ids: Vec<String>,
+    },
+    HostAttention {
+        items: Vec<RelayAttention>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_ids: Option<Vec<String>>,
+        /// Host observation time, represented as Unix milliseconds.
+        sampled_at: i64,
     },
     /// Address one of the multiple Sprites on a paired desktop host.
     ForSprite {

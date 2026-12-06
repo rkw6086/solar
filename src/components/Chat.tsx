@@ -22,6 +22,7 @@ import type { Bootstrap, ChatAttachment, Conversation, SendMessageReceipt } from
 import { Planet } from "./Planet";
 import { useConversationMessages } from "./useConversationMessages";
 import { VirtualMessages } from "./VirtualMessages";
+import { useChatScroll } from "./useChatScroll";
 import { knownRecoveryIds } from "./RunRecovery";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
@@ -69,12 +70,8 @@ export function Chat({
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { messages, keys, noticeTaskIds, latestUserMessageId, loaded } = useConversationMessages(conversation.id, setError);
-  const messagePane = useRef<HTMLDivElement>(null);
-  const messageContent = useRef<HTMLDivElement>(null);
-  const userScrollUntil = useRef(0);
-  const touchY = useRef(0);
+  const { pane: messagePane, content: messageContent, following, paneProps } = useChatScroll(conversation.id);
   const headerDrag = useRef<{ x: number; y: number } | null>(null);
-  const followMessages = useRef(true);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const activeConversation = useRef(conversation.id);
@@ -146,11 +143,6 @@ export function Chat({
     };
   }, [conversation.id]);
 
-  function scrollToLatest() {
-    const pane = messagePane.current;
-    if (pane && followMessages.current) pane.scrollTop = pane.scrollHeight;
-  }
-  useLayoutEffect(() => { scrollToLatest(); }, [messages, data.tasks, data.approvals]);
   useLayoutEffect(() => {
     const staged = stagedAttachments.current;
     if (staged.conversationId !== conversation.id) {
@@ -173,26 +165,9 @@ export function Chat({
     setSending(false);
     setDismissedRecoveryIds(new Set());
     setDeliveryNotice(null);
-    followMessages.current = true;
-    userScrollUntil.current = 0;
     setDraft("");
     setError("");
-    scrollToLatest();
   }, [conversation.id]);
-  useEffect(() => {
-    const content = messageContent.current;
-    if (!content) return;
-    // Markdown, images, expanding tools and streamed text can change height
-    // without changing the outer message list's dimensions or identity.
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(scrollToLatest);
-    });
-    observer.observe(content);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [conversation.id]);
-
   // Let the textarea handle keystrokes locally. React only needs to know
   // whether the send button can be enabled.
   function setDraft(value: string) {
@@ -434,44 +409,7 @@ export function Chat({
         role="log"
         aria-live="polite"
         aria-relevant="additions text"
-        onWheel={(event) => {
-          userScrollUntil.current = Date.now() + 500;
-          if (event.deltaY < 0) followMessages.current = false;
-        }}
-        onKeyDown={(event) => {
-          if (event.target === event.currentTarget && (event.key === "Home" || event.key === "End")) {
-            event.preventDefault();
-            followMessages.current = event.key === "End";
-            userScrollUntil.current = Date.now() + 500;
-            event.currentTarget.scrollTop = followMessages.current ? event.currentTarget.scrollHeight : 0;
-            return;
-          }
-          if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
-            userScrollUntil.current = Date.now() + 500;
-            followMessages.current = false;
-          }
-          if (["ArrowDown", "PageDown", "End"].includes(event.key)) userScrollUntil.current = Date.now() + 500;
-        }}
-        onTouchStart={(event) => { touchY.current = event.touches[0]?.clientY ?? 0; }}
-        onTouchMove={(event) => {
-          const y = event.touches[0]?.clientY ?? touchY.current;
-          userScrollUntil.current = Date.now() + 500;
-          if (y > touchY.current) followMessages.current = false;
-          touchY.current = y;
-        }}
-        onPointerDown={(event) => {
-          const pane = event.currentTarget;
-          if (event.clientX >= pane.getBoundingClientRect().right - 20) {
-            userScrollUntil.current = Date.now() + 30000;
-          }
-        }}
-        onPointerUp={() => { if (userScrollUntil.current > Date.now() + 500) userScrollUntil.current = Date.now() + 500; }}
-        onScroll={(event) => {
-          const pane = event.currentTarget;
-          const atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 70;
-          if (atBottom) followMessages.current = true;
-          else if (Date.now() < userScrollUntil.current) followMessages.current = false;
-        }}
+        {...paneProps}
       >
         <div ref={messageContent} className="chat-message-content">
         {messages.length === 0 && (
@@ -518,7 +456,7 @@ export function Chat({
           </div>
         )}
         <VirtualMessages key={conversation.id}
-          messages={messages} keys={keys} scrollPane={messagePane}
+          messages={messages} keys={keys} scrollPane={messagePane} following={following}
           orbits={data.orbits} leadOrbit={orbit} servers={data.mcpServers}
           conversationId={conversation.id} tasks={data.tasks} noticeTaskIds={noticeTaskIds} loaded={loaded}
           latestUserMessageId={latestUserMessageId} dismissedRecoveryIds={dismissedRecoveryIds}

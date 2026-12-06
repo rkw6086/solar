@@ -4,18 +4,6 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: .55rem 1rem;
-  margin-top: .9rem;
-  padding-top: .9rem;
-  border-top: 1px solid var(--border);
-}
-
-.relay-sync-compact {
-  flex: 0 0 auto;
-  margin: 0;
-  padding: .4rem 1.2rem;
-  border-top: 0;
-  border-bottom: 1px solid var(--border);
-  align-items: center;
 }
 
 .relay-sync-info {
@@ -27,7 +15,6 @@
 
 .relay-sync h3, .relay-sync p { margin: 0; }
 .relay-sync-info p, .relay-sync-info small, .relay-sync-note { color: var(--muted, #9babb3); }
-.relay-sync-compact .relay-sync-info { font-size: .83rem; }
 .relay-sync-info .relay-sync-attention { color: var(--accent, #edbe7a); }
 .relay-sync progress { width: min(100%, 23rem); height: .45rem; accent-color: var(--accent, #edbe7a); }
 

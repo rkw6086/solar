@@ -2,6 +2,7 @@ use crate::{
     attention_geometry::{self, AttentionPlacement},
     engine::Engine,
     model::AttentionItem,
+    remote_attention::{PresentedAttention, RemoteAttention},
 };
 use serde::Serialize;
 use std::sync::{
@@ -20,9 +21,9 @@ static PANEL_HEIGHT: AtomicU64 = AtomicU64::new(0);
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AttentionState {
-    items: Vec<AttentionItem>,
+    items: Vec<PresentedAttention>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    current: Option<AttentionItem>,
+    current: Option<PresentedAttention>,
     geometry: AttentionPlacement,
     reduced_motion: bool,
     sound_enabled: bool,
@@ -30,9 +31,24 @@ pub(crate) struct AttentionState {
 
 fn state(app: &tauri::AppHandle) -> Result<AttentionState, String> {
     let engine = app.state::<Arc<Engine>>();
-    let items = unseen_items(engine.inner(), engine.attention_items()?, |item| {
+    let mut items: Vec<_> = unseen_items(engine.inner(), engine.attention_items()?, |item| {
         crate::desktop::attention_is_visible(app, item)
-    })?;
+    })?
+    .into_iter()
+    .map(PresentedAttention::from)
+    .collect();
+    if let Some(remote) = app.try_state::<RemoteAttention>() {
+        items.extend(remote.unseen(app));
+    }
+    items.sort_by_key(|notice| {
+        if notice.item.id.starts_with("preview:") {
+            0
+        } else if notice.item.kind == "approval" {
+            1
+        } else {
+            2
+        }
+    });
     let settings = engine.settings()?;
     Ok(AttentionState {
         current: items.first().cloned(),
@@ -131,6 +147,10 @@ pub(crate) fn dismiss_attention(
     engine: State<'_, Arc<Engine>>,
     id: String,
 ) -> Result<(), String> {
+    if id.starts_with("relay:") {
+        app.state::<RemoteAttention>().dismiss(&app, &id);
+        return Ok(());
+    }
     engine.dismiss_attention(&id)?;
     refresh(&app);
     Ok(())
@@ -142,6 +162,16 @@ pub(crate) fn open_attention(
     engine: State<'_, Arc<Engine>>,
     id: String,
 ) -> Result<(), String> {
+    if id.starts_with("relay:") {
+        let remote = app.state::<RemoteAttention>();
+        let notice = remote
+            .item(&id)
+            .ok_or("This update has already been dismissed")?;
+        let sprite = notice.remote.ok_or("This Sprite is unavailable")?;
+        crate::desktop::open_remote_chat(&app, &sprite, &notice.item.conversation_id)?;
+        remote.dismiss(&app, &id);
+        return Ok(());
+    }
     let item = engine
         .attention_items()?
         .into_iter()
@@ -200,7 +230,7 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
     let snapshot = state(app)?;
     let current_was_removed = previously_presented
         .as_ref()
-        .is_some_and(|id| snapshot.items.iter().all(|item| item.id != *id));
+        .is_some_and(|id| snapshot.items.iter().all(|notice| notice.item.id != *id));
     if current_was_removed {
         let _ = crate::attention_sound::stop();
     }
@@ -210,7 +240,7 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
     let preview = snapshot
         .current
         .as_ref()
-        .is_some_and(|item| item.id.starts_with("preview:"));
+        .is_some_and(|notice| notice.item.id.starts_with("preview:"));
     if snapshot.current.is_none()
         || ((!settings.desktop_enabled || !settings.onboarding_complete) && !preview)
     {
@@ -305,7 +335,7 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     show_without_focus(&window)?;
-    let current = snapshot.current.as_ref().expect("checked above");
+    let current = &snapshot.current.as_ref().expect("checked above").item;
     let mut presented = PRESENTED
         .lock()
         .map_err(|_| "Attention state unavailable")?;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,9 +29,71 @@ export async function runBrowserFixture(t, entry, virtualTimeMs = 0) {
   });
   const html = join(dir, "index.html");
   await writeFile(html, '<meta charset="utf-8"><link rel="stylesheet" href="check.css"><div id="root"></div><script src="check.js"></script>');
+  if (virtualTimeMs === "frames") return runWithFrames(chrome, dir, html);
   const { stdout } = await promisify(execFile)(chrome, ["--headless", "--disable-gpu",
     ...(virtualTimeMs ? ["--virtual-time-budget=" + virtualTimeMs] : []),
     "--disable-background-networking", "--no-first-run", "--user-data-dir=" + join(dir, "profile"),
     "--dump-dom", pathToFileURL(html).href], { timeout: 30_000, maxBuffer: 2_000_000 });
   assert.equal(stdout.match(/data-test-result="([^"]*)"/)?.[1], "passed", stdout.slice(-1800));
+}
+
+// Scroll events, ResizeObserver and animation frames use the compositor's
+// clock. --dump-dom can advance JS timers past those frames. Use Chromium's
+// private debugging pipe for layout tests; it opens no listening port.
+async function runWithFrames(chrome, dir, html) {
+  const child = spawn(chrome, ["--headless", "--disable-gpu", "--remote-debugging-pipe",
+    "--disable-background-networking", "--no-first-run", "--user-data-dir=" + join(dir, "profile"), "about:blank"],
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  let id = 0, buffer = "", closed = false;
+  const pending = new Map();
+  const end = new Promise(resolve => { child.once("exit", resolve); child.once("error", resolve); });
+  function stopCalls() {
+    closed = true;
+    for (const call of pending.values()) call.reject(new Error("Chromium debugging pipe closed"));
+    pending.clear();
+  }
+  void end.then(stopCalls);
+  child.stdio[3].on("error", stopCalls);
+  child.stdio[4].on("error", stopCalls);
+  function send(method, params = {}, sessionId) {
+    if (closed) return Promise.reject(new Error("Chromium debugging pipe closed"));
+    const key = ++id;
+    return new Promise((resolve, reject) => {
+      pending.set(key, { resolve, reject });
+      child.stdio[3].write(JSON.stringify({ id: key, method, params, sessionId }) + "\0");
+    });
+  }
+  child.stdio[4].setEncoding("utf8").on("data", chunk => {
+    buffer += chunk;
+    let boundary;
+    while ((boundary = buffer.indexOf("\0")) >= 0) {
+      const response = JSON.parse(buffer.slice(0, boundary));
+      buffer = buffer.slice(boundary + 1);
+      const call = pending.get(response.id);
+      if (!call) continue;
+      pending.delete(response.id);
+      if (response.error) call.reject(new Error(response.error.message));
+      else call.resolve(response.result);
+    }
+  });
+  let timer;
+  try {
+    const test = async () => {
+      const target = await send("Target.createTarget", { url: pathToFileURL(html).href });
+      const { sessionId } = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+      while (true) {
+        const result = await send("Runtime.evaluate", { expression: "document.body?.dataset.testResult", returnByValue: true }, sessionId);
+        if (result.result.value) return result.result.value;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    };
+    const result = await Promise.race([test(), end.then(() => { throw new Error("Chromium exited before the fixture finished"); }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Timed out waiting for real browser frames")), 30_000); })]);
+    assert.equal(result, "passed");
+  } finally {
+    clearTimeout(timer);
+    stopCalls();
+    child.kill();
+    await end;
+  }
 }

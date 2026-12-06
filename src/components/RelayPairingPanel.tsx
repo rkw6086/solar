@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Link2, LoaderCircle, QrCode, RadioTower, ScanLine } from "lucide-react";
-import { RelaySyncControls } from "./RelaySyncControls";
 import "./relayPairing.css";
 
 type PairingState =
@@ -243,8 +242,6 @@ export function RelayPairingPanel({ mobile = false }: { mobile?: boolean }) {
     {status.state === "unreachable" && <p className="relay-pairing-message" role="status">
       Solar can’t reach this Relay right now. {status.paired && "It will retry automatically."}
     </p>}
-
-    {native && !mobile && (connected || (offline && status.paired)) && <RelaySyncControls />}
 
     {owner && <div className="relay-owner-actions">
       <button type="button" className="button button-secondary" disabled={busy} aria-expanded={devicePanel}

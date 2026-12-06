@@ -40,6 +40,8 @@ mod relay_remote;
     any(target_os = "android", target_os = "ios")
 ))]
 pub use relay_mobile::run;
+#[cfg(feature = "desktop")]
+mod remote_attention;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod remote_logging;
 #[cfg(any(feature = "desktop", test))]

@@ -16,6 +16,7 @@ use crate::{
     model::{Approval, Conversation, Message, Task},
     relay_connections::RelayConnections,
     relay_host::RelayHost,
+    remote_attention::RemoteAttention,
 };
 use base64::{
     Engine as _,
@@ -37,7 +38,7 @@ use std::{
     time::Duration,
 };
 use synchronization::{SyncPhase, Synchronization};
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tokio::sync::RwLock;
 
 const REQUEST_WAIT: Duration = Duration::from_secs(32);
@@ -67,6 +68,13 @@ impl RelayRemote {
         let notify: mailbox::Notify = {
             let app = app.clone();
             Arc::new(move |host_id, sprite_id| announce(&app, host_id, sprite_id))
+        };
+        let notify_attention: mailbox::AttentionNotify = {
+            let app = app.clone();
+            Arc::new(move |host_id, notices, approvals| {
+                app.state::<RemoteAttention>()
+                    .receive(&app, host_id, notices, approvals);
+            })
         };
         tauri::async_runtime::spawn(async move {
             let mut open_failure = None;
@@ -103,6 +111,7 @@ impl RelayRemote {
                         continue;
                     }
                 };
+                session.set_attention_notify(notify_attention.clone());
                 *remote.0.session.write().await = Some(session.clone());
                 remote.0.synchronization.background(
                     &app,
@@ -141,6 +150,9 @@ impl RelayRemote {
                         previous = Some(ok);
                     }
                     if ok {
+                        if let Some(hosts) = session.authorized_hosts() {
+                            app.state::<RemoteAttention>().retain_hosts(&app, &hosts);
+                        }
                         remote
                             .0
                             .synchronization
@@ -155,6 +167,7 @@ impl RelayRemote {
                             )
                         }) {
                             session.clear_cached_peers(&notify).await;
+                            app.state::<RemoteAttention>().retain_hosts(&app, &[]);
                         }
                         delay = (delay * 2).min(Duration::from_secs(20));
                     } else {
@@ -164,6 +177,7 @@ impl RelayRemote {
                 }
                 *remote.0.session.write().await = None;
                 session.retire(&notify);
+                app.state::<RemoteAttention>().retain_hosts(&app, &[]);
                 notify("", None);
                 remote.0.synchronization.background(
                     &app,
@@ -224,8 +238,8 @@ fn report_mailbox(ready: bool, phase: &'static str) {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteSprite {
-    host_id: String,
-    sprite_id: String,
+    pub(crate) host_id: String,
+    pub(crate) sprite_id: String,
     name: String,
     role: String,
     color: String,
@@ -234,6 +248,15 @@ pub(crate) struct RemoteSprite {
     #[serde(skip_serializing_if = "Option::is_none")]
     host_name: Option<String>,
     online: bool,
+}
+
+impl RemoteSprite {
+    pub(crate) fn from_attention(
+        host_id: &str,
+        sprite: solar_relay_protocol::HostedSprite,
+    ) -> Option<Self> {
+        mailbox::display_sprite(host_id, None, sprite)
+    }
 }
 
 #[derive(Clone, Serialize)]

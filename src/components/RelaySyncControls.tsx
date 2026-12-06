@@ -20,7 +20,7 @@ interface SyncStatus {
 
 const timestamp = new Intl.DateTimeFormat([], { dateStyle: "medium", timeStyle: "short" });
 
-export function RelaySyncControls({ compact = false }: { compact?: boolean }) {
+export function RelaySyncControls({ onConnections }: { onConnections: () => void }) {
   const [status, setStatus] = useState<SyncStatus>();
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -66,19 +66,20 @@ export function RelaySyncControls({ compact = false }: { compact?: boolean }) {
   }
 
   const lastSync = status?.lastSyncedAt ? Date.parse(status.lastSyncedAt) : NaN;
-  return <section className={`relay-sync${compact ? " relay-sync-compact" : ""}`} aria-label={compact ? "Relay sync" : undefined}
-    aria-labelledby={compact ? undefined : heading}>
+  return <section className="surface-card relay-sync" aria-labelledby={heading}>
     <div className="relay-sync-info">
-      {!compact && <h3 id={heading}>Sync Sprites</h3>}
+      <h3 id={heading}>Sync Sprites</h3>
       <p role="status" className={status?.phase === "partial" || status?.phase === "unavailable" ? "relay-sync-attention" : undefined}>
         {status?.message ?? "Checking Relay sync status…"}
       </p>
       {progress && <progress aria-label="Relay sync progress" max={status?.total || 1}
         value={status?.total ? status.completed : undefined} />}
-      {!compact && Number.isFinite(lastSync) && <small>Last sync {timestamp.format(lastSync)}</small>}
+      {Number.isFinite(lastSync) && <small>Last sync {timestamp.format(lastSync)}</small>}
       {error && <p className="relay-sync-attention" role="alert">{error}</p>}
     </div>
     <div className="relay-sync-actions">
+      {status?.phase === "unpaired" ?
+        <button type="button" className="button button-secondary button-small" onClick={onConnections}>Pair a computer</button> : <>
       <button type="button" className="button button-secondary button-small" disabled={disabled} onClick={() => void sync()}>
         <RefreshCw size={14} className={working ? "spin" : undefined} aria-hidden="true" /> Sync
       </button>
@@ -86,6 +87,7 @@ export function RelaySyncControls({ compact = false }: { compact?: boolean }) {
         setDirection("both");
         setChoosingDirection(true);
       }}>Force Resync</button>
+      </>}
     </div>
     {choosingDirection && <Modal title="Force Resync" subtitle="Choose which shared Sprite lists to refresh." onClose={() => setChoosingDirection(false)}>
       <form onSubmit={event => { event.preventDefault(); void sync(direction); }}>

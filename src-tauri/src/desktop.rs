@@ -531,6 +531,20 @@ pub(crate) fn open_full_chat(app: tauri::AppHandle, conversation_id: String) -> 
     )
     .map_err(|e| e.to_string())
 }
+
+pub(crate) fn open_remote_chat(
+    app: &tauri::AppHandle,
+    sprite: &crate::relay_remote::RemoteSprite,
+    conversation_id: &str,
+) -> Result<(), String> {
+    show_launcher(app)?;
+    app.emit_to(
+        "main",
+        "solar://navigate-remote",
+        serde_json::json!({"sprite": sprite, "conversationId": conversation_id}),
+    )
+    .map_err(|error| error.to_string())
+}
 #[tauri::command]
 fn toggle_desktop_expanded(app: tauri::AppHandle, engine: AppState<'_>) -> Result<bool, String> {
     // Decide against native state, not the webview's last asynchronous
@@ -1374,6 +1388,7 @@ pub fn run() {
             );
             let mut events = engine.subscribe();
             app.manage(engine.clone());
+            app.manage(crate::remote_attention::RemoteAttention::default());
             let remote = crate::relay_remote::RelayRemote::default();
             app.manage(remote.clone());
             let relay_host = Arc::new(crate::relay_host::RelayHost::new(engine.clone()));
@@ -1665,6 +1680,8 @@ pub fn run() {
             crate::desktop_attention::attention_bounds,
             crate::desktop_attention::dismiss_attention,
             crate::desktop_attention::open_attention,
+            crate::remote_attention::get_remote_attention,
+            crate::remote_attention::set_active_remote_chat,
             crate::desktop_attention::preview_attention,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,

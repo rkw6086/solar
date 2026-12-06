@@ -2,7 +2,7 @@
 use crate::{
     AttachmentUpload,
     engine::{Engine, validate_id, validate_text},
-    model::{AppEvent, Conversation, Orbit, Task},
+    model::{AppEvent, AttentionItem, Conversation, Orbit, Task},
 };
 use base64::{
     Engine as _,
@@ -14,7 +14,9 @@ use solar_relay_client::{
     Relay,
     journal::{CHUNK_MAX, FILE_MAX, Journal, Part, TOTAL_MAX},
 };
-use solar_relay_protocol::{Attachment, HostedSprite, Payload, PublicDevice, Role, TaskAction};
+use solar_relay_protocol::{
+    Attachment, HostedSprite, Payload, PublicDevice, RelayAttention, Role, TaskAction,
+};
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
@@ -28,12 +30,26 @@ const DEFAULT_HISTORY_PAGE: u16 = 24;
 pub(crate) struct RelayHost {
     engine: Arc<Engine>,
     events: Mutex<Receiver<AppEvent>>,
+    attention: Mutex<AttentionSource>,
+}
+
+struct AttentionSource {
+    events: Receiver<AttentionItem>,
+    pending: Vec<AttentionItem>,
 }
 
 impl RelayHost {
     pub(crate) fn new(engine: Arc<Engine>) -> Self {
         let events = Mutex::new(engine.subscribe());
-        Self { engine, events }
+        let attention = Mutex::new(AttentionSource {
+            events: engine.attention_created.subscribe(),
+            pending: Vec::new(),
+        });
+        Self {
+            engine,
+            events,
+            attention,
+        }
     }
 
     /// The mailbox pump validates the current roster and opens the authenticated
@@ -90,16 +106,65 @@ impl RelayHost {
     pub(crate) fn inventory(&self) -> Result<Vec<HostedSprite>, String> {
         let mut sprites = self.enabled_sprites()?;
         sprites.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-        Ok(sprites
-            .into_iter()
-            .map(|sprite| HostedSprite {
-                avatar_seed: sprite.avatar_seed.unwrap_or_else(|| sprite.id.clone()),
-                id: sprite.id,
-                name: sprite.name,
-                role: sprite.role,
-                color: sprite.color,
-            })
-            .collect())
+        Ok(sprites.into_iter().map(hosted_sprite).collect())
+    }
+
+    pub(crate) fn publish_attention(
+        &self,
+        publish: impl FnOnce(Vec<RelayAttention>, Vec<String>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut source = self
+            .attention
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Relay attention is unavailable"))?;
+        while source.pending.len() < 64 {
+            match source.events.try_recv() {
+                Ok(item) => source.pending.push(item),
+                Err(TryRecvError::Lagged(_)) => continue,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        let mut approvals: Vec<String> = self
+            .engine
+            .approvals
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Approvals are unavailable"))?
+            .keys()
+            .cloned()
+            .collect();
+        approvals.sort_unstable();
+        let mut items = Vec::new();
+        for item in &source.pending {
+            if item.kind == "approval"
+                && item.id.strip_prefix("approval:").is_none_or(|id| {
+                    approvals
+                        .binary_search_by(|approval| approval.as_str().cmp(id))
+                        .is_err()
+                })
+            {
+                continue;
+            }
+            let Some(sprite) = self
+                .engine
+                .store
+                .get::<Orbit>("orbits", &item.sprite_id)
+                .map_err(anyhow::Error::msg)?
+                .filter(|sprite| sprite.enabled)
+            else {
+                continue;
+            };
+            items.push(RelayAttention {
+                id: item.id.clone(),
+                sprite: hosted_sprite(sprite),
+                conversation_id: item.conversation_id.clone(),
+                kind: item.kind.clone(),
+                title: item.title.clone(),
+                created_at: item.created_at.clone(),
+            });
+        }
+        publish(items, approvals)?;
+        source.pending.clear();
+        Ok(())
     }
 
     /// A coalesced, content-free hint. The paired device fetches history or
@@ -465,6 +530,16 @@ pub(crate) fn host_name(host_id: &str) -> String {
     format!("Solar Desktop · {}", host_id.get(..6).unwrap_or(host_id))
 }
 
+fn hosted_sprite(sprite: Orbit) -> HostedSprite {
+    HostedSprite {
+        avatar_seed: sprite.avatar_seed.unwrap_or_else(|| sprite.id.clone()),
+        id: sprite.id,
+        name: sprite.name,
+        role: sprite.role,
+        color: sprite.color,
+    }
+}
+
 fn state(sprite: &Orbit, request_id: &str, details: Value) -> Payload {
     Payload::State {
         request_id: Some(request_id.to_owned()),
@@ -553,6 +628,52 @@ mod tests {
             y: None,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn relay_attention_remains_available_after_local_dismissal_and_delivery_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().to_owned()).unwrap();
+        engine.save_orbit(sprite("notice-sprite")).unwrap();
+        let conversation = engine.open_main_thread("notice-sprite").unwrap();
+        let host = RelayHost::new(engine.clone());
+        let item = AttentionItem {
+            id: "task:completion".into(),
+            sprite_id: "notice-sprite".into(),
+            task_id: "completion".into(),
+            conversation_id: conversation.id.clone(),
+            kind: "message".into(),
+            title: "Your update is ready".into(),
+            created_at: now(),
+        };
+        engine.request_attention(item.clone()).unwrap();
+        engine.dismiss_attention(&item.id).unwrap();
+        engine
+            .request_attention(AttentionItem {
+                id: "preview:local".into(),
+                ..item.clone()
+            })
+            .unwrap();
+        assert!(
+            host.publish_attention(|items, _| {
+                assert_eq!(items.len(), 1);
+                Err(anyhow::anyhow!("test relay unavailable"))
+            })
+            .is_err()
+        );
+        host.publish_attention(|items, _| {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].id, item.id);
+            assert_eq!(items[0].sprite.id, item.sprite_id);
+            assert_eq!(items[0].conversation_id, conversation.id);
+            Ok(())
+        })
+        .unwrap();
+        host.publish_attention(|items, _| {
+            assert!(items.is_empty());
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[tokio::test]

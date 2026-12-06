@@ -347,6 +347,10 @@ impl Worker {
             None,
             json!({
                 "kind": "activity",
+                "avatarSeed": self.sprite.avatar_seed,
+                "color": self.sprite.color,
+                "role": self.sprite.role,
+                "sampledAt": chrono::Utc::now().timestamp_millis(),
                 "tasks": state.tasks.into_iter().take(20).collect::<Vec<_>>(),
                 "approvals": state.approvals,
                 "attentionItems": state.attention_items,

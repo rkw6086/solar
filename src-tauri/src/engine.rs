@@ -19,6 +19,7 @@ pub struct Engine {
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
+    pub(crate) attention_created: broadcast::Sender<AttentionItem>,
     pub(crate) active: Mutex<HashMap<String, CancellationToken>>,
     pub(crate) recovered_runs: Mutex<Vec<String>>,
     pub(crate) chat_schedule: Mutex<crate::runs::ChatSchedule>,
@@ -139,6 +140,7 @@ impl Engine {
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let settings_store = Store::open_profile(&data_dir)?;
         let (events, _) = broadcast::channel(256);
+        let (attention_created, _) = broadcast::channel(128);
         let engine = Arc::new(Self {
             headless,
             store: settings_store,
@@ -147,6 +149,7 @@ impl Engine {
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
             events,
+            attention_created,
             active: Mutex::new(HashMap::new()),
             recovered_runs: Mutex::new(Vec::new()),
             chat_schedule: Mutex::new(Default::default()),

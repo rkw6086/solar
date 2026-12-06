@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, ArrowUp, History, LoaderCircle, Paperclip, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Check, FileText, History, LoaderCircle, Paperclip, ShieldCheck, Square, X } from "lucide-react";
 import { api } from "../api";
 import { activeTask, errorText } from "../types";
 import type { ChatAttachment, Conversation, Message, SendMessageReceipt, Task } from "../types";
@@ -10,19 +9,21 @@ import { knownRecoveryIds, RunRecoveryAction } from "./RunRecovery";
 import { VirtualMessages } from "./VirtualMessages";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { attachmentSize, readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
+import { useRemoteChatPresence } from "./remoteNotifications";
 import { remoteUpdateEvent, type RemoteHistory, type RemoteSprite, type RemoteUpdate } from "./remoteSprites";
+import { useChatScroll } from "./useChatScroll";
 import "./remoteSprites.css";
 
 const noRecoveryIds = new Set<string>();
 const noLocalTasks: Task[] = [];
 
-export function RemoteChat({ sprite, hostSprites, syncControls, onBack }: {
+export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
-  syncControls?: ReactNode;
+  initialThreadId?: string;
   onBack: () => void;
 }) {
-  const [selectedThread, setSelectedThread] = useState<string>();
+  const [selectedThread, setSelectedThread] = useState(initialThreadId);
   const [browsing, setBrowsing] = useState(false);
   const [threads, setThreads] = useState<Conversation[]>([]);
   const [cursor, setCursor] = useState<string>();
@@ -30,6 +31,10 @@ export function RemoteChat({ sprite, hostSprites, syncControls, onBack }: {
   const [threadError, setThreadError] = useState("");
   const threadReading = useRef(false);
   const host = useMemo(() => ({ hostId: sprite.hostId, spriteId: sprite.spriteId }), [sprite.hostId, sprite.spriteId]);
+  const thread = threads.find(item => item.id === selectedThread);
+  const teammates = (thread?.spriteIds ?? []).filter(id => id !== sprite.spriteId)
+    .map(id => hostSprites.find(member => member.spriteId === id)).filter(member => member !== undefined);
+  const team = [sprite, ...teammates];
 
   async function loadThreads(before?: string) {
     if (threadReading.current) return;
@@ -50,21 +55,26 @@ export function RemoteChat({ sprite, hostSprites, syncControls, onBack }: {
 
   return <section className="chat-view remote-chat">
     <header className="chat-header">
-      <button type="button" className="icon-button" onClick={onBack} aria-label="Back to Solar system"><ArrowLeft size={18} /></button>
-      <Planet color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} size={42} />
+      <button type="button" className="icon-button" onClick={onBack} aria-label="Back to Solar system" title="Back to Solar system">
+        <ArrowLeft size={18} />
+      </button>
+      <div className="chat-team-avatar">
+        {team.slice(0, 3).map(member => <Planet key={member.spriteId} color={member.color} name={member.name}
+          identity={member.avatarSeed || member.spriteId} size={42} />)}
+      </div>
       <div className="chat-heading">
-        <h2>{threads.find(thread => thread.id === selectedThread)?.title || sprite.name}</h2>
-        <p>{sprite.role || "Sprite"}{sprite.hostName && ` · ${sprite.hostName}`}</p>
+        <h2>{thread?.title || sprite.name}</h2>
+        <p>{team.length > 1 ? team.map(member => member.name).join(", ") : sprite.role || "Sprite"}
+          {sprite.hostName && ` · ${sprite.hostName}`}</p>
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>Remote</span>
       <button type="button" className="button button-quiet chat-threads-button" aria-expanded={browsing}
-        aria-label="Browse remote threads" disabled={!sprite.online && !browsing} onClick={() => {
+        title="Browse remote threads" aria-label="Browse remote threads" disabled={!sprite.online && !browsing} onClick={() => {
           setBrowsing(!browsing);
           if (!browsing) void loadThreads();
         }}><History size={16} /><span>Threads</span></button>
       <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : "Host offline"} />
     </header>
-    {syncControls}
     {browsing && <div className="remote-thread-picker">
       <label>Remote threads
         <select value={selectedThread || ""} disabled={threadsBusy} onChange={event => {
@@ -97,14 +107,15 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
   const [sending, setSending] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
   const [working, setWorking] = useState(false);
+  const [deliveryNotice, setDeliveryNotice] = useState("");
   const [retiredResumes, setRetiredResumes] = useState(() => new Set<string>());
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
-  const pane = useRef<HTMLDivElement>(null);
+  const { pane, content, following, paneProps, pauseFollow } = useChatScroll(
+    JSON.stringify([sprite.hostId, sprite.spriteId, requestedThread ?? ""]));
   const input = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
-  const follow = useRef(true);
-  const resize = useRef<{ height: number; top: number }>(undefined);
+  const readingEnabled = useRef(false);
   const read = useRef(false);
   const readRevision = useRef(0);
   const refreshNeeded = useRef(false);
@@ -120,9 +131,12 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
   const authors = useMemo(() => [author, ...hostSprites.filter(item => item.spriteId !== author.id)
     .map(item => ({ id: item.spriteId, name: item.name, color: item.color, avatarSeed: item.avatarSeed }))], [author, hostSprites]);
   const currentId = snapshot?.conversationId || requestedThread;
+  useRemoteChatPresence(sprite.hostId, currentId);
   const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && task.spriteId === sprite.spriteId) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
   const activeRuns = tasks.filter(activeTask);
+  const queuedCount = activeRuns.filter(task => task.status === "queued").length;
+  const running = activeRuns.length > queuedCount;
   const latestStopped = tasks.reduce<Task | undefined>((latest, task) =>
     task.canResume && task.userMessageId && (task.status === "cancelled" || task.status === "interrupted")
       && (!latest || task.createdAt > latest.createdAt) ? task : latest, undefined);
@@ -132,6 +146,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
     ? latestStopped : undefined;
 
   const refresh = useCallback(async function refreshLatest() {
+    if (!readingEnabled.current) return;
     if (read.current || olderReading.current) {
       refreshNeeded.current = true;
       return;
@@ -172,7 +187,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
   }, [requestedThread, target]);
 
   const scheduleRefresh = useCallback(() => {
-    if (!sprite.online) return;
+    if (!readingEnabled.current) return;
     if (read.current || olderReading.current) {
       refreshNeeded.current = true;
       return;
@@ -182,10 +197,11 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
       refreshTimer.current = undefined;
       void refresh();
     }, 250);
-  }, [refresh, sprite.online]);
+  }, [refresh]);
 
   useEffect(() => {
     if (!sprite.online) return;
+    readingEnabled.current = true;
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void listen<RemoteUpdate>(remoteUpdateEvent, ({ payload }) => {
@@ -198,6 +214,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
     scheduleRefresh();
     return () => {
       disposed = true;
+      readingEnabled.current = false;
       readRevision.current++;
       refreshNeeded.current = false;
       clearTimeout(refreshTimer.current);
@@ -214,29 +231,15 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
   }, [older, snapshot?.messages]);
   const keys = useMemo(() => messages.map(message => message.id), [messages]);
   const nextBefore = olderCursor === undefined ? snapshot?.nextBefore : olderCursor;
-  const scrollToLatest = useCallback(() => {
-    if (pane.current && follow.current) pane.current.scrollTop = pane.current.scrollHeight;
-  }, []);
-
-  useLayoutEffect(() => {
-    const node = pane.current;
-    if (resize.current && node) {
-      node.scrollTop = resize.current.top + Math.max(0, node.scrollHeight - resize.current.height);
-      resize.current = undefined;
-    } else scrollToLatest();
-  }, [messages, scrollToLatest]);
 
   async function loadEarlier() {
     if (!nextBefore || olderReading.current || !currentId) return;
     olderReading.current = true;
+    pauseFollow();
     setReadingEarlier(true);
     setError("");
     try {
       const result = await api<RemoteHistory>("relay_remote_history", { ...target, conversationId: currentId, before: nextBefore, limit: 50 });
-      if (pane.current) {
-        follow.current = false;
-        resize.current = { height: pane.current.scrollHeight, top: pane.current.scrollTop };
-      }
       setOlder(items => {
         const known = new Set(items.map(message => message.id));
         return [...result.messages.filter(message => !known.has(message.id)), ...items];
@@ -257,15 +260,18 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
     const previousRecoveries = knownRecoveryIds(tasks, currentId, noRecoveryIds);
     setSending(true);
     setSendFailed(false);
+    setDeliveryNotice("");
     setError("");
     try {
-      const files = await Promise.all(queuedFiles.map(readAttachmentFile));
-      const receipt = await api<{ submission?: SendMessageReceipt }>("relay_remote_send", { ...target, conversationId: currentId, text, files });
+      const attachments = await Promise.all(queuedFiles.map(readAttachmentFile));
+      const receipt = await api<{ submission?: SendMessageReceipt }>("relay_remote_send", { ...target, conversationId: currentId, text, files: attachments });
       if (receipt?.submission?.taskId) previousRecoveries.delete(receipt.submission.taskId);
       if (previousRecoveries.size) setRetiredResumes(items => new Set([...items, ...previousRecoveries]));
+      if (receipt?.submission?.delivery === "steered") setDeliveryNotice("Accepted for the current run. The Sprite can use your message at its next model turn.");
+      else if (receipt?.submission?.delivery === "queued") setDeliveryNotice("Queued for a separate run when the Sprite is available.");
+      else if (receipt?.submission?.delivery === "started" && activeRuns.length) setDeliveryNotice("Started a new run for your message.");
       if (input.current?.value.trim() === text) { input.current.value = ""; setDraftPresent(false); }
       setQueuedFiles([]);
-      follow.current = true;
       scheduleRefresh();
       input.current?.focus();
     } catch (failure) {
@@ -275,28 +281,37 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
     finally { command.current = false; setSending(false); }
   }
 
-  async function act(id: string, command: string, detail: Record<string, string | boolean>) {
+  async function act(operation: () => Promise<unknown>, resumeId?: string) {
     if (acting.current || !sprite.online) return;
-    const previousRecoveries = detail.action === "resume" && currentId
+    const previousRecoveries = resumeId && currentId
       ? knownRecoveryIds(tasks, currentId, noRecoveryIds) : undefined;
     acting.current = true;
     setWorking(true);
     setError("");
     try {
-      await api(command, { ...target, ...detail });
-      if (previousRecoveries) {
-        previousRecoveries.add(id);
+      await operation();
+      if (resumeId && previousRecoveries) {
+        previousRecoveries.add(resumeId);
         setRetiredResumes(items => new Set([...items, ...previousRecoveries]));
       }
-      scheduleRefresh();
     } catch (failure) {
       setError(errorText(failure));
-      if (previousRecoveries) scheduleRefresh();
     }
     finally {
       acting.current = false;
       setWorking(false);
+      scheduleRefresh();
     }
+  }
+
+  function stopRuns() {
+    void act(async () => {
+      setDeliveryNotice("");
+      const outcomes = await Promise.allSettled(activeRuns.map(({ id }) =>
+        api("relay_remote_action", { ...target, taskId: id, action: "stop" })));
+      const failure = outcomes.find(result => result.status === "rejected");
+      if (failure) throw failure.reason;
+    });
   }
 
   const download = useCallback(async (attachment: ChatAttachment, conversationId: string) => {
@@ -310,67 +325,76 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
   }, [sprite.online, target]);
 
   return <>
-    {!sprite.online && <div className="remote-chat-status" role="status">This Sprite’s computer is offline.</div>}
-    {snapshot?.providerConnected === false && sprite.online && <div className="remote-chat-status" role="status">This Sprite needs a model connection on its computer.</div>}
     {nextBefore && <div className="remote-history-control">
       <button type="button" className="button button-quiet button-small" disabled={readingEarlier || !sprite.online} onClick={() => void loadEarlier()}>
         {readingEarlier ? "Loading…" : "Load earlier messages"}
       </button>
     </div>}
-    <div className="chat-messages" ref={pane} role="log" aria-label="Remote chat messages" tabIndex={0} onScroll={() => {
-      const element = pane.current;
-      if (element) follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 150;
-    }}>
-      {!snapshot && sprite.online && !readError && <div className="remote-chat-status" role="status"><LoaderCircle size={16} className="spin" /> Loading remote chat…</div>}
-      <VirtualMessages messages={messages} keys={keys} scrollPane={pane} orbits={authors}
-        onError={setError} tasks={noLocalTasks} conversationId={currentId || ""} noticeTaskIds={noRecoveryIds}
-        dismissedRecoveryIds={noRecoveryIds} recoveryPaused loaded={Boolean(snapshot)} onRemoteAttachment={download}
-        remoteAttachmentDisabled={!sprite.online} />
-    </div>
-    {approvals.map(approval => <div className="remote-approval" key={approval.id}>
-      <strong>Tool approval</strong>
-      <ToolApprovalDetails name={approval.tool} args={approval.arguments} />
-      <div className="button-row">
-        <button type="button" className="button button-primary button-small" disabled={working || !sprite.online}
-          onClick={() => void act(approval.id, "relay_remote_approval", { approvalId: approval.id, allow: true })}>Allow</button>
-        <button type="button" className="button button-quiet button-small" disabled={working || !sprite.online}
-          onClick={() => void act(approval.id, "relay_remote_approval", { approvalId: approval.id, allow: false })}>Decline</button>
+    <div className="chat-messages" ref={pane} {...paneProps} role="log" aria-label="Remote chat messages" aria-live="polite"
+      aria-relevant="additions text" tabIndex={0}>
+      <div ref={content} className="chat-message-content">
+        {!snapshot && sprite.online && !readError && <div className="thinking-indicator" role="status">
+          <LoaderCircle size={14} className="spin" /> <span>Loading remote chat…</span>
+        </div>}
+        {snapshot && !messages.length && sprite.online && <div className="chat-welcome">
+          <div className="chat-welcome-planet">
+            <Planet color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} size={128} />
+          </div>
+          <h3>Say hello to {sprite.name}</h3>
+          <p>Start with a question, a task, or something you’re thinking about.</p>
+          <div className="suggestion-chips">
+            {["What can you help me with?", "Help me plan my next steps"].map(suggestion => <button
+              key={suggestion} type="button" onClick={() => {
+                if (!input.current) return;
+                input.current.value = suggestion;
+                setDraftPresent(true);
+                setSendFailed(false);
+                input.current.focus();
+              }}>{suggestion}</button>)}
+          </div>
+        </div>}
+        <VirtualMessages preservePrepend messages={messages} keys={keys} scrollPane={pane} following={following} orbits={authors}
+          onError={setError} tasks={noLocalTasks} conversationId={currentId || ""} noticeTaskIds={noRecoveryIds}
+          dismissedRecoveryIds={noRecoveryIds} recoveryPaused loaded={Boolean(snapshot)} onRemoteAttachment={download}
+          remoteAttachmentDisabled={!sprite.online} />
+        {recovery && <div className="system-message earlier-run-notice">
+          {recovery.status === "cancelled" ? "Earlier stopped run" : "Earlier interrupted run"}
+          {Number.isFinite(Date.parse(recovery.createdAt)) && <time dateTime={recovery.createdAt}> · {new Date(recovery.createdAt).toLocaleString()}</time>}
+          <RunRecoveryAction taskId={recovery.id} state={{}} onResume={taskId => void act(
+            () => api("relay_remote_action", { ...target, taskId, action: "resume" }), taskId)} />
+        </div>}
+        {activeRuns.length > 0 && <div className="thinking-indicator">
+          <LoaderCircle size={14} className="spin" />
+          <span>
+            {running && `${sprite.name} ${approvals.length ? "waiting for your approval" : "working"}`}
+            {queuedCount > 0 && `${running ? " · " : ""}${queuedCount} ${queuedCount === 1 ? "run" : "runs"} queued`}
+          </span>
+        </div>}
+        {approvals.map(approval => <div className="approval-card" key={approval.id}>
+          <div className="approval-title"><ShieldCheck size={17} /><strong>{sprite.name} would like permission</strong></div>
+          <ToolApprovalDetails name={approval.tool} args={approval.arguments} />
+          <div className="button-row">
+            <button type="button" className="button button-quiet" disabled={working || !sprite.online}
+              onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: false }))}>Decline</button>
+            <button type="button" className="button button-primary" disabled={working || !sprite.online}
+              onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: true }))}>
+              <Check size={14} /> Allow once
+            </button>
+          </div>
+        </div>)}
       </div>
-    </div>)}
-    {activeRuns.map(task => <div className="remote-run-row" key={task.id}>
-      <span>{task.status === "queued" ? "Run queued" : "Sprite working"}</span>
-      <button type="button" className="button button-quiet button-small" disabled={working || !sprite.online}
-        onClick={() => void act(task.id, "relay_remote_action", { taskId: task.id, action: "stop" })}>
-        <Square size={13} /> Stop
-      </button>
-    </div>)}
-    {recovery && <div className="remote-run-row">
-      <span>{recovery.status === "cancelled" ? "Run stopped" : "Run interrupted"}</span>
-      <RunRecoveryAction taskId={recovery.id} state={{}}
-        onResume={taskId => void act(taskId, "relay_remote_action", { taskId, action: "resume" })} />
-    </div>}
-    {(error || readError) && <div className="remote-chat-error inline-error" role="alert">{error || readError}</div>}
-    <form className="remote-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-      <textarea ref={input} placeholder={`Message ${sprite.name}…`} aria-label={`Message ${sprite.name}`}
-        onChange={event => {
-          setDraftPresent(Boolean(event.target.value.trim()));
-          setSendFailed(false);
-        }} disabled={!sprite.online}
-        onKeyDown={event => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
-        }} />
-      {queuedFiles.length > 0 && <ul className="remote-draft-files">
-        {queuedFiles.map((file, index) => <li key={`${file.name}-${index}`}>
-          <span>{file.name} · {attachmentSize(file.size)}</span>
-          <button type="button" className="icon-button" disabled={sending}
-            onClick={() => {
-              setQueuedFiles(items => items.filter((_, item) => item !== index));
-              setSendFailed(false);
-            }} aria-label={`Remove ${file.name}`}><X size={14} /></button>
-        </li>)}
-      </ul>}
-      <div className="remote-composer-footer">
-        <input ref={files} type="file" hidden multiple onChange={event => {
+    </div>
+    <div className="composer-region">
+      {(error || readError) && <div className="inline-error" role="alert">
+        {error || readError}<button type="button" aria-label="Dismiss error" onClick={() => { setError(""); setReadError(""); }}>×</button>
+      </div>}
+      {!sprite.online && <div className="connection-hint" role="status">This Sprite’s computer is offline.</div>}
+      {snapshot?.providerConnected === false && sprite.online && <div className="connection-hint" role="status">
+        This Sprite needs a model connection on its computer.
+      </div>}
+      <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+        <input ref={files} className="chat-attachment-input" type="file" multiple aria-label="Choose files to attach"
+          disabled={!sprite.online || sending} onChange={event => {
           const added = [...(event.target.files || [])];
           event.target.value = "";
           try {
@@ -380,13 +404,47 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
             setError("");
           } catch (failure) { setError(errorText(failure)); }
         }} />
-        <button type="button" className="button button-quiet button-small" disabled={!sprite.online || sending}
-          onClick={() => files.current?.click()}><Paperclip size={16} /> Attach files</button>
-        <button type="submit" className="button button-primary" aria-label="Send remote message"
-          disabled={!sprite.online || !currentId || sending || (!draftPresent && !queuedFiles.length)}>
-          {sending ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={17} />}
-        </button>
-      </div>
-    </form>
+        {queuedFiles.length > 0 && <div className="chat-attachments chat-attachments-draft" aria-label="Attachments ready to send">
+          {queuedFiles.map((file, index) => <div className="chat-attachment chat-attachment-file chat-attachment-draft" key={`${file.name}-${index}`}>
+            <div className="chat-attachment-file-icon"><FileText size={23} /></div>
+            <div className="chat-attachment-details"><strong title={file.name}>{file.name}</strong><small>{attachmentSize(file.size)}</small></div>
+            <button type="button" className="chat-attachment-remove" disabled={sending}
+              onClick={() => {
+                setQueuedFiles(items => items.filter((_, item) => item !== index));
+                setSendFailed(false);
+              }} aria-label={`Remove ${file.name}`} title="Remove attachment"><X size={13} /></button>
+          </div>)}
+        </div>}
+        <textarea ref={input} rows={3} placeholder={`Message ${sprite.name}…`} aria-label={`Message ${sprite.name}`}
+          onChange={event => {
+            setDraftPresent(Boolean(event.target.value.trim()));
+            setSendFailed(false);
+          }} disabled={!sprite.online} onKeyDown={event => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+          }} />
+        <div className="composer-actions">
+          <div className="button-row">
+            <button type="button" className="composer-tool" disabled={!sprite.online || sending} aria-label="Attach images or files"
+              title="Attach images, PDFs, text, or code · Up to 8 files, 10 MB each" onClick={() => files.current?.click()}>
+              <Paperclip size={17} /><span>Attach files</span>
+            </button>
+          </div>
+          <div className="composer-send-controls">
+            {activeRuns.length > 0 && <button type="button" className="stop-button" disabled={working || !sprite.online} onClick={stopRuns}
+              aria-label="Stop active and queued work in this thread" title="Stop active and queued work in this thread">
+              <Square size={13} />
+            </button>}
+            <button type="submit" className={`send-button${activeRuns.length ? " send-busy" : ""}`} aria-label="Send remote message" title="Send message"
+              disabled={!sprite.online || !currentId || sending || (!draftPresent && !queuedFiles.length)}>
+              {sending ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={19} />}
+              {activeRuns.length > 0 && <span>Send</span>}
+            </button>
+          </div>
+        </div>
+      </form>
+      <p className={deliveryNotice ? "composer-delivery-hint" : "composer-caption"} role="status">
+        {deliveryNotice || "Tools run on the Sprite’s computer. Its approval preferences still apply."}
+      </p>
+    </div>
   </>;
 }

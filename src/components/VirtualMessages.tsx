@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import ReactMarkdown from "react-markdown";
@@ -73,11 +73,12 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
   );
 });
 
-export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, orbits, leadOrbit, servers, onError,
-  tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, recoveryPaused, loaded, onRemoteAttachment, remoteAttachmentDisabled }: {
+export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, following, orbits, leadOrbit, servers, onError,
+  tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, recoveryPaused, loaded, onRemoteAttachment, remoteAttachmentDisabled, preservePrepend }: {
   messages: Message[];
   keys: string[];
   scrollPane: RefObject<HTMLDivElement | null>;
+  following: RefObject<boolean>;
   orbits: MessageAuthor[];
   leadOrbit?: MessageAuthor;
   servers?: McpServer[];
@@ -91,6 +92,7 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
   loaded: boolean;
   onRemoteAttachment?: RemoteAttachment;
   remoteAttachmentDisabled?: boolean;
+  preservePrepend?: boolean;
 }) {
   const { records, resume, recent, lookup } = useRunRecovery({
     tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, paused: recoveryPaused, onError,
@@ -103,21 +105,42 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
     !noticeTaskIds.has(task.id) && (!latest || task.createdAt > latest.createdAt) ? task : latest, undefined) : undefined,
   [conversationId, loaded, noticeTaskIds, records, tasks]);
   const toolExpansion = useRef(new Map<string, boolean>());
+  const listElement = useRef<HTMLDivElement>(null);
   const getItemKey = useCallback((index: number) => keys[index], [keys]);
+  // Child layout effects run before React assigns the parent pane's ref. A
+  // cached transcript can mount with all its rows on that very first render,
+  // so waiting for another render leaves the virtualizer without a viewport.
+  const getScrollElement = useCallback(() => scrollPane.current ??
+    listElement.current?.closest<HTMLDivElement>(".chat-messages") ?? null, [scrollPane]);
+  const firstKey = keys[0];
+  const previousFirstKey = useRef(firstKey);
+  const anchorChanged = preservePrepend && previousFirstKey.current !== undefined && previousFirstKey.current !== firstKey;
+  useLayoutEffect(() => { previousFirstKey.current = firstKey; }, [firstKey]);
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: keys.length,
     getItemKey,
-    getScrollElement: () => scrollPane.current,
+    getScrollElement,
+    // For a prepended page, let the virtualizer keep the reader's existing
+    // message key and offset. Aggregate height also includes any live reply or
+    // status cards that changed concurrently; it can't identify that message.
+    anchorTo: anchorChanged ? "end" : "start",
     estimateSize: () => 112,
     overscan: 4,
     useFlushSync: false,
   });
+  // Markdown can already extend below the viewport before its new measured
+  // height reaches the virtualizer. Compensating for the last message as if
+  // it were entirely above the reader moves them down with every token.
+  // The pane owns end following. Only earlier, fully scrolled-past messages
+  // can require a size correction to preserve the reader's visible message.
+  list.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    !following.current && item.index < instance.options.count - 1 && item.end <= (instance.scrollElement?.scrollTop ?? 0);
 
-  return <><div className="virtual-message-list" style={{ height: list.getTotalSize() }}>
+  return <><div ref={listElement} className="virtual-message-list" style={{ height: list.getTotalSize() }}>
     {list.getVirtualItems().map(item => {
       const message = messages[item.index];
       const noticeId = message.role === "system" ? message.taskId : undefined;
-      return <div key={item.key} ref={list.measureElement} data-index={item.index}
+      return <div key={item.key} ref={list.measureElement} data-index={item.index} data-message-id={message.id}
         className="virtual-message-row" style={{ top: item.start }}>
         <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.spriteId) ?? leadOrbit}
           servers={servers} toolExpansion={toolExpansion.current} onError={onError}

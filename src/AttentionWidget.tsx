@@ -146,7 +146,7 @@ export function AttentionWidget() {
       <div className="attention-load-error" role="status">{failure}</div>
     ) : null;
   }
-  const orbit = data.orbits.find((item) => item.id === displayed.spriteId);
+  const orbit = displayed.remote || data.orbits.find((item) => item.id === displayed.spriteId);
   const name = orbit?.name ?? "Your Sprite";
   const color = orbit?.color ?? "#e8aa62";
   const remaining = Math.max(0, state.items.length - 1);
@@ -185,12 +185,12 @@ export function AttentionWidget() {
             disabled={pending}
           >
             <span className="attention-planet">
-              <Planet identity={orbit?.avatarSeed || orbit?.id} color={color} name={name} size={68} />
+              <Planet identity={orbit?.avatarSeed || displayed.spriteId} color={color} name={name} size={68} />
               <span className="attention-spark attention-spark-one" aria-hidden="true" />
               <span className="attention-spark attention-spark-two" aria-hidden="true" />
             </span>
             <span className="attention-eyebrow">
-              {name} <span>·</span> {kindLabels[displayed.kind]}
+              {name} {displayed.remote && <><span>·</span> Remote</>} <span>·</span> {kindLabels[displayed.kind]}
             </span>
             <span className="attention-title">{displayed.title}</span>
             <span className="attention-action">

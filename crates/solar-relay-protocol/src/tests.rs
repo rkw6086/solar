@@ -446,3 +446,35 @@ fn a_full_push_is_encrypted_and_does_not_need_a_pending_request() {
     assert_eq!(decoded.response_to(), None);
     assert_eq!(decoded, snapshot);
 }
+
+#[test]
+fn attention_details_are_visible_only_to_the_intended_recipient() {
+    let host = Identity::generate(Role::Owner);
+    let viewer = Identity::generate(Role::Client);
+    let outsider = Identity::generate(Role::Client);
+    let notice = Payload::HostAttention {
+        items: vec![RelayAttention {
+            id: "approval:private-approval".into(),
+            sprite: HostedSprite {
+                id: "private-sprite".into(),
+                name: "Private Sprite".into(),
+                role: "Helper".into(),
+                color: "#8899aa".into(),
+                avatar_seed: "private-seed".into(),
+            },
+            conversation_id: "private-thread".into(),
+            kind: "approval".into(),
+            title: "Private notice".into(),
+            created_at: "2026-12-06T00:00:00Z".into(),
+        }],
+        approval_ids: Some(vec!["private-approval".into()]),
+        sampled_at: 1_800_000_000_000,
+    };
+    let envelope = host.seal(viewer.public(), RELAY, &notice).unwrap();
+    let wire = serde_json::to_string(&envelope).unwrap();
+    assert!(!wire.contains("Private notice") && !wire.contains("private-thread"));
+    assert!(outsider.open(&envelope, host.public(), RELAY).is_err());
+    let decoded = viewer.open(&envelope, host.public(), RELAY).unwrap();
+    assert_eq!(decoded.response_to(), None);
+    assert_eq!(decoded, notice);
+}
