@@ -1692,10 +1692,13 @@ impl Engine {
                                     }),
                             );
                             let protected = self.protected_tool_roots(ctx)?;
+                            let observation = self.project_observation_tracker.begin(
+                                std::iter::once(workspace.clone()).chain(roots.iter().cloned()),
+                            );
                             tokio::select! {
                                 biased;
                                 _ = ctx.token.cancelled() => None,
-                                snapshot = crate::tool_diffs::GitSnapshot::capture_scoped(&workspace, &roots, &protected) => Some(snapshot),
+                                snapshot = crate::tool_diffs::GitSnapshot::capture_scoped(&workspace, &roots, &protected) => Some((snapshot, observation)),
                             }
                         } else {
                             None
@@ -1782,15 +1785,51 @@ impl Engine {
                             Err("Permission denied for this tool or task scope".into())
                         };
                         scrub_tool_result(&vault_redactor, &mut result);
-                        if let Some(changes) = changes {
-                            let diff = changes.finish_with(|text| vault_redactor.scrub(text));
-                            activity.activity().diffs = if ctx.token.is_cancelled() {
+                        if let Some((changes, observation)) = changes
+                            && allowed
+                        {
+                            let diff =
+                                changes.finish_with_changes(|text| vault_redactor.scrub(text));
+                            let (diffs, mut observed_files) = if ctx.token.is_cancelled() {
                                 tokio::time::timeout(Duration::from_secs(1), diff)
                                     .await
                                     .unwrap_or_default()
                             } else {
                                 diff.await
                             };
+                            observed_files.retain(|file| observation.is_uncontested(file.path()));
+                            if result.is_err() {
+                                observed_files.clear();
+                            } else if call.name == "files_write" {
+                                let target = self
+                                    .workspace(&ctx.task.sprite_id)
+                                    .ok()
+                                    .zip(call.arguments["path"].as_str())
+                                    .and_then(|(workspace, path)| {
+                                        workspace.join(path).canonicalize().ok()
+                                    });
+                                observed_files
+                                    .retain(|file| target.as_deref() == Some(file.path()));
+                            }
+                            if !observed_files.is_empty()
+                                && self
+                                    .project_diff_observations
+                                    .record(&ctx.task.sprite_id, observed_files, &self.store)
+                                    .is_err()
+                            {
+                                task_event(
+                                    &ctx.task,
+                                    "warn",
+                                    "project_diff_attribution_failed",
+                                    "Could not save project change attribution",
+                                    json!({}),
+                                );
+                            }
+                            if !diffs.is_empty() {
+                                self.project_diff_observations.invalidate();
+                                let _ = self.events.send(AppEvent::ProjectDiffs);
+                            }
+                            activity.activity().diffs = diffs;
                         }
                         activity.finish(
                             &result,

@@ -28,10 +28,33 @@ import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
 import { ThreadTasks } from "./ThreadTasks";
+import { DiffLineCounts } from "./DiffLineCounts";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
+import "./chatDiffStats.css";
 
 let presenceRevision = Date.now() * 1_000;
 const nextPresenceRevision = () => (presenceRevision = Math.max(presenceRevision + 1, Date.now() * 1_000));
+const diffNumber = new Intl.NumberFormat();
+
+export interface ChatDiffStats {
+  additions: number;
+  deletions: number;
+  files: number;
+  partial?: boolean;
+}
+
+function ChatDiffButton({ stats, onClick }: { stats: ChatDiffStats; onClick: () => void }) {
+  const additions = diffNumber.format(stats.additions);
+  const deletions = diffNumber.format(stats.deletions);
+  const files = `${diffNumber.format(stats.files)} changed ${stats.files === 1 ? "file" : "files"}`;
+  const label = `Review changes. ${files}, ${additions} ${stats.additions === 1 ? "addition" : "additions"}, ` +
+    `${deletions} ${stats.deletions === 1 ? "deletion" : "deletions"}.${stats.partial ? " Counts are incomplete." : ""}`;
+
+  return <button type="button" className="chat-diff-button" onClick={onClick} aria-label={label} title={label}>
+    <span aria-hidden="true"><DiffLineCounts added={stats.additions} removed={stats.deletions} /></span>
+    {stats.partial && <span className="chat-diff-partial" aria-hidden="true">…</span>}
+  </button>;
+}
 
 export function Chat({
   conversation,
@@ -42,6 +65,8 @@ export function Chat({
   onConnections,
   onOrbitChanged,
   onBrowseThreads,
+  diffStats,
+  onOpenDiffs,
   onOpenThread,
 }: {
   conversation: Conversation;
@@ -52,6 +77,8 @@ export function Chat({
   onConnections?: () => void;
   onOrbitChanged?: () => void;
   onBrowseThreads?: () => void;
+  diffStats?: ChatDiffStats;
+  onOpenDiffs?: () => void;
   onOpenThread: (thread: Conversation) => void;
 }) {
   const parentThread = conversation.parentConversationId
@@ -378,6 +405,9 @@ export function Chat({
               : (orbit?.role ?? "Sprite conversation")}
           </p>
         </div>
+        {diffStats && diffStats.files > 0 && onOpenDiffs && (
+          <ChatDiffButton stats={diffStats} onClick={onOpenDiffs} />
+        )}
         <ThreadTasks conversationId={conversation.id} data={data} onOpenThread={onOpenThread} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
           title="Browse threads" aria-label="Browse threads"><History size={16} /><span>Threads</span></button>}

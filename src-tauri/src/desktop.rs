@@ -1415,6 +1415,9 @@ pub fn run() {
                         Ok(AppEvent::Attention) => {
                             crate::desktop_attention::refresh(&app_handle);
                         }
+                        Ok(AppEvent::ProjectDiffs) => {
+                            let _ = app_handle.emit("solar://project-diffs", ());
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             let _ = app_handle.emit("solar://state", ());
                             let _ = app_handle.emit("solar://messages-invalidated", ());
@@ -1714,6 +1717,7 @@ pub fn run() {
             logout_provider,
             save_project,
             crate::tool_diffs::get_project_diff,
+            crate::tool_diffs::get_project_diff_overview,
             crate::secret_vault::list_vault_secrets,
             crate::secret_vault::save_vault_secret,
             crate::secret_vault::delete_vault_secret,

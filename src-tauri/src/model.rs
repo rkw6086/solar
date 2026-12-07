@@ -383,4 +383,5 @@ pub enum AppEvent {
     Task(Task),
     Approval(Approval),
     Attention,
+    ProjectDiffs,
 }

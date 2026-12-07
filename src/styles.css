@@ -954,6 +954,26 @@ p {
   border-radius: 9px;
   font-size: 30px;
 }
+.project-view-tabs {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+.project-view-tabs button {
+  padding: 8px 4px 10px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.project-view-tabs button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.project-view-tabs button:hover { color: var(--accent); }
+
 .project-grid,
 .connection-grid,
 .memory-grid {

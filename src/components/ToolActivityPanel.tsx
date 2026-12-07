@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ArrowDown, Check, ChevronDown, CircleAlert, CircleStop, FileCode2, Files, Globe2, History, ListChecks, LoaderCircle, Network, Repeat2, Terminal, Users, Wrench, X } from "lucide-react";
 import type { ComponentType } from "react";
 import type { McpServer, Message, ToolFileDiff } from "../types";
@@ -10,7 +10,7 @@ const icons: Record<ToolCategory, ComponentType<{ size?: number; className?: str
   shell: Terminal, web: Globe2, mcp: Network, files: Files, memory: FileCode2, team: Users, routine: Repeat2, checklist: ListChecks, computer: Wrench, generic: Wrench,
 };
 
-export function FileDiff({ diff, initiallyOpen = true }: { diff: ToolFileDiff; initiallyOpen?: boolean }) {
+export const FileDiff = memo(function FileDiff({ diff, initiallyOpen = true }: { diff: ToolFileDiff; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
   const count = diffCounts(diff.patch);
   const lines = open ? diff.patch.split("\n") : [];
@@ -20,7 +20,7 @@ export function FileDiff({ diff, initiallyOpen = true }: { diff: ToolFileDiff; i
     {open && <pre aria-label={`Changes in ${diff.path}`} tabIndex={0}>{diff.patch ? shown.map((line, index) => <span className={`diff-line diff-${diffLineKind(line)}`} key={index}>{line || " "}{"\n"}</span>) : "No text preview is available."}</pre>}
     {(diff.truncated || lines.length > shown.length) && <p className="tool-note">Preview shortened. Open the project to review the complete changes.</p>}
   </details>;
-}
+});
 
 export function ToolActivityPanel({ message, servers = [], expansion }: { message: Message; servers?: McpServer[]; expansion?: Map<string, boolean> }) {
   const view = presentTool(message, servers);

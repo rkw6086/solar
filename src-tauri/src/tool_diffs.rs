@@ -1,21 +1,123 @@
 //! Read-only, per-tool working-tree snapshots. Existing edits are the baseline;
 //! Git's index, HEAD, hooks, and configuration are never changed.
-use crate::model::FileDiff;
+use crate::{model::FileDiff, store::Store};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 use tokio::io::AsyncReadExt;
+
+#[cfg(any(feature = "desktop", test))]
+#[path = "project_diff_review.rs"]
+mod review;
 
 const MAX_FILE: u64 = 1_048_576;
 const MAX_FILES: usize = 4_000;
 const MAX_SNAPSHOT: usize = 32 * 1_048_576;
 const MAX_PATCH: usize = 65_536;
 const MAX_PATCHES: usize = 100;
+const MAX_OBSERVATIONS: usize = 4_000;
+const OBSERVATION_KIND: &str = "project_diff_observations";
 
-#[derive(serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum FileFingerprint {
+    Text([u8; 32]),
+    Deleted(SystemTime),
+}
+
+pub(crate) struct ObservedChange {
+    path: PathBuf,
+    fingerprint: Option<FileFingerprint>,
+}
+
+impl ObservedChange {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Observation {
+    sprite_id: String,
+    fingerprint: FileFingerprint,
+    observed_at: i64,
+}
+
+type Observations = BTreeMap<PathBuf, Observation>;
+
+#[derive(Default)]
+pub(crate) struct ProjectDiffObservations {
+    write: Mutex<()>,
+    #[cfg(feature = "desktop")]
+    cache: tokio::sync::Mutex<Option<review::CachedOverview>>,
+    #[cfg(feature = "desktop")]
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl ProjectDiffObservations {
+    fn load(store: &Store) -> Result<Observations, String> {
+        Ok(store.get(OBSERVATION_KIND, "files")?.unwrap_or_default())
+    }
+
+    pub(crate) fn invalidate(&self) {
+        #[cfg(feature = "desktop")]
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn record(
+        &self,
+        sprite_id: &str,
+        changes: Vec<ObservedChange>,
+        store: &Store,
+    ) -> Result<(), String> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let _writer = self
+            .write
+            .lock()
+            .map_err(|_| "Project observations are unavailable")?;
+        let mut current = Self::load(store)?;
+        let observed_at = chrono::Utc::now().timestamp_millis();
+        for change in changes {
+            if !change.path.is_absolute() || change.path.to_str().is_none() {
+                continue;
+            }
+            match change.fingerprint {
+                Some(fingerprint) => {
+                    current.insert(
+                        change.path,
+                        Observation {
+                            sprite_id: sprite_id.into(),
+                            fingerprint,
+                            observed_at,
+                        },
+                    );
+                }
+                None => {
+                    current.remove(&change.path);
+                }
+            }
+        }
+        if current.len() > MAX_OBSERVATIONS {
+            let mut oldest = current.into_iter().collect::<Vec<_>>();
+            oldest.sort_unstable_by_key(|(_, observation)| observation.observed_at);
+            let expired = oldest.len() - MAX_OBSERVATIONS;
+            current = oldest.into_iter().skip(expired).collect();
+        }
+        store.put(OBSERVATION_KIND, "files", &current)?;
+        self.invalidate();
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg(feature = "desktop")]
 pub(crate) struct ProjectDiff {
@@ -23,7 +125,7 @@ pub(crate) struct ProjectDiff {
     checkouts: Vec<CheckoutDiff>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg(any(feature = "desktop", test))]
 struct CheckoutDiff {
@@ -38,112 +140,43 @@ pub(crate) async fn get_project_diff(
     window: tauri::WebviewWindow,
     engine: tauri::State<'_, std::sync::Arc<crate::engine::Engine>>,
     project_id: String,
+    sprite_id: Option<String>,
+    unattributed: Option<bool>,
 ) -> Result<ProjectDiff, String> {
     if window.label() != "main" {
         return Err("Open the Projects page in the main Solar window".into());
     }
-    let project = engine.project(&project_id)?;
-    let mut roots = Vec::new();
-    if project.git_url.is_some() {
-        for sprite in engine.store.list::<crate::model::Orbit>("orbits")? {
-            let directory = engine.project_directory_for_sprite(&project, &sprite.id)?;
-            roots.push((Some(sprite.id), directory));
-        }
-    } else {
-        roots.push((None, PathBuf::from(&project.directory)));
-    }
-    let mut result = ProjectDiff {
-        is_git: project.git_url.is_some(),
-        checkouts: Vec::new(),
-    };
-    let redactor = engine.vault.redactor()?;
-    for (sprite, root) in roots {
-        if root.is_dir() {
-            if let Some(mut checkout) =
-                tokio::time::timeout(Duration::from_secs(8), working_tree(&root))
-                    .await
-                    .map_err(|_| {
-                        "Reading project changes timed out. Try refreshing the preview.".to_owned()
-                    })??
-            {
-                for file in &mut checkout.files {
-                    redactor.scrub(&mut file.path);
-                    redactor.scrub(&mut file.patch);
-                }
-                checkout.sprite_id = sprite;
-                result.is_git = true;
-                result.checkouts.push(checkout);
-            }
-        }
-    }
-    Ok(result)
-}
-
-#[cfg(any(feature = "desktop", test))]
-async fn working_tree(root: &Path) -> Result<Option<CheckoutDiff>, String> {
-    if git(root, &["rev-parse", "--show-toplevel"]).await.is_none() {
-        return Ok(None);
-    }
-    let status = git(
-        root,
-        &[
-            "-c",
-            "core.fsmonitor=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ],
+    review::project_detail(
+        &engine,
+        &project_id,
+        sprite_id.as_deref(),
+        unattributed.unwrap_or(false),
     )
     .await
-    .ok_or("Could not read the Git working tree")?;
-    let mut result = CheckoutDiff {
-        sprite_id: None,
-        files: Vec::new(),
-        truncated: false,
-    };
-    let mut preview_bytes = 0;
-    for entry in status
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        if result.files.len() >= MAX_PATCHES || preview_bytes >= 512 * 1024 {
-            result.truncated = true;
-            break;
-        }
-        let Some((codes, relative)) = entry.split_at_checked(3) else {
-            continue;
-        };
-        let Some(relative) = path_from_bytes(relative) else {
-            continue;
-        };
-        let Some(path) = relative.to_str().filter(|_| {
-            relative
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-        }) else {
-            continue;
-        };
-        let (text, truncated) = if codes == b"?? " {
-            untracked_patch(root, &relative, path).await
-        } else {
-            tracked_patch(root, path, codes[0] != b' ', codes[1] != b' ').await
-        }
-        .unwrap_or_else(|| {
-            (
-                "This file changed. A text preview is unavailable.".into(),
-                true,
-            )
-        });
-        preview_bytes += text.len();
-        result.files.push(FileDiff {
-            path: path.into(),
-            patch: text,
-            truncated,
-        });
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn get_project_diff_overview(
+    window: tauri::WebviewWindow,
+    engine: tauri::State<'_, std::sync::Arc<crate::engine::Engine>>,
+    sprite_id: Option<String>,
+) -> Result<review::Overview, String> {
+    if window.label() != "main" {
+        return Err("Review project changes in the main Solar window".into());
     }
-    Ok(Some(result))
+    review::project_overview(&engine, sprite_id).await
+}
+
+#[cfg(test)]
+async fn working_tree(root: &Path) -> Result<Option<CheckoutDiff>, String> {
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(tree) = review::scan(&root).await? else {
+        return Ok(None);
+    };
+    Ok(Some(review::materialize(&root, tree, None, |_| true).await))
 }
 
 #[cfg(any(feature = "desktop", test))]
@@ -165,6 +198,7 @@ async fn tracked_patch(
                 "--no-textconv",
                 "--no-renames",
                 "--color=never",
+                "--relative",
             ];
             args.extend(flags);
             args.extend(["--", path]);
@@ -184,23 +218,7 @@ async fn tracked_patch(
 
 #[cfg(any(feature = "desktop", test))]
 async fn untracked_patch(root: &Path, relative: &Path, label: &str) -> Option<(String, bool)> {
-    let file = root.join(relative);
-    let resolved = tokio::fs::canonicalize(&file).await.ok()?;
-    let metadata = tokio::fs::symlink_metadata(&file).await.ok()?;
-    if !resolved.starts_with(tokio::fs::canonicalize(root).await.ok()?)
-        || !metadata.is_file()
-        || metadata.len() > MAX_FILE
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(resolved)
-        .await
-        .ok()?
-        .take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .ok()?;
+    let bytes = review::read_working_file(root, relative, MAX_FILE).await?;
     let content = std::str::from_utf8(&bytes).ok()?;
     if bytes.len() as u64 > MAX_FILE || bytes.contains(&0) {
         return None;
@@ -306,28 +324,39 @@ impl GitSnapshot {
 
     #[cfg(test)]
     async fn finish(self) -> Vec<FileDiff> {
-        self.finish_with(|_| {}).await
+        self.finish_with_changes(|_| {}).await.0
     }
 
-    pub(crate) async fn finish_with(self, scrub: impl Fn(&mut String)) -> Vec<FileDiff> {
+    pub(crate) async fn finish_with_changes(
+        self,
+        scrub: impl Fn(&mut String),
+    ) -> (Vec<FileDiff>, Vec<ObservedChange>) {
         tokio::time::timeout(Duration::from_secs(6), self.finish_inner(scrub))
             .await
             .unwrap_or_else(|_| {
-                vec![FileDiff {
-                    path: "File changes".into(),
-                    patch: "The diff preview timed out. Review the project for any changes.".into(),
-                    truncated: true,
-                }]
+                (
+                    vec![FileDiff {
+                        path: "File changes".into(),
+                        patch: "The diff preview timed out. Review the project for any changes."
+                            .into(),
+                        truncated: true,
+                    }],
+                    Vec::new(),
+                )
             })
     }
 
-    async fn finish_inner(self, scrub: impl Fn(&mut String)) -> Vec<FileDiff> {
+    async fn finish_inner(
+        self,
+        scrub: impl Fn(&mut String),
+    ) -> (Vec<FileDiff>, Vec<ObservedChange>) {
         if self.scopes.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let after = snapshot(&self.scopes, &self.denied).await;
         let paths: BTreeSet<_> = self.before.files.keys().chain(after.files.keys()).collect();
         let mut diffs = Vec::new();
+        let mut observed = Vec::new();
         let mut preview_bytes = 0;
         let mut partial = self.before.partial || after.partial;
         for path in paths {
@@ -340,9 +369,20 @@ impl GitSnapshot {
             if old.map(|f| &f.contents) == new.map(|f| &f.contents) {
                 continue;
             }
+            let fingerprint = match new.map(|file| &file.contents) {
+                Some(Contents::Text(bytes)) => {
+                    Some(FileFingerprint::Text(Sha256::digest(bytes).into()))
+                }
+                Some(Contents::Omitted(..)) => None,
+                None => deletion_stamp(path).map(FileFingerprint::Deleted),
+            };
+            observed.push(ObservedChange {
+                path: path.clone(),
+                fingerprint,
+            });
             if diffs.len() == MAX_PATCHES || preview_bytes >= 512 * 1024 {
                 partial = true;
-                break;
+                continue;
             }
             let mut label = new.or(old).unwrap().label.clone();
             scrub(&mut label);
@@ -382,8 +422,17 @@ impl GitSnapshot {
                 truncated: true,
             });
         }
-        diffs
+        (diffs, observed)
     }
+}
+
+fn deletion_stamp(path: &Path) -> Option<SystemTime> {
+    if !std::fs::symlink_metadata(path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    std::fs::metadata(path.parent()?).ok()?.modified().ok()
 }
 
 fn text_bytes(file: Option<&File>) -> Option<&[u8]> {

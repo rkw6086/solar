@@ -59,6 +59,8 @@ import { memorySpriteIds, memoryProjectIds, memoryScope } from "./components/mem
 import { OrbitSettingsPanel } from "./components/OrbitSettingsPanel";
 import { SharedFoldersPanel } from "./components/SharedFoldersPanel";
 import { ProjectControls } from "./components/ProjectControls";
+import { ProjectDiffs } from "./components/ProjectDiffs";
+import { useProjectDiffOverview } from "./useProjectDiffOverview";
 import { SecretsVault } from "./components/SecretsVault";
 import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
@@ -166,6 +168,8 @@ export function App() {
   const { data, loading, error: loadError, refresh } = useSolar();
   const appVersion = useAppVersion();
   const [page, setPage] = useState<Page>("home");
+  const [projectView, setProjectView] = useState<"projects" | "diffs">("projects");
+  const [diffSpriteId, setDiffSpriteId] = useState<string>();
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<RemoteSprite | null>(null);
   const [selectedRemoteThread, setSelectedRemoteThread] = useState<string>();
@@ -207,6 +211,23 @@ export function App() {
   const canCreateGroup = data.orbits.filter(orbit => orbit.enabled).length >= 2;
   const currentParticipants = [...new Set(currentConversation?.spriteIds ?? [])];
   const selectedDirectOrbit = page === "chat" && currentParticipants.length === 1 ? currentParticipants[0] : undefined;
+  const showingDiffs = page === "projects" && projectView === "diffs";
+  const diffOverview = useProjectDiffOverview(
+    showingDiffs || (Boolean(selectedDirectOrbit) && data.projects.length > 0),
+    showingDiffs ? diffSpriteId : selectedDirectOrbit,
+  );
+  const chatDiffStats = useMemo(() => {
+    if (!selectedDirectOrbit || !diffOverview.overview) return undefined;
+    const stats = { additions: 0, deletions: 0, files: 0, partial: diffOverview.overview.partial };
+    for (const row of diffOverview.overview.rows) {
+      if (row.spriteId !== selectedDirectOrbit) continue;
+      stats.additions += row.additions;
+      stats.deletions += row.deletions;
+      stats.files += row.fileCount;
+      stats.partial ||= row.truncated;
+    }
+    return stats;
+  }, [diffOverview.overview, selectedDirectOrbit]);
   const currentThreadOrbit = data.orbits.find(orbit => orbit.id === (
     threadBrowserSpriteId && currentParticipants.includes(threadBrowserSpriteId) ? threadBrowserSpriteId : currentConversation?.leadSpriteId
   ));
@@ -376,6 +397,11 @@ export function App() {
     setPage(next);
     setConversationId(null);
     setSearch("");
+  }
+  function showSpriteDiffs(spriteId: string) {
+    setDiffSpriteId(spriteId);
+    setProjectView("diffs");
+    go("projects");
   }
   function openRemote(sprite: RemoteSprite) {
     setSelectedRemote(sprite);
@@ -989,6 +1015,8 @@ export function App() {
                 onOrbitChanged={() => { go("home"); void refresh(); }}
                 onBrowseThreads={currentThreadOrbit ? () => browseSpriteThreads(currentThreadOrbit) : undefined}
                 onOpenThread={openThread}
+                diffStats={chatDiffStats}
+                onOpenDiffs={selectedDirectOrbit ? () => showSpriteDiffs(selectedDirectOrbit) : undefined}
               />
             ) : (
               <div className="page-content">
@@ -1014,6 +1042,13 @@ export function App() {
                     Add project
                   </button>
                 </PageHeading>
+                <div className="project-view-tabs" role="group" aria-label="Project views">
+                  <button type="button" aria-pressed={projectView === "projects"} onClick={() => { setProjectView("projects"); setDiffSpriteId(undefined); }}>Projects</button>
+                  <button type="button" aria-pressed={projectView === "diffs"} onClick={() => setProjectView("diffs")}>Diffs</button>
+                </div>
+                {showingDiffs ? (
+                  <ProjectDiffs data={data} {...diffOverview} spriteId={diffSpriteId} onClearSprite={() => setDiffSpriteId(undefined)} />
+                ) : <>
                 {data.projects.length ? (
                   <div className="project-grid">
                     {data.projects.map((project) => (
@@ -1062,6 +1097,7 @@ export function App() {
                   </Empty>
                 )}
                 <SharedFoldersPanel data={data} refresh={refresh} />
+                </>}
               </div>
             )}
             {page === "secrets" && <div className="page-content">

@@ -192,6 +192,7 @@ impl RelayHost {
                     Ok(AppEvent::Approval(approval)) => {
                         sprite_ids.insert(approval.sprite_id);
                     }
+                    Ok(AppEvent::ProjectDiffs) => {}
                     Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                 }
             }

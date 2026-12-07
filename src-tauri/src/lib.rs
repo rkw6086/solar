@@ -19,6 +19,7 @@ mod orbit_reset;
 mod profile_config;
 mod project_access;
 mod project_location;
+mod project_observation;
 #[cfg(any(
     feature = "desktop",
     all(

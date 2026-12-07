@@ -1,0 +1,19 @@
+.chat-diff-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid #363c40;
+  border-radius: 6px;
+  background: transparent;
+  white-space: nowrap;
+}
+.chat-diff-button:hover {
+  border-color: #526069;
+  background: var(--surface-hover);
+}
+.chat-diff-partial { color: var(--muted); }
+.chat-compact .chat-diff-button { gap: 4px; padding-inline: 6px; }
+.chat-compact .chat-diff-button .review-line-counts { font-size: 11px; }

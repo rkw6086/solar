@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Open a Sprite’s live Git additions and deletions from its chat header, or browse changes by Sprite and project in the Projects Diffs tab.
 - Sprites can register local project folders and check out remote Git repositories in their workspaces. Projects keeps explicit access blocks and shows staged, unstaged, and new file changes for review.
 - Workspace → Secrets stores encrypted text and files with per-Sprite access. Shell commands can use named references without exposing their values or command output in chat.
 - Recalculate the context budget when switching an existing chat to LiteLLM. Compact long model context in smaller Rig requests while retaining the chat transcript and current message.
