@@ -58,6 +58,8 @@ import remarkGfm from "remark-gfm";
 import { memorySpriteIds, memoryProjectIds, memoryScope } from "./components/memoryScope";
 import { OrbitSettingsPanel } from "./components/OrbitSettingsPanel";
 import { SharedFoldersPanel } from "./components/SharedFoldersPanel";
+import { ProjectControls } from "./components/ProjectControls";
+import { SecretsVault } from "./components/SecretsVault";
 import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
@@ -88,6 +90,7 @@ type Page =
   | "chat"
   | "remoteChat"
   | "projects"
+  | "secrets"
   | "connections"
   | "memory"
   | "routines"
@@ -110,6 +113,7 @@ const navigation: { id: Page; label: string; icon: typeof Sun }[] = [
   { id: "home", label: "Solar system", icon: Sun },
   { id: "orbits", label: "Your Sprites", icon: OrbitIcon },
   { id: "projects", label: "Projects", icon: Folder },
+  { id: "secrets", label: "Secrets", icon: LockKeyhole },
   { id: "memory", label: "Memory", icon: Layers3 },
   { id: "routines", label: "Routines", icon: Clock3 },
 ];
@@ -1000,14 +1004,14 @@ export function App() {
               <div className="page-content">
                 <PageHeading
                   title="Projects"
-                  description="Project context and shared folders, linked into your Sprites’ workspaces."
+                  description="Choose where your Sprites work, manage access, and review Git changes."
                 >
                   <button
                     className="button button-primary"
                     onClick={() => setDialog({ kind: "project" })}
                   >
                     <Plus size={16} />
-                    Add folder
+                    Add project
                   </button>
                 </PageHeading>
                 {data.projects.length ? (
@@ -1033,33 +1037,37 @@ export function App() {
                         </div>
                         <h3>{project.name}</h3>
                         <p>
-                          {project.description || "Project folder"}
+                          {project.description || (project.gitUrl ? "Remote Git repository" : "Local project folder")}
                         </p>
-                        <code>{project.directory}</code>
+                        <code>{project.gitUrl || project.directory}</code>
+                        <ProjectControls project={project} data={data} refresh={refresh} />
                       </article>
                     ))}
                   </div>
                 ) : (
                   <Empty
                     icon={<Folder size={29} />}
-                    title="Keep your project folders together"
+                    title="Add your first project"
                     action={
                       <button
                         className="button button-primary"
                         onClick={() => setDialog({ kind: "project" })}
                       >
                         <Plus size={15} />
-                        Add your first folder
+                        Add project
                       </button>
                     }
                   >
-                    Choose a local folder and add goals, background, or useful notes.
-                    Solar names the project after its root folder.
+                    Use an existing folder on this computer, or give your Sprites a Git repository to check out in their own workspaces.
                   </Empty>
                 )}
                 <SharedFoldersPanel data={data} refresh={refresh} />
               </div>
             )}
+            {page === "secrets" && <div className="page-content">
+              <PageHeading title="Secrets" description="Store sensitive text and files locally. Give trusted Sprites a reference they can use in code." />
+              <SecretsVault sprites={data.orbits} />
+            </div>}
             {page === "connections" && (
               <div className="page-content">
                 <PageHeading
@@ -1441,6 +1449,9 @@ export function App() {
                 </section>
                 <section className="settings-section">
                   <h2>Work and connections</h2>
+                  <SettingsRow title="Secrets vault" description="Manage named credentials, sensitive files, and Sprite access.">
+                    <button className="button button-secondary" onClick={() => go("secrets")}><LockKeyhole size={14} /> Manage secrets</button>
+                  </SettingsRow>
                   <SettingsRow title="Routine thread history" description="New messages, task activity, and renaming a routine thread restart the timer. Threads with unfinished tasks stay available.">
                     <RoutineRetentionControl hours={data.settings.routineThreadRetentionHours ?? 72} onSave={async hours => {
                       await api("save_settings", { settings: { ...data.settings, routineThreadRetentionHours: hours } });

@@ -1,0 +1,1086 @@
+//! Host-local vault. Only the launcher manages values. Tool calls resolve
+//! names after access checks and never serialize the resolved values.
+
+use base64::{Engine as _, engine::general_purpose};
+use cap_std::fs::{Dir, OpenOptions};
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit, Payload},
+};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    io::{ErrorKind, Read, Write},
+    path::Path,
+    sync::Mutex,
+    time::Duration,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+pub(crate) const VAULT_DIRECTORY: &str = "vault";
+const VAULT_DATABASE: &str = "vault.sqlite";
+const KEY_FILE: &str = "master.key";
+const MAX_TEXT: usize = 64 * 1024;
+const MAX_FILE: usize = 2 * 1024 * 1024;
+const MAX_ENTRIES: usize = 128;
+const MAX_BINDINGS: usize = 8;
+const STORAGE_ERROR: &str = "Solar could not access its local secrets vault.";
+const INVALID_RECORD: &str = "A saved entry in Solar's secrets vault is invalid.";
+const UNAVAILABLE: &str = "That vault reference is unavailable for this Sprite.";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum VaultKind {
+    Text,
+    File,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct VaultEntry {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) kind: VaultKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) file_name: Option<String>,
+    pub(crate) sprite_ids: Vec<String>,
+}
+
+impl VaultEntry {
+    fn allows(&self, participants: &[String]) -> bool {
+        !participants.is_empty()
+            && participants
+                .iter()
+                .all(|id| self.sprite_ids.iter().any(|granted| granted == id))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct VaultDraft {
+    id: Option<String>,
+    name: String,
+    kind: VaultKind,
+    file_name: Option<String>,
+    sprite_ids: Vec<String>,
+    value: Option<Zeroizing<String>>,
+    data_base64: Option<Zeroizing<String>>,
+}
+
+pub(crate) struct ResolvedVaultSecret {
+    pub(crate) name: String,
+    pub(crate) secret: VaultSecret,
+}
+
+pub(crate) enum VaultSecret {
+    Text(Zeroizing<String>),
+    File(Zeroizing<Vec<u8>>),
+}
+
+struct SealedEntry {
+    entry: VaultEntry,
+    nonce: [u8; 24],
+    ciphertext: Vec<u8>,
+}
+
+impl SealedEntry {
+    fn reveal(&self, key: &XChaCha20Poly1305) -> Result<Zeroizing<Vec<u8>>, String> {
+        let plaintext = key
+            .decrypt(
+                &XNonce::from(self.nonce),
+                Payload {
+                    aad: &associated_data(&self.entry)?,
+                    msg: &self.ciphertext,
+                },
+            )
+            .map_err(|_| INVALID_RECORD.to_owned())?;
+        Ok(Zeroizing::new(plaintext))
+    }
+}
+
+pub(crate) struct SecretVault {
+    directory: Dir,
+    database: Mutex<Connection>,
+    pub(crate) tool_gate: tokio::sync::RwLock<()>,
+    #[cfg(feature = "desktop")]
+    mutations: Mutex<()>,
+}
+
+impl SecretVault {
+    pub(crate) fn open(data_dir: &Path) -> Result<Self, String> {
+        let path = data_dir.join(VAULT_DIRECTORY);
+        crate::profile_config::secure_directory(&path).map_err(|_| STORAGE_ERROR.to_owned())?;
+        #[cfg(unix)]
+        let directory = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&path)
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+            Dir::from_std_file(file)
+        };
+        #[cfg(not(unix))]
+        let directory = Dir::open_ambient_dir(&path, cap_std::ambient_authority())
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        cleanup_mounts(&directory);
+
+        let db_path = path.join(VAULT_DATABASE);
+        crate::profile_config::secure_file(&db_path).map_err(|_| STORAGE_ERROR.to_owned())?;
+        let database = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| STORAGE_ERROR.to_owned())?;
+        crate::profile_config::secure_file(&db_path).map_err(|_| STORAGE_ERROR.to_owned())?;
+        database
+            .busy_timeout(Duration::from_secs(5))
+            .and_then(|_| {
+                database.execute_batch(
+                    "PRAGMA journal_mode=DELETE;
+                     PRAGMA secure_delete=ON;
+                     CREATE TABLE IF NOT EXISTS vault_entries (
+                         id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, metadata TEXT NOT NULL,
+                         nonce BLOB NOT NULL CHECK(length(nonce)=24), ciphertext BLOB NOT NULL
+                     ) STRICT;",
+                )
+            })
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        Ok(Self {
+            directory,
+            database: Mutex::new(database),
+            tool_gate: tokio::sync::RwLock::new(()),
+            #[cfg(feature = "desktop")]
+            mutations: Mutex::new(()),
+        })
+    }
+
+    pub(crate) fn list(&self) -> Result<Vec<VaultEntry>, String> {
+        let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let mut statement = database
+            .prepare("SELECT id,name,metadata FROM vault_entries ORDER BY name")
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        rows.map(|row| {
+            let (id, name, metadata) = row.map_err(|_| STORAGE_ERROR.to_owned())?;
+            parse_entry(&id, &name, &metadata)
+        })
+        .collect()
+    }
+
+    pub(crate) fn available_for(&self, participants: &[String]) -> Result<Vec<VaultEntry>, String> {
+        if participants.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|entry| entry.allows(participants))
+            .collect())
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        participants: &[String],
+        names: &[String],
+    ) -> Result<Vec<ResolvedVaultSecret>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        if participants.is_empty() || names.len() > MAX_BINDINGS {
+            return Err(UNAVAILABLE.into());
+        }
+        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        // A read transaction snapshots all grants when one command binds several entries.
+        let transaction = database
+            .transaction()
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let mut selected = BTreeSet::new();
+        let mut records = Vec::with_capacity(names.len());
+        for name in names {
+            let name = normalize_name(name).map_err(|_| UNAVAILABLE.to_owned())?;
+            if !selected.insert(name.clone()) {
+                return Err("Use each vault reference only once per command.".into());
+            }
+            let Some(record) = find_entry(&transaction, "name", &name)? else {
+                return Err(UNAVAILABLE.into());
+            };
+            if !record.entry.allows(participants) {
+                return Err(UNAVAILABLE.into());
+            }
+            records.push(record);
+        }
+        let cipher = self.cipher(false)?;
+        records
+            .into_iter()
+            .map(|record| {
+                let bytes = record.reveal(&cipher)?;
+                let secret = match record.entry.kind {
+                    VaultKind::Text => VaultSecret::Text(Zeroizing::new(
+                        std::str::from_utf8(&bytes)
+                            .map_err(|_| INVALID_RECORD.to_owned())?
+                            .to_owned(),
+                    )),
+                    VaultKind::File => VaultSecret::File(bytes),
+                };
+                Ok(ResolvedVaultSecret {
+                    name: record.entry.name,
+                    secret,
+                })
+            })
+            .collect()
+    }
+
+    fn save(&self, mut draft: VaultDraft) -> Result<(VaultEntry, Vec<String>), String> {
+        let name = normalize_name(&draft.name)?;
+        draft.sprite_ids.sort();
+        draft.sprite_ids.dedup();
+        if draft.sprite_ids.len() > MAX_ENTRIES {
+            return Err("Choose up to 128 Sprites for a vault entry.".into());
+        }
+        draft
+            .sprite_ids
+            .iter()
+            .try_for_each(|id| crate::engine::validate_id(id))?;
+
+        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let id = match &draft.id {
+            Some(id) if valid_id(id) => id.clone(),
+            Some(_) => return Err("Invalid vault entry ID.".into()),
+            None => crate::model::id(),
+        };
+        let prior = if draft.id.is_some() {
+            Some(find_entry(&transaction, "id", &id)?.ok_or("Vault entry no longer exists.")?)
+        } else {
+            None
+        };
+        let count: usize = transaction
+            .query_row("SELECT count(*) FROM vault_entries", [], |row| row.get(0))
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        if prior.is_none() && count >= MAX_ENTRIES {
+            return Err("Solar's secrets vault can hold up to 128 entries.".into());
+        }
+        let conflict: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM vault_entries WHERE name=?1 AND id<>?2)",
+                params![name, id],
+                |row| row.get(0),
+            )
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        if conflict {
+            return Err("A vault entry already uses that name.".into());
+        }
+
+        let (file_name, replacement) = draft_payload(&draft, prior.as_ref())?;
+        let entry = VaultEntry {
+            id,
+            name,
+            kind: draft.kind,
+            file_name,
+            sprite_ids: draft.sprite_ids,
+        };
+        if replacement.is_none() && prior.as_ref().is_some_and(|old| old.entry == entry) {
+            return Ok((entry, Vec::new()));
+        }
+        let affected = prior
+            .iter()
+            .flat_map(|old| &old.entry.sprite_ids)
+            .chain(&entry.sprite_ids)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let cipher = self.cipher(count == 0)?;
+        let plaintext = match replacement {
+            Some(bytes) => bytes,
+            None => prior
+                .as_ref()
+                .filter(|record| record.entry.kind == entry.kind)
+                .ok_or("Enter a new value or file for this vault entry.")?
+                .reveal(&cipher)?,
+        };
+        let nonce = random_bytes::<24>()?;
+        let ciphertext = cipher
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    aad: &associated_data(&entry)?,
+                    msg: &plaintext,
+                },
+            )
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let metadata = serde_json::to_string(&entry).map_err(|_| STORAGE_ERROR.to_owned())?;
+        transaction
+            .execute(
+                "INSERT INTO vault_entries(id,name,metadata,nonce,ciphertext) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,metadata=excluded.metadata,
+                    nonce=excluded.nonce,ciphertext=excluded.ciphertext",
+                params![entry.id, entry.name, metadata, nonce.as_slice(), ciphertext],
+            )
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        transaction.commit().map_err(|_| STORAGE_ERROR.to_owned())?;
+        Ok((entry, affected))
+    }
+
+    fn delete(&self, id: &str) -> Result<Vec<String>, String> {
+        if !valid_id(id) {
+            return Err("Invalid vault entry ID.".into());
+        }
+        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let Some(record) = find_entry(&transaction, "id", id)? else {
+            return Ok(Vec::new());
+        };
+        transaction
+            .execute("DELETE FROM vault_entries WHERE id=?1", [id])
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        transaction.commit().map_err(|_| STORAGE_ERROR.to_owned())?;
+        Ok(record.entry.sprite_ids)
+    }
+
+    pub(crate) fn redactor(&self) -> Result<VaultRedactor, String> {
+        let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let mut statement = database
+            .prepare("SELECT id,name,metadata,nonce,ciphertext FROM vault_entries")
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let mut rows = statement.query([]).map_err(|_| STORAGE_ERROR.to_owned())?;
+        let mut values = Vec::new();
+        if let Some(row) = rows.next().map_err(|_| STORAGE_ERROR.to_owned())? {
+            let cipher = self.cipher(false)?;
+            values.push(read_sealed_entry(row)?.reveal(&cipher)?);
+            while let Some(row) = rows.next().map_err(|_| STORAGE_ERROR.to_owned())? {
+                values.push(read_sealed_entry(row)?.reveal(&cipher)?);
+            }
+        }
+        // If one credential is a substring of another, scrub the longer one first.
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        Ok(VaultRedactor { values })
+    }
+
+    fn cipher(&self, create: bool) -> Result<XChaCha20Poly1305, String> {
+        let key = match self.load_key()? {
+            Some(key) => key,
+            None if create => self.create_key()?,
+            None => return Err("Solar's local vault key is unavailable.".into()),
+        };
+        XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| STORAGE_ERROR.to_owned())
+    }
+
+    fn load_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+        let metadata = match self.directory.symlink_metadata(KEY_FILE) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(STORAGE_ERROR.into()),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != 32 {
+            return Err("Solar's local vault key is invalid.".into());
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = self
+            .directory
+            .open_with(KEY_FILE, &options)
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let metadata = file.metadata().map_err(|_| STORAGE_ERROR.to_owned())?;
+        if !metadata.is_file() || metadata.len() != 32 {
+            return Err("Solar's local vault key is invalid.".into());
+        }
+        #[cfg(unix)]
+        {
+            use cap_std::fs::PermissionsExt;
+            file.set_permissions(cap_std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        file.read_exact(&mut key[..])
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        Ok(Some(key))
+    }
+
+    fn create_key(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+        let mut key = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut key[..])
+            .map_err(|_| "Solar could not generate a local vault key.".to_owned())?;
+        let temporary = format!(".master-key-{}.tmp", crate::model::id());
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let publish = (|| {
+            let mut file = self.directory.open_with(&temporary, &options)?;
+            file.write_all(&key[..])?;
+            file.sync_all()?;
+            self.directory
+                .hard_link(&temporary, &self.directory, KEY_FILE)
+        })();
+        let _ = self.directory.remove_file(&temporary);
+        match publish {
+            Ok(()) => {
+                #[cfg(unix)]
+                if let Err(error) = self
+                    .directory
+                    .try_clone()
+                    .and_then(|directory| directory.into_std_file().sync_all())
+                    && !matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP))
+                {
+                    return Err(STORAGE_ERROR.into());
+                }
+                Ok(key)
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => self
+                .load_key()?
+                .ok_or_else(|| "Solar's local vault key is unavailable.".into()),
+            Err(_) => Err(STORAGE_ERROR.into()),
+        }
+    }
+}
+
+fn cleanup_mounts(directory: &Dir) {
+    let Ok(entries) = directory.entries() else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some((pid, id)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("run-"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 || pid == std::process::id() || !valid_id(id) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || !mount_is_abandoned(&entry, pid) {
+            continue;
+        }
+        // No symlink is accepted as a mount directory. The capability-rooted
+        // removal also avoids walking symlinks within a stale mount.
+        let _ = directory.remove_dir_all(&name);
+    }
+}
+
+#[cfg(unix)]
+fn mount_is_abandoned(_: &cap_std::fs::DirEntry, pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // Signal zero only tests for an existing process. EPERM means it may be alive.
+    (unsafe { libc::kill(pid, 0) }) == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn mount_is_abandoned(entry: &cap_std::fs::DirEntry, _: u32) -> bool {
+    entry
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.into_std().elapsed().ok())
+        .is_some_and(|age| age > Duration::from_secs(24 * 60 * 60))
+}
+
+fn valid_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|value| value.to_string() == id)
+}
+
+fn normalize_name(name: &str) -> Result<String, String> {
+    let name = name.trim().to_ascii_uppercase();
+    if name.len() > 48
+        || !name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return Err(
+            "Use a name of up to 48 letters, numbers, or underscores, starting with a letter."
+                .into(),
+        );
+    }
+    Ok(name)
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut output = [0; N];
+    getrandom::fill(&mut output)
+        .map_err(|_| "Solar could not generate secure vault data.".to_owned())?;
+    Ok(output)
+}
+
+fn associated_data(entry: &VaultEntry) -> Result<Vec<u8>, String> {
+    let mut bytes = b"Solar secrets vault v1\0".to_vec();
+    serde_json::to_writer(&mut bytes, entry).map_err(|_| INVALID_RECORD.to_owned())?;
+    Ok(bytes)
+}
+
+fn parse_entry(id: &str, name: &str, metadata: &str) -> Result<VaultEntry, String> {
+    let entry: VaultEntry =
+        serde_json::from_str(metadata).map_err(|_| INVALID_RECORD.to_owned())?;
+    if entry.id != id || entry.name != name {
+        return Err(INVALID_RECORD.into());
+    }
+    Ok(entry)
+}
+
+fn read_sealed_entry(row: &rusqlite::Row<'_>) -> Result<SealedEntry, String> {
+    let id: String = row.get(0).map_err(|_| INVALID_RECORD.to_owned())?;
+    let name: String = row.get(1).map_err(|_| INVALID_RECORD.to_owned())?;
+    let metadata: String = row.get(2).map_err(|_| INVALID_RECORD.to_owned())?;
+    let nonce: Vec<u8> = row.get(3).map_err(|_| INVALID_RECORD.to_owned())?;
+    let ciphertext: Vec<u8> = row.get(4).map_err(|_| INVALID_RECORD.to_owned())?;
+    if ciphertext.len() > MAX_FILE + 16 {
+        return Err(INVALID_RECORD.into());
+    }
+    Ok(SealedEntry {
+        entry: parse_entry(&id, &name, &metadata)?,
+        nonce: nonce.try_into().map_err(|_| INVALID_RECORD.to_owned())?,
+        ciphertext,
+    })
+}
+
+fn find_entry(db: &Connection, key: &str, value: &str) -> Result<Option<SealedEntry>, String> {
+    let sql = if key == "id" {
+        "SELECT id,name,metadata,nonce,ciphertext FROM vault_entries WHERE id=?1"
+    } else {
+        "SELECT id,name,metadata,nonce,ciphertext FROM vault_entries WHERE name=?1"
+    };
+    let mut statement = db
+        .prepare_cached(sql)
+        .map_err(|_| STORAGE_ERROR.to_owned())?;
+    let mut rows = statement
+        .query([value])
+        .map_err(|_| STORAGE_ERROR.to_owned())?;
+    rows.next()
+        .map_err(|_| STORAGE_ERROR.to_owned())?
+        .map(read_sealed_entry)
+        .transpose()
+}
+
+type DraftPayload = (Option<String>, Option<Zeroizing<Vec<u8>>>);
+
+fn draft_payload(draft: &VaultDraft, prior: Option<&SealedEntry>) -> Result<DraftPayload, String> {
+    match draft.kind {
+        VaultKind::Text => {
+            if draft.file_name.is_some() || draft.data_base64.is_some() {
+                return Err("Provide a text value for this vault entry.".into());
+            }
+            let replacement = draft
+                .value
+                .as_ref()
+                .map(|value| {
+                    if value.is_empty() || value.len() > MAX_TEXT || value.as_bytes().contains(&0) {
+                        return Err(
+                            "Enter a text value of up to 64 KiB without null characters."
+                                .to_owned(),
+                        );
+                    }
+                    Ok(Zeroizing::new(value.as_bytes().to_vec()))
+                })
+                .transpose()?;
+            Ok((None, replacement))
+        }
+        VaultKind::File => {
+            if draft.value.is_some() {
+                return Err("Provide a file for this vault entry.".into());
+            }
+            let name = draft
+                .file_name
+                .clone()
+                .or_else(|| prior.and_then(|record| record.entry.file_name.clone()))
+                .ok_or("Choose a file for this vault entry.")?;
+            if name.is_empty()
+                || name.len() > 255
+                || name == "."
+                || name == ".."
+                || name.contains(['/', '\\', ':'])
+                || name.chars().any(char::is_control)
+            {
+                return Err("Choose a file with an ordinary filename.".into());
+            }
+            let replacement = draft
+                .data_base64
+                .as_ref()
+                .map(|encoded| {
+                    if encoded.len() > MAX_FILE.div_ceil(3) * 4 {
+                        return Err("Choose a vault file of 2 MiB or smaller.".to_owned());
+                    }
+                    let bytes = Zeroizing::new(
+                        general_purpose::STANDARD
+                            .decode(encoded.as_bytes())
+                            .map_err(|_| {
+                                "The selected vault file could not be decoded.".to_owned()
+                            })?,
+                    );
+                    if bytes.is_empty() || bytes.len() > MAX_FILE {
+                        return Err("Choose a non-empty vault file of 2 MiB or smaller.".to_owned());
+                    }
+                    Ok(bytes)
+                })
+                .transpose()?;
+            Ok((Some(name), replacement))
+        }
+    }
+}
+
+pub(crate) struct VaultRedactor {
+    values: Vec<Zeroizing<Vec<u8>>>,
+}
+
+impl VaultRedactor {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Defense against accidental echoes. Bound shell output is suppressed
+    /// independently because a command can transform a value arbitrarily.
+    pub(crate) fn scrub(&self, text: &mut String) {
+        for value in &self.values {
+            if let Ok(plain) = std::str::from_utf8(value) {
+                replace(text, plain);
+                for line in plain.lines().map(str::trim).filter(|line| line.len() >= 6) {
+                    replace(text, line);
+                }
+                if let Ok(escaped) = serde_json::to_string(plain) {
+                    let escaped = Zeroizing::new(escaped);
+                    replace(text, &escaped[1..escaped.len() - 1]);
+                }
+            }
+            if value.len() > text.len() {
+                continue;
+            }
+            if value.len().div_ceil(3) * 4 <= text.len().saturating_add(2) {
+                for encoder in [
+                    &general_purpose::STANDARD,
+                    &general_purpose::STANDARD_NO_PAD,
+                    &general_purpose::URL_SAFE,
+                    &general_purpose::URL_SAFE_NO_PAD,
+                ] {
+                    let encoded = Zeroizing::new(encoder.encode(value));
+                    replace(text, &encoded);
+                }
+            }
+            let encoded =
+                Zeroizing::new(url::form_urlencoded::byte_serialize(value).collect::<String>());
+            replace(text, &encoded);
+        }
+    }
+}
+
+fn replace(text: &mut String, pattern: &str) {
+    if !pattern.is_empty() && text.contains(pattern) {
+        let scrubbed = text.replace(pattern, "<redacted>");
+        text.zeroize();
+        *text = scrubbed;
+    }
+}
+
+#[cfg(feature = "desktop")]
+type AppState<'a> = tauri::State<'a, std::sync::Arc<crate::engine::Engine>>;
+
+#[cfg(feature = "desktop")]
+fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Open Solar's launcher to manage the secrets vault.".into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn invalidate_vault_access(
+    engine: &crate::engine::Engine,
+    affected: &[String],
+    first_entry: bool,
+) -> Result<(), String> {
+    if first_entry {
+        let tasks: Vec<_> = engine
+            .active
+            .lock()
+            .map_err(|_| "Could not stop active Sprite tasks before updating the vault.")?
+            .keys()
+            .cloned()
+            .collect();
+        for task_id in tasks {
+            engine.stop_task(&task_id).map_err(|_| {
+                "Could not stop active Sprite tasks before updating the vault.".to_owned()
+            })?;
+        }
+        return Ok(());
+    }
+    if affected.is_empty() {
+        engine.invalidate_workspace_sessions();
+    }
+    for sprite_id in affected {
+        engine.cancel_project_access_tasks(sprite_id).map_err(|_| {
+            "Could not stop affected Sprite tasks before updating the vault.".to_owned()
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn list_vault_secrets(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+) -> Result<Vec<VaultEntry>, String> {
+    require_main(&window)?;
+    engine.ensure_running()?;
+    engine.vault.list()
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn save_vault_secret(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    mut draft: VaultDraft,
+) -> Result<VaultEntry, String> {
+    require_main(&window)?;
+    let engine = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _operation = engine.reset_operations.blocking_read();
+        let _mutation = engine
+            .vault
+            .mutations
+            .lock()
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        engine.ensure_running()?;
+        draft.name = normalize_name(&draft.name)?;
+        draft.sprite_ids.sort();
+        draft.sprite_ids.dedup();
+        if draft.sprite_ids.len() > MAX_ENTRIES {
+            return Err("Choose up to 128 Sprites for a vault entry.".into());
+        }
+        for sprite_id in &draft.sprite_ids {
+            crate::engine::validate_id(sprite_id)?;
+            engine.orbit(sprite_id)?;
+        }
+        let original = engine.vault.list()?;
+        let prior = draft
+            .id
+            .as_ref()
+            .map(|id| {
+                original
+                    .iter()
+                    .find(|entry| &entry.id == id)
+                    .ok_or("Vault entry no longer exists.")
+            })
+            .transpose()?;
+        if original
+            .iter()
+            .any(|entry| entry.name == draft.name && Some(&entry.id) != draft.id.as_ref())
+        {
+            return Err("A vault entry already uses that name.".into());
+        }
+        if let Some(prior) = prior
+            && prior.name == draft.name
+            && prior.kind == draft.kind
+            && prior.sprite_ids == draft.sprite_ids
+            && draft
+                .file_name
+                .as_ref()
+                .is_none_or(|name| Some(name) == prior.file_name.as_ref())
+            && draft.value.is_none()
+            && draft.data_base64.is_none()
+        {
+            return Ok(prior.clone());
+        }
+        let affected: Vec<_> = prior
+            .iter()
+            .flat_map(|entry| &entry.sprite_ids)
+            .chain(&draft.sprite_ids)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let first_entry = original.is_empty();
+        // Tools hold the read gate through host execution. Cancel existing
+        // work before waiting for the writer that makes the new grants durable.
+        invalidate_vault_access(&engine, &affected, first_entry)?;
+        let _tools = engine.vault.tool_gate.blocking_write();
+        engine.ensure_running()?;
+        if first_entry {
+            // Drain cached host processes while new tool calls are blocked.
+            // These sessions may have started with unrestricted account access.
+            tokio::runtime::Handle::current()
+                .block_on(engine.tools.invalidate_workspace_sessions());
+        }
+        let (entry, actual_affected) = engine.vault.save(draft)?;
+        if actual_affected.iter().any(|id| !affected.contains(id)) {
+            invalidate_vault_access(&engine, &actual_affected, false)?;
+        }
+        Ok(entry)
+    })
+    .await
+    .map_err(|_| STORAGE_ERROR.to_owned())?
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn delete_vault_secret(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    secret_id: String,
+) -> Result<(), String> {
+    require_main(&window)?;
+    let engine = engine.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _operation = engine.reset_operations.blocking_read();
+        let _mutation = engine
+            .vault
+            .mutations
+            .lock()
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        engine.ensure_running()?;
+        if !valid_id(&secret_id) {
+            return Err("Invalid vault entry ID.".into());
+        }
+        let Some(entry) = engine
+            .vault
+            .list()?
+            .into_iter()
+            .find(|entry| entry.id == secret_id)
+        else {
+            return Ok(());
+        };
+        invalidate_vault_access(&engine, &entry.sprite_ids, false)?;
+        let _tools = engine.vault.tool_gate.blocking_write();
+        engine.ensure_running()?;
+        let affected = engine.vault.delete(&secret_id)?;
+        if affected.iter().any(|id| !entry.sprite_ids.contains(id)) {
+            invalidate_vault_access(&engine, &affected, false)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| STORAGE_ERROR.to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_secret(name: &str, value: &str, sprites: &[&str]) -> VaultDraft {
+        VaultDraft {
+            id: None,
+            name: name.into(),
+            kind: VaultKind::Text,
+            file_name: None,
+            sprite_ids: sprites.iter().map(|id| (*id).into()).collect(),
+            value: Some(Zeroizing::new(value.into())),
+            data_base64: None,
+        }
+    }
+
+    #[test]
+    fn persisted_values_are_encrypted_and_grants_apply_to_every_participant() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(VAULT_DIRECTORY);
+        let vault = SecretVault::open(root.path()).unwrap();
+        assert!(vault.list().unwrap().is_empty());
+        assert!(!path.join(KEY_FILE).exists());
+
+        let secret = "synthetic-private-value-1804";
+        let (entry, affected) = vault
+            .save(text_secret("my_token", secret, &["alpha", "beta"]))
+            .unwrap();
+        assert_eq!(entry.name, "MY_TOKEN");
+        assert_eq!(affected, ["alpha", "beta"]);
+        assert!(!serde_json::to_string(&entry).unwrap().contains(secret));
+        let bytes = std::fs::read(path.join(VAULT_DATABASE)).unwrap();
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|part| part == secret.as_bytes())
+        );
+        drop(vault);
+
+        let vault = SecretVault::open(root.path()).unwrap();
+        let permitted = ["alpha".into(), "beta".into()];
+        let denied = ["alpha".into(), "gamma".into()];
+        let requested = ["MY_TOKEN".into()];
+        assert_eq!(vault.available_for(&permitted).unwrap(), vec![entry]);
+        assert!(vault.available_for(&denied).unwrap().is_empty());
+        assert!(vault.resolve(&denied, &requested).is_err());
+        assert!(vault.resolve(&[], &requested).is_err());
+        let resolved = vault.resolve(&permitted, &requested).unwrap();
+        assert_eq!(resolved[0].name, "MY_TOKEN");
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::Text(value) if value.as_str() == secret)
+        );
+    }
+
+    #[test]
+    fn updates_preserve_payload_and_authenticate_changed_grants() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = SecretVault::open(root.path()).unwrap();
+        let (entry, _) = vault
+            .save(text_secret(
+                "service_key",
+                "synthetic-stored-token",
+                &["alpha"],
+            ))
+            .unwrap();
+        let mut draft = text_secret("service_key", "ignored-edit", &["beta"]);
+        draft.id = Some(entry.id.clone());
+        draft.value = None;
+        let (changed, affected) = vault.save(draft).unwrap();
+        assert_eq!(changed.id, entry.id);
+        assert_eq!(affected, ["alpha", "beta"]);
+        assert!(
+            vault
+                .save(text_secret("SERVICE_KEY", "synthetic-conflict", &["alpha"]))
+                .is_err()
+        );
+        let requested = ["SERVICE_KEY".into()];
+        assert!(vault.resolve(&["alpha".into()], &requested).is_err());
+        let resolved = vault.resolve(&["beta".into()], &requested).unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::Text(value) if value.as_str() == "synthetic-stored-token")
+        );
+
+        let mut tampered = changed;
+        tampered.sprite_ids = vec!["gamma".into()];
+        vault
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE vault_entries SET metadata=?1 WHERE id=?2",
+                params![serde_json::to_string(&tampered).unwrap(), tampered.id],
+            )
+            .unwrap();
+        assert!(vault.resolve(&["gamma".into()], &requested).is_err());
+        assert_eq!(vault.delete(&tampered.id).unwrap(), ["gamma"]);
+        assert!(vault.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn file_bytes_remain_binary_and_accidental_echoes_are_scrubbed() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = SecretVault::open(root.path()).unwrap();
+        let bytes = b"private-key-part-\xff\x00";
+        vault
+            .save(VaultDraft {
+                id: None,
+                name: "TLS_KEY".into(),
+                kind: VaultKind::File,
+                file_name: Some("test.key".into()),
+                sprite_ids: vec!["alpha".into()],
+                value: None,
+                data_base64: Some(Zeroizing::new(general_purpose::STANDARD.encode(bytes))),
+            })
+            .unwrap();
+        let secret = "private synthetic/value\nprivate-second-line";
+        vault
+            .save(text_secret("API_TOKEN", secret, &["alpha"]))
+            .unwrap();
+        let resolved = vault
+            .resolve(&["alpha".into()], &["TLS_KEY".into()])
+            .unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::File(value) if value.as_slice() == bytes)
+        );
+        let redactor = vault.redactor().unwrap();
+        assert!(!redactor.is_empty());
+        let mut output = format!(
+            "a {secret} b {} c {} d private-second-line",
+            general_purpose::STANDARD.encode(bytes),
+            general_purpose::URL_SAFE_NO_PAD.encode(secret),
+        );
+        redactor.scrub(&mut output);
+        assert_eq!(
+            output,
+            "a <redacted> b <redacted> c <redacted> d <redacted>"
+        );
+        let mut one_line = "private-second-line".to_owned();
+        redactor.scrub(&mut one_line);
+        assert_eq!(one_line, "<redacted>");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_permissions_and_symlinked_key_are_checked() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(VAULT_DIRECTORY);
+        let vault = SecretVault::open(root.path()).unwrap();
+        vault
+            .save(text_secret("TOKEN", "synthetic-private-value", &["alpha"]))
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for item in [VAULT_DATABASE, KEY_FILE] {
+            assert_eq!(
+                std::fs::metadata(path.join(item))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        let original = path.join("renamed-test-key");
+        std::fs::rename(path.join(KEY_FILE), &original).unwrap();
+        symlink(&original, path.join(KEY_FILE)).unwrap();
+        assert!(vault.resolve(&["alpha".into()], &["TOKEN".into()]).is_err());
+        assert_eq!(std::fs::metadata(&original).unwrap().len(), 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_removes_only_abandoned_mount_directories() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(VAULT_DIRECTORY);
+        let outside = root.path().join("unrelated");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let dead_pid = i32::MAX;
+        let stale = path.join(format!("run-{dead_pid}-{}", crate::model::id()));
+        let active = path.join(format!("run-{}-{}", std::process::id(), crate::model::id()));
+        let link = path.join(format!("run-{dead_pid}-{}", crate::model::id()));
+        let unfamiliar = path.join(format!("run-{dead_pid}-unrecognized"));
+        for directory in [&stale, &active, &unfamiliar] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        std::fs::write(stale.join("temporary-secret"), b"test value").unwrap();
+        symlink(&outside, &link).unwrap();
+        let vault = SecretVault::open(root.path()).unwrap();
+        assert!(vault.redactor().unwrap().is_empty());
+        assert!(!stale.exists());
+        assert!(active.is_dir());
+        assert!(unfamiliar.is_dir());
+        assert!(link.is_symlink());
+        assert!(outside.is_dir());
+    }
+}

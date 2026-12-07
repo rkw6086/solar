@@ -17,6 +17,7 @@ mod orbit_cli;
 mod orbit_prompt;
 mod orbit_reset;
 mod profile_config;
+mod project_access;
 mod project_location;
 #[cfg(any(
     feature = "desktop",
@@ -48,6 +49,7 @@ mod remote_logging;
 mod reset;
 mod routines;
 mod runs;
+mod secret_vault;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod sharing;
 #[cfg(any(feature = "desktop", test))]
@@ -63,6 +65,7 @@ mod update_manifest;
 mod updater_install_tests;
 #[cfg(feature = "desktop")]
 mod updates;
+mod vault_use;
 
 #[cfg(feature = "desktop")]
 mod attention_geometry;

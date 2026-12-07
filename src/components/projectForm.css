@@ -7,3 +7,16 @@
   .project-folder-control { flex-direction: column; }
   .project-folder-control .button { justify-content: center; }
 }
+
+.project-source { border: 1px solid #39474d; border-radius: 8px; margin: 0 0 20px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.project-source legend, .vault-grants legend { color: #c4cfcc; font-size: 12px; padding: 0 4px; }
+.project-source label, .vault-grants label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; }
+.resource-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.project-card > .resource-actions { margin-top: 14px; }
+.resource-access-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid #34414a; }
+.resource-access-row strong { font-size: 13px; margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
+.resource-access-row select { width: auto; flex-shrink: 0; }
+.resource-access-row + details { margin-top: 15px; }
+.resource-status { color: var(--muted); line-height: 1.6; font-size: 13px; margin: 12px 0; }
+.resource-checkout { margin-top: 20px; }
+.resource-checkout h3 { font-size: 15px; }

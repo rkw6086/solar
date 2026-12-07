@@ -15,6 +15,7 @@ pub struct Engine {
     pub(crate) headless: bool,
     pub(crate) store: Store,
     pub(crate) providers: ProviderService,
+    pub(crate) vault: crate::secret_vault::SecretVault,
     pub(crate) memory_index: Arc<crate::memory_index::MemoryIndex>,
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
@@ -33,7 +34,7 @@ pub struct Engine {
     conversation_creation: Mutex<()>,
     // A write generation also detects deletion and recreation of an identical
     // profile while its model-generated instructions are still in flight.
-    orbit_write: Mutex<HashMap<String, u64>>,
+    pub(crate) orbit_write: Mutex<HashMap<String, u64>>,
     mcp_connected: Mutex<HashSet<String>>,
     #[cfg(feature = "desktop")]
     pub(crate) mcp_oauth_attempt: tokio::sync::Mutex<()>,
@@ -145,6 +146,7 @@ impl Engine {
             headless,
             store: settings_store,
             providers: ProviderService::new(&data_dir)?,
+            vault: crate::secret_vault::SecretVault::open(&data_dir)?,
             memory_index: Arc::new(crate::memory_index::MemoryIndex::new(&data_dir)),
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
@@ -328,10 +330,13 @@ impl Engine {
                 }) && !self.store.resume_superseded(task)?;
             }
         }
+        let projects = self.store.list("projects")?;
+        let project_denials = self.current_project_denials(&projects)?;
         Ok(Bootstrap {
             orbits,
             providers,
-            projects: self.store.list("projects")?,
+            projects,
+            project_denials,
             shared_folders: self.store.list("shared_folders")?,
             conversations,
             routines: self
@@ -475,7 +480,7 @@ impl Engine {
         Ok(saved)
     }
 
-    fn save_orbit_inner(&self, mut orbit: Orbit) -> Result<Orbit, String> {
+    pub(crate) fn save_orbit_inner(&self, mut orbit: Orbit) -> Result<Orbit, String> {
         self.ensure_running()?;
         if orbit.id.is_empty() {
             orbit.id = id();
@@ -505,24 +510,41 @@ impl Engine {
             self.provider(&orbit.provider_id)?;
         }
         let previous = self.store.get::<Orbit>("orbits", &orbit.id)?;
-        if previous.as_ref().is_some_and(|previous| {
-            !orbit.enabled
-                || previous.provider_id != orbit.provider_id
-                || previous.model != orbit.model
-                || previous
-                    .project_ids
-                    .iter()
-                    .any(|project| !orbit.project_ids.contains(project))
-                || (previous.autonomy == "trusted" && orbit.autonomy != "trusted")
-                || (previous.autonomy == "workspace" && orbit.autonomy == "ask")
-        }) {
-            self.cancel_orbit_tasks(&orbit.id)?;
+        let deny_changes = previous
+            .as_ref()
+            .map(|previous| self.project_denial_changes(previous, &orbit))
+            .transpose()?
+            .flatten();
+        let revoked_project = previous.as_ref().is_some_and(|previous| {
+            previous
+                .project_ids
+                .iter()
+                .any(|project| !orbit.project_ids.contains(project))
+        });
+        if let Some((_, next)) = &deny_changes {
+            self.store_project_denials(&orbit.id, next)?;
         }
-        self.store.put("orbits", &orbit.id, &orbit)?;
-        if let Err(error) = self
-            .sync_workspace(&orbit.id)
-            .and_then(|_| self.store.main_thread(&orbit.id).map(|_| ()))
-        {
+        let saved = (|| {
+            if revoked_project {
+                self.cancel_project_access_tasks(&orbit.id)?;
+            }
+            if previous.as_ref().is_some_and(|previous| {
+                !orbit.enabled
+                    || previous.provider_id != orbit.provider_id
+                    || previous.model != orbit.model
+                    || (previous.autonomy == "trusted" && orbit.autonomy != "trusted")
+                    || (previous.autonomy == "workspace" && orbit.autonomy == "ask")
+            }) {
+                self.cancel_orbit_tasks(&orbit.id)?;
+            }
+            self.store.put("orbits", &orbit.id, &orbit)?;
+            self.sync_workspace(&orbit.id)
+                .and_then(|_| self.store.main_thread(&orbit.id).map(|_| ()))
+        })();
+        if let Err(error) = saved {
+            if let Some((old, _)) = &deny_changes {
+                self.store_project_denials(&orbit.id, old)?;
+            }
             if let Some(previous) = previous {
                 self.store.put("orbits", &orbit.id, &previous)?;
                 let _ = self.sync_workspace(&orbit.id);
@@ -699,20 +721,18 @@ impl Engine {
         Ok(())
     }
 
-    pub fn save_project(&self, mut project: Project) -> Result<Project, String> {
+    pub fn save_project(&self, project: Project) -> Result<Project, String> {
         self.ensure_running()?;
-        if project.id.is_empty() {
-            project.id = id();
-        }
-        validate_id(&project.id)?;
-        let location = crate::project_location::resolve(&project.directory)?;
-        project.name = location.name;
-        project.directory = location.directory;
-        self.validate_share_source(&project.directory)?;
+        let project = self.prepare_project(project)?;
+        let _writes = self
+            .orbit_write
+            .lock()
+            .map_err(|_| "Sprite storage unavailable")?;
+        self.ensure_running()?;
         let previous = self.store.get::<Project>("projects", &project.id)?;
-        let scope_changed = previous
-            .as_ref()
-            .is_none_or(|previous| previous.directory != project.directory);
+        let scope_changed = previous.as_ref().is_none_or(|previous| {
+            previous.directory != project.directory || previous.git_url != project.git_url
+        });
         self.store.put("projects", &project.id, &project)?;
         if scope_changed {
             self.invalidate_workspace_sessions();

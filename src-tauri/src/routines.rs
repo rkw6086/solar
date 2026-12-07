@@ -355,7 +355,11 @@ impl Engine {
                     .as_deref()
                     .ok_or("Folder routine has no project")?,
             )?;
-            let signature = directory_signature(Path::new(&project.directory))?;
+            let directory = self.project_directory_for_sprite(&project, &routine.sprite_id)?;
+            if project.git_url.is_some() && !directory.is_dir() {
+                return Ok(());
+            }
+            let signature = directory_signature(&directory)?;
             let changed = routine
                 .observed_signature
                 .as_ref()
@@ -572,6 +576,8 @@ mod tests {
     fn project(engine: &Engine, path: &Path) {
         engine
             .save_project(Project {
+                git_url: None,
+                git_identity: None,
                 id: "project".into(),
                 name: "Project".into(),
                 directory: path.to_string_lossy().into(),

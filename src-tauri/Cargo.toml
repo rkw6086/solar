@@ -32,8 +32,11 @@ anyhow = { version = "1", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 cap-std = "4.0.3"
+chacha20poly1305 = "=0.11.0"
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
+getrandom = "0.4"
+libc = "0.2"
 regex = "1"
 minisign-verify = "0.2.5"
 oauth2 = { version = "=5.0.0", default-features = false }
@@ -51,6 +54,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }
 url = "2"
+zeroize = { version = "1", features = ["serde"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }

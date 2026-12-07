@@ -10,13 +10,14 @@ const icons: Record<ToolCategory, ComponentType<{ size?: number; className?: str
   shell: Terminal, web: Globe2, mcp: Network, files: Files, memory: FileCode2, team: Users, routine: Repeat2, checklist: ListChecks, computer: Wrench, generic: Wrench,
 };
 
-function FileDiff({ diff }: { diff: ToolFileDiff }) {
+export function FileDiff({ diff, initiallyOpen = true }: { diff: ToolFileDiff; initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const count = diffCounts(diff.patch);
-  const lines = diff.patch.split("\n");
+  const lines = open ? diff.patch.split("\n") : [];
   const shown = lines.slice(0, 1800);
-  return <details className="tool-file-diff" open>
+  return <details className="tool-file-diff" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><FileCode2 size={14} /><span>{diff.path}</span><span className="diff-counts"><b>+{count.added}</b><i>−{count.removed}</i></span><ChevronDown size={13} /></summary>
-    <pre aria-label={`Changes in ${diff.path}`} tabIndex={0}>{shown.map((line, index) => <span className={`diff-line diff-${diffLineKind(line)}`} key={index}>{line || " "}{"\n"}</span>)}</pre>
+    {open && <pre aria-label={`Changes in ${diff.path}`} tabIndex={0}>{diff.patch ? shown.map((line, index) => <span className={`diff-line diff-${diffLineKind(line)}`} key={index}>{line || " "}{"\n"}</span>) : "No text preview is available."}</pre>}
     {(diff.truncated || lines.length > shown.length) && <p className="tool-note">Preview shortened. Open the project to review the complete changes.</p>}
   </details>;
 }
@@ -59,8 +60,9 @@ export function ToolActivityPanel({ message, servers = [], expansion }: { messag
     {open && <div className="tool-activity-body">
       {view.command && <pre className="tool-command" aria-label="Shell command"><code>{view.command}</code></pre>}
       {view.directory && <p className="tool-directory"><span>Working folder</span>{view.directory}</p>}
+      {view.secretRefs && <p className="tool-directory"><span>Vault references</span>{view.secretRefs.join(", ") || "Protected command"}</p>}
       {hasOutput ? <div className="tool-output-region">
-        <div className="tool-output-label"><span>Output</span>{running && <span role="status">Receiving output…</span>}</div>
+        <div className="tool-output-label"><span>Output</span>{running && !view.secretRefs && <span role="status">Receiving output…</span>}</div>
         <pre className="tool-output" ref={output} tabIndex={0} aria-label="Command output" aria-live="off"
           onScroll={(event) => {
             const pane = event.currentTarget;
@@ -89,6 +91,7 @@ export function ToolApprovalDetails({ name, args, servers = [] }: { name: string
     <p><strong>{view.title}</strong>{view.category === "shell" ? "" : <span>{view.summary}</span>}</p>
     {view.command && <pre className="tool-command" aria-label="Command awaiting approval"><code>{view.command}</code></pre>}
     {view.directory && <p className="tool-directory"><span>Working folder</span>{view.directory}</p>}
+    {view.secretRefs && <p className="tool-directory"><span>Vault references requested</span>{view.secretRefs.join(", ") || "Protected command"}</p>}
     {importReview && <section className="home-import-review" aria-label="Workspace links awaiting approval">
       <p>{importReview.notice}</p>
       {importReview.links && <p><strong>Your approval is required for every request.</strong> These links give this Sprite access to the original items on your computer.</p>}

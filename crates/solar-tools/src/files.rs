@@ -332,12 +332,11 @@ pub(crate) fn workspace_path(input: &str, context: &ToolContext) -> Result<PathB
 }
 
 pub(crate) fn denied(path: &Path, context: &ToolContext) -> bool {
-    if context.local_access.has_user_file_access() {
+    if context.local_access == crate::LocalAccess::UserAccount {
         return false;
     }
     context.denied_roots.iter().any(|root| {
-        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        path.starts_with(root)
+        path.starts_with(root) || root.canonicalize().is_ok_and(|root| path.starts_with(root))
     })
 }
 
@@ -503,6 +502,9 @@ fn resolve_account_scope(input: &str, context: &ToolContext) -> Result<ScopedPat
         context.workspace.join(input)
     };
     let absolute = account_path(&absolute, 0)?;
+    if denied(&absolute, context) {
+        return Err("This path is protected or in a project the Sprite cannot access".into());
+    }
     let (physical_root, relative) = if absolute.is_dir() {
         (absolute, PathBuf::from("."))
     } else {
@@ -751,6 +753,40 @@ mod tests {
         let mut context = context(root);
         context.local_access = crate::LocalAccess::UserAccount;
         context
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guarded_account_denies_canonical_targets_and_keeps_adjacent_files_available() {
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("password"), "fixture redaction").unwrap();
+        std::fs::write(root.path().join("notes"), "allowed").unwrap();
+        std::os::unix::fs::symlink(&blocked, root.path().join("alias")).unwrap();
+        let mut context = account_context(root.path());
+        context.local_access = crate::LocalAccess::GuardedAccount;
+        context.denied_roots.push(blocked);
+        for path in ["blocked/password", "alias/password"] {
+            assert!(
+                execute("files_read", &json!({"path":path}), &context)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                execute(
+                    "files_write",
+                    &json!({"path":path,"content":"override"}),
+                    &context
+                )
+                .await
+                .is_err()
+            );
+        }
+        let result = execute("files_read", &json!({"path":"notes"}), &context)
+            .await
+            .unwrap();
+        assert!(result.content.contains("allowed"));
     }
 
     #[tokio::test]

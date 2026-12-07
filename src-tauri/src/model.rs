@@ -39,6 +39,21 @@ pub struct Project {
     pub name: String,
     pub directory: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_identity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDenial {
+    pub project_id: String,
+    pub sprite_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) git_identity: Option<String>,
 }
 
 /// An explicitly selected live link, available to all or selected Sprites.
@@ -348,6 +363,7 @@ pub struct Bootstrap {
     pub orbits: Vec<Orbit>,
     pub providers: Vec<ProviderView>,
     pub projects: Vec<Project>,
+    pub project_denials: Vec<ProjectDenial>,
     pub shared_folders: Vec<SharedFolder>,
     pub conversations: Vec<Conversation>,
     pub routines: Vec<Routine>,

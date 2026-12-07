@@ -35,6 +35,7 @@ export interface Project {
   name: string;
   directory: string;
   description: string;
+  gitUrl?: string | null;
 }
 
 export interface SharedFolder {
@@ -222,6 +223,7 @@ export interface Bootstrap {
   orbits: Orbit[];
   providers: Provider[];
   projects: Project[];
+  projectDenials?: { projectId: string; spriteId: string }[];
   sharedFolders?: SharedFolder[];
   conversations: Conversation[];
   routines: Routine[];

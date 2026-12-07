@@ -42,17 +42,20 @@ pub enum LocalAccess {
     Workspace,
     Container,
     UserAccount,
+    GuardedAccount,
 }
 
 impl LocalAccess {
     pub fn uses_user_environment(self) -> bool {
-        self == Self::UserAccount
+        matches!(self, Self::UserAccount | Self::GuardedAccount)
     }
 
     pub fn has_user_file_access(self) -> bool {
-        self == Self::UserAccount
+        self.uses_user_environment()
     }
 }
+
+pub use shell::execute_with_secrets as run_shell_with_secrets;
 
 #[derive(Clone, Debug)]
 pub struct ToolContext {

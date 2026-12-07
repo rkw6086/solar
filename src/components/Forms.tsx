@@ -213,10 +213,14 @@ export function OrbitForm({
                 <option value="workspace">Ask before shell, browser, and connected tools</option>
                 <option value="trusted">Use available tools without asking</option>
               </select></label>
-            {data.projects.length > 0 && <fieldset className="project-checks"><legend>Project context</legend>
-              {data.projects.map((project) => <label className="check-row" key={project.id}><input type="checkbox" disabled={busy}
-                checked={orbit.projectIds.includes(project.id)} onChange={(event) => update("projectIds", event.target.checked
-                  ? [...orbit.projectIds, project.id] : orbit.projectIds.filter((value) => value !== project.id))} /><span>{project.name}</span></label>)}
+            {data.projects.length > 0 && <fieldset className="project-checks"><legend>Allowed projects</legend>
+              <p className="project-folder-note">Removing a checked project blocks access. Manage automatic access and blocks in Projects.</p>
+              {data.projects.map(project => {
+                const blockedAlias = existing.projectIds.includes(project.id) && data.projectDenials?.some(entry => entry.projectId === project.id && entry.spriteId === orbit.id);
+                return <label className="check-row" key={project.id}><input type="checkbox" disabled={busy || blockedAlias}
+                  checked={!blockedAlias && orbit.projectIds.includes(project.id)} onChange={(event) => update("projectIds", event.target.checked
+                    ? [...orbit.projectIds, project.id] : orbit.projectIds.filter((value) => value !== project.id))} /><span>{project.name}{blockedAlias && " (blocked in Projects)"}</span></label>;
+              })}
             </fieldset>}
           </> : <p className="simple-orbit-note">Your selected model will turn these details into working instructions. Your Sprite starts with all tools available and asks before acting. You can change its settings any time.</p>}
           {busy && !needsGeneration && <p className="simple-orbit-progress" role="status"><LoaderCircle size={16} className="spin" />Saving settings…</p>}
@@ -539,14 +543,16 @@ export function ProjectForm({
   onSaved: () => void;
 }) {
   const [project, setProject] = useState<Project>(
-    existing ? { ...existing, name: existing.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? "" }
+    existing ? { ...existing }
       : { id: id(), name: "", directory: "", description: "" },
   );
+  const [source, setSource] = useState<"folder" | "repository">(existing?.gitUrl ? "repository" : "folder");
+  const remote = source === "repository";
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState("");
   const [location, setLocation] = useState<ProjectLocation | null>(null);
-  const [resolving, setResolving] = useState(Boolean(existing));
+  const [resolving, setResolving] = useState(Boolean(existing?.directory && !existing.gitUrl));
   const folderRevision = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -554,7 +560,7 @@ export function ProjectForm({
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => {
-    if (!existing?.directory) return;
+    if (!existing?.directory || existing.gitUrl) return;
     let active = true;
     const revision = folderRevision.current;
     setResolving(true);
@@ -571,7 +577,7 @@ export function ProjectForm({
         if (active && mounted.current && revision === folderRevision.current) setResolving(false);
       });
     return () => { active = false; };
-  }, [existing?.id, existing?.directory]);
+  }, [existing?.id, existing?.directory, existing?.gitUrl]);
   const close = useCallback(() => {
     if (!busy && !choosing) onClose();
   }, [busy, choosing, onClose]);
@@ -601,10 +607,15 @@ export function ProjectForm({
     setBusy(true);
     setError("");
     try {
+      if (remote) {
+        await api("save_project", { project: { ...project, gitUrl: project.gitUrl?.trim(), directory: "" } });
+        if (mounted.current) onSaved();
+        return;
+      }
       const result = await api<ProjectLocation>("resolve_project_directory", { directory: project.directory });
       if (!mounted.current) return;
       setLocation(result);
-      const saved = { ...project, name: result.name, directory: result.directory };
+      const saved = { ...project, name: result.name, directory: result.directory, gitUrl: null };
       setProject(saved);
       await api("save_project", { project: saved });
       if (mounted.current) onSaved();
@@ -616,13 +627,24 @@ export function ProjectForm({
   }
   return (
     <Modal
-      title={existing ? "Edit project" : "Add a project folder"}
-      subtitle="Choose a folder and add useful context for the work."
+      title={existing ? "Edit project" : "Add a project"}
+      subtitle="Choose where your Sprite will work and give it any useful background."
       onClose={close}
       dismissible={!busy && !choosing}
     >
       <form className="project-form" onSubmit={(event) => void submit(event)}>
         <div className="form-body">
+          {!existing && <fieldset className="project-source" disabled={busy || choosing}>
+            <legend>Project source</legend>
+            <label><input type="radio" name="project-source" checked={!remote} onChange={() => { setSource("folder"); setError(""); }} /> Local folder</label>
+            <label><input type="radio" name="project-source" checked={remote} onChange={() => { setSource("repository"); setError(""); }} /> Remote Git repository</label>
+          </fieldset>}
+          {remote ? <label className="field">
+            <span>Git repository URL</span>
+            <input required value={project.gitUrl ?? ""} autoComplete="off" spellCheck={false} disabled={busy || choosing}
+              onChange={event => setProject({ ...project, gitUrl: event.target.value })} placeholder="https://github.com/owner/repository.git" />
+            <small>Use an HTTPS or SSH clone URL without embedded passwords or tokens. Each Sprite checks out its own copy in its workspace when it uses the project.</small>
+          </label> : <>
           <label className="field">
             <span>Project folder</span>
             <div className="project-folder-control">
@@ -652,6 +674,7 @@ export function ProjectForm({
             <small>{resolving ? "Checking project folder…" : location?.isGitRoot ? "Using the Git repository root." : "The project name matches its root folder."}</small>
           </label>
           {!native && <p className="project-folder-note">Folder selection and Git detection are available in the desktop app. Paste a path here to preview the form.</p>}
+          </>}
           <label className="field">
             <span>Project context</span>
             <textarea

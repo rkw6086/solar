@@ -354,3 +354,16 @@ test("home discovery shows the search and count without private paths or content
   assert.equal(view.outcome, "1 match");
   assert(!JSON.stringify(view).includes("/private/home"));
 });
+
+test("protected shell cards show references and status without showing output, diffs, or raw errors", () => {
+  const args = { command: "run-client", secrets: [" token_1 ", "TOKEN_1"] };
+  const approval = presentApproval("shell_run", args);
+  assert.deepEqual(approval.secretRefs, ["TOKEN_1"]);
+  const card = presentTool(message("shell_run", args, "synthetic-private-output", "failed",
+    { exitCode: 2, truncated: true, diffs: [{ path: "config", patch: "+synthetic-private-output", truncated: false }] }));
+  assert.match(card.output, /withheld/);
+  assert.equal(card.outcome, "Exit code 2");
+  assert.deepEqual(card.diffs, []);
+  assert.ok(!JSON.stringify(card).includes("synthetic-private-output"));
+  assert.match(presentTool(message("shell_run", args, "That vault reference is unavailable for this Sprite.", "failed")).failure, /Sprite grants/);
+});

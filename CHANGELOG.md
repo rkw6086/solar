@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Sprites can register local project folders and check out remote Git repositories in their workspaces. Projects keeps explicit access blocks and shows staged, unstaged, and new file changes for review.
+- Workspace → Secrets stores encrypted text and files with per-Sprite access. Shell commands can use named references without exposing their values or command output in chat.
 - Recalculate the context budget when switching an existing chat to LiteLLM. Compact long model context in smaller Rig requests while retaining the chat transcript and current message.
 - Send size-limited image copies to Claude and LiteLLM, including images already in the conversation. Keep original attachments available in chat.
 - Use Sync and Force Resync under Settings → Solar Relay to check progress and send or receive the shared Sprite list.

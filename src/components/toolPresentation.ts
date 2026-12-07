@@ -2,6 +2,7 @@ import type { McpServer, Message, ToolActivity, ToolFileDiff } from "../types.ts
 
 export type ToolCategory = "shell" | "web" | "mcp" | "files" | "memory" | "team" | "routine" | "checklist" | "computer" | "generic";
 export interface ToolPresentation {
+  secretRefs?: string[];
   category: ToolCategory;
   title: string;
   summary: string;
@@ -244,6 +245,16 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     const stderr = string(result.stderr);
     const output = structured ? `${stdout}${stdout && stderr && !stdout.endsWith("\n") ? "\n" : ""}${stderr ? `${stdout ? "\n" : ""}Standard error:\n${stderr}` : ""}` : activity.output;
     const code = activity.exitCode ?? (typeof result.exitCode === "number" ? result.exitCode : undefined);
+    if (Array.isArray(args.secrets) && args.secrets.length) {
+      const secretRefs = [...new Set(args.secrets.filter((item): item is string => typeof item === "string")
+        .map(item => item.trim().toUpperCase()).filter(item => /^[A-Z][A-Z0-9_]{0,47}$/.test(item)))].slice(0, 8);
+      return { ...base, category: "shell", title: "Shell command with secrets", summary: compact(args.command, 160) || "Protected command",
+        command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), secretRefs, truncated: false, diffs: [],
+        failure: activity.status !== "failed" ? undefined : /vault reference is unavailable/i.test(activity.output)
+          ? "Check this reference and its Sprite grants in Secrets." : /requires Bubblewrap|cannot start a protected secret command|protected vault commands are available on macOS and Linux/i.test(activity.output)
+          ? "Protected shell commands require macOS or Linux with Bubblewrap installed." : undefined,
+        output: "Output is withheld for commands using vault references.", outcome: outcome(activity.status, code) };
+    }
     return { ...base, category: "shell", title: "Shell command", summary: compact(args.command, 160) || "Command output", command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), output: cleanOutput(output), outcome: outcome(activity.status, code) };
   }
   if (name.startsWith("mcp__")) {
@@ -343,6 +354,8 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     return { ...base, category: "routine", title, summary: routineSummary(args, result, queued ? "Queued in a separate routine conversation" : fallback), outcome: queued ? "Queued" : base.outcome };
   }
   if (name === "project_list") return { ...base, category: "files", title: "Find project folders", summary: "Check available projects and workspaces" };
+  if (name === "project_add") return { ...base, category: "files", title: "Open a project", summary: "Register the project or use an existing workspace" };
+  if (name === "vault_list") return { ...base, title: "Find secret references", summary: "Check which vault references this Sprite can use" };
   if (name.startsWith("computer_") || name === "screen_capture" || name === "native_permissions") {
     const titles: Record<string, string> = { computer_click: "Click a screen control", computer_type: "Enter text", computer_key: "Press a key", computer_inspect: "Inspect the screen", screen_capture: "Capture the shared screen", native_permissions: "Check desktop access" };
     return { ...base, category: "computer", title: titles[name] || "Desktop activity", summary: name === "computer_key" ? compact(args.key) || "Keyboard input" : "Shared desktop" };

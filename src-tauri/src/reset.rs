@@ -259,6 +259,8 @@ mod tests {
         let engine = Engine::open(root.clone()).unwrap();
         engine
             .save_project(Project {
+                git_url: None,
+                git_identity: None,
                 id: "project".into(),
                 name: "Project".into(),
                 directory: external.to_string_lossy().into_owned(),

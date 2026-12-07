@@ -15,6 +15,211 @@ const MAX_SNAPSHOT: usize = 32 * 1_048_576;
 const MAX_PATCH: usize = 65_536;
 const MAX_PATCHES: usize = 100;
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg(feature = "desktop")]
+pub(crate) struct ProjectDiff {
+    is_git: bool,
+    checkouts: Vec<CheckoutDiff>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg(any(feature = "desktop", test))]
+struct CheckoutDiff {
+    sprite_id: Option<String>,
+    files: Vec<FileDiff>,
+    truncated: bool,
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn get_project_diff(
+    window: tauri::WebviewWindow,
+    engine: tauri::State<'_, std::sync::Arc<crate::engine::Engine>>,
+    project_id: String,
+) -> Result<ProjectDiff, String> {
+    if window.label() != "main" {
+        return Err("Open the Projects page in the main Solar window".into());
+    }
+    let project = engine.project(&project_id)?;
+    let mut roots = Vec::new();
+    if project.git_url.is_some() {
+        for sprite in engine.store.list::<crate::model::Orbit>("orbits")? {
+            let directory = engine.project_directory_for_sprite(&project, &sprite.id)?;
+            roots.push((Some(sprite.id), directory));
+        }
+    } else {
+        roots.push((None, PathBuf::from(&project.directory)));
+    }
+    let mut result = ProjectDiff {
+        is_git: project.git_url.is_some(),
+        checkouts: Vec::new(),
+    };
+    let redactor = engine.vault.redactor()?;
+    for (sprite, root) in roots {
+        if root.is_dir() {
+            if let Some(mut checkout) =
+                tokio::time::timeout(Duration::from_secs(8), working_tree(&root))
+                    .await
+                    .map_err(|_| {
+                        "Reading project changes timed out. Try refreshing the preview.".to_owned()
+                    })??
+            {
+                for file in &mut checkout.files {
+                    redactor.scrub(&mut file.path);
+                    redactor.scrub(&mut file.patch);
+                }
+                checkout.sprite_id = sprite;
+                result.is_git = true;
+                result.checkouts.push(checkout);
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(any(feature = "desktop", test))]
+async fn working_tree(root: &Path) -> Result<Option<CheckoutDiff>, String> {
+    if git(root, &["rev-parse", "--show-toplevel"]).await.is_none() {
+        return Ok(None);
+    }
+    let status = git(
+        root,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )
+    .await
+    .ok_or("Could not read the Git working tree")?;
+    let mut result = CheckoutDiff {
+        sprite_id: None,
+        files: Vec::new(),
+        truncated: false,
+    };
+    let mut preview_bytes = 0;
+    for entry in status
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        if result.files.len() >= MAX_PATCHES || preview_bytes >= 512 * 1024 {
+            result.truncated = true;
+            break;
+        }
+        let Some((codes, relative)) = entry.split_at_checked(3) else {
+            continue;
+        };
+        let Some(relative) = path_from_bytes(relative) else {
+            continue;
+        };
+        let Some(path) = relative.to_str().filter(|_| {
+            relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        }) else {
+            continue;
+        };
+        let (text, truncated) = if codes == b"?? " {
+            untracked_patch(root, &relative, path).await
+        } else {
+            tracked_patch(root, path, codes[0] != b' ', codes[1] != b' ').await
+        }
+        .unwrap_or_else(|| {
+            (
+                "This file changed. A text preview is unavailable.".into(),
+                true,
+            )
+        });
+        preview_bytes += text.len();
+        result.files.push(FileDiff {
+            path: path.into(),
+            patch: text,
+            truncated,
+        });
+    }
+    Ok(Some(result))
+}
+
+#[cfg(any(feature = "desktop", test))]
+async fn tracked_patch(
+    root: &Path,
+    path: &str,
+    staged: bool,
+    unstaged: bool,
+) -> Option<(String, bool)> {
+    let mut text = String::new();
+    for (needed, flags, title) in [
+        (staged, Some("--cached"), "Staged changes"),
+        (unstaged, None, "Working tree changes"),
+    ] {
+        if needed {
+            let mut args = vec![
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--color=never",
+            ];
+            args.extend(flags);
+            args.extend(["--", path]);
+            let patch = String::from_utf8(git(root, &args).await?).ok()?;
+            if staged && unstaged && !patch.is_empty() {
+                text.push_str(title);
+                text.push('\n');
+            }
+            text.push_str(&patch);
+        }
+    }
+    if text.trim().is_empty() {
+        return Some(("Git reports a change without a text patch.".into(), true));
+    }
+    Some(bounded_patch(text))
+}
+
+#[cfg(any(feature = "desktop", test))]
+async fn untracked_patch(root: &Path, relative: &Path, label: &str) -> Option<(String, bool)> {
+    let file = root.join(relative);
+    let resolved = tokio::fs::canonicalize(&file).await.ok()?;
+    let metadata = tokio::fs::symlink_metadata(&file).await.ok()?;
+    if !resolved.starts_with(tokio::fs::canonicalize(root).await.ok()?)
+        || !metadata.is_file()
+        || metadata.len() > MAX_FILE
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(resolved)
+        .await
+        .ok()?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    let content = std::str::from_utf8(&bytes).ok()?;
+    if bytes.len() as u64 > MAX_FILE || bytes.contains(&0) {
+        return None;
+    }
+    let mut text = format!(
+        "--- /dev/null\n+++ b/{label}\n@@ -0,0 +1,{} @@\n",
+        content.lines().count()
+    );
+    for line in content.lines() {
+        text.push('+');
+        text.push_str(line);
+        text.push('\n');
+        if text.len() > MAX_PATCH {
+            break;
+        }
+    }
+    Some(bounded_patch(text))
+}
+
 #[derive(PartialEq)]
 enum Contents {
     Text(Vec<u8>),
@@ -34,30 +239,48 @@ struct Tree {
 
 pub(crate) struct GitSnapshot {
     scopes: Vec<(PathBuf, PathBuf)>,
+    denied: Vec<PathBuf>,
     before: Tree,
     temporary_root: PathBuf,
 }
 
 impl GitSnapshot {
-    pub(crate) async fn capture(workspace: &Path, project_roots: &[PathBuf]) -> Self {
+    #[cfg(test)]
+    async fn capture(workspace: &Path, project_roots: &[PathBuf]) -> Self {
+        Self::capture_scoped(workspace, project_roots, &[]).await
+    }
+
+    pub(crate) async fn capture_scoped(
+        workspace: &Path,
+        project_roots: &[PathBuf],
+        denied: &[PathBuf],
+    ) -> Self {
         tokio::time::timeout(
             Duration::from_secs(6),
-            Self::capture_inner(workspace, project_roots),
+            Self::capture_inner(workspace, project_roots, denied),
         )
         .await
         .unwrap_or_else(|_| Self {
             scopes: Vec::new(),
+            denied: Vec::new(),
             before: Tree::default(),
             temporary_root: workspace.parent().unwrap_or(workspace).join("tmp"),
         })
     }
 
-    async fn capture_inner(workspace: &Path, project_roots: &[PathBuf]) -> Self {
+    async fn capture_inner(
+        workspace: &Path,
+        project_roots: &[PathBuf],
+        denied: &[PathBuf],
+    ) -> Self {
         let mut scopes = BTreeSet::new();
         for path in std::iter::once(workspace).chain(project_roots.iter().map(PathBuf::as_path)) {
             let Ok(path) = tokio::fs::canonicalize(path).await else {
                 continue;
             };
+            if denied.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
             let Some(bytes) = git(&path, &["rev-parse", "--show-toplevel"]).await else {
                 continue;
             };
@@ -72,16 +295,22 @@ impl GitSnapshot {
             }
         }
         let scopes: Vec<_> = scopes.into_iter().collect();
-        let before = snapshot(&scopes).await;
+        let before = snapshot(&scopes, denied).await;
         Self {
             scopes,
+            denied: denied.to_vec(),
             before,
             temporary_root: workspace.parent().unwrap_or(workspace).join("tmp"),
         }
     }
 
-    pub(crate) async fn finish(self) -> Vec<FileDiff> {
-        tokio::time::timeout(Duration::from_secs(6), self.finish_inner())
+    #[cfg(test)]
+    async fn finish(self) -> Vec<FileDiff> {
+        self.finish_with(|_| {}).await
+    }
+
+    pub(crate) async fn finish_with(self, scrub: impl Fn(&mut String)) -> Vec<FileDiff> {
+        tokio::time::timeout(Duration::from_secs(6), self.finish_inner(scrub))
             .await
             .unwrap_or_else(|_| {
                 vec![FileDiff {
@@ -92,11 +321,11 @@ impl GitSnapshot {
             })
     }
 
-    async fn finish_inner(self) -> Vec<FileDiff> {
+    async fn finish_inner(self, scrub: impl Fn(&mut String)) -> Vec<FileDiff> {
         if self.scopes.is_empty() {
             return Vec::new();
         }
-        let after = snapshot(&self.scopes).await;
+        let after = snapshot(&self.scopes, &self.denied).await;
         let paths: BTreeSet<_> = self.before.files.keys().chain(after.files.keys()).collect();
         let mut diffs = Vec::new();
         let mut preview_bytes = 0;
@@ -115,12 +344,18 @@ impl GitSnapshot {
                 partial = true;
                 break;
             }
-            let label = &new.or(old).unwrap().label;
+            let mut label = new.or(old).unwrap().label.clone();
+            scrub(&mut label);
             let old_text = text_bytes(old);
             let new_text = text_bytes(new);
             let (patch, truncated) = match (old_text, new_text) {
                 (Some(old), Some(new)) => {
-                    match patch(&self.temporary_root, label, old, new).await {
+                    let mut old = String::from_utf8_lossy(old).into_owned();
+                    let mut new = String::from_utf8_lossy(new).into_owned();
+                    scrub(&mut old);
+                    scrub(&mut new);
+                    match patch(&self.temporary_root, &label, old.as_bytes(), new.as_bytes()).await
+                    {
                         Some(value) => value,
                         None => (
                             "This file changed. A text diff could not be generated.".into(),
@@ -135,7 +370,7 @@ impl GitSnapshot {
             };
             preview_bytes += patch.len();
             diffs.push(FileDiff {
-                path: label.clone(),
+                path: label,
                 patch,
                 truncated,
             });
@@ -159,7 +394,7 @@ fn text_bytes(file: Option<&File>) -> Option<&[u8]> {
     }
 }
 
-async fn snapshot(scopes: &[(PathBuf, PathBuf)]) -> Tree {
+async fn snapshot(scopes: &[(PathBuf, PathBuf)], denied: &[PathBuf]) -> Tree {
     let mut tree = Tree::default();
     let mut total = 0usize;
     for (repo, scope) in scopes {
@@ -205,7 +440,9 @@ async fn snapshot(scopes: &[(PathBuf, PathBuf)]) -> Tree {
             let Ok(canonical) = tokio::fs::canonicalize(&path).await else {
                 continue;
             };
-            if !canonical.starts_with(scope) {
+            if !canonical.starts_with(scope)
+                || denied.iter().any(|root| canonical.starts_with(root))
+            {
                 continue;
             }
             let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
@@ -269,7 +506,12 @@ fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
 async fn git(directory: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = tokio::process::Command::new("git");
     command
-        .args(["--no-pager", "--literal-pathspecs"])
+        .args([
+            "--no-pager",
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+        ])
         .args(args)
         .current_dir(directory)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -349,7 +591,12 @@ async fn patch(root: &Path, label: &str, before: &[u8], after: &[u8]) -> Option<
         .skip_while(|line| !line.starts_with("@@"))
         .collect::<Vec<_>>()
         .join("\n");
-    let mut preview = format!("--- a/{label}\n+++ b/{label}\n{hunks}\n");
+    Some(bounded_patch(format!(
+        "--- a/{label}\n+++ b/{label}\n{hunks}\n"
+    )))
+}
+
+fn bounded_patch(mut preview: String) -> (String, bool) {
     let truncated = preview.len() > MAX_PATCH;
     if truncated {
         let mut boundary = MAX_PATCH;
@@ -359,7 +606,7 @@ async fn patch(root: &Path, label: &str, before: &[u8], after: &[u8]) -> Option<
         preview.truncate(boundary);
         preview.push_str("\n… diff preview truncated\n");
     }
-    Some((preview, truncated))
+    (preview, truncated)
 }
 
 #[cfg(test)]
@@ -367,6 +614,60 @@ mod tests {
     use super::*;
     async fn init(path: &Path) {
         assert!(git(path, &["init", "-q"]).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn project_review_includes_staged_worktree_and_untracked_changes() {
+        let repo = tempfile::tempdir().unwrap();
+        let path = repo.path();
+        init(path).await;
+        tokio::fs::write(path.join("script.sh"), "original\n")
+            .await
+            .unwrap();
+        git(path, &["add", "script.sh"]).await.unwrap();
+        git(
+            path,
+            &[
+                "-c",
+                "user.name=Solar Test",
+                "-c",
+                "user.email=solar@example.invalid",
+                "commit",
+                "-qm",
+                "Baseline",
+            ],
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(path.join("script.sh"), "staged\n")
+            .await
+            .unwrap();
+        git(path, &["add", "script.sh"]).await.unwrap();
+        tokio::fs::write(path.join("script.sh"), "original\n")
+            .await
+            .unwrap();
+        tokio::fs::write(path.join("new with spaces.txt"), "added\n")
+            .await
+            .unwrap();
+        let original_index = tokio::fs::read(path.join(".git/index")).await.unwrap();
+        let review = working_tree(path).await.unwrap().unwrap();
+        assert_eq!(review.files.len(), 2);
+        let script = review
+            .files
+            .iter()
+            .find(|diff| diff.path == "script.sh")
+            .unwrap();
+        assert!(script.patch.contains("+staged") && script.patch.contains("+original"));
+        assert!(
+            review
+                .files
+                .iter()
+                .any(|diff| diff.path == "new with spaces.txt" && diff.patch.contains("+added"))
+        );
+        assert_eq!(
+            tokio::fs::read(path.join(".git/index")).await.unwrap(),
+            original_index
+        );
     }
 
     #[tokio::test]

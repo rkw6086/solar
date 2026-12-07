@@ -1,9 +1,201 @@
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
+
+pub(crate) struct GitRemote {
+    pub url: String,
+    pub identity: String,
+    pub name: String,
+}
+
+pub(crate) fn git_remote(value: &str) -> Result<GitRemote, String> {
+    const INVALID: &str =
+        "Enter an HTTPS or SSH Git repository URL without an embedded password, query, or fragment";
+    let value = value.trim();
+    if value.len() > 2048
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        || value.contains('\\')
+    {
+        return Err(INVALID.into());
+    }
+    let address = if value.contains("://") {
+        value.to_owned()
+    } else {
+        let (host, path) = value.split_once(':').ok_or(INVALID)?;
+        if host.is_empty()
+            || host.starts_with('-')
+            || host.contains(['/', '?', '#', '%'])
+            || path.starts_with(['~', ':'])
+        {
+            return Err(INVALID.into());
+        }
+        format!("ssh://{host}/{}", path.trim_start_matches('/'))
+    };
+    let url = url::Url::parse(&address).map_err(|_| INVALID)?;
+    if !matches!(url.scheme(), "https" | "ssh")
+        || url.host_str().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.password().is_some()
+        || (url.scheme() == "https" && !url.username().is_empty())
+        || !url
+            .username()
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-' | b'.'))
+        || url.username().starts_with('-')
+    {
+        return Err(INVALID.into());
+    }
+    let decoded = decode_path(url.path()).ok_or(INVALID)?;
+    let path = decoded.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if path.is_empty()
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(INVALID.into());
+    }
+    let name = path.rsplit('/').next().ok_or(INVALID)?;
+    if name.len() > 200 {
+        return Err("The Git repository name is too long".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or(INVALID)?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let port = url
+        .port()
+        .filter(|port| !matches!((url.scheme(), port), ("https", 443) | ("ssh", 22)));
+    let host = port.map_or(host.clone(), |port| format!("{host}:{port}"));
+    let identity = format!(
+        "{host}/{}",
+        if host == "github.com" {
+            path.to_ascii_lowercase()
+        } else {
+            path.to_owned()
+        }
+    );
+    Ok(GitRemote {
+        url: value.to_owned(),
+        identity,
+        name: name.to_owned(),
+    })
+}
+
+fn decode_path(path: &str) -> Option<String> {
+    let mut bytes = path.bytes();
+    let mut decoded = Vec::with_capacity(path.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)? as u8;
+            let low = char::from(bytes.next()?).to_digit(16)? as u8;
+            decoded.push(high * 16 + low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+pub(crate) fn local_git_identity(root: &Path) -> Option<String> {
+    let mut command = git_command(root);
+    command.args(["config", "--local", "--get", "remote.origin.url"]);
+    let output = git_read(command)?;
+    git_remote(std::str::from_utf8(&output).ok()?)
+        .ok()
+        .map(|origin| origin.identity)
+}
+
+pub(crate) fn verify_checkout(directory: &Path, expected_git_identity: &str) -> Result<(), String> {
+    if !std::fs::symlink_metadata(directory.join(".git"))
+        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        || find_git_root(directory).as_deref() != Some(directory)
+        || local_git_identity(directory).as_deref() != Some(expected_git_identity)
+    {
+        return Err("The managed checkout folder already contains a different project".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn clone_repository(
+    remote: &str,
+    staging: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
+    if cancellation.is_cancelled() {
+        return Err("Cancelled".into());
+    }
+    let mut command = git_command(staging);
+    #[cfg(windows)]
+    command.args(["-c", "core.hooksPath=NUL"]);
+    #[cfg(not(windows))]
+    command.args(["-c", "core.hooksPath=/dev/null"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .args([
+            "clone",
+            "--no-recurse-submodules",
+            "--template=",
+            "--",
+            remote,
+            ".",
+        ])
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh")
+        .stdout(Stdio::null());
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Git is unavailable on this computer")?;
+    let started = Instant::now();
+    loop {
+        if cancellation.is_cancelled() || started.elapsed() >= Duration::from_secs(300) {
+            stop_git(&mut child);
+            return Err(if cancellation.is_cancelled() {
+                "Cancelled"
+            } else {
+                "Git checkout timed out"
+            }
+            .into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("Git could not clone this repository. Check its URL and your Git authentication on this computer.".into()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                stop_git(&mut child);
+                return Err("Could not wait for Git checkout".into());
+            }
+        }
+    }
+}
+
+fn stop_git(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // The child started a new process group with its own PID.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,26 +236,40 @@ pub(crate) fn resolve(directory: &str) -> Result<ProjectLocation, String> {
 }
 
 fn find_git_root(selected: &Path) -> Option<PathBuf> {
-    let mut child = std::process::Command::new("git")
-        .args([
-            "--no-pager",
-            "-c",
-            "core.fsmonitor=false",
-            "rev-parse",
-            "--show-toplevel",
-        ])
-        .current_dir(selected)
+    let mut command = git_command(selected);
+    command.args(["rev-parse", "--show-toplevel"]);
+    let bytes = git_read(command)?;
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    };
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8(bytes).ok()?.trim_end_matches('\r'));
+    let root = std::fs::canonicalize(path).ok()?;
+    (root.is_dir() && selected.starts_with(&root)).then_some(root)
+}
+
+fn git_command(directory: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .current_dir(directory)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    command
+}
+
+fn git_read(mut command: Command) -> Option<Vec<u8>> {
+    let mut child = command.spawn().ok()?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -96,15 +302,7 @@ fn find_git_root(selected: &Path) -> Option<PathBuf> {
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
     }
-    #[cfg(unix)]
-    let path = {
-        use std::os::unix::ffi::OsStringExt;
-        PathBuf::from(std::ffi::OsString::from_vec(bytes))
-    };
-    #[cfg(not(unix))]
-    let path = PathBuf::from(String::from_utf8(bytes).ok()?.trim_end_matches('\r'));
-    let root = std::fs::canonicalize(path).ok()?;
-    (root.is_dir() && selected.starts_with(&root)).then_some(root)
+    Some(bytes)
 }
 
 #[cfg(feature = "desktop")]
@@ -177,6 +375,28 @@ mod tests {
         );
     }
     #[test]
+    fn remote_repository_urls_match_git_identities_without_accepting_helpers_or_passwords() {
+        let a = git_remote("https://GitHub.com/Owner/My%52epo.git").unwrap();
+        let b = git_remote("git@github.com:owner/myrepo").unwrap();
+        let c = git_remote("ssh://git@github.com:22/owner/myrepo.git").unwrap();
+        assert_eq!(a.name, "MyRepo");
+        assert_eq!(a.identity, b.identity);
+        assert_eq!(b.identity, c.identity);
+        for value in [
+            "file:///tmp/local",
+            "ext::helper",
+            "https://name@example.com/owner/repo",
+            "https://example.com/owner/repo?token=secret",
+            "ssh://-option@example.com/repo",
+            "https://example.com/owner/repo%0a.git",
+        ] {
+            assert!(
+                git_remote(value).is_err(),
+                "Unexpected accepted URL: {value}"
+            );
+        }
+    }
+    #[test]
     fn plain_folder_and_invalid_selection() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("Plain project");
@@ -201,6 +421,8 @@ mod tests {
         let engine = crate::engine::Engine::open(temp.path().join("solar")).unwrap();
         let saved = engine
             .save_project(crate::model::Project {
+                git_url: None,
+                git_identity: None,
                 id: "test".into(),
                 name: "ignored custom name".into(),
                 directory: path.join("src").to_string_lossy().into(),
@@ -261,6 +483,8 @@ mod tests {
             .insert("existing-work".into(), token.clone());
         let project = engine
             .save_project(crate::model::Project {
+                git_url: None,
+                git_identity: None,
                 id: "project".into(),
                 name: String::new(),
                 directory: folder.to_string_lossy().into(),

@@ -2,6 +2,7 @@ use crate::{ToolContext, ToolDefinition, ToolOutput, ToolProgress, definition, r
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::time::Duration;
+use std::{ffi::OsString, path::PathBuf};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const MAX_SHELL_TIMEOUT_SECONDS: u64 = 3_600;
@@ -26,6 +27,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "maximum": MAX_SHELL_TIMEOUT_SECONDS,
                 "default": MAX_SHELL_TIMEOUT_SECONDS,
                 "description": "Optional wall-clock limit in seconds. Omit for the full hour or choose a shorter deadline."
+            },
+            "secrets": {
+                "type": "array", "maxItems": 8, "items": {"type":"string"},
+                "description": "Optional names returned by vault_list. Reference each as SOLAR_SECRET_<NAME> in the command. Text is passed through the process environment, files through a temporary file path. Output is withheld from chat for these commands. Never write, print, or copy the secret itself."
             }
         }),
         &["command"],
@@ -33,6 +38,27 @@ pub fn definitions() -> Vec<ToolDefinition> {
 }
 
 pub async fn execute(args: &Value, context: &ToolContext) -> Result<ToolOutput, String> {
+    let session = session(args, context)?;
+    run(args, context, session, None).await
+}
+
+pub async fn execute_with_secrets(
+    args: &Value,
+    context: &ToolContext,
+    environment: &[(String, OsString)],
+    files: &[PathBuf],
+) -> Result<ToolOutput, String> {
+    if context.local_access != crate::LocalAccess::GuardedAccount {
+        return Err("This Sprite cannot start a protected secret command".into());
+    }
+    let session = session(args, context)?;
+    run(args, context, session, Some((environment, files))).await
+}
+
+fn session(
+    args: &Value,
+    context: &ToolContext,
+) -> Result<crate::shell_session::ShellSession, String> {
     if !context.allow_host_execution {
         return Err("Shell requires an explicit host-execution grant for this Sprite".into());
     }
@@ -45,14 +71,23 @@ pub async fn execute(args: &Value, context: &ToolContext) -> Result<ToolOutput, 
                 .ok_or("shell must be an absolute executable path")
         })
         .transpose()?;
-    let session = crate::shell_session::ShellSession::resolve_for_context(explicit, context)?;
-    execute_with_session(args, context, session).await
+    crate::shell_session::ShellSession::resolve_for_context(explicit, context)
 }
 
+#[cfg(test)]
 async fn execute_with_session(
     args: &Value,
     context: &ToolContext,
     session: crate::shell_session::ShellSession,
+) -> Result<ToolOutput, String> {
+    run(args, context, session, None).await
+}
+
+async fn run(
+    args: &Value,
+    context: &ToolContext,
+    session: crate::shell_session::ShellSession,
+    secrets: Option<(&[(String, OsString)], &[PathBuf])>,
 ) -> Result<ToolOutput, String> {
     if !context.allow_host_execution {
         return Err("Shell requires an explicit host-execution grant for this Sprite".into());
@@ -78,17 +113,38 @@ async fn execute_with_session(
     )?;
     let descriptors = session.capture_descriptors();
     let arguments = session.captured_arguments(command, &working_directory, descriptors)?;
-    let mut cmd = crate::shell_scope::captured_shell_command(
-        session.executable(),
-        &arguments,
-        context,
-        descriptors,
-    )?;
+    let mut cmd = if let Some((_, files)) = secrets {
+        crate::shell_scope::captured_shell_with_files(
+            session.executable(),
+            &arguments,
+            context,
+            descriptors,
+            files,
+        )?
+    } else {
+        crate::shell_scope::captured_shell_command(
+            session.executable(),
+            &arguments,
+            context,
+            descriptors,
+        )?
+    };
     session.apply_environment(&mut cmd);
+    if let Some((environment, _)) = secrets {
+        cmd.envs(environment.iter().map(|(name, value)| (name, value)));
+    }
     cmd.current_dir(working_directory)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(if secrets.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stderr(if secrets.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .kill_on_drop(true);
     #[cfg(unix)]
     // Interactive startup must not take control of the launching app's terminal.
@@ -105,8 +161,8 @@ async fn execute_with_session(
         .spawn()
         .map_err(|e| format!("Could not start shell: {e}"))?;
     let mut process_group = ProcessGroup(child.id());
-    let stdout = child.stdout.take().ok_or("Missing shell stdout")?;
-    let stderr = child.stderr.take().ok_or("Missing shell stderr")?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     let foreground_finished = crate::CancellationToken::new();
     // Readers are joined inside the same future so cancellation cannot detach them.
     let execution = async {
@@ -118,20 +174,15 @@ async fn execute_with_session(
         };
         let (status, stdout, stderr) = tokio::join!(
             wait,
-            read_bounded(
-                stdout,
-                context.progress.as_ref(),
-                Some(&foreground_finished)
-            ),
-            read_bounded(
-                stderr,
-                context.progress.as_ref(),
-                Some(&foreground_finished)
-            ),
+            read_shell_pipe(stdout, context, &foreground_finished),
+            read_shell_pipe(stderr, context, &foreground_finished),
         );
         let status = status.map_err(|e| e.to_string())?;
-        let (stdout, out_truncated) = stdout?;
+        let (mut stdout, out_truncated) = stdout?;
         let (stderr, err_truncated) = stderr?;
+        if secrets.is_some() {
+            stdout = "Output withheld because this command used vault secrets.".into();
+        }
         #[cfg(unix)]
         let termination_signal = {
             use std::os::unix::process::ExitStatusExt;
@@ -149,6 +200,17 @@ async fn execute_with_session(
         biased;
         _ = context.cancellation.cancelled() => Err("Shell cancelled; owned process group terminated".into()),
         result = tokio::time::timeout(timeout, execution) => result.map_err(|_| format!("Shell timed out after {timeout_seconds}s. The command was stopped."))?,
+    }
+}
+
+async fn read_shell_pipe(
+    pipe: Option<impl AsyncRead + Unpin>,
+    context: &ToolContext,
+    finished: &crate::CancellationToken,
+) -> Result<(String, bool), String> {
+    match pipe {
+        Some(pipe) => read_bounded(pipe, context.progress.as_ref(), Some(finished)).await,
+        None => Ok((String::new(), false)),
     }
 }
 
@@ -377,6 +439,68 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(allowed.join("written.txt")).unwrap(),
             "updated"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn guarded_account_hides_blocked_projects_and_releases_only_bound_secret_files() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let project = root.path().join("blocked");
+        let vault = root.path().join("vault");
+        for path in [&workspace, &project, &vault] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let restricted = project.join("private.txt");
+        let allowed_file = vault.join("run-a").join("file");
+        let other_file = vault.join("other-secret");
+        std::fs::create_dir(allowed_file.parent().unwrap()).unwrap();
+        std::fs::write(&allowed_file, "value from a fixture file").unwrap();
+        std::fs::write(&other_file, "must not be mounted").unwrap();
+        std::fs::write(&restricted, "blocked project").unwrap();
+        std::os::unix::fs::symlink(&project, workspace.join("link")).unwrap();
+        let context = ToolContext {
+            local_access: crate::LocalAccess::GuardedAccount,
+            sprite_id: "guarded-shell".into(),
+            workspace: workspace.clone(),
+            data_directory: root.path().to_path_buf(),
+            allowed_roots: Vec::new(),
+            mounts: Vec::new(),
+            denied_roots: vec![project, vault],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let read = execute(&json!({"shell":"/bin/sh", "command":"test ! -r link/private.txt && printf visible > sibling.txt"}), &context).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&read.content).unwrap()["success"],
+            true,
+            "{}",
+            read.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("sibling.txt")).unwrap(),
+            "visible"
+        );
+        let bound = execute_with_secrets(
+            &json!({"shell":"/bin/sh", "command":format!("test ! -r '{}' && test ! -w \"$SOLAR_SECRET_FILE\" && test \"$(cat \"$SOLAR_SECRET_FILE\")\" = 'value from a fixture file' && test \"$SOLAR_SECRET_TEXT\" = 'fixture password' && printf \"%s\" \"$SOLAR_SECRET_TEXT\"", other_file.display())}),
+            &context,
+            &[("SOLAR_SECRET_FILE".into(), allowed_file.as_os_str().to_owned()), ("SOLAR_SECRET_TEXT".into(), "fixture password".into())],
+            &[allowed_file],
+        ).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&bound.content).unwrap()["success"],
+            true,
+            "{}",
+            bound.content
+        );
+        assert!(!bound.content.contains("fixture password"));
+        assert!(!bound.content.contains("value from a fixture file"));
+        assert_eq!(
+            std::fs::read_to_string(&restricted).unwrap(),
+            "blocked project"
         );
     }
 

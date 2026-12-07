@@ -243,24 +243,19 @@ impl Engine {
             }
         }
 
-        // Never allow a share to expand access to a registered project that the
-        // selected Sprite was not given. This includes a shared ancestor folder.
+        // A share cannot reopen an explicitly blocked project or its ancestor.
         for orbit in self
             .store
             .list::<Orbit>("orbits")?
             .iter()
             .filter(|o| selected(&folder, o))
         {
-            for project in self.store.list::<Project>("projects")? {
-                let project_path = Path::new(&project.directory);
+            for project_path in self.denied_project_roots(std::slice::from_ref(&orbit.id))? {
                 let shared_path = Path::new(&folder.directory);
-                if !orbit.project_ids.contains(&project.id)
-                    && (project_path.starts_with(shared_path)
-                        || shared_path.starts_with(project_path))
-                {
+                if project_path.starts_with(shared_path) || shared_path.starts_with(&project_path) {
                     return Err(format!(
-                        "Grant {} access to project {} before sharing this folder",
-                        orbit.name, project.name
+                        "This folder overlaps a project blocked for {}",
+                        orbit.name
                     ));
                 }
             }
@@ -327,11 +322,8 @@ impl Engine {
             if self.approved_source(&directory)? != link.target {
                 return Err("The approved source changed".into());
             }
-            for project in self.store.list::<Project>("projects")? {
-                let path = Path::new(&project.directory);
-                if !orbit.project_ids.contains(&project.id)
-                    && (link.target.starts_with(path) || path.starts_with(&link.target))
-                {
+            for path in self.denied_project_roots(std::slice::from_ref(&orbit.id))? {
+                if link.target.starts_with(&path) || path.starts_with(&link.target) {
                     return Err("A project grant changed while approving the home request".into());
                 }
             }
@@ -489,7 +481,7 @@ impl Engine {
             desired.insert(relative.into(), (storage.join(child), true, true));
         }
         for project in self.store.list::<Project>("projects")? {
-            if orbit.project_ids.contains(&project.id) {
+            if project.git_url.is_none() && orbit.project_ids.contains(&project.id) {
                 desired.insert(
                     project_mount(&project).into(),
                     (self.approved_source(&project.directory)?, true, false),
@@ -1122,6 +1114,8 @@ mod tests {
         crate::test_support::add_assistant(&engine);
         engine
             .save_project(Project {
+                git_url: None,
+                git_identity: None,
                 id: "project".into(),
                 name: String::new(),
                 directory: project.path().to_string_lossy().into_owned(),
@@ -1239,6 +1233,8 @@ mod tests {
         crate::test_support::add_assistant(&engine);
         engine
             .save_project(Project {
+                git_url: None,
+                git_identity: None,
                 id: "colliding".into(),
                 name: String::new(),
                 directory: outside.path().to_string_lossy().into_owned(),

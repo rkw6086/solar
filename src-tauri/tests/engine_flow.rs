@@ -159,6 +159,8 @@ async fn shell_uses_account_access_while_only_assigned_projects_are_advertised()
     for (id, path) in [("allowed", &allowed), ("unassigned", &unassigned)] {
         engine
             .save_project(Project {
+                git_url: None,
+                git_identity: None,
                 id: id.into(),
                 name: id.into(),
                 directory: path.to_string_lossy().into(),
@@ -245,6 +247,8 @@ async fn shell_activity_streams_then_finishes_with_incremental_git_changes() {
     configure(&engine, url, false).await;
     engine
         .save_project(Project {
+            git_url: None,
+            git_identity: None,
             id: "live-project".into(),
             name: "Live project".into(),
             directory: project.path().to_string_lossy().into(),
@@ -626,6 +630,8 @@ async fn denial_or_revoked_project_never_executes_in_a_rig_run() {
         if revoke {
             engine
                 .save_project(Project {
+                    git_url: None,
+                    git_identity: None,
                     id: "revoked-project".into(),
                     name: "Project".into(),
                     directory: project_folder.path().to_string_lossy().into(),
@@ -864,6 +870,8 @@ async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
     configure(&engine, url, false).await;
     engine
         .save_project(Project {
+            git_url: None,
+            git_identity: None,
             id: "assigned-project".into(),
             name: "Assigned project".into(),
             directory: project_folder.path().to_string_lossy().into(),
@@ -1309,6 +1317,8 @@ async fn delegated_routine_tools_cannot_escape_inherited_project_access() {
     configure(&engine, url, false).await;
     engine
         .save_project(Project {
+            git_url: None,
+            git_identity: None,
             id: "child-project".into(),
             name: "Child project".into(),
             directory: project_directory.path().to_string_lossy().into(),

@@ -42,7 +42,7 @@ pub(crate) fn command(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
-    if context.local_access.uses_user_environment() {
+    if context.local_access == crate::LocalAccess::UserAccount {
         let mut command = tokio::process::Command::new(executable);
         command.args(arguments).current_dir(&context.workspace);
         return Ok(command);
@@ -60,7 +60,7 @@ pub(crate) fn command(
     if context.local_access == crate::LocalAccess::Container {
         return container_command(&executable, arguments, &scope);
     }
-    scoped_command(&executable, arguments, &scope, false)
+    scoped_command(&executable, arguments, &scope, false, &[])
 }
 
 /// Preserve the tool pipes before the user's interactive startup files run.
@@ -73,15 +73,23 @@ pub(crate) fn captured_shell_command(
     context: &ToolContext,
     descriptors: (u8, u8),
 ) -> Result<tokio::process::Command, String> {
+    captured_shell_with_files(executable, arguments, context, descriptors, &[])
+}
+
+pub(crate) fn captured_shell_with_files(
+    executable: &Path,
+    arguments: &[OsString],
+    context: &ToolContext,
+    descriptors: (u8, u8),
+    secret_files: &[PathBuf],
+) -> Result<tokio::process::Command, String> {
     let executable = resolve_executable(executable)?;
-    if !context.local_access.uses_user_environment()
-        && files::denied(
-            &executable
-                .canonicalize()
-                .map_err(|_| "Executable is unavailable")?,
-            context,
-        )
-    {
+    if files::denied(
+        &executable
+            .canonicalize()
+            .map_err(|_| "Executable is unavailable")?,
+        context,
+    ) {
         return Err("The executable is inside an unassigned project".into());
     }
     // macOS needs Bash's multi-digit redirection syntax for capture FDs 20/21;
@@ -99,16 +107,22 @@ pub(crate) fn captured_shell_command(
         executable.into_os_string(),
     ];
     wrapped.extend_from_slice(arguments);
-    if context.local_access.uses_user_environment() {
+    if context.local_access == crate::LocalAccess::UserAccount {
+        if !secret_files.is_empty() {
+            return Err("Secret files require process isolation".into());
+        }
         let mut command = tokio::process::Command::new(launcher);
         command.args(wrapped).current_dir(&context.workspace);
         return Ok(command);
     }
     let scope = scope(context, Path::new(&wrapped[3]), &[])?;
     if context.local_access == crate::LocalAccess::Container {
+        if !secret_files.is_empty() {
+            return Err("Secret files require a desktop Sprite vault".into());
+        }
         return container_command(&launcher, &wrapped, &scope);
     }
-    scoped_command(&launcher, &wrapped, &scope, false)
+    scoped_command(&launcher, &wrapped, &scope, false, secret_files)
 }
 
 /// Validate literal absolute MCP path arguments before a server starts. The
@@ -119,7 +133,7 @@ pub(crate) fn process_argument_path_allowed(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<bool, String> {
-    if context.local_access.uses_user_environment() {
+    if context.local_access == crate::LocalAccess::UserAccount {
         return Ok(true);
     }
     if path
@@ -159,7 +173,7 @@ pub(crate) fn browser_command(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
-    if context.local_access.uses_user_environment() {
+    if context.local_access == crate::LocalAccess::UserAccount {
         return command(executable, arguments, context, extra_writable);
     }
     let executable = resolve_executable(executable)?;
@@ -203,7 +217,7 @@ pub(crate) fn browser_command(
             scope.reads.push(path);
         }
     }
-    let mut command = scoped_command(&executable, arguments, &scope, true)?;
+    let mut command = scoped_command(&executable, arguments, &scope, true, &[])?;
     command.env_clear();
     #[cfg(target_os = "linux")]
     for (name, value) in display.environment {
@@ -594,7 +608,7 @@ fn scope(
         .iter()
         .filter_map(|(path, writable)| (!writable).then_some(path.clone()))
         .collect::<Vec<_>>();
-    let writes = access
+    let mut writes = access
         .iter()
         .filter_map(|(path, writable)| {
             (*writable && !readonly.iter().any(|root| path.starts_with(root)))
@@ -602,6 +616,12 @@ fn scope(
         })
         .collect::<Vec<_>>();
     reads.extend(access.keys().cloned());
+    if context.local_access == crate::LocalAccess::GuardedAccount {
+        // The process retains account access with explicit protected trees.
+        // A fresh namespace on Linux keeps host process descriptors and /run out.
+        reads.insert(PathBuf::from("/"));
+        writes.push(PathBuf::from("/"));
+    }
     let denied = context
         .denied_roots
         .iter()
@@ -818,6 +838,7 @@ fn scoped_command(
     arguments: &[OsString],
     scope: &Scope,
     browser: bool,
+    secret_files: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
     let wrapper = ["/usr/bin/bwrap", "/bin/bwrap"]
         .into_iter()
@@ -832,12 +853,16 @@ fn scoped_command(
         "--share-net",
         "--cap-drop",
         "ALL",
+    ]);
+    let account = scope.writes.iter().any(|path| path == Path::new("/"));
+    if account {
+        command.args(["--bind", "/", "/"]);
+    }
+    command.args([
         "--proc",
         "/proc",
         "--dev",
         "/dev",
-        "--tmpfs",
-        "/tmp",
         "--tmpfs",
         "/run",
         "--tmpfs",
@@ -845,6 +870,9 @@ fn scoped_command(
         "--new-session",
         "--die-with-parent",
     ]);
+    if !account {
+        command.args(["--tmpfs", "/tmp"]);
+    }
     // Chromium retains its own sandbox. Nested user namespaces inherit locked
     // mounts and cannot uncover our denied trees or the host root. See
     // https://man7.org/linux/man-pages/man7/mount_namespaces.7.html
@@ -857,7 +885,7 @@ fn scoped_command(
     // denied project masks are then applied last and cannot be overridden.
     let mut roots = roots.into_iter().collect::<Vec<_>>();
     roots.sort_by_key(|path| path.components().count());
-    for path in roots {
+    for path in roots.into_iter().filter(|_| !account) {
         let writable = scope.writes.iter().any(|root| path.starts_with(root))
             && !scope.readonly.iter().any(|root| path.starts_with(root));
         command
@@ -870,13 +898,17 @@ fn scoped_command(
     }
     for path in &scope.denied {
         if path.is_dir() {
-            command
-                .arg("--tmpfs")
-                .arg(path)
-                .arg("--remount-ro")
-                .arg(path);
+            command.arg("--tmpfs").arg(path);
         } else if path.exists() {
             command.args(["--ro-bind", "/dev/null"]).arg(path);
+        }
+    }
+    for path in secret_files {
+        command.arg("--ro-bind").arg(path).arg(path);
+    }
+    for path in &scope.denied {
+        if path.is_dir() {
+            command.arg("--remount-ro").arg(path);
         }
     }
     command
@@ -894,6 +926,7 @@ fn scoped_command(
     arguments: &[OsString],
     scope: &Scope,
     browser: bool,
+    secret_files: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
     let wrapper = Path::new("/usr/bin/sandbox-exec");
     if !wrapper.is_file() {
@@ -905,7 +938,7 @@ fn scoped_command(
     command
         .current_dir(&scope.working_directory)
         .arg("-p")
-        .arg(macos_profile_for(scope, browser)?)
+        .arg(macos_profile_with_files(scope, browser, secret_files)?)
         .arg(executable)
         .args(arguments);
     Ok(command)
@@ -917,6 +950,7 @@ fn scoped_command(
     _: &[OsString],
     _: &Scope,
     _: bool,
+    _: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
     Err("Workspace process isolation is not supported on this operating system. No command was started.".into())
 }
@@ -926,8 +960,17 @@ fn macos_profile(scope: &Scope) -> Result<String, String> {
     macos_profile_for(scope, false)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 fn macos_profile_for(scope: &Scope, browser: bool) -> Result<String, String> {
+    macos_profile_with_files(scope, browser, &[])
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_profile_with_files(
+    scope: &Scope,
+    browser: bool,
+    secret_files: &[PathBuf],
+) -> Result<String, String> {
     // Supported operations and same-sandbox inheritance follow Chromium's
     // production Seatbelt policy and Anthropic's sandbox-runtime implementation:
     // https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/policy/mac/common.sb
@@ -990,6 +1033,14 @@ fn macos_profile_for(scope: &Scope, browser: bool) -> Result<String, String> {
                 .take_while(|path| path.parent().is_some())
                 .map(Path::to_owned),
         );
+    }
+    for path in secret_files {
+        // A command may read its own materialized file. It cannot list, write,
+        // or execute another file in the vault.
+        profile.push_str(&format!(
+            "(allow file-read-data file-read-metadata (literal {}))\n",
+            profile_path(path)?
+        ));
     }
     for path in pinned {
         profile.push_str(&format!(

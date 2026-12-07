@@ -428,6 +428,8 @@ mod tests {
         for (id, directory) in [("one", one.path()), ("two", two.path())] {
             engine
                 .save_project(Project {
+                    git_url: None,
+                    git_identity: None,
                     id: id.into(),
                     name: id.into(),
                     directory: directory.display().to_string(),
@@ -520,6 +522,8 @@ mod tests {
         assert!(!prompt.contains("Private preference"));
         engine
             .save_project(Project {
+                git_url: None,
+                git_identity: None,
                 id: "secret".into(),
                 name: "Secret".into(),
                 directory: project_folder.path().display().to_string(),
@@ -557,6 +561,8 @@ mod tests {
         for (id, path) in [("one", one.path()), ("two", two.path())] {
             engine
                 .save_project(Project {
+                    git_url: None,
+                    git_identity: None,
                     id: id.into(),
                     name: id.into(),
                     directory: path.display().to_string(),

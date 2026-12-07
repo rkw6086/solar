@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { reportDiagnostic } from "./diagnostics";
 import { orbitProfileNeedsGeneration } from "./components/orbitProfile";
-import { previewProjectLocation } from "./projectLocation";
+import { previewProjectLocation, previewRepository } from "./projectLocation";
 import { previewMcpJson } from "./components/mcpPreview";
 import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
 import { isDirectThread, threadName } from "./components/conversationSidebar";
@@ -152,6 +152,16 @@ function replaceById<T extends { id: string }>(items: T[], item: T): T[] {
     : [...items, item];
 }
 
+function previewProjectAccess(spriteId: string, projectId: string, allowed: boolean) {
+  const other = (preview.projectDenials ?? []).filter(entry => entry.spriteId !== spriteId || entry.projectId !== projectId);
+  preview.projectDenials = allowed ? other : [...other, { projectId, spriteId }];
+}
+
+function updatePreviewProjectAccess(previous: Orbit | undefined, draft: Orbit) {
+  for (const id of previous?.projectIds ?? []) if (!draft.projectIds.includes(id)) previewProjectAccess(draft.id, id, false);
+  for (const id of draft.projectIds) previewProjectAccess(draft.id, id, true);
+}
+
 function requiredString(args: Record<string, unknown>, key: string) {
   const value = args[key];
   if (typeof value !== "string") throw new Error(`Missing ${key}`);
@@ -200,6 +210,7 @@ async function previewCommand(
       const existing = preview.orbits.find((item) => item.id === draft.id);
       if (!existing) throw new Error("This Sprite no longer exists.");
       const orbit = previewOrbitProfile(draft, existing);
+      updatePreviewProjectAccess(existing, orbit);
       preview.orbits = replaceById(preview.orbits, orbit);
       ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
@@ -293,6 +304,7 @@ async function previewCommand(
     }
     case "save_orbit": {
       const orbit = args.orbit as Orbit;
+      updatePreviewProjectAccess(preview.orbits.find(sprite => sprite.id === orbit.id), orbit);
       preview.orbits = replaceById(preview.orbits, orbit);
       ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
@@ -484,14 +496,25 @@ async function previewCommand(
       return previewProjectLocation(requiredString(args, "directory"));
     case "save_project": {
       const project = args.project as PreviewState["projects"][number];
-      const location = previewProjectLocation(project.directory);
-      const saved = { ...project, name: location.name, directory: location.directory };
+      const resolved = project.gitUrl ? previewRepository(project.gitUrl) : previewProjectLocation(project.directory);
+      const saved = { ...project, name: resolved.name, directory: resolved.directory, gitUrl: "gitUrl" in resolved ? resolved.gitUrl : null };
       preview.projects = replaceById(
         preview.projects,
         saved,
       );
       savePreview();
       return saved;
+    }
+    case "set_project_sprite_access": {
+      const projectId = requiredString(args, "projectId");
+      const sprite = preview.orbits.find(item => item.id === args.spriteId);
+      if (!sprite || !preview.projects.some(item => item.id === projectId)) throw new Error("The project or Sprite is no longer available.");
+      const allowed = args.allowed === true;
+      previewProjectAccess(sprite.id, projectId, allowed);
+      const ids = sprite.projectIds.filter(id => id !== projectId);
+      sprite.projectIds = allowed ? [...ids, projectId] : ids;
+      savePreview();
+      return structuredClone(sprite);
     }
     case "save_routine":
       if (!preview.routines.some(routine => routine.id === (args.routine as {id: string}).id)) throw new Error("Ask a Sprite to create a routine in chat first.");
@@ -686,7 +709,7 @@ export async function api<T = void>(
     try {
       return await invoke<T>(command, args);
     } catch (error) {
-      reportDiagnostic("command_failed", error, { command });
+      reportDiagnostic("command_failed", command.endsWith("_vault_secret") || command === "list_vault_secrets" ? "Vault operation failed" : error, { command });
       throw error;
     }
   }
