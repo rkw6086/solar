@@ -14,9 +14,10 @@
       <h1>Solar Relay</h1>
       <p id="status" role="status">{{MESSAGE}}</p>
       <img id="qr" alt="Solar Relay pairing QR code" width="288" height="288" hidden>
-      <p id="instructions" hidden>Install Solar on the device you want to pair. In Solar on desktop, paste the setup link. On a phone or tablet, scan the code from Solar’s pairing screen.</p>
+      <p id="instructions" hidden></p>
       <button id="copy-link" type="button" hidden>Copy setup link</button>
       <p id="copy-status" role="status" hidden></p>
+      <input id="pairing-link" type="url" aria-label="Solar Relay pairing link" readonly hidden>
     </main>
   </body>
 </html>

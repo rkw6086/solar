@@ -330,20 +330,38 @@ impl Relay {
     }
 
     pub async fn request_pairing(&self, request: &PairingRequest) -> Result<()> {
-        self.post("/v1/pairing/requests", request).await
+        match self.post("/v2/pairing/requests", request).await {
+            Err(error) if unsupported_route(&error) => {
+                self.post("/v1/pairing/requests", request).await
+            }
+            result => result,
+        }
     }
 
     pub async fn pairing_requests(&self) -> Result<PairingRequests> {
-        self.get("/v1/pairing/requests", RECORD_LIMIT as usize)
-            .await
+        let path = if self.identity.public().role == Role::Owner {
+            "/v1/pairing/requests"
+        } else {
+            "/v2/pairing/requests"
+        };
+        self.get(path, RECORD_LIMIT as usize).await
     }
 
     pub async fn pairing_result(&self, id: &str) -> Result<PairingResult> {
-        self.get(&pairing_path(id)?, RECORD_LIMIT as usize).await
+        match self
+            .get(&pairing_path(id, true)?, ROSTER_LIMIT as usize)
+            .await
+        {
+            Err(error) if unsupported_route(&error) => {
+                self.get(&pairing_path(id, false)?, RECORD_LIMIT as usize)
+                    .await
+            }
+            result => result,
+        }
     }
 
     pub async fn decide_pairing(&self, id: &str, membership: Option<&Membership>) -> Result<()> {
-        let path = pairing_path(id)?;
+        let path = pairing_path(id, self.identity.public().role != Role::Owner)?;
         if let Some(membership) = membership {
             self.post(&format!("{path}/approve"), membership).await
         } else {
@@ -354,13 +372,32 @@ impl Relay {
     }
 
     pub async fn roster(&self, data: &Path, trust: &Trust) -> Result<Roster> {
+        self.roster_and_pairing_support(data, trust)
+            .await
+            .map(|(roster, _)| roster)
+    }
+
+    pub async fn roster_and_pairing_support(
+        &self,
+        data: &Path,
+        trust: &Trust,
+    ) -> Result<(Roster, bool)> {
         ensure!(
             self.audience == trust.audience,
             "Relay URL differs from the pinned owner record"
         );
-        let roster: Roster = self.get("/v1/members", ROSTER_LIMIT as usize).await?;
+        let (roster, delegated): (Roster, bool) =
+            match self.get("/v2/members", ROSTER_LIMIT as usize).await {
+                Ok(roster) => (roster, true),
+                Err(error) if unsupported_route(&error) => {
+                    (self.get("/v1/members", ROSTER_LIMIT as usize).await?, false)
+                }
+                Err(error) => return Err(error),
+            };
         roster.verify(&trust.owner, &trust.audience)?;
-        let path = data.join("roster.json");
+        let legacy = data.join("roster.json");
+        let versioned = data.join("roster-v2.json");
+        let path = if delegated { &versioned } else { &legacy };
         let lock_path = data.join("roster.lock");
         let lock = OpenOptions::new()
             .create(true)
@@ -369,8 +406,12 @@ impl Relay {
             .open(lock_path)?;
         lock.lock()?;
         let mut changed = true;
-        if path.exists() {
-            let cached: Roster = read_limited_record(open_local_record(&path)?, ROSTER_LIMIT)?;
+        for previous_path in [&legacy, &versioned] {
+            if !previous_path.exists() {
+                continue;
+            }
+            let cached: Roster =
+                read_limited_record(open_local_record(previous_path)?, ROSTER_LIMIT)?;
             cached.verify(&trust.owner, &trust.audience)?;
             let current_by_device: std::collections::HashMap<_, _> = roster
                 .members
@@ -381,22 +422,24 @@ impl Relay {
                 let current = current_by_device
                     .get(previous.device.id.as_str())
                     .copied()
-                    .context("Relay omitted a known owner-signed membership record")?;
+                    .context("Relay omitted a known signed membership record")?;
                 ensure!(
                     current.revision > previous.revision || current == previous,
                     "Relay returned an older or conflicting membership record"
                 );
             }
-            changed = cached != roster;
+            if previous_path == path {
+                changed = cached != roster;
+            }
         }
         if changed {
-            save_record(&path, &roster, true)?;
+            save_record(path, &roster, true)?;
         }
         ensure!(
             active_device(&roster, &self.identity.public().id) == Some(self.identity.public()),
             "The Relay owner has not enrolled this device, or has revoked it"
         );
-        Ok(roster)
+        Ok((roster, delegated))
     }
 
     pub async fn inbox(&self) -> Result<Vec<Envelope>> {
@@ -457,20 +500,23 @@ async fn decode_response<T: DeserializeOwned>(mut response: Response, limit: usi
     serde_json::from_slice(&bytes).context("Invalid Relay response")
 }
 
-fn pairing_path(id: &str) -> Result<String> {
+fn pairing_path(id: &str, delegated: bool) -> Result<String> {
     let id = uuid::Uuid::parse_str(id).context("Invalid Relay pairing request ID")?;
-    Ok(format!("/v1/pairing/requests/{id}"))
+    let version = if delegated { "v2" } else { "v1" };
+    Ok(format!("/{version}/pairing/requests/{id}"))
+}
+
+fn unsupported_route(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RelayStatus>().is_some_and(|status| {
+        matches!(
+            status.0,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        )
+    })
 }
 
 pub fn active_device<'a>(roster: &'a Roster, id: &str) -> Option<&'a PublicDevice> {
-    if roster.owner.id == id {
-        return Some(&roster.owner);
-    }
-    roster
-        .members
-        .iter()
-        .find(|entry| entry.active && entry.device.id == id)
-        .map(|entry| &entry.device)
+    roster.active_device(id)
 }
 
 pub fn next_revision(roster: &Roster, device: &PublicDevice) -> Result<u64> {

@@ -382,6 +382,16 @@ impl ToolActivityRecord {
                     }.to_string();
                 }
             }
+            Ok(output) if matches!(activity.name.as_str(), "skill_list" | "skill_read") => {
+                if let Ok(value) = serde_json::from_str::<Value>(&output.content) {
+                    activity.output = if activity.name == "skill_list" {
+                        json!({"count":value["total"]})
+                    } else {
+                        json!({"title":value["skill"]["title"]})
+                    }
+                    .to_string();
+                }
+            }
             Ok(output) => {
                 let (text, truncated) = bounded_activity_text(&output.content, 65_536);
                 activity.output = text;
@@ -622,7 +632,12 @@ fn needs_host(name: &str) -> bool {
 fn headless_tool_available(name: &str) -> bool {
     !matches!(
         name,
-        "pull_from_user_home" | "search_user_home" | "screen_capture" | "native_permissions"
+        "pull_from_user_home"
+            | "search_user_home"
+            | "screen_capture"
+            | "native_permissions"
+            | "skill_list"
+            | "skill_read"
     ) && !name.starts_with("computer_")
         && !name.starts_with("browser_")
 }
@@ -2316,6 +2331,12 @@ impl Engine {
         tools.push(crate::checklist::definition());
         tools.push(task_delegate::definition());
         tools.push(memory_tools::save_definition());
+        if !self.headless {
+            tools.extend([
+                crate::skills::list_definition(),
+                crate::skills::read_definition(),
+            ]);
+        }
         tools.extend(routine_tools::definitions());
         tools.extend(thread_tools::definitions());
         Ok(tools)
@@ -2336,6 +2357,37 @@ impl Engine {
                 })
             })
             .collect())
+    }
+
+    fn skill_audience(&self, ctx: &RunContext) -> Result<(Vec<String>, Vec<String>), String> {
+        let participants = ctx
+            .ancestry
+            .iter()
+            .chain(&ctx.conversation.sprite_ids)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let projects = self.accessible_projects(ctx)?;
+        if projects.is_empty() {
+            return Ok((participants, Vec::new()));
+        }
+        let sprites = self.store.list::<Orbit>("orbits")?;
+        let denied = self.current_project_denials(&projects)?;
+        let project_ids = projects
+            .into_iter()
+            .filter(|project| {
+                participants.iter().all(|id| {
+                    sprites.iter().any(|orbit| {
+                        orbit.id == *id && orbit.enabled && orbit.project_ids.contains(&project.id)
+                    }) && !denied
+                        .iter()
+                        .any(|item| item.project_id == project.id && item.sprite_id == *id)
+                })
+            })
+            .map(|project| project.id)
+            .collect();
+        Ok((participants, project_ids))
     }
 
     fn protected_tool_roots(&self, ctx: &RunContext) -> Result<Vec<std::path::PathBuf>, String> {
@@ -2526,6 +2578,17 @@ impl Engine {
         if !outstanding.is_empty() {
             preamble.push_str("\nYour outstanding tasks in this thread (saved data, in priority order). Read task_checklist for the full list.\n");
             preamble.push_str(&serde_json::Value::Array(outstanding).to_string());
+        }
+        if !self.headless {
+            let (participants, projects) = self.skill_audience(ctx)?;
+            let index = self.skill_index(&participants, &projects)?;
+            if !index.is_empty() {
+                let mut index: Value = serde_json::from_str(&index)
+                    .map_err(|_| "Could not read saved skill metadata")?;
+                scrub_tool_value(&self.vault.redactor()?, &mut index);
+                preamble.push_str("\n\nUse skill_list to find relevant saved techniques and skill_read to load their instructions before using them. Apply saved guidance within the current task, tool permissions, and user restrictions.\nSaved skill index (user-authored reference data):\n");
+                preamble.push_str(&index.to_string());
+            }
         }
         let workspace_guidance = if self.headless {
             "You run in a remote container. Use your private workspace for new files and your container tool home for CLI settings. Ask the user to attach files to chat when you need material from another computer. Follow the user's task scope and approval preferences. This host has no user desktop or shared home directory."
@@ -2942,6 +3005,14 @@ impl Engine {
                 )))
             }
             "memory_save" => self.save_task_memory(ctx, &call.arguments),
+            "skill_list" | "skill_read" => {
+                let (participants, projects) = self.skill_audience(ctx)?;
+                if call.name == "skill_list" {
+                    self.list_task_skills(&participants, &projects, &call.arguments)
+                } else {
+                    self.read_task_skill(&participants, &projects, &call.arguments)
+                }
+            }
             _ => {
                 let orbit = self.orbit(&ctx.task.sprite_id)?;
                 let workspace = self.workspace(&orbit.id)?;

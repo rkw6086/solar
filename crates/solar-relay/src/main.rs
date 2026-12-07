@@ -89,7 +89,10 @@ impl IntoResponse for RelayError {
         let (status, error) = match self {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "Request authentication failed."),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "Owner authorization is required."),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "This device is not authorized for that Relay action.",
+            ),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Missing(message) => (StatusCode::NOT_FOUND, message),
             Self::Full(message) => (StatusCode::INSUFFICIENT_STORAGE, message),
@@ -187,6 +190,7 @@ fn router(state: AppState) -> Router {
         .route("/v1/claim", post(claim))
         .merge(pairing::routes())
         .route("/v1/members", get(list_members).post(set_member))
+        .route("/v2/members", get(list_delegated_members))
         .route("/v1/inbox", get(inbox))
         .route("/v1/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(MAX_CONTROL_BODY))
@@ -215,7 +219,7 @@ async fn setup(State(state): State<AppState>) -> Result<Response> {
         .transaction(|connection| Ok(store::owner(connection)?.is_some()))
         .await?;
     let message = if claimed {
-        "Enter this Relay URL in Solar. Confirm the matching pairing code on the owner device."
+        "Enter this Relay URL in Solar. Confirm the matching pairing code on an already paired device."
     } else {
         "Open the private pairing link from your administrator to show the QR code."
     };
@@ -271,12 +275,31 @@ async fn claim(State(state): State<AppState>, body: Bytes) -> Result<StatusCode>
 }
 
 async fn list_members(State(state): State<AppState>, signed: SignedRequest) -> Result<Response> {
+    read_members(state, signed, false).await
+}
+
+async fn list_delegated_members(
+    State(state): State<AppState>,
+    signed: SignedRequest,
+) -> Result<Response> {
+    read_members(state, signed, true).await
+}
+
+async fn read_members(
+    state: AppState,
+    signed: SignedRequest,
+    include_delegated: bool,
+) -> Result<Response> {
     let config = state.config;
     let roster: Roster = state
         .store
         .transaction(move |connection| {
             signed.authorize(connection, &config.public_url, &[])?;
-            store::roster(connection)
+            let mut roster = store::roster(connection)?;
+            if !include_delegated {
+                roster.members.retain(|member| member.delegation.is_none());
+            }
+            Ok(roster)
         })
         .await?;
     Ok(no_store(Json(roster).into_response()))

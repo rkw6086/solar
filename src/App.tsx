@@ -5,6 +5,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   Bell,
+  BookOpen,
   Check,
   ChevronRight,
   CircleHelp,
@@ -62,6 +63,7 @@ import { ProjectControls } from "./components/ProjectControls";
 import { ProjectDiffs } from "./components/ProjectDiffs";
 import { useProjectDiffOverview } from "./useProjectDiffOverview";
 import { SecretsVault } from "./components/SecretsVault";
+import { SkillsPanel } from "./components/SkillsPanel";
 import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
@@ -95,6 +97,7 @@ type Page =
   | "secrets"
   | "connections"
   | "memory"
+  | "skills"
   | "routines"
   | "settings";
 
@@ -117,6 +120,7 @@ const navigation: { id: Page; label: string; icon: typeof Sun }[] = [
   { id: "projects", label: "Projects", icon: Folder },
   { id: "secrets", label: "Secrets", icon: LockKeyhole },
   { id: "memory", label: "Memory", icon: Layers3 },
+  { id: "skills", label: "Skills", icon: BookOpen },
   { id: "routines", label: "Routines", icon: Clock3 },
 ];
 
@@ -1105,10 +1109,10 @@ export function App() {
               <SecretsVault sprites={data.orbits} />
             </div>}
             {page === "connections" && (
-              <div className="page-content">
+              <div className="page-content connections-page">
                 <PageHeading
                   title="Connections"
-                  description="Models for thinking. Tools for getting things done."
+                  description="Pair devices, connect models, and manage the tools your Sprites can use."
                 >
                   <button
                     className="button button-primary"
@@ -1119,170 +1123,176 @@ export function App() {
                   </button>
                 </PageHeading>
                 <RelayPairingPanel />
-                <div className="section-heading">
-                  <h2>Model connections</h2>
-                  <span className="subtle-label">
-                    Credentials stay in secure local storage
-                  </span>
-                </div>
-                {data.providers.length ? (
-                  <div className="connection-grid">
-                    {data.providers.map((provider) => (
-                      <article
-                        className="surface-card connection-card"
-                        key={provider.id}
-                      >
-                        <div className="surface-card-title">
-                          <span className="provider-symbol">
-                            {provider.kind === "claude" ? (
-                              "✳"
-                            ) : provider.kind === "chatgpt" ? (
-                              "◎"
-                            ) : (
-                              <Globe2 size={22} />
-                            )}
-                          </span>
-                          <span
-                            className={`status-pill ${provider.connected ? "connected" : ""}`}
-                          >
-                            <span />
-                            {provider.connected
-                              ? "Connected"
-                              : isProviderConfigured(provider)
-                                ? "Configured"
-                                : "Not connected"}
-                          </span>
-                        </div>
-                        <h3>{provider.name}</h3>
-                        <p>
-                          {provider.kind === "chatgpt"
-                            ? "ChatGPT subscription · native Rig"
-                            : provider.kind === "claude"
-                              ? "Claude subscription · experimental"
-                              : provider.baseUrl}
-                        </p>
-                        {provider.experimental && (
-                          <span className="experimental-pill">
-                            Experimental · unsupported provider mode
-                          </span>
-                        )}
-                        <div className="model-chips">
-                          {provider.models.slice(0, 3).map((model) => (
-                            <span key={model}>{model}</span>
-                          ))}
-                          {provider.models.length > 3 && (
-                            <span>+{provider.models.length - 3} models</span>
+                <hr className="connections-divider" aria-hidden="true" />
+                <section aria-labelledby="connections-models-heading">
+                  <div className="section-heading">
+                    <h2 id="connections-models-heading">Model connections</h2>
+                    <span className="subtle-label">
+                      Credentials stay in secure local storage
+                    </span>
+                  </div>
+                  {data.providers.length ? (
+                    <div className="connection-grid">
+                      {data.providers.map((provider) => (
+                        <article
+                          className="surface-card connection-card"
+                          key={provider.id}
+                        >
+                          <div className="surface-card-title">
+                            <span className="provider-symbol">
+                              {provider.kind === "claude" ? (
+                                "✳"
+                              ) : provider.kind === "chatgpt" ? (
+                                "◎"
+                              ) : (
+                                <Globe2 size={22} />
+                              )}
+                            </span>
+                            <span
+                              className={`status-pill ${provider.connected ? "connected" : ""}`}
+                            >
+                              <span />
+                              {provider.connected
+                                ? "Connected"
+                                : isProviderConfigured(provider)
+                                  ? "Configured"
+                                  : "Not connected"}
+                            </span>
+                          </div>
+                          <h3>{provider.name}</h3>
+                          <p>
+                            {provider.kind === "chatgpt"
+                              ? "ChatGPT subscription · native Rig"
+                              : provider.kind === "claude"
+                                ? "Claude subscription · experimental"
+                                : provider.baseUrl}
+                          </p>
+                          {provider.experimental && (
+                            <span className="experimental-pill">
+                              Experimental · unsupported provider mode
+                            </span>
                           )}
-                        </div>
-                        <div className="button-row wrap">
-                          {["chatgpt", "claude"].includes(provider.kind) &&
-                            !provider.connected && (
-                              <button
-                                className="button button-primary button-small"
-                                disabled={logins[provider.id]?.pending}
-                                onClick={() => void startLogin(provider.id)}
-                              >
-                                {logins[provider.id]?.pending ? (
-                                  <>
-                                    <LoaderCircle className="spin" size={13} />
-                                    Signing in…
-                                  </>
-                                ) : (
-                                  <>
-                                    Sign in <ArrowRight size={13} />
-                                  </>
-                                )}
-                              </button>
+                          <div className="model-chips">
+                            {provider.models.slice(0, 3).map((model) => (
+                              <span key={model}>{model}</span>
+                            ))}
+                            {provider.models.length > 3 && (
+                              <span>+{provider.models.length - 3} models</span>
                             )}
-                          <button
-                            className="button button-secondary button-small"
-                            onClick={() =>
-                              void action(
-                                "discover_models",
-                                { id: provider.id },
-                                "Model list refreshed.",
-                              )
-                            }
-                          >
-                            Discover models
-                          </button>
-                          <button
-                            className="icon-button"
-                            aria-label={`Edit ${provider.name}`}
-                            onClick={() =>
-                              setDialog({ kind: "provider", value: provider })
-                            }
-                          >
-                            <Settings2 size={15} />
-                          </button>
-                          {provider.connected && (
+                          </div>
+                          <div className="button-row wrap">
+                            {["chatgpt", "claude"].includes(provider.kind) &&
+                              !provider.connected && (
+                                <button
+                                  className="button button-primary button-small"
+                                  disabled={logins[provider.id]?.pending}
+                                  onClick={() => void startLogin(provider.id)}
+                                >
+                                  {logins[provider.id]?.pending ? (
+                                    <>
+                                      <LoaderCircle className="spin" size={13} />
+                                      Signing in…
+                                    </>
+                                  ) : (
+                                    <>
+                                      Sign in <ArrowRight size={13} />
+                                    </>
+                                  )}
+                                </button>
+                              )}
                             <button
-                              className="icon-button"
-                              aria-label={`Disconnect ${provider.name}`}
+                              className="button button-secondary button-small"
                               onClick={() =>
-                                setConfirm({
-                                  title: `Disconnect ${provider.name}?`,
-                                  description:
-                                    "Remove this connection’s stored credentials. Its configuration will remain.",
-                                  action: () =>
-                                    api("logout_provider", { id: provider.id }),
-                                })
+                                void action(
+                                  "discover_models",
+                                  { id: provider.id },
+                                  "Model list refreshed.",
+                                )
                               }
                             >
-                              <Unplug size={15} />
+                              Discover models
                             </button>
-                          )}
-                        </div>
-                      </article>
-                    ))}
+                            <button
+                              className="icon-button"
+                              aria-label={`Edit ${provider.name}`}
+                              onClick={() =>
+                                setDialog({ kind: "provider", value: provider })
+                              }
+                            >
+                              <Settings2 size={15} />
+                            </button>
+                            {provider.connected && (
+                              <button
+                                className="icon-button"
+                                aria-label={`Disconnect ${provider.name}`}
+                                onClick={() =>
+                                  setConfirm({
+                                    title: `Disconnect ${provider.name}?`,
+                                    description:
+                                      "Remove this connection’s stored credentials. Its configuration will remain.",
+                                    action: () =>
+                                      api("logout_provider", { id: provider.id }),
+                                  })
+                                }
+                              >
+                                <Unplug size={15} />
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <Empty
+                      icon={<Sparkles size={29} />}
+                      title="Choose where your Sprites think"
+                      action={
+                        <button
+                          className="button button-primary"
+                          onClick={() => setDialog({ kind: "provider" })}
+                        >
+                          <Plus size={15} />
+                          Connect your first model
+                        </button>
+                      }
+                    >
+                      Connect LiteLLM, an OpenAI-compatible endpoint, or a
+                      supported subscription. Local model endpoints work too.
+                    </Empty>
+                  )}
+                </section>
+                <hr className="connections-divider" aria-hidden="true" />
+                <section aria-labelledby="connections-tools-heading">
+                  <div className="section-heading">
+                    <h2 id="connections-tools-heading">Extra tools · MCP</h2>
+                    <button
+                      className="button button-secondary button-small"
+                      onClick={() => setDialog({ kind: "mcp" })}
+                    >
+                      <Plus size={15} />
+                      Add MCP server
+                    </button>
                   </div>
-                ) : (
-                  <Empty
-                    icon={<Sparkles size={29} />}
-                    title="Choose where your Sprites think"
-                    action={
-                      <button
-                        className="button button-primary"
-                        onClick={() => setDialog({ kind: "provider" })}
-                      >
-                        <Plus size={15} />
-                        Connect your first model
-                      </button>
-                    }
-                  >
-                    Connect LiteLLM, an OpenAI-compatible endpoint, or a
-                    supported subscription. Local model endpoints work too.
-                  </Empty>
-                )}
-                <div className="section-heading section-spaced">
-                  <h2>Extra tools · MCP</h2>
-                  <button
-                    className="button button-secondary button-small"
-                    onClick={() => setDialog({ kind: "mcp" })}
-                  >
-                    <Plus size={15} />
-                    Add MCP server
-                  </button>
-                </div>
-                {(data.mcpServers ?? []).length ? (
-                  <div className="connection-grid">
-                    {data.mcpServers?.map(server => <McpConnectionCard key={server.id} server={server}
-                      onConnected={async () => { await refresh(); setToast(`Connected to ${server.name}.`); }}
-                      onEdit={() => setDialog({ kind: "mcp", value: server })}
-                      onRemove={() => setConfirm({
-                        title: `Remove ${server.name}?`,
-                        description: "Disconnect this MCP tool server and remove its configuration.",
-                        action: () => api("delete_mcp_server", { id: server.id }),
-                      })} />)}
-                  </div>
-                ) : (
-                  <div className="inline-empty">
-                    <Radio size={19} />
-                    <p>
-                      Connect standard MCP servers to extend your Sprites’ tools.
-                    </p>
-                  </div>
-                )}
+                  {(data.mcpServers ?? []).length ? (
+                    <div className="connection-grid">
+                      {data.mcpServers?.map(server => <McpConnectionCard key={server.id} server={server}
+                        onConnected={async () => { await refresh(); setToast(`Connected to ${server.name}.`); }}
+                        onEdit={() => setDialog({ kind: "mcp", value: server })}
+                        onRemove={() => setConfirm({
+                          title: `Remove ${server.name}?`,
+                          description: "Disconnect this MCP tool server and remove its configuration.",
+                          action: () => api("delete_mcp_server", { id: server.id }),
+                        })} />)}
+                    </div>
+                  ) : (
+                    <div className="inline-empty">
+                      <Radio size={19} />
+                      <p>
+                        Connect standard MCP servers to extend your Sprites’ tools.
+                      </p>
+                    </div>
+                  )}
+                </section>
               </div>
             )}
             {page === "memory" && (
@@ -1309,6 +1319,12 @@ export function App() {
                     <button className="icon-button" aria-label="Delete memory" onClick={() => setConfirm({ title: "Forget this memory?", description: "This removes the shared memory for everyone attached to it. Conversation messages remain.", action: () => api("delete_memory", { id: memory.id }) })}><Trash2 size={14} /></button>
                   </div><div className="memory-content"><ReactMarkdown remarkPlugins={[remarkGfm]}>{memory.content}</ReactMarkdown></div><time>{new Date(memory.createdAt).toLocaleDateString()}</time>
                 </article>)}</div> : <Empty icon={<Layers3 size={29} />} title="A little context goes a long way">Save preferences, decisions, and useful facts. Share with everyone, selected Sprites, or selected projects.</Empty>}
+              </div>
+            )}
+            {page === "skills" && (
+              <div className="page-content">
+                <PageHeading title="Skills" description="Share reusable techniques and instructions with your Sprites." />
+                <SkillsPanel data={data} />
               </div>
             )}
             {page === "routines" && (

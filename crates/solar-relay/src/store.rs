@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -33,6 +33,7 @@ const SCHEMA: &str = "
         request TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
         membership TEXT,
+        protocol INTEGER NOT NULL DEFAULT 1 CHECK (protocol IN (1, 2)),
         CHECK ((status = 'approved') = (membership IS NOT NULL))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS pairing_requests_expiry ON pairing_requests (expires);
@@ -59,9 +60,24 @@ pub struct Store {
 
 impl Store {
     pub fn open(directory: &Path) -> anyhow::Result<Self> {
-        let connection = Connection::open(directory.join("relay.sqlite3"))?;
+        let mut connection = Connection::open(directory.join("relay.sqlite3"))?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch(SCHEMA)?;
+        let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_protocol = {
+            let mut columns = migration.prepare("PRAGMA table_info(pairing_requests)")?;
+            let names = columns.query_map([], |row| row.get::<_, String>(1))?;
+            names
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .any(|name| name == "protocol")
+        };
+        if !has_protocol {
+            migration.execute_batch(
+                "ALTER TABLE pairing_requests ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1 CHECK (protocol IN (1, 2));",
+            )?;
+        }
+        migration.commit()?;
         Ok(Self {
             connection: Arc::new(tokio::sync::Mutex::new(connection)),
         })
@@ -110,17 +126,37 @@ pub fn active_member(connection: &Connection, id: &str) -> Result<Option<PublicD
     {
         return Ok(Some(device));
     }
+    let Some(mut member) = member_certificate(connection, id)? else {
+        return Ok(None);
+    };
+    let device = member.device.clone();
+    let mut visited = HashSet::new();
+    loop {
+        if !member.active || !visited.insert(member.device.id.clone()) {
+            return Ok(None);
+        }
+        let Some(delegation) = member.delegation else {
+            return Ok(Some(device));
+        };
+        let Some(issuer) = member_certificate(connection, &delegation.issuer_id)? else {
+            return Ok(None);
+        };
+        if issuer.device.role != Role::Client || issuer.revision != delegation.issuer_revision {
+            return Ok(None);
+        }
+        member = issuer;
+    }
+}
+
+pub fn member_certificate(connection: &Connection, id: &str) -> Result<Option<Membership>> {
     let certificate: Option<String> = connection
         .query_row(
-            "SELECT certificate FROM members WHERE id = ?1 AND active = 1",
+            "SELECT certificate FROM members WHERE id = ?1",
             [id],
             |row| row.get(0),
         )
         .optional()?;
-    certificate
-        .as_deref()
-        .map(|certificate| decode::<Membership>(certificate).map(|member| member.device))
-        .transpose()
+    certificate.as_deref().map(decode::<Membership>).transpose()
 }
 
 pub fn roster(connection: &Connection) -> Result<Roster> {

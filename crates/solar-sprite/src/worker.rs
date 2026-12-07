@@ -358,13 +358,7 @@ impl Worker {
             }),
         );
         for peer in std::iter::once(&roster.owner)
-            .chain(
-                roster
-                    .members
-                    .iter()
-                    .filter(|entry| entry.active)
-                    .map(|entry| &entry.device),
-            )
+            .chain(roster.active_members().map(|entry| &entry.device))
             .filter(|peer| is_client(peer.role))
         {
             let envelope = relay.identity.seal(peer, &relay.audience, &payload)?;

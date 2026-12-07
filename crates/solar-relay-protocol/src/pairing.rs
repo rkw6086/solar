@@ -308,6 +308,8 @@ pub struct PairingResult {
     pub expires_at: i64,
     pub status: PairingStatus,
     pub membership: Option<Membership>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issuer_chain: Vec<Membership>,
 }
 
 impl PairingResult {
@@ -328,10 +330,35 @@ impl PairingResult {
             (PairingStatus::Approved, Some(membership))
                 if membership.active && membership.device == request.device =>
             {
-                membership.verify(owner, audience)?;
+                if let Some(delegation) = &membership.delegation {
+                    if delegation.pairing_id != request.id {
+                        return Err(Error::InvalidPairingRequest);
+                    }
+                    let roster = crate::Roster {
+                        owner: owner.clone(),
+                        members: std::iter::once(membership.clone())
+                            .chain(self.issuer_chain.iter().cloned())
+                            .collect(),
+                    };
+                    roster.verify(owner, audience)?;
+                    if roster.active_issuer_chain(membership).as_deref()
+                        != Some(self.issuer_chain.as_slice())
+                    {
+                        return Err(Error::InvalidPairingRequest);
+                    }
+                } else {
+                    if !self.issuer_chain.is_empty() {
+                        return Err(Error::InvalidPairingRequest);
+                    }
+                    membership.verify(owner, audience)?;
+                }
                 Ok(Some(membership))
             }
-            (PairingStatus::Pending | PairingStatus::Rejected, None) => Ok(None),
+            (PairingStatus::Pending | PairingStatus::Rejected, None)
+                if self.issuer_chain.is_empty() =>
+            {
+                Ok(None)
+            }
             _ => Err(Error::InvalidPairingRequest),
         }
     }

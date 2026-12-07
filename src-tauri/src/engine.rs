@@ -48,6 +48,8 @@ pub struct Engine {
     pub(crate) workspace_write: Mutex<()>,
     pub(crate) sharing_write: Mutex<()>,
     pub(crate) routine_write: Mutex<()>,
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) skill_edits: Mutex<()>,
     pub(crate) attachment_write: Mutex<()>,
     pub(crate) resetting: std::sync::atomic::AtomicBool,
     pub(crate) updating: std::sync::atomic::AtomicBool,
@@ -179,6 +181,8 @@ impl Engine {
             workspace_write: Mutex::new(()),
             sharing_write: Mutex::new(()),
             routine_write: Mutex::new(()),
+            #[cfg(any(feature = "desktop", test))]
+            skill_edits: Mutex::new(()),
             attachment_write: Mutex::new(()),
             resetting: std::sync::atomic::AtomicBool::new(false),
             updating: std::sync::atomic::AtomicBool::new(false),

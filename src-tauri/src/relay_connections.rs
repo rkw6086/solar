@@ -86,17 +86,7 @@ impl RelayConnections {
         else {
             return Ok(None);
         };
-        let data = storage.device_path(&trust.audience, role, Some(&device_id))?;
-        let identity = load_identity(&data).map_err(local_error)?;
-        if identity.public().id != device_id || identity.public().role != role {
-            return Err("Solar’s saved Relay pairing belongs to a different device.".into());
-        }
-        let pin = solar_relay_client::read_trust(&data).map_err(local_error)?;
-        if pin.audience != trust.audience || pin.owner != trust.owner {
-            return Err("Solar’s saved Relay owner differs from its private owner pin.".into());
-        }
-        let relay =
-            Relay::new(identity, trust.audience.clone(), None, false).map_err(network_error)?;
+        let (data, relay) = load_paired_device(&storage, &trust, role, &device_id)?;
         Ok(Some(ConnectedRelay {
             data,
             relay,
@@ -231,6 +221,7 @@ enum ConnectionState {
 pub(crate) struct ConnectionStatus {
     state: ConnectionState,
     paired: bool,
+    can_approve_pairing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,6 +239,7 @@ impl ConnectionStatus {
         Self {
             state: ConnectionState::Unpaired,
             paired: false,
+            can_approve_pairing: false,
             url: None,
             device_id: None,
             role: None,
@@ -282,6 +274,14 @@ impl ConnectionStatus {
         self.state = ConnectionState::Unreachable;
         self.error = Some(error);
         self
+    }
+
+    fn connected(relay: &Relay, delegated: bool) -> Self {
+        let device = relay.identity.public();
+        let mut status = Self::for_url(ConnectionState::Connected, &relay.audience).device(device);
+        status.can_approve_pairing =
+            device.role == Role::Owner || (device.role == Role::Client && delegated);
+        status
     }
 }
 
@@ -357,7 +357,7 @@ async fn connect(
     trust: Trust,
     membership: Option<&Membership>,
 ) -> Result<ConnectionStatus, String> {
-    let roster = request(relay.roster(path, &trust))
+    let (roster, delegated) = request(relay.roster_and_pairing_support(path, &trust))
         .await
         .map_err(network_error)?;
     if let Some(approved) = membership
@@ -371,7 +371,7 @@ async fn connect(
             "Relay did not return the verified pairing approval in its device list.".into(),
         );
     }
-    commit_connection(storage, path, relay, trust)
+    commit_connection(storage, path, relay, trust, delegated)
 }
 
 fn commit_connection(
@@ -379,6 +379,7 @@ fn commit_connection(
     path: &Path,
     relay: &Relay,
     trust: Trust,
+    delegated: bool,
 ) -> Result<ConnectionStatus, String> {
     pin_trust(path, &trust, false).map_err(local_error)?;
     storage.save(&SavedPairing::Connected {
@@ -386,10 +387,7 @@ fn commit_connection(
         role: relay.identity.public().role,
         device_id: relay.identity.public().id.clone(),
     })?;
-    Ok(
-        ConnectionStatus::for_url(ConnectionState::Connected, &relay.audience)
-            .device(relay.identity.public()),
-    )
+    Ok(ConnectionStatus::connected(relay, delegated))
 }
 
 async fn finish_join(
@@ -473,9 +471,7 @@ async fn finish_join(
             ));
         };
         if !correct_code(code, &pending.short_code(url)) {
-            return Err(
-                "The codes differ. Enter the full code shown on the Relay owner’s device.".into(),
-            );
+            return Err("The codes differ. Enter the full code shown on the paired device.".into());
         }
     }
     connect(
@@ -502,16 +498,21 @@ async fn status(
             role,
             device_id,
         }) => {
-            let path = storage.device_path(&trust.audience, role, Some(&device_id))?;
-            let identity = load_identity(&path).map_err(local_error)?;
-            let status = ConnectionStatus::for_url(ConnectionState::Connected, &trust.audience)
-                .device(identity.public());
-            let relay =
-                Relay::new(identity, trust.audience.clone(), None, false).map_err(network_error)?;
-            Ok(match request(relay.roster(&path, &trust)).await {
-                Ok(_) => status,
-                Err(error) => status.unavailable(network_error(error)),
-            })
+            let (path, relay) = load_paired_device(storage, &trust, role, &device_id)?;
+            Ok(
+                match request(relay.roster_and_pairing_support(&path, &trust)).await {
+                    Ok((_, delegated)) => ConnectionStatus::connected(&relay, delegated),
+                    Err(error) => {
+                        let mut status = ConnectionStatus::connected(&relay, false)
+                            .unavailable(network_error(&error));
+                        status.can_approve_pairing = false;
+                        if http_status(&error, &[reqwest::StatusCode::UNAUTHORIZED]) {
+                            status.paired = false;
+                        }
+                        status
+                    }
+                },
+            )
         }
         Some(SavedPairing::Claiming { url }) => {
             let path = storage.device_path(&url, Role::Owner, None)?;
@@ -523,8 +524,8 @@ async fn status(
             let view = ConnectionStatus::for_url(ConnectionState::ClaimRequired, &url)
                 .device(identity.public());
             let relay = Relay::new(identity, url, None, false).map_err(network_error)?;
-            match request(relay.roster(&path, &trust)).await {
-                Ok(_) => commit_connection(storage, &path, &relay, trust),
+            match request(relay.roster_and_pairing_support(&path, &trust)).await {
+                Ok((_, delegated)) => commit_connection(storage, &path, &relay, trust, delegated),
                 Err(error)
                     if http_status(
                         &error,
@@ -736,22 +737,60 @@ pub(crate) async fn relay_cancel_pairing(
     Ok(ConnectionStatus::unpaired())
 }
 
-fn owner_connection(storage: &PairingStorage) -> Result<(PathBuf, Trust, Relay), String> {
-    let Some(SavedPairing::Connected {
-        trust,
-        role: Role::Owner,
-        ..
-    }) = storage.load()?
-    else {
-        return Err("Manage requests from the device that owns this Relay.".into());
-    };
-    let path = storage.device_path(&trust.audience, Role::Owner, None)?;
+fn load_paired_device(
+    storage: &PairingStorage,
+    trust: &Trust,
+    role: Role,
+    device_id: &str,
+) -> Result<(PathBuf, Relay), String> {
+    let path = storage.device_path(&trust.audience, role, Some(device_id))?;
     let identity = load_identity(&path).map_err(local_error)?;
-    if identity.public() != &trust.owner {
+    if identity.public().id != device_id || identity.public().role != role {
+        return Err("Solar’s saved Relay pairing belongs to a different device.".into());
+    }
+    if role == Role::Owner && identity.public() != &trust.owner {
         return Err("Solar’s saved Relay owner identity did not match.".into());
     }
+    let pin = solar_relay_client::read_trust(&path).map_err(local_error)?;
+    if pin.audience != trust.audience || pin.owner != trust.owner {
+        return Err("Solar’s saved Relay owner differs from its private owner pin.".into());
+    }
     let relay = Relay::new(identity, trust.audience.clone(), None, false).map_err(network_error)?;
+    Ok((path, relay))
+}
+
+fn paired_connection(storage: &PairingStorage) -> Result<(PathBuf, Trust, Relay), String> {
+    let Some(SavedPairing::Connected {
+        trust,
+        role,
+        device_id,
+    }) = storage.load()?
+    else {
+        return Err("Pair this device with the Relay before managing pairing.".into());
+    };
+    let (path, relay) = load_paired_device(storage, &trust, role, &device_id)?;
     Ok((path, trust, relay))
+}
+
+async fn pending_requests(relay: &Relay) -> Result<Vec<PairingRequest>, String> {
+    request(relay.pairing_requests())
+        .await
+        .map(|result| result.requests)
+        .map_err(|error| {
+            if relay.identity.public().role == Role::Client
+                && http_status(
+                    &error,
+                    &[
+                        reqwest::StatusCode::NOT_FOUND,
+                        reqwest::StatusCode::METHOD_NOT_ALLOWED,
+                    ],
+                )
+            {
+                "Update the Relay to approve requests from this device.".into()
+            } else {
+                network_error(error)
+            }
+        })
 }
 
 #[tauri::command]
@@ -761,13 +800,10 @@ pub(crate) async fn relay_pairing_requests(
 ) -> Result<ApprovalRequests, String> {
     require_main(&window)?;
     let storage = connections.open().await?;
-    let (_, trust, relay) = owner_connection(&storage)?;
+    let (_, trust, relay) = paired_connection(&storage)?;
     let now = chrono::Utc::now().timestamp();
-    let requests = request(relay.pairing_requests())
-        .await
-        .map_err(network_error)?;
-    let requests = requests
-        .requests
+    let requests = pending_requests(&relay)
+        .await?
         .into_iter()
         .filter(|entry| entry.verify(&trust.owner, &trust.audience, now).is_ok())
         .map(|entry| ApprovalRequest {
@@ -798,12 +834,9 @@ async fn decide_pairing(
     allow: bool,
     code: &str,
 ) -> Result<(), String> {
-    let (path, trust, relay) = owner_connection(storage)?;
-    let requests = request(relay.pairing_requests())
-        .await
-        .map_err(network_error)?;
-    let pending = requests
-        .requests
+    let (path, trust, relay) = paired_connection(storage)?;
+    let pending = pending_requests(&relay)
+        .await?
         .into_iter()
         .find(|item| item.id == id)
         .ok_or_else(|| "That Relay pairing request is no longer pending.".to_owned())?;
@@ -822,16 +855,33 @@ async fn decide_pairing(
         );
     }
     let membership = if allow {
-        let roster = request(relay.roster(&path, &trust))
+        let (roster, delegated) = request(relay.roster_and_pairing_support(&path, &trust))
             .await
             .map_err(network_error)?;
-        let revision = next_revision(&roster, &pending.device).map_err(network_error)?;
-        Some(
+        let device = relay.identity.public();
+        let approval = if device.role == Role::Owner {
+            let revision = next_revision(&roster, &pending.device).map_err(network_error)?;
             relay
                 .identity
                 .membership(pending.device, true, revision, &trust.audience)
-                .map_err(|_| "Solar could not sign this pairing approval.".to_owned())?,
-        )
+        } else {
+            if !delegated {
+                return Err("Update the Relay to approve requests from this device.".into());
+            }
+            let issuer = roster
+                .members
+                .iter()
+                .find(|entry| &entry.device == device)
+                .ok_or("Solar could not verify this device’s pairing membership.")?;
+            relay.identity.delegated_membership(
+                &trust.owner,
+                issuer,
+                &pending,
+                &trust.audience,
+                chrono::Utc::now().timestamp(),
+            )
+        };
+        Some(approval.map_err(|_| "Solar could not sign this pairing approval.".to_owned())?)
     } else {
         None
     };
@@ -846,7 +896,11 @@ pub(crate) async fn relay_pairing_link(
     connections: State<'_, RelayConnections>,
 ) -> Result<String, String> {
     require_main(&window)?;
-    let (_, trust, _) = owner_connection(&connections.open().await?)?;
+    pairing_link(&connections.open().await?)
+}
+
+fn pairing_link(storage: &PairingStorage) -> Result<String, String> {
+    let (_, trust, _) = paired_connection(storage)?;
     owner_link(&trust.audience, &trust.owner.id)
         .map_err(|_| "Solar could not build a trusted pairing link.".to_owned())
 }
@@ -954,6 +1008,7 @@ mod tests {
         let recovered = status(&owner, owner.load().unwrap()).await.unwrap();
         assert_eq!(recovered.state, ConnectionState::Connected);
         assert!(recovered.paired && owner.clear_attempt().is_err());
+        assert!(recovered.can_approve_pairing);
 
         let other_owner = Identity::generate(Role::Owner);
         let wrong_link = owner_link(&audience, &other_owner.public().id).unwrap();
@@ -1005,9 +1060,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(confirmed.paired);
+        assert!(confirmed.paired && confirmed.can_approve_pairing);
 
-        let trusted_qr = owner_link(&audience, &owner_id).unwrap();
+        let trusted_qr = pairing_link(&bare).unwrap();
+        assert_eq!(trusted_qr, owner_link(&audience, &owner_id).unwrap());
         let initiated = pair_input(&qr, &trusted_qr).await.unwrap();
         let Some(SavedPairing::Joining {
             request, pinned, ..
@@ -1016,11 +1072,21 @@ mod tests {
             panic!("the QR device should remember the owner fingerprint");
         };
         assert!(pinned);
-        decide_pairing(&owner, &request.id, true, &initiated.code.unwrap())
+        decide_pairing(&bare, &request.id, true, &initiated.code.unwrap())
             .await
             .unwrap();
         let permitted = status(&qr, qr.load().unwrap()).await.unwrap();
         assert_eq!(permitted.state, ConnectionState::Connected);
-        assert!(permitted.paired);
+        assert!(permitted.paired && permitted.can_approve_pairing);
+
+        let (_, _, bare_relay) = paired_connection(&bare).unwrap();
+        let membership = owner_relay
+            .identity
+            .membership(bare_relay.identity.public().clone(), false, 2, &audience)
+            .unwrap();
+        owner_relay.post("/v1/members", &membership).await.unwrap();
+        let revoked = status(&qr, qr.load().unwrap()).await.unwrap();
+        assert_eq!(revoked.state, ConnectionState::Unreachable);
+        assert!(!revoked.paired && !revoked.can_approve_pairing);
     }
 }

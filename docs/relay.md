@@ -37,9 +37,11 @@ The sample maps host port 9080 to Relay and replaces the three named volumes wit
 
 For the first owner, open the private setup link supplied by the Relay administrator. The setup page displays a QR code and a **Copy setup link** button. On desktop, paste the link in **Connections → Solar Relay**. On mobile, open Solar and tap **Scan pairing QR**. The first claim sets the owner for future requests.
 
-To add a device, open **Add a device** on the owner’s Solar screen. On mobile, scan its QR code in Solar. On another desktop, paste the copied pairing link or enter the Relay’s HTTPS address in **Connections**. The new device displays a code, and the owner approves the request with the matching code. When pairing with a plain address, enter the code from the owner’s screen to verify the owner as well. Requests expire after ten minutes.
+To add a device, open **Add a device** on any approved Solar desktop or phone. Scan its QR code in Solar, paste the copied pairing link, or enter the Relay’s HTTPS address in **Connections**. Both devices display a code. Check that all groups match and approve the request on the paired device. If the new device started with a plain address, enter the matching code there as well. Requests expire after ten minutes.
 
-Back up the owner’s Solar data before resetting or deleting that installation. The Relay uses the original owner’s signing key to authorize new devices.
+Update Relay and the Solar apps to approve requests from any paired device. Older builds can continue using grants signed directly by the original owner. Update a desktop, phone, or container before using it with a device approved by another paired user device.
+
+Back up the owner’s Solar data before resetting or deleting that installation. The original owner can revoke or restore user device access and enroll headless Sprites. Revocation also disables devices whose approvals depend on that grant. The owner can restore those devices individually.
 
 ### Use Sprites from another computer
 
@@ -75,7 +77,7 @@ docker compose exec -T sprite solar-sprite init --role sprite |
   docker compose exec -T sprite solar-sprite trust -
 ```
 
-The public `/setup` URL shows whether the Relay has been claimed. The private claim secret is in a URL fragment. After the first successful claim only the owner can enroll and revoke devices. To add a CLI client, use `init --role client`, send its public device record to the owner, then pass the owner's pairing record to `trust -` on that client.
+The public `/setup` URL shows whether the Relay has been claimed. The private claim secret is in a URL fragment. To add a CLI client with an owner-signed grant, use `init --role client`, send its public device record to the owner, then pass the owner's pairing record to `trust -` on that client. The CLI owner can revoke a grant with `revoke DEVICE_ID`.
 
 List paired devices with `peers` and substitute the Sprite's device ID in the subsequent commands.
 
@@ -143,8 +145,8 @@ SOLAR_SPRITE_IMAGE=ghcr.io/rkw6086/solar-sprite:beta \
 helm show values oci://ghcr.io/rkw6086/charts/solar --version CHART_VERSION
 ```
 
-Pin the numbered tag or digest for repeatable deployments. Back up Relay's PVC and the owner and Sprite volumes separately. Preserve the owner private identity when restoring or migrating. Losing it leaves the existing Relay unable to enroll a replacement owner.
+Pin the numbered tag or digest for repeatable deployments. Back up Relay's PVC and the owner and Sprite volumes separately. Preserve the owner private identity when restoring or migrating. Once another paired device approves a pairing, keep the Relay on a version that supports delegated grants so it can read the stored certificates.
 
 ## Security model
 
-Payloads use age hybrid X25519 and ML-KEM-768 encryption. Device identity, membership, and requests use Ed25519 signatures. Relay stores ciphertext with routing metadata and can see message size, timing, device identifiers, and network connections. Recipients verify owner-signed membership and sender signatures. TLS protects pairing and transport. The model provider receives the inputs needed for inference from the Sprite. Back up and protect endpoint keys and workspaces as you would the original conversation data.
+Payloads use age hybrid X25519 and ML-KEM-768 encryption. Device identity, membership, and requests use Ed25519 signatures. Relay stores ciphertext with routing metadata and can see message size, timing, device identifiers, and network connections. Recipients verify sender signatures and a signed membership chain rooted at the pinned owner. Paired user devices sign approvals for specific pairing requests, and each approval remains valid while its issuer grant remains active. TLS protects pairing and transport. The model provider receives the inputs needed for inference from the Sprite. Back up and protect endpoint keys and workspaces as you would the original conversation data.

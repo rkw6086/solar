@@ -5,6 +5,9 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Use the Skills library to share reusable Markdown instructions across the Solar System, selected Sprites, or selected projects.
+- Copy a pairing link from an approved Relay device. Updated Relays let approved desktop and mobile devices review and approve new pairings.
+- Give the Relay connection more room and separate Relay, model providers, and MCP tools on Connections.
 - Open a Sprite’s live Git additions and deletions from its chat header, or browse changes by Sprite and project in the Projects Diffs tab.
 - Sprites can register local project folders and check out remote Git repositories in their workspaces. Projects keeps explicit access blocks and shows staged, unstaged, and new file changes for review.
 - Workspace → Secrets stores encrypted text and files with per-Sprite access. Shell commands can use named references without exposing their values or command output in chat.

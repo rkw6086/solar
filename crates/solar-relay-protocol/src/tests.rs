@@ -94,6 +94,80 @@ fn enrollment_authenticates_full_device_records_and_membership() {
 }
 
 #[test]
+fn client_approvals_require_the_exact_request_and_active_issuer_chain() {
+    let owner = Identity::generate(Role::Owner);
+    let approver = Identity::generate(Role::Client);
+    let next = Identity::generate(Role::Client);
+    let applicant = Identity::generate(Role::Client);
+    let now = 1_800_000_000;
+    let owner_grant = owner
+        .membership(approver.public().clone(), true, 1, RELAY)
+        .unwrap();
+    let next_request = next
+        .pairing_request(&owner.public().id, RELAY, now)
+        .unwrap();
+    let next_grant = approver
+        .delegated_membership(owner.public(), &owner_grant, &next_request, RELAY, now)
+        .unwrap();
+    let request = applicant
+        .pairing_request(&owner.public().id, RELAY, now)
+        .unwrap();
+    let applicant_grant = next
+        .delegated_membership(owner.public(), &next_grant, &request, RELAY, now)
+        .unwrap();
+    let mut roster = Roster {
+        owner: owner.public().clone(),
+        members: vec![
+            owner_grant.clone(),
+            next_grant.clone(),
+            applicant_grant.clone(),
+        ],
+    };
+    roster.verify(owner.public(), RELAY).unwrap();
+    assert_eq!(roster.active_members().count(), 3);
+
+    let result = PairingResult {
+        owner: owner.public().clone(),
+        expires_at: request.expires_at,
+        status: PairingStatus::Approved,
+        membership: Some(applicant_grant.clone()),
+        issuer_chain: vec![next_grant, owner_grant],
+    };
+    assert_eq!(
+        result.verify(&request, owner.public(), RELAY, now).unwrap(),
+        Some(&applicant_grant)
+    );
+    let other_request = applicant
+        .pairing_request(&owner.public().id, RELAY, now)
+        .unwrap();
+    assert!(
+        result
+            .verify(&other_request, owner.public(), RELAY, now)
+            .is_err()
+    );
+    let mut forged = result.clone();
+    forged.issuer_chain.swap(0, 1);
+    assert!(forged.verify(&request, owner.public(), RELAY, now).is_err());
+    forged.issuer_chain.pop();
+    assert!(forged.verify(&request, owner.public(), RELAY, now).is_err());
+
+    roster.members[0] = owner
+        .membership(approver.public().clone(), false, 2, RELAY)
+        .unwrap();
+    roster.verify(owner.public(), RELAY).unwrap();
+    assert_eq!(roster.active_members().count(), 0);
+    roster.members[0] = owner
+        .membership(approver.public().clone(), true, 3, RELAY)
+        .unwrap();
+    roster.verify(owner.public(), RELAY).unwrap();
+    assert_eq!(roster.active_members().count(), 1);
+    assert!(roster.active_device(&applicant.public().id).is_none());
+
+    roster.members[2].revision = 2;
+    assert!(roster.verify(owner.public(), RELAY).is_err());
+}
+
+#[test]
 fn request_signature_is_bound_to_the_relay_path_method_body_and_time() {
     let sender = Identity::generate(Role::Client);
     let time = 1_800_000_000;
@@ -296,6 +370,7 @@ fn pairing_approval_requires_the_pinned_owner_and_exact_applicant_certificate() 
         .pairing_request(&owner.public().id, RELAY, now)
         .unwrap();
     let mut approval = PairingResult {
+        issuer_chain: Vec::new(),
         owner: owner.public().clone(),
         expires_at: request.expires_at,
         status: PairingStatus::Approved,

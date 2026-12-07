@@ -49,3 +49,14 @@ button {
   font-weight: 600;
   cursor: pointer;
 }
+
+input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: .6em .8em;
+  border: 1px solid #68757b;
+  border-radius: .5rem;
+  color: inherit;
+  background: #15181b;
+  font: inherit;
+}

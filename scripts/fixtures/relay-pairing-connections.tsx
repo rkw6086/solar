@@ -1,0 +1,108 @@
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { emptyBootstrap } from "../../src/types";
+import "../../src/styles.css";
+
+function expect(value: unknown, message: string) { if (!value) throw new Error(message); }
+async function until<T>(read: () => T | null | undefined | false, why: string) {
+  for (let n = 0; n < 200; n++) { const value = read(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 15)); }
+  throw new Error(why);
+}
+const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")]
+  .find(el => (el.getAttribute("aria-label") ?? el.textContent.trim()) === name);
+function click(el: HTMLElement | null | undefined) { if (!el) throw new Error("Missing fixture control"); flushSync(() => el.click()); }
+const text = () => document.body.textContent ?? "";
+type Status = { state: string; role?: string; canApprovePairing?: boolean; paired?: boolean; code?: string };
+async function check() {
+  let status: Status = { state: "connected", role: "client", paired: true, canApprovePairing: true };
+  let listFails = true, qrFails = false, clipboardFails = false, statusFails = false, serial = 0;
+  const link = "https://relay.example.test/team/setup#owner=fixture-public-owner";
+  const qr = { link, width: 21, modules: Array.from({ length: 21 * 21 }, (_, i) => i % 2 === 0) };
+  const request = { id:"request-1",deviceId:"fixture-client-2",code:"1234-5678-ABCD-EF12",expiresAt:Math.floor(Date.now()/1000)+600 };
+  let requests = [request];
+  const calls: { command: string; args: Record<string,unknown> }[] = [];
+  let complete: (()=>void) | undefined, copied = "";
+  const count = (command: string) => calls.filter(item => item.command === command).length;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { async writeText(value: string) {
+    if (clipboardFails) throw new Error("Denied"); copied = value;
+  } } });
+  Object.assign(window, { isTauri:true, __TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener(){}}, __TAURI_INTERNALS__:{
+    metadata:{currentWindow:{label:"main"},currentWebview:{label:"main",windowLabel:"main"}},
+    transformCallback: () => ++serial, unregisterCallback() {},
+    async invoke(command: string, args: Record<string,unknown> = {}) {
+      calls.push({command,args});
+      if (command === "plugin:event|listen") return args.handler;
+      if (command === "get_bootstrap") return {...emptyBootstrap, settings:{onboardingComplete:true,desktopEnabled:false,reducedMotion:true}};
+      if (command === "relay_remote_sprites" || command === "get_remote_attention") return [];
+      if (command === "get_update_state") return {status:"idle",channel:"development",currentVersion:"1.0.9"};
+      if (command === "plugin:app|version") return "1.0.9";
+      if (command === "relay_pairing_status") {
+        if (statusFails) throw new Error("Status read failed");
+        return { ...status, url:"https://relay.example.test/team",deviceId:"fixture-device" };
+      }
+      if (command === "relay_pairing_qr") { if (qrFails) throw new Error("QR unavailable"); return qr; }
+      if (command === "relay_pairing_link") return link;
+      if (command === "relay_pairing_requests") { if (listFails) throw new Error("Request inbox unavailable"); return {requests}; }
+      if (command === "relay_approve_pairing") { await new Promise<void>(resolve => {complete = resolve;}); requests = []; return; }
+      return null;
+    }
+  } });
+  const { App } = await import("../../src/App");
+  const { RelayPairingPanel } = await import("../../src/components/RelayPairingPanel");
+  const root = createRoot(document.getElementById("root")!);
+  flushSync(() => root.render(<App />)); click(await until(() => button("Connections"), "Could not find Connections in launcher"));
+  await until(() => button("Add a device"), "Approved client could not invite a device");
+  const sections = [document.querySelector(".connections-page > .relay-pairing"),document.querySelector('section[aria-labelledby="connections-models-heading"]'),
+    document.querySelector('section[aria-labelledby="connections-tools-heading"]')];
+  const rules = [...document.querySelectorAll<HTMLElement>(".connections-page > hr.connections-divider")];
+  expect(sections.every(Boolean) && rules.length === 2, "Connections did not separate Relay, models, and MCP");
+  expect(parseFloat(getComputedStyle(sections[0]!).paddingTop) >= 20, "Relay card lacks breathing room");
+  rules.forEach((rule,i)=>{
+    expect(parseFloat(getComputedStyle(rule).borderTopWidth) >= 1 && rule.getBoundingClientRect().width > 200, "Connections separator is not visible");
+    expect(rule.getBoundingClientRect().top - sections[i]!.getBoundingClientRect().bottom >= 15 &&
+      sections[i+1]!.getBoundingClientRect().top - rule.getBoundingClientRect().bottom >= 15, "Connections separator crowds a neighboring section");
+  });
+  click(button("Add a device"));
+  const invite = () => document.querySelector<HTMLInputElement>(".relay-invite input[readonly]");
+  await until(() => invite()?.value === link && text().includes("Request inbox unavailable"), "Inbox failure hid the approved client's link");
+  expect(document.querySelector("canvas.relay-qr"), "Trusted QR code not shown");
+  click(button("Copy pairing link")); await until(() => copied === link && text().includes("Pairing link copied."), "Copy did not use the full trusted link");
+  listFails = false; click(button("Retry requests"));
+  await until(() => button("Approve") && text().includes(request.code), "Capable client did not receive the complete comparison code");
+  click(button("Approve"));
+  expect(count("relay_approve_pairing") === 1 && calls.find(call=>call.command==="relay_approve_pairing")?.args.code === request.code && button("Done")?.disabled,
+    "Approval omitted the comparison code or allowed conflicting actions");
+  complete!(); await until(() => text().includes("Device approved") && !button("Done")?.disabled, "Approved client saw no confirmation");
+  click(button("Done")); click(button("Add a device")); await until(() => invite()?.value === link && text().includes(request.code), "Reopening lost the link or recent approval code");
+  let mount = 0;
+  function panel(next: Status, mobile=false) { status=next; flushSync(()=>root.render(<RelayPairingPanel mobile={mobile} key={++mount} />)); }
+
+  for (const flag of [false, undefined]) {
+    panel({ state:"connected", paired:true, role:"client", canApprovePairing:flag }); qrFails = true;
+    const reads = count("relay_pairing_requests"); click(await until(()=>button("Add a device"), "Legacy client lost access to the link"));
+    await until(()=>invite()?.value === link && text().includes("update your Relay"), "Legacy approval guidance or QR fallback missing");
+    expect(!document.querySelector("canvas.relay-qr") && !button("Approve") && count("relay_pairing_requests")===reads, "Legacy client issued privileged requests");
+    clipboardFails = true; click(button("Copy pairing link")); await until(()=>text().includes("Copy the selected pairing link manually"), "Clipboard denial left no manual copy path");
+    expect(document.activeElement===invite() && invite()?.selectionEnd===link.length, "Trusted link was not selected for manual copy");
+  }
+  qrFails=false; clipboardFails=false; requests=[request];
+  panel({state:"connected",role:"owner",paired:true},true); click(await until(()=>button("Add a device"), "Legacy owner lost approval tools"));
+  click(await until(()=>button("Decline"), "Owner did not receive requests")); complete!();
+  await until(()=>text().includes("Pairing request declined."), "Decline had no confirmation");
+  const last = calls.filter(call=>call.command==="relay_approve_pairing").at(-1)?.args;
+  expect(last?.allow===false && last?.id===request.id && last?.code === request.code, "Decline did not identify the full request");
+
+  const reads = count("relay_pairing_requests");
+  panel({state:"unreachable",role:"client",paired:true}); click(await until(()=>button("Add a device"), "Existing offline pairing lost local trusted link"));
+  await until(()=>invite()?.value===link && text().includes("Reconnect to the Relay"), "Offline controls implied approvals were available");
+  expect(count("relay_pairing_requests")===reads && !button("Approve"), "Offline device offered approval");
+  panel({state:"awaitingApproval",role:"client",code:request.code}); await until(()=>text().includes("Waiting for device approval"), "Joining status missing");
+  expect(!button("Add a device") && !button("Approve"), "Pending client could invite or approve");
+  panel({state:"connected",role:"sprite",paired:true,canApprovePairing:true}); await until(()=>text().includes("Connected") && !text().includes("Checking Relay connection"), "Sprite status missing");
+  expect(!button("Add a device"), "A Sprite process was offered pairing management");
+  statusFails=true; panel({state:"unpaired"}); await until(()=>button("Retry connection"), "Missing initial status retry");
+  expect(!button("Pair"), "A failed status check misrepresented a saved pairing as unpaired");
+  statusFails=false; click(button("Retry connection")); await until(()=>button("Pair"), "Connection status retry did not recover");
+  root.unmount();
+}
+void check().then(()=>{document.body.dataset.testResult="passed";}, reason=>{document.body.dataset.testResult=String(reason);});

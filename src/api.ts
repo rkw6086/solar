@@ -23,6 +23,8 @@ import type {
   Settings,
   Task,
   SharedFolder,
+  Skill,
+  SkillDraft,
   ThreadTask,
 } from "./types";
 
@@ -32,6 +34,7 @@ const previewEvent = "solar-preview-change";
 interface PreviewState extends Bootstrap {
   messages: Message[];
   memories: Memory[];
+  skills: Skill[];
   threadTasks?: Record<string, ThreadTask[]>;
 }
 
@@ -48,6 +51,7 @@ function initialPreview(): PreviewState {
     tasks: [],
     approvals: [],
     memories: [],
+    skills: [],
     messages: [],
     mcpServers: [],
     sharingSpriteIds: [],
@@ -230,7 +234,7 @@ async function previewCommand(
     case "cancel_orbit_prompt_analysis":
       return;
     case "get_bootstrap": {
-      const { messages: _messages, memories: _memories, threadTasks: _threadTasks, ...bootstrap } = preview;
+      const { messages: _messages, memories: _memories, skills: _skills, threadTasks: _threadTasks, ...bootstrap } = preview;
       const tasks = bootstrap.tasks.map(task => task.canResume && !previewCanResume(task)
         ? { ...task, canResume: false } : task);
       return structuredClone({ ...bootstrap, tasks, attentionItems: previewAttention });
@@ -546,6 +550,20 @@ async function previewCommand(
       preview.memories = preview.memories.filter(
         (memory) => memory.id !== args.id,
       );
+      savePreview();
+      return;
+    case "list_skills":
+      return structuredClone(preview.skills).sort((left, right) => left.title.localeCompare(right.title));
+    case "save_skill": {
+      const draft = args.skill as SkillDraft;
+      if (draft.id && !preview.skills.some(skill => skill.id === draft.id)) throw new Error("This skill is no longer available.");
+      const skill: Skill = { ...draft, id: draft.id || crypto.randomUUID(), updatedAt: now() };
+      preview.skills = replaceById(preview.skills, skill);
+      savePreview();
+      return skill;
+    }
+    case "delete_skill":
+      preview.skills = preview.skills.filter(skill => skill.id !== args.skillId);
       savePreview();
       return;
     case "save_settings":

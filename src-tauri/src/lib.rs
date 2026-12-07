@@ -53,6 +53,7 @@ mod runs;
 mod secret_vault;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod sharing;
+mod skills;
 #[cfg(any(feature = "desktop", test))]
 mod storage_root;
 pub mod store;

@@ -221,9 +221,42 @@ impl Identity {
             active,
             revision,
             signature: String::new(),
+            delegation: None,
         };
         membership.validate_devices(&self.public)?;
         membership.signature = self.sign(&membership.signing_bytes(&self.public.id, audience));
+        Ok(membership)
+    }
+
+    /// Sign an applicant approval using an already verified client membership.
+    pub fn delegated_membership(
+        &self,
+        owner: &PublicDevice,
+        issuer: &Membership,
+        applicant: &PairingRequest,
+        audience: &str,
+        now: i64,
+    ) -> Result<Membership, Error> {
+        self.validate()?;
+        applicant.verify(owner, audience, now)?;
+        if !issuer.active || &issuer.device != self.public() || self.public.role != Role::Client {
+            return Err(Error::InvalidRole);
+        }
+        let mut membership = Membership {
+            device: applicant.device.clone(),
+            active: true,
+            revision: 1,
+            signature: String::new(),
+            delegation: Some(Delegation {
+                issuer_id: issuer.device.id.clone(),
+                issuer_revision: issuer.revision,
+                pairing_id: applicant.id.clone(),
+            }),
+        };
+        let delegation = membership.delegation.as_ref().ok_or(Error::InvalidRoster)?;
+        membership.validate_delegation(owner, &issuer.device, delegation)?;
+        membership.signature =
+            self.sign(&membership.delegated_signing_bytes(owner, delegation, audience));
         Ok(membership)
     }
 
@@ -333,15 +366,83 @@ pub struct Membership {
     pub active: bool,
     pub revision: u64,
     pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<Delegation>,
+}
+
+/// A client approval is tied to both its signed request and its exact issuer grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Delegation {
+    pub issuer_id: String,
+    pub issuer_revision: u64,
+    pub pairing_id: String,
 }
 
 impl Membership {
     pub fn verify(&self, owner: &PublicDevice, audience: &str) -> Result<(), Error> {
+        if self.delegation.is_some() {
+            return Err(Error::InvalidRole);
+        }
         self.validate_devices(owner)?;
         verify(
             owner,
             &self.signing_bytes(&owner.id, audience),
             &self.signature,
+        )
+    }
+
+    pub fn verify_delegated(
+        &self,
+        owner: &PublicDevice,
+        issuer: &PublicDevice,
+        audience: &str,
+    ) -> Result<(), Error> {
+        let delegation = self.delegation.as_ref().ok_or(Error::InvalidRoster)?;
+        self.validate_delegation(owner, issuer, delegation)?;
+        verify(
+            issuer,
+            &self.delegated_signing_bytes(owner, delegation, audience),
+            &self.signature,
+        )
+    }
+
+    fn validate_delegation(
+        &self,
+        owner: &PublicDevice,
+        issuer: &PublicDevice,
+        delegation: &Delegation,
+    ) -> Result<(), Error> {
+        self.validate_devices(owner)?;
+        if !self.active || self.device.role != Role::Client || issuer.role != Role::Client {
+            return Err(Error::InvalidRole);
+        }
+        if issuer.id != delegation.issuer_id
+            || self.device.id == issuer.id
+            || delegation.issuer_revision == 0
+            || self.revision != 1
+            || !valid_pairing_id(&delegation.pairing_id)
+        {
+            return Err(Error::InvalidRoster);
+        }
+        Ok(())
+    }
+
+    fn delegated_signing_bytes(
+        &self,
+        owner: &PublicDevice,
+        delegation: &Delegation,
+        audience: &str,
+    ) -> Vec<u8> {
+        signing_bytes(
+            b"delegated-membership",
+            audience,
+            &[
+                &self.signing_bytes(&owner.id, audience),
+                delegation.issuer_id.as_bytes(),
+                &delegation.issuer_revision.to_be_bytes(),
+                delegation.pairing_id.as_bytes(),
+            ],
         )
     }
 
@@ -388,15 +489,127 @@ impl Roster {
             return Err(Error::InvalidRoster);
         }
         owner.validate()?;
-        let mut device_ids = HashSet::new();
+        let members = self.membership_by_id();
+        if members.len() != self.members.len() {
+            return Err(Error::InvalidRoster);
+        }
         for member in &self.members {
-            if !device_ids.insert(&member.device.id) {
-                return Err(Error::InvalidRoster);
+            if let Some(delegation) = &member.delegation {
+                let issuer = members
+                    .get(delegation.issuer_id.as_str())
+                    .ok_or(Error::InvalidRoster)?;
+                if delegation.issuer_revision > issuer.revision {
+                    return Err(Error::InvalidRoster);
+                }
+                member.verify_delegated(owner, &issuer.device, audience)?;
+            } else {
+                member.verify(owner, audience)?;
             }
-            member.verify(owner, audience)?;
+        }
+        let mut rooted = HashSet::new();
+        for member in &self.members {
+            let mut chain = HashSet::new();
+            let mut current = member;
+            loop {
+                if rooted.contains(current.device.id.as_str()) {
+                    break;
+                }
+                if !chain.insert(current.device.id.as_str()) {
+                    return Err(Error::InvalidRoster);
+                }
+                let Some(delegation) = &current.delegation else {
+                    break;
+                };
+                current = members[delegation.issuer_id.as_str()];
+            }
+            rooted.extend(chain);
         }
         Ok(())
     }
+
+    pub fn active_device(&self, id: &str) -> Option<&PublicDevice> {
+        if self.owner.id == id {
+            return Some(&self.owner);
+        }
+        let member = self.members.iter().find(|member| member.device.id == id)?;
+        self.walk_active_issuers(member, |_| {})
+            .map(|_| &member.device)
+    }
+
+    pub fn active_members(&self) -> impl Iterator<Item = &Membership> {
+        let members = self.membership_by_id();
+        let mut known = std::collections::HashMap::new();
+        let mut visited = HashSet::new();
+        self.members.iter().filter(move |member| {
+            let mut current = *member;
+            let active = loop {
+                let id = current.device.id.as_str();
+                if let Some(active) = known.get(id) {
+                    break *active;
+                }
+                if !visited.insert(id) || !current.active {
+                    break false;
+                }
+                let Some(delegation) = &current.delegation else {
+                    break true;
+                };
+                let Some(issuer) = linked_issuer(&members, delegation) else {
+                    break false;
+                };
+                current = issuer;
+            };
+            known.extend(visited.drain().map(|id| (id, active)));
+            active
+        })
+    }
+
+    pub fn active_issuer_chain(&self, member: &Membership) -> Option<Vec<Membership>> {
+        let mut chain = Vec::new();
+        self.walk_active_issuers(member, |issuer| chain.push(issuer.clone()))?;
+        Some(chain)
+    }
+
+    fn walk_active_issuers(
+        &self,
+        member: &Membership,
+        mut visit: impl FnMut(&Membership),
+    ) -> Option<()> {
+        if member.delegation.is_none() {
+            return member.active.then_some(());
+        }
+        let members = self.membership_by_id();
+        let mut current = member;
+        for _ in 0..=self.members.len() {
+            if !current.active {
+                return None;
+            }
+            let Some(delegation) = &current.delegation else {
+                return Some(());
+            };
+            current = linked_issuer(&members, delegation)?;
+            visit(current);
+        }
+        None
+    }
+
+    fn membership_by_id(&self) -> std::collections::HashMap<&str, &Membership> {
+        self.members
+            .iter()
+            .map(|member| (member.device.id.as_str(), member))
+            .collect()
+    }
+}
+
+fn linked_issuer<'a>(
+    members: &std::collections::HashMap<&str, &'a Membership>,
+    delegation: &Delegation,
+) -> Option<&'a Membership> {
+    members
+        .get(delegation.issuer_id.as_str())
+        .copied()
+        .filter(|issuer| {
+            issuer.device.role == Role::Client && issuer.revision == delegation.issuer_revision
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

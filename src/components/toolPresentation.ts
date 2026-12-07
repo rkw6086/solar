@@ -300,6 +300,12 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     return { ...base, category: "memory", title: "Search memories", summary: query ? `“${query}”` : "Memories available to this Sprite",
       outcome: counted ? `${count} ${count === 1 ? "match" : "matches"}` : base.outcome };
   }
+  if (name === "skill_list") {
+    const count = result.count;
+    return { ...base, category: "memory", title: "Find skills", summary: "Saved techniques available to this task",
+      outcome: activity.status === "completed" && typeof count === "number" ? `${count} ${count === 1 ? "skill" : "skills"}` : base.outcome };
+  }
+  if (name === "skill_read") return { ...base, category: "memory", title: "Read a skill", summary: compact(result.title) || "Load saved instructions" };
   if (name === "task_delegate") {
     return { ...base, ...(activity.status === "completed" ? delegatedTaskState(result) : {}),
       category: "checklist", title: "Work in a task thread",

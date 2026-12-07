@@ -92,6 +92,21 @@ export interface Message {
   attachments?: ChatAttachment[];
 }
 
+export type SkillScope = "system" | "sprite" | "project";
+
+export interface Skill {
+  id: string;
+  title: string;
+  description: string;
+  instructions: string;
+  scope: SkillScope;
+  spriteIds: string[];
+  projectIds: string[];
+  updatedAt: string;
+}
+
+export type SkillDraft = Omit<Skill, "id" | "updatedAt"> & { id?: string };
+
 export interface ToolFileDiff {
   path: string;
   patch: string;

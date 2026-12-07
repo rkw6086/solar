@@ -443,3 +443,238 @@ async fn plain_url_pairing_requires_an_owner_and_owner_approval() {
         read(signed_call(&relay, &applicant, "GET", "/v1/members", vec![]).await).await;
     assert_eq!(roster.members, vec![cert]);
 }
+
+#[tokio::test]
+async fn approved_user_devices_can_pair_others_but_cannot_override_revocation() {
+    const LEGACY: &str = "/v1/pairing/requests";
+    const REQUESTS: &str = "/v2/pairing/requests";
+    const MEMBERS: &str = "/v1/members";
+    let directory = tempfile::tempdir().unwrap();
+    let relay = test_relay(directory.path()).await;
+    let owner = Identity::generate(Role::Owner);
+    let approver = Identity::generate(Role::Client);
+    let applicant = Identity::generate(Role::Client);
+    let unrelated = Identity::generate(Role::Client);
+    let sprite = Identity::generate(Role::Sprite);
+    let claim = owner.claim(TOKEN.to_owned(), AUDIENCE).unwrap();
+    assert_eq!(
+        call(&relay, "POST", "/v1/claim", json(&claim), None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let grant = owner
+        .membership(approver.public().clone(), true, 1, AUDIENCE)
+        .unwrap();
+    for certificate in [
+        grant.clone(),
+        owner
+            .membership(sprite.public().clone(), true, 1, AUDIENCE)
+            .unwrap(),
+    ] {
+        assert_eq!(
+            signed_call(&relay, &owner, "POST", MEMBERS, json(&certificate))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        signed_call(&relay, &sprite, "GET", REQUESTS, vec![])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        signed_call(&relay, &unrelated, "GET", REQUESTS, vec![])
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let now = unix_time().unwrap();
+    let pairing = applicant
+        .pairing_request(&owner.public().id, AUDIENCE, now)
+        .unwrap();
+    let certificate = approver
+        .delegated_membership(owner.public(), &grant, &pairing, AUDIENCE, now)
+        .unwrap();
+    let poll = format!("{REQUESTS}/{}", pairing.id);
+    let approve = format!("{poll}/approve");
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", LEGACY, json(&pairing))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let pending: PairingRequests =
+        read(signed_call(&relay, &approver, "GET", REQUESTS, vec![]).await).await;
+    assert!(pending.requests.is_empty());
+    let legacy_pending: PairingRequests =
+        read(signed_call(&relay, &owner, "GET", LEGACY, vec![]).await).await;
+    assert_eq!(legacy_pending.requests, vec![pairing.clone()]);
+    let refusal = signed_call(&relay, &approver, "POST", &approve, json(&certificate)).await;
+    assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
+
+    // Retrying the same saved request with v2 upgrades the applicant’s capabilities.
+    assert_eq!(
+        signed_call(&relay, &applicant, "POST", REQUESTS, json(&pairing))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let pending: PairingRequests =
+        read(signed_call(&relay, &approver, "GET", REQUESTS, vec![]).await).await;
+    assert_eq!(pending.requests, vec![pairing.clone()]);
+    assert_eq!(
+        signed_call(&relay, &approver, "POST", MEMBERS, json(&certificate))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        signed_call(&relay, &owner, "POST", MEMBERS, json(&certificate))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let legacy_approve = format!("{LEGACY}/{}/approve", pairing.id);
+    assert_eq!(
+        signed_call(
+            &relay,
+            &approver,
+            "POST",
+            &legacy_approve,
+            json(&certificate)
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        signed_call(&relay, &approver, "POST", &approve, json(&certificate))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let approved: PairingResult =
+        read(signed_call(&relay, &applicant, "GET", &poll, vec![]).await).await;
+    assert_eq!(
+        approved
+            .verify(&pairing, owner.public(), AUDIENCE, now)
+            .unwrap(),
+        Some(&certificate)
+    );
+    let legacy_roster: Roster =
+        read(signed_call(&relay, &owner, "GET", MEMBERS, vec![]).await).await;
+    assert!(
+        legacy_roster
+            .active_device(&applicant.public().id)
+            .is_none()
+    );
+    let roster: Roster =
+        read(signed_call(&relay, &applicant, "GET", "/v2/members", vec![]).await).await;
+    roster.verify(owner.public(), AUDIENCE).unwrap();
+    assert_eq!(
+        roster.active_device(&applicant.public().id),
+        Some(applicant.public())
+    );
+
+    let next = unrelated
+        .pairing_request(&owner.public().id, AUDIENCE, now)
+        .unwrap();
+    let next_certificate = applicant
+        .delegated_membership(owner.public(), &certificate, &next, AUDIENCE, now)
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &unrelated, "POST", REQUESTS, json(&next))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let revocation = owner
+        .membership(approver.public().clone(), false, 2, AUDIENCE)
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &owner, "POST", MEMBERS, json(&revocation))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let next_approve = format!("{REQUESTS}/{}/approve", next.id);
+    assert_eq!(
+        signed_call(
+            &relay,
+            &applicant,
+            "POST",
+            &next_approve,
+            json(&next_certificate)
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let rejected: PairingResult =
+        read(signed_call(&relay, &applicant, "GET", &poll, vec![]).await).await;
+    assert_eq!(rejected.status, PairingStatus::Rejected);
+
+    let direct_revocation = owner
+        .membership(applicant.public().clone(), false, 2, AUDIENCE)
+        .unwrap();
+    assert_eq!(
+        signed_call(&relay, &owner, "POST", MEMBERS, json(&direct_revocation))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let legacy_roster: Roster =
+        read(signed_call(&relay, &owner, "GET", MEMBERS, vec![]).await).await;
+    legacy_roster.verify(owner.public(), AUDIENCE).unwrap();
+    assert!(legacy_roster.members.contains(&direct_revocation));
+    assert!(
+        legacy_roster
+            .active_device(&applicant.public().id)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn pairing_schema_upgrade_preserves_existing_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let legacy = rusqlite::Connection::open(directory.path().join("relay.sqlite3")).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE pairing_requests (
+                id_hash BLOB PRIMARY KEY,
+                device_id TEXT NOT NULL UNIQUE,
+                expires INTEGER NOT NULL,
+                request TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                membership TEXT
+             ) STRICT;
+             INSERT INTO pairing_requests (id_hash, device_id, expires, request)
+             VALUES (x'01', 'existing-device', 1400000000, '{}');",
+            )
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let store = Store::open(directory.path()).unwrap();
+        let persisted = store
+            .transaction(|connection| {
+                Ok(connection.query_row(
+                    "SELECT device_id, status, protocol FROM pairing_requests",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, u8>(2)?,
+                        ))
+                    },
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(persisted, ("existing-device".into(), "pending".into(), 1));
+    }
+}

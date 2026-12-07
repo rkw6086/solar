@@ -1,0 +1,14 @@
+.skill-filters { flex-wrap: wrap; }
+.skill-filters .button { margin-left: auto; }
+.skills-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; align-items: start; }
+.skill-card { display: grid; gap: 12px; min-width: 0; }
+.skill-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.skill-card-header h3, .skills-empty h3 { margin: 0 0 6px; overflow-wrap: anywhere; }
+.skill-card-header .resource-actions { flex-shrink: 0; }
+.skill-audience, .skill-description, .skills-empty p { color: var(--muted); }
+.skill-audience { font-size: 12px; overflow-wrap: anywhere; }
+.skill-description, .skills-empty p { margin: 0; }
+.skill-instructions { border-top: 1px solid var(--border); padding-top: 10px; overflow-wrap: anywhere; }
+.skill-instructions summary { cursor: pointer; }
+.skills-empty { display: flex; align-items: flex-start; gap: 12px; }
+.skills-empty > svg { color: var(--accent); flex-shrink: 0; }

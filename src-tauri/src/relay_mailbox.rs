@@ -1174,13 +1174,7 @@ fn discovery_request(peer: &PublicDevice, now: i64) -> Payload {
 
 fn peers<'a>(roster: &'a Roster, me: &'a str) -> impl Iterator<Item = &'a PublicDevice> {
     std::iter::once(&roster.owner)
-        .chain(
-            roster
-                .members
-                .iter()
-                .filter(|member| member.active)
-                .map(|member| &member.device),
-        )
+        .chain(roster.active_members().map(|member| &member.device))
         .filter(move |peer| peer.id != me)
 }
 

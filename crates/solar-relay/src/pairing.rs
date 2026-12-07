@@ -1,5 +1,5 @@
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{Path, State},
     http::StatusCode,
@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use solar_relay_protocol::{
     Membership, PairingDiscovery, PairingRequest, PairingRequests, PairingResult, PairingStatus,
-    valid_pairing_id,
+    PublicDevice, Role, valid_pairing_id,
 };
 
 use crate::{AppState, RelayError, Result, SignedRequest, no_store, parse, store, unix_time};
@@ -21,15 +21,48 @@ const MAX_ADMISSIONS_PER_MINUTE: u32 = 16;
 const MISSING_REQUEST: &str = "Pairing request was not found or has expired.";
 
 pub fn routes() -> Router<AppState> {
+    versioned_routes("/v1/pairing", Protocol::Legacy)
+        .merge(versioned_routes("/v2/pairing", Protocol::Delegation))
+}
+
+#[derive(Clone, Copy)]
+enum Protocol {
+    Legacy = 1,
+    Delegation = 2,
+}
+
+fn versioned_routes(prefix: &str, protocol: Protocol) -> Router<AppState> {
     Router::new()
-        .route("/v1/pairing", get(discover))
+        .route(prefix, get(discover))
         .route(
-            "/v1/pairing/requests",
+            &format!("{prefix}/requests"),
             get(list_pending).post(request_pairing),
         )
-        .route("/v1/pairing/requests/{id}", get(poll))
-        .route("/v1/pairing/requests/{id}/approve", post(approve))
-        .route("/v1/pairing/requests/{id}/reject", post(reject))
+        .route(&format!("{prefix}/requests/{{id}}"), get(poll))
+        .route(&format!("{prefix}/requests/{{id}}/approve"), post(approve))
+        .route(&format!("{prefix}/requests/{{id}}/reject"), post(reject))
+        .layer(Extension(protocol))
+}
+
+impl Protocol {
+    fn authorize_approver(
+        self,
+        signed: &SignedRequest,
+        connection: &Connection,
+        audience: &str,
+        body: &[u8],
+    ) -> Result<PublicDevice> {
+        match self {
+            Self::Legacy => signed.authorize_owner(connection, audience, body),
+            Self::Delegation => {
+                let device = signed.authorize(connection, audience, body)?;
+                if device.role == Role::Sprite {
+                    return Err(RelayError::Forbidden);
+                }
+                Ok(device)
+            }
+        }
+    }
 }
 
 async fn discover(State(state): State<AppState>) -> Result<Response> {
@@ -48,6 +81,7 @@ async fn discover(State(state): State<AppState>) -> Result<Response> {
 
 async fn request_pairing(
     State(state): State<AppState>,
+    Extension(protocol): Extension<Protocol>,
     signed: SignedRequest,
     body: Bytes,
 ) -> Result<StatusCode> {
@@ -75,21 +109,25 @@ async fn request_pairing(
                     )
                 })?;
             prune(connection, now)?;
-            add_request(connection, &candidate, now)
+            add_request(connection, &candidate, now, protocol)
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_pending(State(state): State<AppState>, signed: SignedRequest) -> Result<Response> {
+async fn list_pending(
+    State(state): State<AppState>,
+    Extension(protocol): Extension<Protocol>,
+    signed: SignedRequest,
+) -> Result<Response> {
     let config = state.config;
     let requests = state.store.transaction(move |connection| {
-        signed.authorize_owner(connection, &config.public_url, &[])?;
+        let approver = protocol.authorize_approver(&signed, connection, &config.public_url, &[])?;
         prune(connection, unix_time()?)?;
         let mut query = connection.prepare(
-            "SELECT request FROM pairing_requests WHERE status = 'pending' ORDER BY expires, id_hash",
+            "SELECT request FROM pairing_requests WHERE status = 'pending' AND (?1 OR protocol = 2) ORDER BY expires, id_hash",
         )?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
+        let rows = query.query_map([approver.role == Role::Owner], |row| row.get::<_, String>(0))?;
         rows.map(|encoded| store::decode(&encoded?)).collect::<Result<Vec<PairingRequest>>>()
     }).await?;
     Ok(no_store(Json(PairingRequests { requests }).into_response()))
@@ -97,6 +135,7 @@ async fn list_pending(State(state): State<AppState>, signed: SignedRequest) -> R
 
 async fn poll(
     State(state): State<AppState>,
+    Extension(protocol): Extension<Protocol>,
     Path(id): Path<String>,
     signed: SignedRequest,
 ) -> Result<Response> {
@@ -113,18 +152,43 @@ async fn poll(
                 &stored.request.device,
                 now,
             )?;
+            if matches!(protocol, Protocol::Delegation)
+                && stored.protocol == Protocol::Legacy as u8
+                && stored.status == PairingStatus::Pending
+            {
+                connection.execute(
+                    "UPDATE pairing_requests SET protocol = ?1 WHERE id_hash = ?2",
+                    params![Protocol::Delegation as u8, id_hash(&id)],
+                )?;
+            }
             let owner = store::owner(connection)?.ok_or(RelayError::Unauthorized)?;
             let mut result = PairingResult {
                 owner,
                 expires_at: stored.request.expires_at,
                 status: stored.status,
-                membership: stored.membership,
+                membership: None,
+                issuer_chain: Vec::new(),
             };
-            if result.status == PairingStatus::Approved
-                && store::active_member(connection, &stored.request.device.id)?.is_none()
-            {
-                result.status = PairingStatus::Rejected;
-                result.membership = None;
+            if result.status == PairingStatus::Approved {
+                let id = &stored.request.device.id;
+                if store::active_member(connection, id)?.is_none() {
+                    result.status = PairingStatus::Rejected;
+                } else if let Some(member) = store::member_certificate(connection, id)? {
+                    if member.delegation.is_some() {
+                        if matches!(protocol, Protocol::Legacy) {
+                            return Err(RelayError::Conflict(
+                                "Use an updated Solar client to finish this pairing.",
+                            ));
+                        }
+                        let roster = store::roster(connection)?;
+                        result.issuer_chain = roster
+                            .active_issuer_chain(&member)
+                            .ok_or(RelayError::Forbidden)?;
+                    }
+                    result.membership = Some(member);
+                } else {
+                    return Err(RelayError::Internal);
+                }
             }
             Ok(result)
         })
@@ -134,6 +198,7 @@ async fn poll(
 
 async fn approve(
     State(state): State<AppState>,
+    Extension(protocol): Extension<Protocol>,
     Path(id): Path<String>,
     signed: SignedRequest,
     body: Bytes,
@@ -142,7 +207,9 @@ async fn approve(
     state
         .store
         .transaction(move |connection| {
-            let owner = signed.authorize_owner(connection, &config.public_url, &body)?;
+            let approver =
+                protocol.authorize_approver(&signed, connection, &config.public_url, &body)?;
+            let owner = store::owner(connection)?.ok_or(RelayError::Unauthorized)?;
             let membership: Membership = parse(&body)?;
             let now = unix_time()?;
             let stored = load(connection, &id, now)?;
@@ -151,15 +218,38 @@ async fn approve(
                     "Membership must enable the requested device.",
                 ));
             }
-            membership
-                .verify(&owner, &config.public_url)
-                .map_err(|_| RelayError::Invalid("Membership signature or identity is invalid."))?;
+            if approver.role == Role::Owner {
+                membership.verify(&owner, &config.public_url).map_err(|_| {
+                    RelayError::Invalid("Membership signature or identity is invalid.")
+                })?;
+            } else {
+                ensure_delegation_supported(&stored)?;
+                let delegation = membership
+                    .delegation
+                    .as_ref()
+                    .ok_or(RelayError::Forbidden)?;
+                let issuer = store::member_certificate(connection, &approver.id)?
+                    .ok_or(RelayError::Forbidden)?;
+                if delegation.pairing_id != id || delegation.issuer_revision != issuer.revision {
+                    return Err(RelayError::Forbidden);
+                }
+                membership
+                    .verify_delegated(&owner, &approver, &config.public_url)
+                    .map_err(|_| {
+                        RelayError::Invalid("Membership signature or identity is invalid.")
+                    })?;
+            }
             if stored.status == PairingStatus::Approved
                 && stored.membership.as_ref() == Some(&membership)
             {
                 return Ok(());
             }
             ensure_pending(&stored)?;
+            if approver.role != Role::Owner
+                && store::member_certificate(connection, &membership.device.id)?.is_some()
+            {
+                return Err(RelayError::Forbidden);
+            }
             stored
                 .request
                 .verify(&owner, &config.public_url, now)
@@ -181,6 +271,7 @@ async fn approve(
 
 async fn reject(
     State(state): State<AppState>,
+    Extension(protocol): Extension<Protocol>,
     Path(id): Path<String>,
     signed: SignedRequest,
     body: Bytes,
@@ -189,13 +280,17 @@ async fn reject(
     state
         .store
         .transaction(move |connection| {
-            signed.authorize_owner(connection, &config.public_url, &body)?;
+            let approver =
+                protocol.authorize_approver(&signed, connection, &config.public_url, &body)?;
             if !body.is_empty() {
                 return Err(RelayError::Invalid(
                     "Pairing rejection requires an empty request body.",
                 ));
             }
             let stored = load(connection, &id, unix_time()?)?;
+            if approver.role != Role::Owner {
+                ensure_delegation_supported(&stored)?;
+            }
             if stored.status == PairingStatus::Rejected {
                 return Ok(());
             }
@@ -214,6 +309,7 @@ struct StoredPairing {
     request: PairingRequest,
     status: PairingStatus,
     membership: Option<Membership>,
+    protocol: u8,
 }
 
 fn id_hash(id: &str) -> [u8; 32] {
@@ -225,7 +321,12 @@ fn prune(connection: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn add_request(connection: &Connection, request: &PairingRequest, now: i64) -> Result<()> {
+fn add_request(
+    connection: &Connection,
+    request: &PairingRequest,
+    now: i64,
+    protocol: Protocol,
+) -> Result<()> {
     let encoded = store::encode(request)?;
     let existing: Option<String> = connection
         .query_row(
@@ -235,6 +336,10 @@ fn add_request(connection: &Connection, request: &PairingRequest, now: i64) -> R
         )
         .optional()?;
     if existing.as_deref() == Some(encoded.as_str()) {
+        connection.execute(
+            "UPDATE pairing_requests SET protocol = MAX(protocol, ?1) WHERE id_hash = ?2 AND status = 'pending'",
+            params![protocol as u8, id_hash(&request.id)],
+        )?;
         return Ok(());
     }
     if existing.is_some() || store::active_member(connection, &request.device.id)?.is_some() {
@@ -265,8 +370,8 @@ fn add_request(connection: &Connection, request: &PairingRequest, now: i64) -> R
         ));
     }
     connection.execute(
-        "INSERT INTO pairing_requests (id_hash, device_id, expires, request) VALUES (?1, ?2, ?3, ?4)",
-        params![id_hash(&request.id), request.device.id, request.expires_at, encoded],
+        "INSERT INTO pairing_requests (id_hash, device_id, expires, request, protocol) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id_hash(&request.id), request.device.id, request.expires_at, encoded, protocol as u8],
     )?;
     Ok(())
 }
@@ -275,10 +380,10 @@ fn load(connection: &Connection, id: &str, now: i64) -> Result<StoredPairing> {
     if !valid_pairing_id(id) {
         return Err(RelayError::Missing(MISSING_REQUEST));
     }
-    let (encoded, state, membership): (String, String, Option<String>) = connection.query_row(
-        "SELECT request, status, membership FROM pairing_requests WHERE id_hash = ?1 AND expires > ?2",
+    let (encoded, state, membership, protocol): (String, String, Option<String>, u8) = connection.query_row(
+        "SELECT request, status, membership, protocol FROM pairing_requests WHERE id_hash = ?1 AND expires > ?2",
         params![id_hash(id), now],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).optional()?.ok_or(RelayError::Missing(MISSING_REQUEST))?;
     let status = match state.as_str() {
         "pending" => PairingStatus::Pending,
@@ -290,7 +395,15 @@ fn load(connection: &Connection, id: &str, now: i64) -> Result<StoredPairing> {
         request: store::decode(&encoded)?,
         status,
         membership: membership.as_deref().map(store::decode).transpose()?,
+        protocol,
     })
+}
+
+fn ensure_delegation_supported(stored: &StoredPairing) -> Result<()> {
+    if stored.protocol != Protocol::Delegation as u8 {
+        return Err(RelayError::Forbidden);
+    }
+    Ok(())
 }
 
 fn ensure_pending(stored: &StoredPairing) -> Result<()> {
