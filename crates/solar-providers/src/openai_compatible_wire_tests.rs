@@ -215,3 +215,86 @@ async fn chatgpt_gateway_receives_plain_system_text_without_changing_tools_or_im
         }
     )));
 }
+
+#[tokio::test]
+async fn litellm_alias_downsizes_an_oversized_image_from_earlier_chat_history() {
+    use base64::{Engine as _, prelude::BASE64_STANDARD};
+    use image::{DynamicImage, ImageFormat};
+    use std::io::Cursor;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (_, payload) = read_request(&mut socket).await;
+        let response = concat!(
+            r#"data: {"id":"fixture","model":"switch-target","choices":[{"delta":{"content":"Done"},"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        );
+        socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len(),
+        ).as_bytes()).await.unwrap();
+        payload
+    });
+    let mut original = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(8192, 2)
+        .write_to(&mut original, ImageFormat::Png)
+        .unwrap();
+    let original = original.into_inner();
+    let request = TurnRequest::new(
+        "switch-target",
+        vec![
+            ConversationMessage {
+                role: MessageRole::User,
+                content: MessageContent::MultiPart(vec![
+                    ContentPart::Text("The earlier screenshot".into()),
+                    ContentPart::Image {
+                        data: original.clone(),
+                        mime_type: "image/png".into(),
+                    },
+                ]),
+            },
+            ConversationMessage {
+                role: MessageRole::Assistant,
+                content: MessageContent::Text("Saw it.".into()),
+            },
+            ConversationMessage {
+                role: MessageRole::User,
+                content: MessageContent::Text("Continue with the new model.".into()),
+            },
+        ],
+    );
+    let runtime = OpenAICompatibleRuntime::new(OpenAICompatibleRuntimeConfig {
+        base_url,
+        api_key: None,
+        model: "switch-target".into(),
+        max_output_tokens: None,
+        supports_system_messages: true,
+    })
+    .with_bedrock_images(true);
+    let (_sender, control) = solar_agent_core::turn_control();
+    let stream = runtime.start_turn(request.clone(), control).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), stream.collect::<Vec<_>>())
+        .await
+        .unwrap();
+    let payload = server.await.unwrap();
+    let url = payload["messages"][0]["content"][1]["image_url"]["url"]
+        .as_str()
+        .unwrap();
+    let (_, data) = url.split_once("base64,").unwrap();
+    let data = BASE64_STANDARD.decode(data).unwrap();
+    assert_eq!(image::load_from_memory(&data).unwrap().width(), 8000);
+    assert_eq!(image::load_from_memory(&original).unwrap().width(), 8192);
+    assert_eq!(
+        payload["messages"][0]["content"][0]["text"],
+        "The earlier screenshot"
+    );
+    assert_eq!(
+        payload["messages"][2]["content"],
+        "Continue with the new model."
+    );
+}

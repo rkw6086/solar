@@ -42,7 +42,7 @@ impl ContextProgress {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CompactionAttempt {
     Threshold,
-    Overflow,
+    Overflow { rejected_tokens: u64 },
     Skip,
 }
 
@@ -65,19 +65,35 @@ impl Engine {
         let mut messages = ctx.progress.tail(history)?;
         let model = request.model.as_str();
         let system = request.system_prompt.as_deref().unwrap_or_default();
-        let context = RigContext::new(profile, model, &ctx.progress.summary, &messages)?;
+        let input_limit = self.providers.model_input_limit(profile, model).await;
+        let context = RigContext::with_input_limit(
+            profile,
+            model,
+            &ctx.progress.summary,
+            &messages,
+            input_limit,
+        )?;
         let mut prepared = PreparedContext {
             estimated_tokens: context.estimate(system, &request.tools)?,
             input_limit: context.input_limit(),
             compacted: false,
         };
-        let overflow = attempt == CompactionAttempt::Overflow;
+        let recovery_limit = match attempt {
+            CompactionAttempt::Overflow { rejected_tokens } => {
+                // A rejected estimate provides an upper bound even when the
+                // gateway has no model metadata or its alias overstates the limit.
+                Some((rejected_tokens / 2).min(128_000))
+            }
+            _ => None,
+        };
+        let overflow = recovery_limit.is_some();
         if attempt != CompactionAttempt::Skip
-            && let Some(plan) = context.plan(
+            && let Some(plan) = context.plan_with_recovery_limit(
                 prepared.estimated_tokens,
                 ctx.pending_prompt
                     .map(|index| ctx.progress.pending_prompt(index)),
                 overflow,
+                recovery_limit,
             )
         {
             let folded = plan.messages_folded();
@@ -87,7 +103,8 @@ impl Engine {
             }
             if let Some(summary) = summary {
                 let kept = &messages[folded..];
-                let next = RigContext::new(profile, model, &summary, kept)?;
+                let next =
+                    RigContext::with_input_limit(profile, model, &summary, kept, input_limit)?;
                 let tokens = next.estimate(system, &request.tools)?;
                 if tokens < prepared.estimated_tokens {
                     ctx.progress.apply(folded, summary);
@@ -139,16 +156,16 @@ impl Engine {
         runtime: &Arc<dyn AgentRuntime>,
         plan: &RigCompactionPlan,
     ) -> Option<String> {
-        let first = plan.history_request().ok()?;
         let prefix = plan.turn_prefix_request().ok()?;
         let _slot = self.model_lease(&ctx.token).await.ok()?;
         self.scope_orbits(ctx).ok()?;
-        let history = match first {
-            Some(request) => {
-                Some(crate::context_summary::summarize(runtime, request, &ctx.token).await?)
-            }
-            None => None,
-        };
+        let mut next = 0;
+        let mut history = None;
+        while let Some((end, request)) = plan.history_request(next, history.as_deref()).ok()? {
+            self.scope_orbits(ctx).ok()?;
+            history = Some(crate::context_summary::summarize(runtime, request, &ctx.token).await?);
+            next = end;
+        }
         let prefix = match prefix {
             Some(request) => {
                 Some(crate::context_summary::summarize(runtime, request, &ctx.token).await?)

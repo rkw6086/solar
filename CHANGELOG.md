@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Recalculate the context budget when switching an existing chat to LiteLLM. Compact long model context in smaller Rig requests while retaining the chat transcript and current message.
+- Send size-limited image copies to Claude and LiteLLM, including images already in the conversation. Keep original attachments available in chat.
 - Use Sync and Force Resync under Settings → Solar Relay to check progress and send or receive the shared Sprite list.
 - Open local and remote conversations at the latest message. Remote chats use the same layout as local chats, with a Remote badge.
 - Receive Sprite notifications on paired desktops and open the host’s conversation from the alert.

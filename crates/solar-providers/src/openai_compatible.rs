@@ -8,6 +8,7 @@ use solar_agent_core::{
 };
 
 use crate::http_client::DiagnosticHttpClient;
+use crate::provider_images::{BEDROCK_IMAGES, prepare_images};
 use crate::request::build_completion_request as build_provider_completion_request;
 use crate::stream::start_model_turn as start_provider_model_turn;
 
@@ -37,11 +38,17 @@ pub struct OpenAICompatibleRuntime {
     config: OpenAICompatibleRuntimeConfig,
     descriptor: RuntimeDescriptor,
     reasoning_effort: Option<String>,
+    bedrock_images: bool,
 }
 
 impl OpenAICompatibleRuntime {
     pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
         self.reasoning_effort = effort;
+        self
+    }
+
+    pub(crate) fn with_bedrock_images(mut self, enabled: bool) -> Self {
+        self.bedrock_images = enabled;
         self
     }
 
@@ -56,6 +63,7 @@ impl OpenAICompatibleRuntime {
             config,
             descriptor,
             reasoning_effort: None,
+            bedrock_images: false,
         }
     }
 }
@@ -71,6 +79,11 @@ impl AgentRuntime for OpenAICompatibleRuntime {
         request: TurnRequest,
         control: TurnControl,
     ) -> Result<AgentEventStream, AgentError> {
+        let request = if self.bedrock_images {
+            prepare_images(request, BEDROCK_IMAGES).await?
+        } else {
+            request
+        };
         // An empty key keeps unauthenticated local OpenAI-compatible servers usable.
         let client = openai::OpenAIConfig::new(self.config.api_key.as_deref().unwrap_or_default())
             .with_base_url(&self.config.base_url)

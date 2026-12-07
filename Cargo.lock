@@ -6359,6 +6359,7 @@ dependencies = [
  "cap-std",
  "futures",
  "http",
+ "image",
  "libc",
  "rand 0.8.8",
  "rayon",

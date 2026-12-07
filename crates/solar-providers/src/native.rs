@@ -15,6 +15,7 @@ use crate::anthropic_auth::{
     restore_signed_reasoning_origin, restore_tool_names,
 };
 use crate::http_client::DiagnosticHttpClient;
+use crate::provider_images::{ANTHROPIC_IMAGES, prepare_images};
 use crate::request::build_completion_request;
 use crate::stream::start_model_turn;
 
@@ -224,6 +225,7 @@ impl AgentRuntime for AnthropicRuntime {
         let client = anthropic_client(&credential)
             .map_err(|error| AgentError::new(AgentErrorKind::Configuration, error.to_string()))?;
         let mut model = client.completion(&self.config.model);
+        let request = prepare_images(request, ANTHROPIC_IMAGES).await?;
         let max_output_tokens = request.max_output_tokens.or(self.config.max_output_tokens);
         let mut completion_request = build_completion_request(
             request,

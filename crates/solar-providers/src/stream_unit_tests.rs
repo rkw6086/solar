@@ -71,6 +71,28 @@ fn provider_context_length_string_maps_to_semantic_stop_reason() {
 }
 
 #[test]
+fn gateway_stop_reason_and_rejection_map_to_context_overflow() {
+    for message in [
+        "Provider finish_reason: model_context_window_exceeded",
+        "litellm.ContextWindowExceededError: Model=grok-4.6, Max Input Tokens=500000, Got=721000",
+    ] {
+        let error = CompletionError::Provider(message.into());
+        assert_eq!(
+            completion_error_stop_reason(&error),
+            Some(StopReason::ContextWindowExceeded)
+        );
+        assert_eq!(
+            map_completion_error(error).kind,
+            AgentErrorKind::ContextWindowExceeded
+        );
+    }
+    assert_eq!(
+        completion_error_stop_reason(&CompletionError::Provider("Image exceeds 3.75 MB".into())),
+        None
+    );
+}
+
+#[test]
 fn provider_keepalive_event_is_a_transport_heartbeat() {
     assert!(is_keepalive_event(&serde_json::json!({
         "type": "keepalive",

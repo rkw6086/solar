@@ -1,5 +1,6 @@
 //! Solar-owned credentials and provider construction. Tokens never cross into UI state.
 use crate::credential_store::CredentialStore;
+use crate::gateway_limits::GatewayLimits;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
@@ -144,6 +145,7 @@ pub struct ProviderService {
     reset_lock: Arc<Mutex<()>>,
     client: reqwest::Client,
     storage: Arc<CredentialStore>,
+    gateway_limits: GatewayLimits,
     #[cfg(test)]
     token_override: Option<String>,
 }
@@ -156,6 +158,7 @@ impl ProviderService {
             resetting: Arc::new(AtomicBool::new(false)),
             reset_lock: Arc::new(Mutex::new(())),
             storage,
+            gateway_limits: GatewayLimits::default(),
             #[cfg(test)]
             token_override: None,
             client: reqwest::Client::builder()
@@ -713,15 +716,17 @@ impl ProviderService {
                 } else {
                     None
                 };
-                Ok(Arc::new(OpenAICompatibleRuntime::new(
-                    OpenAICompatibleRuntimeConfig {
+                Ok(Arc::new(
+                    OpenAICompatibleRuntime::new(OpenAICompatibleRuntimeConfig {
                         base_url,
                         api_key: key,
                         model: model.into(),
                         max_output_tokens: None,
                         supports_system_messages: true,
-                    },
-                )))
+                    })
+                    // LiteLLM aliases need not identify their upstream provider.
+                    .with_bedrock_images(profile.kind == ProviderKind::LiteLlm),
+                ))
             }
             ProviderKind::ChatGpt => {
                 let service = self.clone();
@@ -771,6 +776,20 @@ impl ProviderService {
                 ))
             }
         }
+    }
+
+    pub async fn model_input_limit(&self, profile: &ProviderProfile, model: &str) -> Option<u32> {
+        if profile.kind != ProviderKind::LiteLlm {
+            return None;
+        }
+        let endpoint = validate_endpoint(&profile.base_url).ok()?;
+        let key = match self.status(profile).ok()? {
+            true => Some(self.credential(profile).await.ok()?.access_token),
+            false => None,
+        };
+        self.gateway_limits
+            .input_limit(&self.client, &profile.id, &endpoint, key.as_deref(), model)
+            .await
     }
 
     pub async fn discover_models(&self, profile: &ProviderProfile) -> Result<Vec<String>, String> {
@@ -857,6 +876,9 @@ impl ProviderService {
                     .collect();
                 models.sort();
                 models.dedup();
+                if profile.kind == ProviderKind::LiteLlm {
+                    self.gateway_limits.invalidate(&profile.id);
+                }
                 Ok(models)
             }
         }
@@ -1064,7 +1086,7 @@ fn publish_record(
     Ok(())
 }
 
-async fn bounded_json(
+pub(super) async fn bounded_json(
     response: reqwest::Response,
     limit: usize,
 ) -> Result<serde_json::Value, String> {

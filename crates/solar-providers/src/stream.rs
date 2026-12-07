@@ -86,6 +86,7 @@ where
                             let reason = match response.finish_reason() {
                                 Some(rig_core::completion::FinishReason::Length) => StopReason::MaxTokens,
                                 Some(rig_core::completion::FinishReason::ContentFilter) => StopReason::Refusal,
+                                Some(rig_core::completion::FinishReason::Other(reason)) if text_indicates_context_window_exceeded(&reason) => StopReason::ContextWindowExceeded,
                                 Some(rig_core::completion::FinishReason::Other(reason)) if !response.accepts_unknown_finish_reasons() => {
                                     yield Err(map_completion_error(CompletionError::Provider(format!("Provider finish_reason: {reason}"))));
                                     return;
@@ -270,12 +271,16 @@ fn is_keepalive_event(value: &serde_json::Value) -> bool {
 
 fn text_indicates_context_window_exceeded(text: &str) -> bool {
     let normalized = text.to_ascii_lowercase();
-    normalized.contains("modelcontextwindowexceeded")
+    normalized.contains("contextwindowexceeded")
+        || normalized.contains("context_window_exceeded")
         || normalized.contains("context_length_exceeded")
         || normalized.contains("context window")
         || normalized.contains("context length")
         || normalized.contains("too many tokens")
         || normalized.contains("maximum context")
+        || normalized.contains("max input tokens=")
+        || normalized.contains("maximum prompt tokens")
+        || normalized.contains("prompt is too long")
         || normalized.contains("input is too long")
         || (normalized.contains("input exceeds") && normalized.contains("context"))
         || normalized.contains("exceeds the context")

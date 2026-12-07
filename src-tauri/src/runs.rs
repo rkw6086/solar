@@ -1487,7 +1487,9 @@ impl Engine {
                                 return Err(run_context::OVERFLOW_MESSAGE.into());
                             }
                             recovered_overflow = true;
-                            compaction = CompactionAttempt::Overflow;
+                            compaction = CompactionAttempt::Overflow {
+                                rejected_tokens: prepared.estimated_tokens,
+                            };
                             task_event(
                                 &ctx.task,
                                 "info",
@@ -3104,7 +3106,9 @@ mod tests {
                     &profile,
                     &messages,
                     &mut request,
-                    CompactionAttempt::Overflow,
+                    CompactionAttempt::Overflow {
+                        rejected_tokens: 30_000,
+                    },
                 )
                 .await
                 .is_err()
@@ -3120,7 +3124,9 @@ mod tests {
                 &profile,
                 &messages,
                 &mut request,
-                CompactionAttempt::Overflow,
+                CompactionAttempt::Overflow {
+                    rejected_tokens: 30_000,
+                },
             )
             .await
             .unwrap();
