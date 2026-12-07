@@ -7,7 +7,9 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
 };
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags};
+#[cfg(any(feature = "desktop", test))]
+use rusqlite::{TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -21,8 +23,10 @@ use zeroize::{Zeroize, Zeroizing};
 pub(crate) const VAULT_DIRECTORY: &str = "vault";
 const VAULT_DATABASE: &str = "vault.sqlite";
 const KEY_FILE: &str = "master.key";
+#[cfg(any(feature = "desktop", test))]
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_FILE: usize = 2 * 1024 * 1024;
+#[cfg(any(feature = "desktop", test))]
 const MAX_ENTRIES: usize = 128;
 const MAX_BINDINGS: usize = 8;
 const STORAGE_ERROR: &str = "Solar could not access its local secrets vault.";
@@ -58,6 +62,7 @@ impl VaultEntry {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg(any(feature = "desktop", test))]
 pub(crate) struct VaultDraft {
     id: Option<String>,
     name: String,
@@ -242,6 +247,7 @@ impl SecretVault {
             .collect()
     }
 
+    #[cfg(any(feature = "desktop", test))]
     fn save(&self, mut draft: VaultDraft) -> Result<(VaultEntry, Vec<String>), String> {
         let name = normalize_name(&draft.name)?;
         draft.sprite_ids.sort();
@@ -336,6 +342,7 @@ impl SecretVault {
         Ok((entry, affected))
     }
 
+    #[cfg(any(feature = "desktop", test))]
     fn delete(&self, id: &str) -> Result<Vec<String>, String> {
         if !valid_id(id) {
             return Err("Invalid vault entry ID.".into());
@@ -527,6 +534,7 @@ fn normalize_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
+#[cfg(any(feature = "desktop", test))]
 fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut output = [0; N];
     getrandom::fill(&mut output)
@@ -583,8 +591,10 @@ fn find_entry(db: &Connection, key: &str, value: &str) -> Result<Option<SealedEn
         .transpose()
 }
 
+#[cfg(any(feature = "desktop", test))]
 type DraftPayload = (Option<String>, Option<Zeroizing<Vec<u8>>>);
 
+#[cfg(any(feature = "desktop", test))]
 fn draft_payload(draft: &VaultDraft, prior: Option<&SealedEntry>) -> Result<DraftPayload, String> {
     match draft.kind {
         VaultKind::Text => {
