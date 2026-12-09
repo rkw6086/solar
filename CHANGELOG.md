@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Fix vault startup when macOS supplies a storage path through a system directory alias.
 - Use the Skills library to share reusable Markdown instructions across the Solar System, selected Sprites, or selected projects.
 - Copy a pairing link from an approved Relay device. Updated Relays let approved desktop and mobile devices review and approve new pairings.
 - Give the Relay connection more room and separate Relay, model providers, and MCP tools on Connections.

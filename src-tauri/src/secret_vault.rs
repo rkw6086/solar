@@ -114,6 +114,13 @@ pub(crate) struct SecretVault {
 
 impl SecretVault {
     pub(crate) fn open(data_dir: &Path) -> Result<Self, String> {
+        // SQLite's Unix VFS rejects symlinks anywhere in a NOFOLLOW path.
+        // Resolve OS aliases such as macOS's /var before appending the vault
+        // directory, which must itself still pass the no-symlink checks.
+        #[cfg(unix)]
+        let data_dir = data_dir
+            .canonicalize()
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
         let path = data_dir.join(VAULT_DIRECTORY);
         crate::profile_config::secure_directory(&path).map_err(|_| STORAGE_ERROR.to_owned())?;
         #[cfg(unix)]
@@ -1064,6 +1071,51 @@ mod tests {
         symlink(&original, path.join(KEY_FILE)).unwrap();
         assert!(vault.resolve(&["alpha".into()], &["TOKEN".into()]).is_err());
         assert_eq!(std::fs::metadata(&original).unwrap().len(), 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_under_an_aliased_parent_reopens_the_same_vault() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        let profile = real.join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let alias = root.path().join("alias");
+        symlink(&real, &alias).unwrap();
+
+        let vault = SecretVault::open(&alias.join("profile")).unwrap();
+        let (saved, _) = vault
+            .save(text_secret("TOKEN", "synthetic-vault-value", &["alpha"]))
+            .unwrap();
+        drop(vault);
+
+        let vault = SecretVault::open(&profile).unwrap();
+        assert_eq!(vault.available_for(&["alpha".into()]).unwrap(), [saved]);
+        assert!(matches!(
+            &vault.resolve(&["alpha".into()], &["TOKEN".into()]).unwrap()[0].secret,
+            VaultSecret::Text(value) if value.as_str() == "synthetic-vault-value"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_vault_directory_and_database_stay_blocked() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let vault_path = root.path().join(VAULT_DIRECTORY);
+        symlink(elsewhere.path(), &vault_path).unwrap();
+        assert!(SecretVault::open(root.path()).is_err());
+        assert!(!elsewhere.path().join(VAULT_DATABASE).exists());
+
+        std::fs::remove_file(&vault_path).unwrap();
+        std::fs::create_dir(&vault_path).unwrap();
+        let target = elsewhere.path().join("other-db");
+        std::fs::write(&target, b"unrelated file").unwrap();
+        symlink(&target, vault_path.join(VAULT_DATABASE)).unwrap();
+        assert!(SecretVault::open(root.path()).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"unrelated file");
     }
 
     #[cfg(unix)]
