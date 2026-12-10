@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { packageNames, updateNames, updateMarker, PACKAGE_MARKER } from './ci/release-channels.mjs';
+import { packageNames, mobileNames, updateNames, updateMarker, PACKAGE_MARKER, MOBILE_MARKER } from './ci/release-channels.mjs';
 import { checkGitHubBuild, githubContext } from './ci/check-github-build.mjs';
 const sha = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
@@ -13,6 +13,13 @@ const base = { GITHUB_SERVER_URL:'https://github.com', GITHUB_REPOSITORY:'rkw608
   GITHUB_TOKEN:'test-token', SOLAR_JOB_ID:'123-1' };
 const beta = (commit=previous) => ({id:7,tag_name:'beta',prerelease:true,draft:false,target_commitish:commit,
   body:`<!-- solar-beta:v1 commit=${commit} -->\n${PACKAGE_MARKER}\n${updateMarker(`beta_${commit}`)}`,assets:[...[...packageNames(`beta_${commit}`),`Solar_beta_${commit}_aarch64.app.tar.gz`,...updateNames(`beta_${commit}`)].map(name=>({name,size:123})),{name:'SHA256SUMS',size:100}]});
+function betaWithMobile(commit = previous) {
+  const release = beta(commit);
+  return { ...release,
+    body: release.body + '\n' + MOBILE_MARKER,
+    assets: [...release.assets, ...mobileNames(`beta_${commit}`).map(name => ({ name, size: 123 }))],
+  };
+}
 async function fixture(run, { env: extra={}, current=null, head=sha, dirty=false, tags='0.1.0\n0.1.3', event={}, foreignTag=null, stages=[], remoteReleaseTag=sha }={}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(),'solar-github-test-'));
   const env = {...base, RUNNER_TEMP:directory, GITHUB_OUTPUT:path.join(directory,'output'),GITHUB_ENV:path.join(directory,'env'),...extra};
@@ -78,11 +85,15 @@ test('manual beta creates bounded notes and exact source outputs',async()=>fixtu
   assert.ok(calls.includes('/branches/main'));
 },{current:beta(),tags:'0.1.0\n0.1.3\nbeta\nbeta-stage-old'}));
 test('unchanged healthy push beta skips while manual rebuilds',async()=>{
-  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,false),{current:beta(sha),...mainPush});
-  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current:beta(sha)});
+  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,false),{current:betaWithMobile(sha),...mainPush});
+  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current:betaWithMobile(sha)});
 });
-test('missing beta attachment repairs an unchanged push source',async()=>{
-  const current=beta(sha);current.assets.pop();
+test('missing mobile beta attachment repairs an unchanged push source',async()=>{
+  const current=betaWithMobile(sha);current.assets.pop();
+  await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current,...mainPush});
+});
+test('same-source desktop-only beta is rebuilt with both mobile downloads',async()=>{
+  const current=beta(sha);
   await fixture(async options=>assert.equal((await checkGitHubBuild(options)).build,true),{current,...mainPush});
 });
 test('same-source legacy macOS beta is rebuilt with all platform packages',async()=>{
@@ -133,6 +144,19 @@ test('owned staged beta recovers its orphan alias after interrupted cutover',asy
   await fixture(async options=>assert.rejects(checkGitHubBuild(options),/unowned beta/),{foreignTag:previous,stages:[stage]});
 });
 
+test('an interrupted mobile beta stage requires both marked downloads for recovery', async () => {
+  const stagedBeta = betaWithMobile(sha);
+  const stage = { ...stagedBeta, id: 10,
+    tag_name: `beta-stage-${sha}-0123456789abcdef`,
+    body: `${stagedBeta.body}\n<!-- solar-beta-transition:v1 previous=${previous} release=7 -->`,
+  };
+  await fixture(async options => assert.equal((await checkGitHubBuild(options)).previousId, '10'),
+    { foreignTag: previous, stages: [stage] });
+  stage.assets.pop();
+  await fixture(async options => assert.rejects(checkGitHubBuild(options), /unowned beta/),
+    { foreignTag: previous, stages: [stage] });
+});
+
 test('legacy orphan stage is recognized but incomplete current-platform stage is rejected',async()=>{
   const stage={...beta(sha),id:10,tag_name:`beta-stage-${sha}-0123456789abcdef`,
     body:`<!-- solar-beta:v1 commit=${sha} -->\n<!-- solar-beta-transition:v1 previous=${previous} release=7 -->`};
@@ -150,9 +174,16 @@ test('main has one beta package trigger and publication cannot be cancelled by a
   assert.match(triggers, /\n  workflow_dispatch:/);
   assert.doesNotMatch(triggers, /\bschedule:/);
   assert.doesNotMatch(desktop, /^  push:/m, 'desktop packages build through the release workflow on push');
+  const mobile = workflow.slice(workflow.indexOf('\n  mobile:\n'), workflow.indexOf('\n  packages:\n'));
+  assert.match(mobile, /needs\.prepare\.outputs\.channel == 'beta'/);
+  assert.doesNotMatch(mobile, /github\.event_name == 'push'/, 'manual beta builds must also build mobile packages');
   const packages = workflow.slice(workflow.indexOf('\n  packages:\n'), workflow.indexOf('\n  publish:\n'));
   assert.match(packages, /cancel-in-progress:.*channel == 'beta'/);
   const publish = workflow.slice(workflow.indexOf('\n  publish:\n'));
   assert.match(publish, /group: solar-publication\n      queue: max\n      cancel-in-progress: false/);
+  assert.match(publish, /needs: \[[^\]]*\bmobile\b/);
   assert.match(publish, /needs\.packages\.result == 'success'/);
+  assert.match(publish, /needs\.prepare\.outputs\.channel != 'beta' \|\| needs\.mobile\.result == 'success'/);
+  assert.match(publish, /--name solar-relay-android-beta/);
+  assert.match(publish, /--name solar-relay-ios-simulator/);
 });

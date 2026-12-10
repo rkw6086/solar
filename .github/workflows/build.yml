@@ -118,8 +118,7 @@ jobs:
     needs: prepare
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.build == 'true' &&
-          github.repository == 'rkw6086/solar' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' && !github.event.deleted }}
+          github.repository == 'rkw6086/solar' && needs.prepare.outputs.channel == 'beta' }}
     uses: ./.github/workflows/mobile-builds.yml
     with:
       source-sha: ${{ needs.prepare.outputs.sha }}
@@ -153,11 +152,12 @@ jobs:
       group: solar-publication
       queue: max
       cancel-in-progress: false
-    needs: [prepare, packages]
+    needs: [prepare, packages, mobile]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.packages.result == 'success' &&
           github.repository == 'rkw6086/solar' && github.event_name != 'pull_request' &&
-          needs.prepare.outputs.build == 'true' && needs.prepare.outputs.channel != 'ci' }}
+          needs.prepare.outputs.build == 'true' && needs.prepare.outputs.channel != 'ci' &&
+          (needs.prepare.outputs.channel != 'beta' || needs.mobile.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -206,6 +206,10 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-macos --dir "$SOLAR_RELEASE_DIR/macos"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-windows --dir "$SOLAR_RELEASE_DIR/windows"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-linux --dir "$SOLAR_RELEASE_DIR/linux"
+          if [[ "$SOLAR_BUILD_CHANNEL" == beta ]]; then
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-relay-android-beta --dir "$SOLAR_RELEASE_DIR/android"
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-relay-ios-simulator --dir "$SOLAR_RELEASE_DIR/ios-simulator"
+          fi
       - name: Verify and combine platform packages
         run: python3 scripts/ci/collect-release-packages.py
       - name: Collect release notes

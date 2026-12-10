@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from release_packages import PackageError, package_names, payload_names, update_names, parse_checksums, regular_file
+from release_packages import PackageError, mobile_names, package_names, payload_names, update_names, parse_checksums, regular_file
 from signed_updates import (MAX_MANIFEST, MAX_SIGNATURE, UPDATE_MARKER, UpdateError,
                             create_update_files, manifest_marker, validate_manifest)
 
@@ -34,6 +34,7 @@ COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STAGE = re.compile(r"beta-stage-([0-9a-f]{40}|[0-9a-f]{64})-[0-9a-f]{16}\Z")
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_MARKER = "<!-- solar-packages:v1 platforms=macos,windows,linux -->"
+MOBILE_MARKER = "<!-- solar-mobile:v1 platforms=android,ios-simulator -->"
 BETA_NAME = "Solar Beta"
 
 
@@ -395,6 +396,8 @@ def file_digest(path):
 def release_files(config):
     identity = "beta_" + config.commit if config.channel == "beta" else config.version
     names = payload_names(identity)
+    if config.channel == "beta":
+        names = (*names, *mobile_names(identity))
     paths = [config.directory / name for name in (*names, "SHA256SUMS")]
     try:
         for path in paths:
@@ -528,7 +531,15 @@ def local_assets(client, release, files, complete=False):
     return found
 
 
-def remote_healthy(client, release, allow_legacy=True):
+def mobile_inventory(release, channel):
+    body = release.get("body", "")
+    count = body.count("<!-- solar-mobile:")
+    if count and (count != 1 or channel != "beta" or MOBILE_MARKER not in body.splitlines()):
+        raise PublishError("Published mobile package inventory marker is invalid.")
+    return count == 1
+
+
+def remote_healthy(client, release, allow_legacy=True, require_mobile=False):
     identity = owned_identity(release)
     if identity is None or release.get("draft"):
         raise PublishError("Retention requires a published Solar-owned replacement.")
@@ -538,22 +549,31 @@ def remote_healthy(client, release, allow_legacy=True):
     artifact_identity = "beta_" + commit if channel == "beta" else tag
     names = package_names(artifact_identity)
     assets = release_assets(client, release)
+    has_mobile = mobile_inventory(release, channel)
+    if require_mobile and not has_mobile:
+        raise PublishError("Published beta is missing its mobile package inventory marker.")
     # Historical macOS-only releases remain valid retention targets. New
     # publication must always prove the complete four-platform-package set.
     markers = release.get("body", "").count(PACKAGE_MARKER)
     if markers > 1:
         raise PublishError("Published package inventory marker is ambiguous.")
+    if has_mobile and markers != 1:
+        raise PublishError("Published mobile packages require the desktop package inventory marker.")
     update_markers = UPDATE_MARKER.findall(release.get("body", ""))
     if len(update_markers) > 1 or release.get("body", "").count("<!-- solar-update:") != len(update_markers):
         raise PublishError("Published update inventory marker is ambiguous.")
     expected = {*payload_names(artifact_identity), *update_names(artifact_identity)}
     legacy = allow_legacy and not update_markers
     if legacy:
+        if has_mobile:
+            raise PublishError("Published mobile packages require the signed update inventory.")
         expected = set(names)
         if markers == 0 and set(assets) == {names[0], "SHA256SUMS"}:
             expected = {names[0]}
     elif update_markers != [update_names(artifact_identity)]:
         raise PublishError("Published update inventory marker differs from its release.")
+    if has_mobile:
+        expected.update(mobile_names(artifact_identity))
     if set(assets) != expected | {"SHA256SUMS"}:
         raise PublishError("Published replacement does not have its exact package inventory.")
     checksum = assets["SHA256SUMS"]
@@ -598,10 +618,15 @@ def remote_healthy(client, release, allow_legacy=True):
 def release_body(config, notes):
     marker = (f"<!-- solar-beta:v1 commit={config.commit} -->" if config.channel == "beta"
               else f"<!-- solar-release:v1 tag={config.tag} commit={config.commit} -->")
+    mobile = ("\n\nThe debug-signed Android ARM64 APK installs directly on compatible Android devices. "
+              "The iOS ZIP runs in the iOS Simulator on an Apple Silicon Mac. "
+              "If you run an older desktop beta, install the desktop package from Assets once to resume automatic updates."
+              if config.channel == "beta" else "")
+    inventory = PACKAGE_MARKER + ("\n" + MOBILE_MARKER if config.channel == "beta" else "")
     return (notes.strip() + "\n\nDownload the installer for your platform below. The macOS DMG is signed and notarized. "
-            "Windows and Linux are previews with [platform limitations](https://github.com/rkw6086/solar/blob/main/docs/desktop-builds.md); "
-            "the Windows installer is unsigned. Verify your download with SHA256SUMS.\n\n"
-            + f"Source commit: `{config.commit}`\n\n{marker}\n{PACKAGE_MARKER}\n"
+            "Windows and Linux are previews with [platform limitations](https://github.com/rkw6086/solar/blob/main/docs/desktop-builds.md). "
+            "The Windows installer is unsigned. Verify your download with SHA256SUMS." + mobile + "\n\n"
+            + f"Source commit: `{config.commit}`\n\n{marker}\n{inventory}\n"
             + manifest_marker("beta_" + config.commit if config.channel == "beta" else config.version))
 
 
@@ -639,6 +664,8 @@ def delete_owned_release(client, release, before_delete=None):
     channel, commit = identity
     artifact_identity = "beta_" + commit if channel == "beta" else release["tag_name"]
     allowed = {"SHA256SUMS", *payload_names(artifact_identity), *update_names(artifact_identity)}
+    if mobile_inventory(current, channel):
+        allowed.update(mobile_names(artifact_identity))
     if not set(release_assets(client, current)) <= allowed:
         raise PublishError("Release has unrecognized attachments; retention stopped.")
     before_tag = client.request("GET", tag_path(release["tag_name"]), missing_ok=True)
@@ -732,7 +759,8 @@ def retain_latest(client, current_full_id=None):
         remote_healthy(client, latest, allow_legacy=latest["id"] != current_full_id)
     beta = client.request("GET", release_path("beta"), missing_ok=True)
     if beta is not None:
-        remote_healthy(client, beta, allow_legacy=beta["id"] != current_full_id)
+        remote_healthy(client, beta, allow_legacy=beta["id"] != current_full_id,
+                       require_mobile=beta["id"] == current_full_id)
     def check_replacements():
         # A manual edit/deletion outside the serialized native workflow must
         # stop pruning rather than leave the user without verified downloads.
@@ -745,7 +773,8 @@ def retain_latest(client, current_full_id=None):
             current_beta = client.request("GET", release_path("beta"), missing_ok=True)
             if current_beta is None or current_beta.get("id") != beta["id"] or owned_identity(current_beta) != owned_identity(beta):
                 raise PublishError("Retained beta release changed before cleanup; retention stopped.")
-            remote_healthy(client, current_beta, allow_legacy=current_beta["id"] != current_full_id)
+            remote_healthy(client, current_beta, allow_legacy=current_beta["id"] != current_full_id,
+                           require_mobile=current_beta["id"] == current_full_id)
 
     for release in releases:
         identity = owned_identity(release)
@@ -867,7 +896,7 @@ def publish_beta(config, client, files, notes):
             if config.previous_beta != config.commit:
                 raise PublishError("A different beta for this source is already published; stale retry stopped.") from None
         else:
-            remote_healthy(client, existing, allow_legacy=False)
+            remote_healthy(client, existing, allow_legacy=False, require_mobile=True)
             if existing.get("name") != BETA_NAME:
                 existing = client.request("PATCH", f"/releases/{existing['id']}", body={"name": BETA_NAME})
             retain_latest(client, current_full_id=existing["id"])
@@ -888,7 +917,7 @@ def publish_beta(config, client, files, notes):
         stage = client.request("PATCH", f"/releases/{stage['id']}", body={"draft": False})
     require_owned(stage, "beta", config.commit, stage_tag)
     local_assets(client, stage, files, complete=True)
-    remote_healthy(client, stage, allow_legacy=False)
+    remote_healthy(client, stage, allow_legacy=False, require_mobile=True)
     # The new public staged download is healthy before removing any old beta
     # assets. The beta URL can briefly be
     # absent during this verified cutover; numeric version tags never move.
@@ -916,7 +945,7 @@ def publish_beta(config, client, files, notes):
         })
         require_owned(release, "beta", config.commit, "beta")
         local_assets(client, release, files, complete=True)
-        remote_healthy(client, release, allow_legacy=False)
+        remote_healthy(client, release, allow_legacy=False, require_mobile=True)
     try:
         client.require_fresh()
         cleanup_stage_tag(client, stage_tag, config.commit)

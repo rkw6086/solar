@@ -81,7 +81,10 @@ class FakeGitHub:
                          version=tag if channel == 'release' else self.config.version)
         release = {'id': self.next_release, 'tag_name': tag, 'target_commitish': commit,
                    'draft': draft, 'prerelease': channel == 'beta',
-                   'body': MODULE.release_body(config, '- Test release.').replace('\n' + MODULE.PACKAGE_MARKER, '').replace('\n' + MODULE.manifest_marker('beta_' + commit if channel == 'beta' else tag), '')}
+                   'body': (MODULE.release_body(config, '- Test release.')
+                            .replace('\n' + MODULE.PACKAGE_MARKER, '')
+                            .replace('\n' + MODULE.MOBILE_MARKER, '')
+                            .replace('\n' + MODULE.manifest_marker('beta_' + commit if channel == 'beta' else tag), ''))}
         self.next_release += 1
         self.releases[release['id']] = release
         self.tags[tag] = commit
@@ -228,7 +231,10 @@ class PublishTests(unittest.TestCase):
 
     def make_files(self, config, data=b'signed-and-notarized-test-image'):
         identity = 'beta_' + config.commit if config.channel == 'beta' else config.version
-        self.packages = [self.directory / name for name in MODULE.payload_names(identity)]
+        names = MODULE.payload_names(identity)
+        if config.channel == 'beta':
+            names += MODULE.mobile_names(identity)
+        self.packages = [self.directory / name for name in names]
         self.dmg = self.packages[0]
         for index, path in enumerate(self.packages):
             path.write_bytes(data + bytes([index]))
@@ -242,20 +248,26 @@ class PublishTests(unittest.TestCase):
         if previous:
             return self.client.add_release('beta', previous, channel='beta')
 
-    def signed_beta(self, commit):
+    def signed_beta(self, commit, *, mobile=False):
         directory = self.directory / ('signed-' + commit)
         directory.mkdir()
         config = replace(self.config, directory=directory, tag='beta', channel='beta', commit=commit)
-        names = MODULE.payload_names('beta_' + commit)
+        identity = 'beta_' + commit
+        names = MODULE.payload_names(identity)
+        if mobile:
+            names += MODULE.mobile_names(identity)
         for name in names:
             (directory / name).write_bytes(('signed fixture ' + name).encode())
         (directory / 'SHA256SUMS').write_text(''.join(
             hashlib.sha256((directory / name).read_bytes()).hexdigest() + '  ' + name + '\n'
             for name in names))
-        files = MODULE.release_files(config)
+        files = {name: (directory / name, MODULE.file_digest(directory / name))
+                 for name in (*names, 'SHA256SUMS')}
         MODULE.create_update_files(config, files, '- A previously published beta.')
         release = self.client.add_release('beta', commit, channel='beta')
         release['body'] = MODULE.release_body(config, '- A previously published beta.')
+        if not mobile:
+            release['body'] = release['body'].replace('\n' + MODULE.MOBILE_MARKER, '')
         self.client.asset_lists[release['id']] = []
         for path, _ in files.values():
             self.client.store(path, release_id=release['id'])
@@ -468,8 +480,64 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.client.tags['0.1.3'], self.config.commit)
         self.assertNotIn(old['id'], self.client.releases)
         self.assertEqual(set(r['tag_name'] for r in self.client.releases.values()), {'0.1.3', 'beta'})
+        self.assertIn(MODULE.MOBILE_MARKER, beta['body'].splitlines())
+        self.assertIn('install the desktop package from Assets once to resume automatic updates', beta['body'])
+        assets = {asset['name']: asset for asset in self.client.stored}
+        self.assertEqual(set(assets), {path.name for path in self.packages}
+                         | {'SHA256SUMS', *MODULE.update_names('beta_' + self.config.commit)})
+        for name in MODULE.mobile_names('beta_' + self.config.commit):
+            self.assertIn(hashlib.sha256(assets[name]['payload']).hexdigest().encode() + b'  ' + name.encode(),
+                          assets['SHA256SUMS']['payload'].splitlines())
         delete = self.client.events.index(('DELETE', f"/releases/{old['id']}"))
         self.assertGreater(sum(kind == 'download' for kind, _ in self.client.events[:delete]), 1)
+
+    def test_missing_or_corrupt_mobile_package_is_rejected_before_remote_writes(self):
+        self.beta()
+        for path in self.packages[-2:]:
+            raw = path.read_bytes()
+            with self.subTest(name=path.name):
+                path.unlink()
+                with self.assertRaisesRegex(MODULE.PublishError, 'package file'):
+                    self.publish()
+                path.write_bytes(b'corrupt mobile package')
+                with self.assertRaisesRegex(MODULE.PublishError, 'SHA256SUMS'):
+                    self.publish()
+                path.write_bytes(raw)
+        self.assertEqual(self.client.calls, [])
+
+    def test_mobile_release_requires_exact_signed_package_inventory(self):
+        self.beta()
+        self.publish()
+        release = self.client.release
+        original = release['body']
+        for changed in (
+            original.replace(MODULE.PACKAGE_MARKER + '\n', ''),
+            original.replace(MODULE.MOBILE_MARKER + '\n', ''),
+            original.replace(MODULE.MOBILE_MARKER + '\n', '<!-- solar-mobile:v1 platforms=android -->\n'),
+            original + '\n' + MODULE.MOBILE_MARKER,
+            '\n'.join(line for line in original.splitlines() if not line.startswith('<!-- solar-update:')),
+        ):
+            with self.subTest(body=changed):
+                release['body'] = changed
+                with self.assertRaises(MODULE.PublishError):
+                    MODULE.remote_healthy(self.client, release, require_mobile=True)
+        release['body'] = original
+        mobile_name = MODULE.mobile_names('beta_' + self.config.commit)[0]
+        missing = next(asset for asset in self.client.stored if asset['name'] == mobile_name)
+        self.client.stored.remove(missing)
+        with self.assertRaisesRegex(MODULE.PublishError, 'exact package inventory'):
+            MODULE.remote_healthy(self.client, release, require_mobile=True)
+
+    def test_next_beta_can_retire_a_previous_verified_mobile_release(self):
+        self.beta(None)
+        previous = 'b' * 40
+        old = self.signed_beta(previous, mobile=True)
+        self.config = replace(self.config, previous_beta=previous, previous_beta_release_id=old['id'])
+        self.client.config = self.config
+        self.publish()
+        self.assertNotIn(old['id'], self.client.releases)
+        self.assertEqual(self.client.release['target_commitish'], self.config.commit)
+        MODULE.remote_healthy(self.client, self.client.release, require_mobile=True)
 
     def test_first_beta_can_publish_without_previous_beta(self):
         self.beta(None)

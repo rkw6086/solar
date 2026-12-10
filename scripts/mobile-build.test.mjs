@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidSdkConfiguration } from "./mobile-build.mjs";
+import { androidSdkConfiguration, mobileArtifact } from "./mobile-build.mjs";
 
 test("Android initialization pins only SDK fields and preserves generated project settings", () => {
   const source = "android {\n    compileSdk = 37\n    defaultConfig {\n        targetSdk = 37\n        minSdk = 24\n        applicationId = \"net.solar.orbits\"\n    }\n}\n";
@@ -13,4 +13,24 @@ test("an unexpected Android project template fails instead of silently building 
   assert.throws(() => androidSdkConfiguration("compileSdk = 37\n"), /targetSdk/);
   assert.throws(() => androidSdkConfiguration("compileSdk = 37\ncompileSdk = 37\ntargetSdk = 37\n"), /compileSdk/);
   assert.throws(() => androidSdkConfiguration("", 0), /valid Android SDK/);
+});
+
+test("release mobile archives identify the same source and target as desktop packages", () => {
+  const source = "a".repeat(40);
+  const beta = { channel: "beta", source, arch: "arm64" };
+  const android = mobileArtifact("android", "1.0.9", beta);
+  const ios = mobileArtifact("ios", "1.0.9", beta);
+  assert.deepEqual(android, {
+    name: "Solar_beta_" + source + "_android-arm64.apk",
+    info: { version: "1.0.9", source, channel: "beta", target: "aarch64-linux-android", signed: true,
+      packages: ["Solar_beta_" + source + "_android-arm64.apk"] },
+  });
+  assert.deepEqual(ios, {
+    name: "Solar_beta_" + source + "_ios-simulator.zip",
+    info: { version: "1.0.9", source, channel: "beta", target: "aarch64-apple-ios-sim", signed: false,
+      packages: ["Solar_beta_" + source + "_ios-simulator.zip"] },
+  });
+  assert.throws(() => mobileArtifact("ios", "1.0.9", { ...beta, arch: "x64" }), /ARM64/);
+  assert.throws(() => mobileArtifact("android", "1.0.9", { ...beta, source: "" }), /source commit/);
+  assert.deepEqual(mobileArtifact("android", "1.0.9", {}), { name: "Solar-Relay-beta-1.0.9-arm64.apk" });
 });

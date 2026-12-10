@@ -14,10 +14,15 @@ export function previousBeta(current) {
 }
 
 export const PACKAGE_MARKER = '<!-- solar-packages:v1 platforms=macos,windows,linux -->';
+export const MOBILE_MARKER = '<!-- solar-mobile:v1 platforms=android,ios-simulator -->';
 
 export function packageNames(identity) {
   return [`Solar_${identity}_aarch64.dmg`, `Solar_${identity}_x64-setup.exe`,
     `Solar_${identity}_amd64.deb`, `Solar_${identity}_x86_64.AppImage`];
+}
+
+export function mobileNames(identity) {
+  return [`Solar_${identity}_android-arm64.apk`, `Solar_${identity}_ios-simulator.zip`];
 }
 
 export function updateNames(identity) {
@@ -29,17 +34,24 @@ export function updateMarker(identity) {
   return `<!-- solar-update:v1 manifest=${manifest} signature=${signature} -->`;
 }
 
-export function completePackageInventory(current, identity, { allowLegacy = false } = {}) {
+export function completePackageInventory(current, identity, { allowLegacy = false, requireMobile = false } = {}) {
   const packages = packageNames(identity);
-  const markerCount = (current?.body ?? '').split(PACKAGE_MARKER).length - 1;
+  const body = current?.body ?? '';
+  const markerCount = body.split(PACKAGE_MARKER).length - 1;
   if (markerCount > 1) return false;
-  const updates = (current?.body ?? '').split('<!-- solar-update:').length - 1;
+  const updates = body.split('<!-- solar-update:').length - 1;
   if (updates > 1) return false;
   const legacy = allowLegacy && updates === 0;
-  if (!legacy && (updates !== 1 || !(current?.body ?? '').includes(updateMarker(identity)))) return false;
+  if (!legacy && (updates !== 1 || !body.includes(updateMarker(identity)))) return false;
+  const mobileMarkers = body.split('<!-- solar-mobile:').length - 1;
+  const hasMobile = body.split(/\r?\n/).includes(MOBILE_MARKER);
+  if (mobileMarkers !== Number(hasMobile)
+    || (hasMobile && (legacy || markerCount !== 1 || !identity.startsWith('beta_')))
+    || (requireMobile && !hasMobile)) return false;
   const macOnly = legacy && markerCount === 0 && current?.assets?.length === 2;
   const names = new Set([...(macOnly ? packages.slice(0, 1) : packages),
-    ...(!legacy ? [`Solar_${identity}_aarch64.app.tar.gz`, ...updateNames(identity)] : []), 'SHA256SUMS']);
+    ...(!legacy ? [`Solar_${identity}_aarch64.app.tar.gz`, ...updateNames(identity)] : []),
+    ...(hasMobile ? mobileNames(identity) : []), 'SHA256SUMS']);
   return current?.assets?.length === names.size && current.assets.every((asset) =>
     names.delete(asset.name) && Number.isSafeInteger(asset.size) && asset.size > 0
     && asset.size <= (asset.name === 'SHA256SUMS' ? 4096 : 512 * 1024 * 1024))
@@ -48,7 +60,7 @@ export function completePackageInventory(current, identity, { allowLegacy = fals
 
 export function betaNeedsBuild(eventName, current, tag, sha) {
   const previous = previousBeta(current);
-  return !(eventName === 'push' && previous === sha && completePackageInventory(current, `beta_${sha}`)
+  return !(eventName === 'push' && previous === sha && completePackageInventory(current, `beta_${sha}`, { requireMobile: true })
     && tag?.commit?.sha === sha && current.target_commitish === sha);
 }
 

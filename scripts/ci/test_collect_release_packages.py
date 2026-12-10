@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release_packages import PackageError, payload_names
+from release_packages import PackageError, mobile_names, payload_names
 
 SPEC = importlib.util.spec_from_file_location("collect_release_packages", Path(__file__).with_name("collect-release-packages.py"))
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -30,6 +30,11 @@ class CollectionTests(unittest.TestCase):
         self.groups = (("macos", "aarch64-apple-darwin", True, (self.names[0], self.names[4])),
                        ("windows", "x86_64-pc-windows-msvc", False, self.names[1:2]),
                        ("linux", "x86_64-unknown-linux-gnu", False, self.names[2:4]))
+        if self.env["SOLAR_BUILD_CHANNEL"] == "beta":
+            android, ios = mobile_names(identity)
+            self.names += (android, ios)
+            self.groups += (("android", "aarch64-linux-android", True, (android,)),
+                            ("ios-simulator", "aarch64-apple-ios-sim", False, (ios,)))
         for folder, target, signed, packages in self.groups:
             directory = self.root / folder
             directory.mkdir(exist_ok=True)
@@ -57,10 +62,30 @@ class CollectionTests(unittest.TestCase):
             self.root = Path(directory)
             self.env.update(SOLAR_RELEASE_DIR=directory, SOLAR_BUILD_CHANNEL="beta", SOLAR_BETA_ID="a" * 40)
             self.populate()
-            MODULE.collect(self.env)
+            self.assertEqual(MODULE.collect(self.env), self.names)
+            self.assertEqual(MODULE.collect(self.env), self.names)
             self.assertTrue(all("beta_" + "a" * 40 in name for name in self.names))
+            self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 7)
+            for name in mobile_names("beta_" + "a" * 40):
+                self.assertTrue((self.root / name).is_file())
             with self.assertRaises(PackageError):
                 MODULE.collect({**self.env, "SOLAR_BETA_ID": "b" * 40})
+
+    def test_beta_rejects_missing_or_mismatched_mobile_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            self.env.update(SOLAR_RELEASE_DIR=directory, SOLAR_BUILD_CHANNEL="beta", SOLAR_BETA_ID="a" * 40)
+            self.populate()
+            metadata = self.root / "ios-simulator" / "BUILD-INFO.json"
+            info = json.loads(metadata.read_text())
+            metadata.write_text(json.dumps({**info, "source": "b" * 40}))
+            with self.assertRaisesRegex(PackageError, "metadata does not match"):
+                MODULE.collect(self.env)
+            metadata.write_text(json.dumps(info))
+            (self.root / "android" / self.names[5]).unlink()
+            with self.assertRaisesRegex(PackageError, "inventory differs"):
+                MODULE.collect(self.env)
+            self.assertFalse((self.root / "SHA256SUMS").exists())
 
     def test_missing_platform_is_rejected_before_output(self):
         (self.root / "linux" / self.names[3]).unlink()

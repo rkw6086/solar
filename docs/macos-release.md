@@ -16,9 +16,13 @@ Stable and beta publication share one queue. A new push leaves an active publica
 
 The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Releases also include the signed-and-stapled Mac app in `Solar_IDENTITY_aarch64.app.tar.gz` for in-app updates, plus `Solar_Update_IDENTITY.json` and its `.sig` signature. A combined `SHA256SUMS` covers all installers, the Mac update archive, and both metadata files. The publisher checks platform build metadata, signatures, and every checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
 
+Solar Beta includes an Android ARM64 beta APK and an Apple Silicon iOS Simulator archive under **Assets**. The release's `SHA256SUMS` includes both files. The Android APK uses a debug signature. The iOS archive runs in Simulator, and physical devices require a signed build. Installation and build instructions are in the [mobile guide](mobile.md).
+
 ## In-app updates
 
 Solar's updater stays on the installed channel: tagged releases notify only for a higher Semantic Version tag, and beta releases notify only when the published beta has a different source commit. A rebuild of the same beta commit does not create another update notification. Development builds do not replace themselves with public releases.
+
+If your installed desktop beta reports an invalid release inventory after mobile assets are added, install the new desktop beta package manually once. Updated desktop betas accept both beta layouts and keep verifying the signed desktop update payloads.
 
 The release publisher signs every updater payload and the complete update manifest with the dedicated Solar update key. The manifest binds its channel, version, source commit, publication date, exact payload URLs, sizes, and hashes. The app verifies this signature before reading the update information, then verifies the downloaded payload again before installing. Tauri signatures also bind the application version to prevent relabeling an older signed payload as a newer one.
 

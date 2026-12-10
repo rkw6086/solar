@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -55,8 +55,26 @@ function products(directory, suffix) {
   });
 }
 
-function checksum(path) {
-  writeFileSync(join(dirname(path), "SHA256SUMS"), `${createHash("sha256").update(readFileSync(path)).digest("hex")}  ${path.split(/[\\/]/).at(-1)}\n`);
+export function mobileArtifact(platform, version, { channel, source, arch }) {
+  const isAndroid = platform === "android";
+  if (channel !== "beta") {
+    return { name: isAndroid ? `Solar-Relay-beta-${version}-arm64.apk` : `Solar-Relay-simulator-${version}.zip` };
+  }
+  if (!/^[0-9a-f]{40}$/.test(source ?? "") || /^0+$/.test(source) || (!isAndroid && arch !== "arm64")) {
+    throw new Error("Mobile beta publication requires a verified source commit and an ARM64 build.");
+  }
+  const name = `Solar_beta_${source}_${isAndroid ? "android-arm64.apk" : "ios-simulator.zip"}`;
+  return {
+    name,
+    info: { version, source, channel, target: isAndroid ? "aarch64-linux-android" : "aarch64-apple-ios-sim",
+      signed: isAndroid, packages: [name] },
+  };
+}
+
+function recordArtifact(path, info) {
+  const value = createHash("sha256").update(readFileSync(path)).digest("hex");
+  writeFileSync(join(dirname(path), "SHA256SUMS"), `${value}  ${basename(path)}\n`);
+  if (info) writeFileSync(join(dirname(path), "BUILD-INFO.json"), `${JSON.stringify(info)}\n`);
 }
 
 export function main(mode = process.argv[2]) {
@@ -71,6 +89,11 @@ export function main(mode = process.argv[2]) {
     return;
   }
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  const artifact = mobileArtifact(platform, version, {
+    channel: process.env.SOLAR_BUILD_CHANNEL,
+    source: process.env.SOLAR_SOURCE_COMMIT,
+    arch: process.arch,
+  });
   const output = join(root, "artifacts/mobile", platform);
   mkdirSync(output, { recursive: true });
   if (platform === "android") {
@@ -79,7 +102,7 @@ export function main(mode = process.argv[2]) {
     tauri(["android", "build", "--ci", "--debug", "--apk", "--target", "aarch64", "--features", "relay-mobile", "--", "--no-default-features"]);
     const candidates = products(join(android, "app/build/outputs/apk"), ".apk").filter(path => path.includes("debug") && !path.includes("androidTest"));
     if (candidates.length !== 1) throw new Error(`Expected one Android beta APK, found ${candidates.length}.`);
-    const apk = join(output, `Solar-Relay-beta-${version}-arm64.apk`);
+    const apk = join(output, artifact.name);
     copyFileSync(candidates[0], apk);
     const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
     if (!sdk) throw new Error("Set ANDROID_HOME before verifying the beta APK.");
@@ -88,7 +111,7 @@ export function main(mode = process.argv[2]) {
     if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA"].every(permission => manifest.stdout.includes(permission))) {
       throw new Error("The beta APK must declare Internet and camera permissions.");
     }
-    checksum(apk);
+    recordArtifact(apk, artifact.info);
     console.log(`Installable Android beta: ${apk}`);
   } else {
     const target = process.arch === "arm64" ? "aarch64-sim" : "x86_64";
@@ -101,9 +124,9 @@ export function main(mode = process.argv[2]) {
     if (check.status !== 0 || check.stdout.trim() !== "iPhoneSimulator") throw new Error("The archive must contain an iOS Simulator app.");
     const camera = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :NSCameraUsageDescription", join(apps[0], "Info.plist")], { encoding: "utf8" });
     if (camera.status !== 0 || !camera.stdout.trim()) throw new Error("The Simulator app is missing its camera permission description.");
-    const archive = join(output, `Solar-Relay-simulator-${version}.zip`);
+    const archive = join(output, artifact.name);
     run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", apps[0], archive]);
-    checksum(archive);
+    recordArtifact(archive, artifact.info);
     console.log(`iOS Simulator archive (not an iPhone/TestFlight package): ${archive}`);
   }
 }

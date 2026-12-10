@@ -12,6 +12,8 @@ const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_NOTES: usize = 128 * 1024;
 const MAX_SIGNATURE: usize = 4096;
+const DESKTOP_PACKAGE_MARKER: &str = "<!-- solar-packages:v1 platforms=macos,windows,linux -->";
+const MOBILE_MARKER: &str = "<!-- solar-mobile:v1 platforms=android,ios-simulator -->";
 const PLATFORMS: [(&str, &str); 4] = [
     ("darwin-aarch64", "aarch64.app.tar.gz"),
     ("windows-x86_64", "x64-setup.exe"),
@@ -219,7 +221,13 @@ pub(crate) fn validate_release(
         return Err("The release source marker is missing or inconsistent.".into());
     }
     let payloads = payload_names(&identity);
+    let mobile_payloads = [
+        format!("Solar_{identity}_android-arm64.apk"),
+        format!("Solar_{identity}_ios-simulator.zip"),
+    ];
     let (json_name, signature_name) = manifest_names(&identity);
+    let has_mobile = release.assets.len() == 10;
+    let has_signed_updates = matches!(release.assets.len(), 8 | 10);
     let mut expected: HashSet<&str> = HashSet::new();
     match release.assets.len() {
         2 => {
@@ -228,19 +236,30 @@ pub(crate) fn validate_release(
         5 => {
             expected.extend(payloads[..4].iter().map(String::as_str));
         }
-        8 => {
+        8 | 10 => {
             expected.extend(payloads.iter().map(String::as_str));
             expected.insert(&json_name);
             expected.insert(&signature_name);
         }
         _ => return Err("The release download inventory is incomplete.".into()),
     }
+    if body.matches("<!-- solar-mobile:").count() != usize::from(has_mobile)
+        || (has_mobile
+            && (channel != "beta"
+                || !body.lines().any(|line| line == MOBILE_MARKER)
+                || body.matches(DESKTOP_PACKAGE_MARKER).count() != 1))
+    {
+        return Err("The release mobile download inventory is inconsistent.".into());
+    }
+    if has_mobile {
+        expected.extend(mobile_payloads.iter().map(String::as_str));
+    }
     expected.insert("SHA256SUMS");
     let updater_marker =
         format!("<!-- solar-update:v1 manifest={json_name} signature={signature_name} -->");
     let marker_count = body.matches("<!-- solar-update:").count();
-    if (release.assets.len() == 8 && (marker_count != 1 || !body.contains(&updater_marker)))
-        || (release.assets.len() != 8 && marker_count != 0)
+    if marker_count != usize::from(has_signed_updates)
+        || (has_signed_updates && !body.contains(&updater_marker))
     {
         return Err("The release update metadata links are missing or inconsistent.".into());
     }
@@ -311,7 +330,7 @@ pub(crate) fn validate_manifest(
         return Err("The signed update metadata differs from its release.".into());
     }
     strict_version(&manifest.version)?;
-    if release.assets.len() != 8 {
+    if !matches!(release.assets.len(), 8 | 10) {
         return Err("This release does not provide signed in-app updates.".into());
     }
     if manifest.platforms.len() != PLATFORMS.len()
@@ -438,6 +457,26 @@ mod tests {
         (manifest, release)
     }
 
+    fn add_mobile_downloads(manifest: &Manifest, release: &mut GithubRelease) {
+        let identity = &manifest.artifact_identity;
+        for suffix in ["android-arm64.apk", "ios-simulator.zip"] {
+            let name = format!("Solar_{identity}_{suffix}");
+            release.assets.push(ReleaseAsset {
+                id: release.assets.len() as u64 + 1,
+                browser_download_url: format!("{DOWNLOADS}/{}/{name}", release.tag_name),
+                name,
+                size: 512,
+                state: "uploaded".into(),
+                digest: Some(format!("sha256:{}", "b".repeat(64))),
+            });
+        }
+        release
+            .body
+            .as_mut()
+            .unwrap()
+            .push_str(&format!("\n{DESKTOP_PACKAGE_MARKER}\n{MOBILE_MARKER}"));
+    }
+
     #[test]
     fn stable_updates_require_a_greater_numeric_version() {
         assert!(is_newer("release", "1.2.0", "", "1.10.0", "").unwrap());
@@ -478,6 +517,83 @@ mod tests {
                 validate_manifest(&manifest, &release, wrong_channel, "darwin-aarch64").is_err()
             );
         }
+    }
+
+    #[test]
+    fn mobile_beta_downloads_preserve_the_four_signed_desktop_updates() {
+        let (manifest, mut release) = fixture("beta");
+        add_mobile_downloads(&manifest, &mut release);
+        for (platform, _) in PLATFORMS {
+            assert_eq!(
+                validate_manifest(&manifest, &release, "beta", platform).unwrap(),
+                manifest.platforms[platform]
+            );
+        }
+        assert!(validate_manifest(&manifest, &release, "beta", "android-arm64").is_err());
+
+        let mut manifest = manifest;
+        manifest.platforms.get_mut("windows-x86_64").unwrap().size += 1;
+        assert!(validate_manifest(&manifest, &release, "beta", "darwin-aarch64").is_err());
+    }
+
+    #[test]
+    fn mobile_beta_downloads_require_both_exact_assets_and_the_mobile_marker() {
+        let (manifest, mut release) = fixture("beta");
+        add_mobile_downloads(&manifest, &mut release);
+        let mut cases = vec![];
+
+        let mut partial = release.clone();
+        partial.assets.pop();
+        cases.push(("partial set", partial));
+
+        let mut unknown = release.clone();
+        unknown.assets[8].name = "another-app.apk".into();
+        cases.push(("foreign file", unknown));
+
+        let mut duplicate = release.clone();
+        duplicate.assets[9].id = duplicate.assets[8].id;
+        cases.push(("duplicate id", duplicate));
+
+        let mut redirect = release.clone();
+        redirect.assets[8].browser_download_url = "https://example.com/solar.apk".into();
+        cases.push(("foreign URL", redirect));
+
+        let mut unmarked = release.clone();
+        unmarked.body = unmarked.body.map(|body| body.replace(MOBILE_MARKER, ""));
+        cases.push(("missing marker", unmarked));
+
+        let mut repeated = release.clone();
+        repeated.body.as_mut().unwrap().push_str(MOBILE_MARKER);
+        cases.push(("duplicate marker", repeated));
+
+        let mut quoted = release.clone();
+        quoted.body = quoted
+            .body
+            .map(|body| body.replace(MOBILE_MARKER, &format!("> {MOBILE_MARKER}")));
+        cases.push(("quoted marker", quoted));
+
+        let mut missing_desktop_marker = release.clone();
+        missing_desktop_marker.body = missing_desktop_marker
+            .body
+            .map(|body| body.replace(DESKTOP_PACKAGE_MARKER, ""));
+        cases.push(("missing desktop marker", missing_desktop_marker));
+
+        let mut unsigned = release.clone();
+        unsigned.body = unsigned.body.map(|body| {
+            body.lines()
+                .filter(|line| !line.starts_with("<!-- solar-update:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        cases.push(("missing signed update marker", unsigned));
+
+        for (name, invalid) in cases {
+            assert!(validate_release(&invalid, "beta").is_err(), "{name}");
+        }
+
+        let (stable_manifest, mut stable) = fixture("release");
+        add_mobile_downloads(&stable_manifest, &mut stable);
+        assert!(validate_release(&stable, "release").is_err());
     }
 
     #[test]

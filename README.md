@@ -227,9 +227,9 @@ corepack pnpm run version:check
 
 Add matching notes to `CHANGELOG.md`, commit and push `main`, then run `corepack pnpm run release:tag VERSION --push` with the prepared version. Use `minor`, `major`, or an exact version in place of `patch` when appropriate. The initial release is `0.1.0`; prerelease tags are not currently supported.
 
-All builds and checks run on GitHub Actions. Pushing a numbered tag builds a stable release. Pushing to `main` builds **Solar Beta** and cancels superseded beta builds. The release notes list changes since the latest numbered tag. Run **Build Solar** manually on `main` to rebuild the desktop beta. Pull requests build without Apple credentials.
+All builds and checks run on GitHub Actions. Pushing a numbered tag builds a stable release. Pushing to `main` builds **Solar Beta** and cancels superseded beta builds. The release notes list changes since the latest numbered tag. Run **Build Solar** manually on `main` to rebuild the desktop and mobile beta. Pull requests build without Apple credentials.
 
-[GitHub Releases](https://github.com/rkw6086/solar/releases) retains **one current stable release and one rolling `beta` release**. Each contains a signed, notarized, stapled DMG and its checksum. New downloads are verified before old release records and assets are deleted. Numbered Git tags remain permanent source references; only the `beta` channel moves. Temporary package transfers expire after one day and are deleted after successful publication.
+[GitHub Releases](https://github.com/rkw6086/solar/releases) retains **one current stable release and one rolling `beta` release**. Each contains a signed, notarized, stapled DMG and its checksum. The beta also includes the Android ARM64 APK and iOS Simulator ZIP. New downloads are verified before old release records and assets are deleted. Numbered Git tags remain permanent source references; only the `beta` channel moves.
 
 Beta DMGs include the source commit in their filename, and About Solar shows the beta channel and commit. Stable and beta share the same app identifier and `~/.solar` data; install the stable DMG again to return to the stable build.
 

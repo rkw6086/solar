@@ -2,13 +2,24 @@
 
 The phone app connects to Solar Relay, pairs with your Solar devices, and opens remote Sprite conversations. Sprites and their tools run on their host computer or server. The phone app does not include the local engine, shell, desktop widgets, or model credentials.
 
-Install the repository's Node/Corepack dependencies first:
+## Download a beta
+
+Download the APK or Simulator archive directly from **Assets**. The release's `SHA256SUMS` covers both files. [Solar Beta release](https://github.com/rkw6086/solar/releases/tag/beta)
+
+- **Android ARM64 beta APK** installs on compatible Android devices and uses an Android debug signature.
+- **iOS Simulator archive** contains an unsigned `.app` for the iOS Simulator on an Apple Silicon Mac. Installing on a physical iPhone or iPad requires a signed device build.
+
+The rolling beta keeps the mobile downloads available until a verified replacement is published. For a local build or a manual CI build, use the instructions below.
+
+## Build locally
+
+Install the repository's pinned frontend dependencies:
 
 ```sh
 corepack pnpm install --frozen-lockfile
 ```
 
-## Android beta APK
+### Android beta APK
 
 Install Java 17, Android SDK platform/build tools 36, NDK `28.2.13676358`, and Rust's `aarch64-linux-android` target. Set `JAVA_HOME`, `ANDROID_HOME`, and `NDK_HOME` to those installations. The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#android) describe the platform setup.
 
@@ -27,7 +38,7 @@ adb install -r /path/printed/by/the/build.apk
 
 Open Solar and scan or paste the pairing code from your Relay setup.
 
-## iOS Simulator
+### iOS Simulator
 
 Use an Apple Silicon Mac with Xcode, the iOS Simulator SDK, and XcodeGen. iOS commands require macOS; they cannot compile on the Linux Android builder. [Tauri's CLI reference](https://v2.tauri.app/reference/cli/#ios-build) lists the supported Simulator targets.
 
@@ -38,7 +49,7 @@ corepack pnpm mobile:ios
 
 This compiles without an Apple signing identity and creates a Simulator `.app` archive plus checksum under `artifacts/mobile/ios/`. Unzip it and install the `.app` into an iOS Simulator. It is not an iPhone IPA or TestFlight upload. Device distribution requires a separate Apple app identifier, provisioning, signing, and App Store Connect configuration.
 
-## Run on a developer's iPhone
+### Run on a developer's iPhone
 
 This is a development workflow, not a verified physical-device installation or TestFlight distribution. Connect the iPhone to the Mac, enable Developer Mode when iOS requests it, and sign into the intended Apple account in Xcode's settings.
 
@@ -53,7 +64,7 @@ The wrapper always enables only `relay-mobile` with default Cargo features disab
 
 ## CI builds
 
-Every validated push to `main` starts the mobile build jobs independently of desktop publication. The **Build Solar Relay mobile** GitHub workflow can also be run manually. It builds the Android beta APK and independently compiles/archives the iOS Simulator app. Each job retains its artifact and checksum for seven days. It does not publish a store release, sign an iPhone package, or send anything to TestFlight.
+Every validated push to `main` starts the mobile build jobs for Solar Beta. The **Build Solar Relay mobile** GitHub workflow can also be run manually. It builds the Android beta APK and archives the unsigned iOS Simulator app as Actions artifacts with seven-day retention.
 
 In GitHub, open **Actions**, select the **Build Solar** run for your commit (or the manually triggered mobile run), and find **Artifacts** on the run summary. Download `solar-relay-android-beta` for the APK or `solar-relay-ios-simulator` for the Simulator archive, then unzip the download. A newer push supersedes the previous mobile beta build; manually started builds are not cancelled by that policy.
 

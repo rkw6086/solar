@@ -24,6 +24,7 @@ env:
   VITE_SOLAR_MOBILE: '1'
   SOLAR_SOURCE_COMMIT: ${{ inputs.source-sha || github.sha }}
   SOLAR_SOURCE_MODIFIED: 'false'
+  SOLAR_BUILD_CHANNEL: ${{ inputs.source-sha && 'beta' || 'development' }}
 
 jobs:
   android:
