@@ -126,7 +126,7 @@ class FakeGitHub:
                 return None
             self.tag_reads += 1
             sha = 'b' * 40 if self.move_tag and self.tag_reads > 1 else self.tags[tag]
-            return {'name': tag, 'commit': {'sha': sha}}
+            return {'name': tag, 'commit': {'sha': sha}, 'object': {'type': 'commit', 'sha': sha}}
         if route == '/releases' and method == 'GET':
             return page(list(self.releases.values()))
         if route == '/releases' and method == 'POST':
@@ -654,6 +654,27 @@ class PublishTests(unittest.TestCase):
         self.publish()
         self.assertEqual(len([r for r in self.client.releases.values() if r['tag_name'] == 'beta']), 1)
 
+    def test_beta_retry_reuses_the_alias_left_by_an_interrupted_promotion(self):
+        self.beta()
+        def interrupt_after_the_alias_is_created(method, path, body):
+            if method == 'PATCH' and body.get('tag_name') == 'beta':
+                self.client.tags['beta'] = self.config.commit
+                raise MODULE.PublishError('Simulated lag confirming recreated beta alias')
+        self.client.before_request = interrupt_after_the_alias_is_created
+        with self.assertRaisesRegex(MODULE.PublishError, 'lag confirming'):
+            self.publish()
+        stage, = self.client.releases.values()
+        self.assertFalse(stage['draft'])
+        self.assertIsNone(self.client.release)
+
+        self.client.before_request = None
+        self.client.calls.clear()
+        self.publish()
+        self.assertEqual(self.client.release['id'], stage['id'])
+        self.assertEqual(self.client.tags['beta'], self.config.commit)
+        self.assertNotIn(('DELETE', '/tags/beta'), self.mutations())
+        self.assertFalse(any(method == 'POST' for method, _ in self.mutations()))
+
     def test_same_commit_different_beta_bytes_require_current_baseline(self):
         self.beta(self.config.commit)
         self.publish()
@@ -851,6 +872,57 @@ class PublishTests(unittest.TestCase):
         self.assertIn(self.config.commit+':refs/tags/beta',args)
         self.assertNotIn('dummy-token',' '.join(args))
         self.assertEqual(kwargs['env']['SOLAR_PUBLISH_TOKEN'],'dummy-token')
+
+    def test_rolling_tag_reads_bypass_cached_refs(self):
+        client = MODULE.GitHub(self.config)
+        for tag in ('beta', f'beta-stage-{self.config.commit}-0123456789abcdef', self.config.version):
+            with self.subTest(tag=tag), patch.object(client, 'api_request', return_value={
+                'ref': 'refs/tags/' + tag, 'object': {'type': 'commit', 'sha': self.config.commit},
+            }) as api:
+                self.assertEqual(client.tag(tag)['commit']['sha'], self.config.commit)
+                client.tag(tag)
+                first, second = [urllib.parse.urlsplit(call.args[1]) for call in api.call_args_list]
+                self.assertEqual(first.path, '/git/ref/tags/' + tag)
+                if tag == self.config.version:
+                    self.assertEqual(first.query, '')
+                    self.assertEqual(first, second)
+                else:
+                    self.assertTrue(first.query.startswith('solar_ref_check='))
+                    self.assertNotEqual(first.query, second.query)
+
+    def test_rolling_tag_waits_for_lagging_reads_without_repeating_the_push(self):
+        for expected, target, replies in (
+            (None, self.config.commit, (None, None, self.config.commit)),
+            ('b' * 40, None, ('b' * 40, 'b' * 40, None)),
+            ('b' * 40, self.config.commit, ('b' * 40, None, self.config.commit)),
+        ):
+            client = MODULE.GitHub(self.config)
+            reads = [None if sha is None else {'commit': {'sha': sha}} for sha in replies]
+            with self.subTest(expected=expected, target=target), \
+                    patch.object(client, 'tag', side_effect=reads) as tag, \
+                    patch.object(MODULE.subprocess, 'run') as push, \
+                    patch.object(MODULE.time, 'sleep') as sleep:
+                push.return_value.returncode = 0
+                client.lease_tag('beta', expected, target)
+                push.assert_called_once()
+                self.assertEqual(tag.call_count, 3)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 1])
+
+    def test_rolling_tag_confirmation_stops_on_conflict_or_exhausted_retry(self):
+        for observed, reads, message in (
+            ('d' * 40, 1, 'changed after the update'),
+            ('b' * 40, 6, 'not confirmed after waiting'),
+        ):
+            client = MODULE.GitHub(self.config)
+            with self.subTest(observed=observed), \
+                    patch.object(client, 'tag', return_value={'commit': {'sha': observed}}) as tag, \
+                    patch.object(MODULE.subprocess, 'run') as push, \
+                    patch.object(MODULE.time, 'sleep'):
+                push.return_value.returncode = 0
+                with self.assertRaisesRegex(MODULE.PublishError, message):
+                    client.lease_tag('beta', 'b' * 40, self.config.commit)
+                push.assert_called_once()
+                self.assertEqual(tag.call_count, reads)
 
     def test_asset_upload_uses_binary_github_upload_endpoint(self):
         class Response(io.BytesIO):

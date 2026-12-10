@@ -181,7 +181,10 @@ class GitHub:
                 stream.close()
 
     def tag(self, name, missing_ok=False):
-        value = self.api_request("GET", "/git/ref/tags/" + urllib.parse.quote(name, safe=""), missing_ok=missing_ok)
+        path = "/git/ref/tags/" + urllib.parse.quote(name, safe="")
+        if name == "beta" or STAGE.fullmatch(name):
+            path += "?solar_ref_check=" + secrets.token_hex(8)
+        value = self.api_request("GET", path, missing_ok=missing_ok)
         if value is None:
             return None
         if value.get("ref") != "refs/tags/" + name:
@@ -225,9 +228,17 @@ class GitHub:
                 raise PublishError("Rolling tag update outcome is unknown; reconcile state before retrying.") from None
             if result.returncode:
                 raise PublishError("Rolling tag lease was rejected or transport failed; no other refs were changed.")
-        current = self.tag(name, missing_ok=True)
-        if (current or {}).get("commit", {}).get("sha") != target:
-            raise PublishError("Rolling tag update was not confirmed.")
+        # Git's push can succeed before the REST ref lookup reflects the write.
+        # Confirm by reading again without repeating the lease-protected push.
+        for delay in (0, 0.5, 1, 2, 4, 8):
+            if delay:
+                time.sleep(delay)
+            current = (self.tag(name, missing_ok=True) or {}).get("commit", {}).get("sha")
+            if current == target:
+                return
+            if current is not None and current != expected:
+                raise PublishError("Rolling alias changed after the update; left unchanged.")
+        raise PublishError("Rolling tag update was not confirmed after waiting for GitHub.")
 
     def release_for_tag(self, name, missing_ok=False):
         # GitHub's by-tag endpoint omits drafts. List using the privileged
@@ -892,9 +903,11 @@ def publish_beta(config, client, files, notes):
             old_commit = old_tag.get("commit", {}).get("sha")
             if old_commit not in (config.previous_beta, config.commit):
                 raise PublishError("Rolling beta tag changed unexpectedly; cutover stopped.")
-            # A failed promotion may leave the exact new alias without its release.
-            # Only the captured prior source or this new candidate may be removed.
-            delete_beta_tag(client, "beta", old_commit)
+            if old_commit != config.commit:
+                delete_beta_tag(client, "beta", old_commit)
+            # An interrupted promotion can already have installed this alias.
+            elif old_tag.get("object", {}).get("type") != "commit":
+                raise PublishError("Rolling aliases must use lightweight source tags.")
         stage = client.request("GET", f"/releases/{stage['id']}")
         require_owned(stage, "beta", config.commit, stage_tag)
         release = client.request("PATCH", f"/releases/{stage['id']}", body={
