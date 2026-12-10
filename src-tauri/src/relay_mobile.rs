@@ -1,7 +1,4 @@
-use crate::relay_connections::{
-    RelayConnections, relay_approve_pairing, relay_cancel_pairing, relay_confirm_pairing,
-    relay_pair, relay_pairing_link, relay_pairing_qr, relay_pairing_requests, relay_pairing_status,
-};
+use crate::relay_connections::RelayConnections;
 use crate::{relay_remote::RelayRemote, remote_attention::RemoteAttention};
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
@@ -58,14 +55,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            relay_pair,
-            relay_pairing_status,
-            relay_confirm_pairing,
-            relay_pairing_requests,
-            relay_approve_pairing,
-            relay_cancel_pairing,
-            relay_pairing_link,
-            relay_pairing_qr,
+            crate::relay_connections::relay_pair,
+            crate::relay_connections::relay_pairing_status,
+            crate::relay_connections::relay_confirm_pairing,
+            crate::relay_connections::relay_pairing_requests,
+            crate::relay_connections::relay_approve_pairing,
+            crate::relay_connections::relay_cancel_pairing,
+            crate::relay_connections::relay_pairing_link,
+            crate::relay_connections::relay_pairing_qr,
             crate::relay_remote::synchronization::relay_sync_status,
             crate::relay_remote::synchronization::relay_sync,
             crate::relay_remote::relay_remote_sprites,
