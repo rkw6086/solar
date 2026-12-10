@@ -41,7 +41,8 @@ jobs:
         run: |
           corepack pnpm run build
           node scripts/release.mjs check
-          node --test scripts/*.test.mjs src/components/*.test.mjs src/onboarding/*.test.mjs src/*.test.mjs
+          # Browser fixtures each bundle and launch Chromium; keep their CPU and memory use bounded.
+          node --test --test-concurrency=1 scripts/*.test.mjs src/components/*.test.mjs src/onboarding/*.test.mjs src/*.test.mjs
           python3 -m unittest discover -s scripts/ci -p 'test_*.py'
       - name: Validate shell syntax
         run: bash -n scripts/ci/setup-macos.sh scripts/ci/build-macos.sh scripts/ci/package-macos.sh
