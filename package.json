@@ -26,7 +26,12 @@
     "release:tag": "node scripts/release.mjs tag",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "node node_modules/@tauri-apps/cli/tauri.js",
-    "test:github": "node --test scripts/github-build.test.mjs"
+    "test:github": "node --test scripts/github-build.test.mjs",
+    "mobile:android": "node scripts/mobile-build.mjs android",
+    "mobile:ios": "node scripts/mobile-build.mjs ios-simulator",
+    "mobile:ios:device": "node scripts/mobile-build.mjs ios-device",
+    "mobile:init:android": "node scripts/mobile-build.mjs init-android",
+    "mobile:init:ios": "node scripts/mobile-build.mjs init-ios"
   },
   "dependencies": {
     "@codemirror/lang-json": "6.0.2",

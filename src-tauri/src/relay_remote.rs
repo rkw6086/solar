@@ -1,27 +1,31 @@
-//! One mailbox for a paired desktop, shared by the viewer and the Sprite host.
+//! One authenticated mailbox shared by desktop hosts and mobile chat companions.
+#[path = "relay_companion.rs"]
+mod companion;
 #[path = "relay_mailbox.rs"]
 mod mailbox;
 #[path = "relay_sync.rs"]
 pub(crate) mod synchronization;
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 #[path = "relay_mailbox_tests.rs"]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 pub(crate) use tests::verify_pairing_mailboxes;
 
+#[cfg(feature = "desktop")]
+use crate::relay_host::RelayHost;
 use crate::{
     AttachmentUpload,
-    chat_attachments::MAX_ATTACHMENTS,
-    engine::{validate_id, validate_text},
+    chat_upload::MAX_ATTACHMENTS,
     model::{Approval, Conversation, Message, Task},
     relay_connections::RelayConnections,
-    relay_host::RelayHost,
     remote_attention::RemoteAttention,
+    validation::{validate_id, validate_text},
 };
 use base64::{
     Engine as _,
     prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
 };
+use companion::LocalHost;
 use mailbox::Session;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -55,12 +59,22 @@ struct RemoteInner {
 }
 
 impl RelayRemote {
+    #[cfg(feature = "desktop")]
     pub(crate) fn start(
         &self,
         app: AppHandle,
         connections: RelayConnections,
         host: Arc<RelayHost>,
     ) {
+        self.start_runtime(app, connections, LocalHost::Desktop(host));
+    }
+
+    #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
+    pub(crate) fn start_companion(&self, app: AppHandle, connections: RelayConnections) {
+        self.start_runtime(app, connections, LocalHost::Companion);
+    }
+
+    fn start_runtime(&self, app: AppHandle, connections: RelayConnections, host: LocalHost) {
         if self.0.started.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -232,7 +246,10 @@ fn report_mailbox(ready: bool, phase: &'static str) {
             "Solar Relay mailbox is unavailable",
         )
     };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::remote_logging::event(level, event, message, serde_json::json!({ "phase": phase }));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = (level, event, message, phase);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -550,6 +567,73 @@ pub(crate) async fn relay_remote_approval(
     Ok(())
 }
 
+#[cfg(any(all(feature = "relay-mobile", not(feature = "desktop")), test))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteAttachmentData {
+    name: String,
+    data_base64: String,
+    mime_type: &'static str,
+}
+
+/// Mobile viewers receive only the explicitly requested, authenticated file.
+/// A second user gesture in the viewer opens the platform share/save action.
+#[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
+#[tauri::command]
+pub(crate) async fn relay_remote_attachment_data(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+    conversation_id: String,
+    attachment_id: String,
+) -> Result<RemoteAttachmentData, String> {
+    require_main(&window)?;
+    validate_id(&conversation_id)?;
+    validate_id(&attachment_id)?;
+    let reply = remote
+        .request(
+            &host_id,
+            &sprite_id,
+            Payload::AttachmentRequest {
+                conversation_id,
+                attachment_id,
+            },
+        )
+        .await?;
+    attachment_data(reply)
+}
+
+#[cfg(any(all(feature = "relay-mobile", not(feature = "desktop")), test))]
+fn attachment_data(reply: Payload) -> Result<RemoteAttachmentData, String> {
+    let Payload::File { name, data, .. } = reply else {
+        return Err("The remote Sprite did not return a file.".into());
+    };
+    if !valid_filename(&name) {
+        return Err("The remote Sprite returned an invalid file name.".into());
+    }
+    let bytes = decode_file(&data, &BASE64_URL_SAFE_NO_PAD)?;
+    // Treat executable documents as downloads, never as web content. Image
+    // previews use a verified header instead of a remotely supplied MIME type.
+    let mime_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    };
+    Ok(RemoteAttachmentData {
+        name,
+        data_base64: BASE64_STANDARD.encode(bytes),
+        mime_type,
+    })
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn relay_remote_attachment(
     window: WebviewWindow,
@@ -665,4 +749,63 @@ fn prepare_uploads(files: Vec<AttachmentUpload>) -> Result<Vec<(String, Vec<u8>)
         uploads.push((file.name, bytes));
     }
     Ok(uploads)
+}
+
+#[cfg(test)]
+mod companion_contract_tests {
+    use super::*;
+
+    fn file(name: &str, bytes: &[u8]) -> Payload {
+        Payload::File {
+            request_id: Some("request".into()),
+            name: name.into(),
+            data: BASE64_URL_SAFE_NO_PAD.encode(bytes),
+        }
+    }
+
+    #[test]
+    fn companion_attachment_converts_only_the_requested_file_to_standard_base64() {
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        let result = attachment_data(file("photo.png", png)).unwrap();
+        assert_eq!(result.name, "photo.png");
+        assert_eq!(result.mime_type, "image/png");
+        assert_eq!(BASE64_STANDARD.decode(&result.data_base64).unwrap(), png);
+        let html = attachment_data(file("page.html", b"<script>unsafe()</script>")).unwrap();
+        assert_eq!(html.mime_type, "application/octet-stream");
+    }
+
+    #[test]
+    fn companion_attachment_rejects_paths_empty_files_and_unexpected_responses() {
+        assert!(attachment_data(file("../escape", b"text")).is_err());
+        assert!(attachment_data(file("empty.txt", b"")).is_err());
+        assert!(attachment_data(Payload::Ping).is_err());
+        assert!(
+            decode_file(
+                &"a".repeat(FILE_MAX.div_ceil(3) * 4 + 1),
+                &BASE64_URL_SAFE_NO_PAD
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn companion_uploads_preserve_bytes_and_reject_unsafe_names_and_total_limit() {
+        let upload = |name: &str, bytes: &[u8]| AttachmentUpload {
+            name: name.into(),
+            data_base64: BASE64_STANDARD.encode(bytes),
+        };
+        let result = prepare_uploads(vec![upload("note.txt", b"hello")]).unwrap();
+        assert_eq!(result, vec![("note.txt".into(), b"hello".to_vec())]);
+        assert!(prepare_uploads(vec![upload("folder/note.txt", b"hello")]).is_err());
+        assert!(prepare_uploads((0..9).map(|_| upload("note.txt", b"x")).collect()).is_err());
+        let bytes = vec![0; FILE_MAX];
+        assert!(
+            prepare_uploads(vec![
+                upload("a", &bytes),
+                upload("b", &bytes),
+                upload("c", b"x")
+            ])
+            .is_err()
+        );
+    }
 }

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 // Tauri externalBin expects a target-qualified filename. Stage the same
 // compiled helper used during development for the application signing step.
-if (process.platform === 'darwin') {
+const mobileTarget = /(?:android|ios)(?:-|$)/.test(process.env.TAURI_ENV_TARGET_TRIPLE || '');
+if (process.platform === 'darwin' && !mobileTarget && process.env.SOLAR_MOBILE_BUILD !== '1') {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const architecture = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
   const target = process.env.TAURI_ENV_TARGET_TRIPLE || `${architecture}-apple-darwin`;

@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Use Solar on Android and iOS to chat with Relay Sprites, browse threads, and send photos or files.
+- Select the magic wand in the Skills editor to have AI rewrite the instructions. Review the revision before applying and saving it.
 - Fix vault startup when macOS supplies a storage path through a system directory alias.
 - Use the Skills library to share reusable Markdown instructions across the Solar System, selected Sprites, or selected projects.
 - Copy a pairing link from an approved Relay device. Updated Relays let approved desktop and mobile devices review and approve new pairings.
@@ -21,7 +23,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 - Use Sprites from any desktop paired with the same Relay. Remote Sprites appear in Direct messages and Your Sprites, with access to chat, thread history, attachments, run controls, and tool approvals.
 - Pair Solar with a Relay from Connections using its URL. The mobile pairing screen can scan an owner-approved QR link.
 - Run Solar Relay and headless Sprites in Docker. Pair clients to exchange encrypted chat, thread history, tool approvals, and attachments. Deploy with Compose or Helm.
-- Publish **Solar Nightly Beta** on pushes to `main`. Superseded beta package builds are cancelled. Manual rebuilds remain available and the overnight schedule has been removed.
+- Publish **Solar Beta** on pushes to `main` or by manual request. Superseded beta builds are cancelled. Release notes list changes since the previous numbered Solar tag.
 - Choose **Queue** or **Steer** for messages sent to a busy Sprite. Queue starts a new run when the Sprite is free. Steer lets you redirect the active run in the same thread, including with attachments. Sending a follow-up and stopping work now have separate controls.
 - Choose **Unlimited** in Settings to let Sprite runs continue past the default 32 model turns, or 16 in delegated work. Existing workspaces keep their limits until you opt in.
 - Enable RyServe diagnostics for Finder and Dock launches with an optional logging key in `~/.solar/config.toml`.

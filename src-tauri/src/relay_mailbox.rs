@@ -1,8 +1,5 @@
-use super::RemoteSprite;
-use crate::{
-    engine::validate_id, model::AttentionItem, relay_connections::ConnectedRelay,
-    relay_host::RelayHost,
-};
+use super::{RemoteSprite, companion::LocalHost};
+use crate::{model::AttentionItem, relay_connections::ConnectedRelay, validation::validate_id};
 use futures::{StreamExt, stream};
 use serde::Serialize;
 use serde_json::Value;
@@ -409,7 +406,7 @@ impl Session {
     pub(super) async fn sync(
         self: &Arc<Self>,
         notify: &Notify,
-        host: &RelayHost,
+        host: &LocalHost,
         journal: &mut Journal,
     ) -> anyhow::Result<()> {
         let manual = self.manual.lock().ok().and_then(|mut queued| queued.take());
@@ -444,7 +441,7 @@ impl Session {
     async fn pull_mail(
         &self,
         notify: &Notify,
-        host: &RelayHost,
+        host: &LocalHost,
         journal: &mut Journal,
         force: bool,
     ) -> anyhow::Result<(Arc<Roster>, bool)> {
@@ -557,7 +554,7 @@ impl Session {
     async fn receive(
         &self,
         notify: &Notify,
-        host: &RelayHost,
+        host: &LocalHost,
         journal: &mut Journal,
         envelope: &Envelope,
         sender: &PublicDevice,
@@ -686,7 +683,7 @@ impl Session {
 
     fn queue_attention(
         &self,
-        host: &RelayHost,
+        host: &LocalHost,
         roster: &Roster,
         journal: &mut Journal,
     ) -> anyhow::Result<()> {
@@ -896,7 +893,7 @@ impl Session {
         Ok(())
     }
 
-    fn publish_activity(self: &Arc<Self>, host: &RelayHost, roster: &Roster, reconnected: bool) {
+    fn publish_activity(self: &Arc<Self>, host: &LocalHost, roster: &Roster, reconnected: bool) {
         if self.activity_running.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -1209,7 +1206,7 @@ pub(super) fn display_sprite(
     host_name: Option<&str>,
     sprite: HostedSprite,
 ) -> Option<RemoteSprite> {
-    crate::engine::validate_id(&sprite.id).ok()?;
+    crate::validation::validate_id(&sprite.id).ok()?;
     let color = if sprite.color.len() == 7
         && sprite.color.starts_with('#')
         && sprite.color.as_bytes()[1..]

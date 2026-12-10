@@ -11,14 +11,22 @@ pub(crate) async fn summarize(
     request: TurnRequest,
     cancel: &CancellationToken,
 ) -> Option<String> {
-    collect(runtime, request, cancel, Duration::from_secs(60 * 60)).await
+    collect_text(
+        runtime,
+        request,
+        cancel,
+        Duration::from_secs(60 * 60),
+        usize::MAX,
+    )
+    .await
 }
 
-async fn collect(
+pub(crate) async fn collect_text(
     runtime: &Arc<dyn AgentRuntime>,
     request: TurnRequest,
     cancel: &CancellationToken,
     limit: Duration,
+    byte_limit: usize,
 ) -> Option<String> {
     let (commands, control) = turn_control();
     let operation = async {
@@ -35,7 +43,12 @@ async fn collect(
             .ok()?
         {
             match event.ok()? {
-                AgentEvent::TextDelta { text: delta } => text.push_str(&delta),
+                AgentEvent::TextDelta { text: delta } => {
+                    if text.len().saturating_add(delta.len()) > byte_limit {
+                        return None;
+                    }
+                    text.push_str(&delta);
+                }
                 AgentEvent::TurnStopped {
                     reason: StopReason::Completed,
                 } => return (!text.trim().is_empty()).then(|| text.trim().to_owned()),

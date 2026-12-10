@@ -339,7 +339,7 @@ impl Engine {
 }
 
 #[cfg(feature = "desktop")]
-struct AnalysisGuard(AnalysisKey);
+pub(crate) struct AnalysisGuard(AnalysisKey);
 #[cfg(feature = "desktop")]
 impl Drop for AnalysisGuard {
     fn drop(&mut self) {
@@ -350,7 +350,7 @@ impl Drop for AnalysisGuard {
 }
 
 #[cfg(feature = "desktop")]
-fn register_analysis(
+pub(crate) fn register_analysis(
     owner: &str,
     request_id: String,
 ) -> Result<(AnalysisGuard, CancellationToken), String> {

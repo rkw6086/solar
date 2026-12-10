@@ -1,5 +1,6 @@
 use super::{
     RelayConnections, RelayHost, Session,
+    companion::LocalHost,
     mailbox::{ManualSyncProgress, Notify},
     sprite_call,
 };
@@ -31,7 +32,8 @@ pub(crate) async fn verify_pairing_mailboxes(
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
     add_assistant(&viewer_engine);
     let viewer_thread = viewer_engine.open_main_thread("assistant").unwrap();
-    let viewer_host = RelayHost::new(viewer_engine.clone());
+    let viewer_host = LocalHost::Desktop(Arc::new(RelayHost::new(viewer_engine.clone())));
+    let host = LocalHost::Desktop(Arc::new(host));
     let owner_id = owner.identity.public().id.clone();
     let viewer_id = client.identity.public().id.clone();
     let owner_connection = RelayConnections::new(root.join("owner-pairing"))

@@ -1,62 +1,80 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod attention;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod chat_attachments;
-pub use chat_attachments::AttachmentUpload;
+mod chat_upload;
+pub use chat_upload::AttachmentUpload;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod checklist;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod context_summary;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod engine;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod mcp_oauth;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod mcp_setup;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod memory_index;
 pub mod model;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod onboarding;
 #[cfg(any(feature = "desktop", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod orbit_cli;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod orbit_prompt;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod orbit_reset;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod profile_config;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod project_access;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod project_location;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod project_observation;
-#[cfg(any(
-    feature = "desktop",
-    all(
-        feature = "relay-mobile",
-        any(target_os = "android", target_os = "ios")
-    )
-))]
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod relay_connections;
 #[cfg(feature = "desktop")]
 mod relay_host;
-#[cfg(all(
-    feature = "relay-mobile",
-    any(target_os = "android", target_os = "ios")
-))]
+#[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 mod relay_mobile;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod relay_remote;
-#[cfg(all(
-    feature = "relay-mobile",
-    any(target_os = "android", target_os = "ios")
-))]
+mod validation;
+#[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 pub use relay_mobile::run;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod remote_attention;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod remote_logging;
 #[cfg(any(feature = "desktop", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod reset;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod routines;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod runs;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod secret_vault;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod sharing;
+#[cfg(feature = "desktop")]
+mod skill_rewrite;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod skills;
 #[cfg(any(feature = "desktop", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod storage_root;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod store;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod tool_diffs;
 #[cfg(any(feature = "desktop", test))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
@@ -67,6 +85,7 @@ mod update_manifest;
 mod updater_install_tests;
 #[cfg(feature = "desktop")]
 mod updates;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod vault_use;
 
 #[cfg(feature = "desktop")]
@@ -102,4 +121,5 @@ mod sound_effects;
 pub use desktop::run;
 
 #[cfg(test)]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod test_support;

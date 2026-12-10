@@ -34,7 +34,7 @@ COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STAGE = re.compile(r"beta-stage-([0-9a-f]{40}|[0-9a-f]{64})-[0-9a-f]{16}\Z")
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_MARKER = "<!-- solar-packages:v1 platforms=macos,windows,linux -->"
-BETA_NAME = "Solar Nightly Beta"
+BETA_NAME = "Solar Beta"
 
 
 class PublishError(Exception):
@@ -909,7 +909,7 @@ def publish_beta(config, client, files, notes):
         cleanup_stage_tag(client, stage_tag, config.commit)
         retain_latest(client, current_full_id=release["id"])
     except StaleBeta:
-        print("Nightly beta is published; newer main source deferred optional cleanup.")
+        print("Solar Beta is published; newer main source deferred optional cleanup.")
 
 
 def publish(config, client=None):
@@ -929,7 +929,7 @@ def publish(config, client=None):
         else:
             publish_stable(config, client, files, notes)
     except StaleBeta:
-        print("Skipped outdated nightly beta work; newer main source takes precedence.")
+        print("Skipped outdated beta work; newer main source takes precedence.")
         return None
     except UpdateError as error:
         raise PublishError(str(error)) from None

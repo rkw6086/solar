@@ -29,7 +29,7 @@ Windows x64 and Linux x64 packages are also available as previews in new multi-p
 ### Install on a Mac
 
 1. Open [Solar Releases](https://github.com/rkw6086/solar/releases).
-2. Choose the latest numbered release for the stable version. **Solar Nightly Beta** tracks changes on the main branch as they are pushed and may be less predictable.
+2. Choose the latest numbered release for the stable version. **Solar Beta** tracks changes on the main branch as they are pushed and may be less predictable.
 3. Download the `.dmg` file for Apple Silicon (`aarch64`).
 4. Open the downloaded disk image and copy **Solar** into **Applications**.
 5. Open Solar from Applications and follow the welcome tour.
@@ -366,10 +366,18 @@ Stop the development command and quit every running Solar instance, including th
 
 For source-build prerequisites and commands, see the [repository README](https://github.com/rkw6086/solar#develop). The repository pins Rust and pnpm versions for consistent builds.
 
+## Use Solar on a phone
+
+Pair the phone app with the Relay used by your Sprites. Open a Sprite to chat, attach files, browse its threads, or review tool approvals. Chat preferences and pairing live in Settings. See the [mobile guide](mobile.md) for builds and installation.
+
+## Edit skills with AI
+
+Open a skill in Connections, then click **Edit with AI** beside Instructions. The chosen model reads your draft and suggests a Markdown revision. Choose **Use revised instructions** to apply the suggestion to the draft, then **Save skill** to share it with the selected scope.
+
 ## Get help
 
 Check [release notes](https://github.com/rkw6086/solar/releases) first, then open an issue at [Solar Issues](https://github.com/rkw6086/solar/issues) if the problem persists.
 
 Include the Solar version from **About Solar**, your macOS version and chip, whether you use an installed app or a source build, steps to reproduce, and the exact error text. For a model problem, include the connection type and model ID. Remove passwords, API keys, tokens, private file contents, and personal paths from anything you share.
 
-Solar currently runs its Sprites on the local computer. Remote/cloud Sprite hosting and a relay service are planned, not a shipped setup option. Browser preview is for trying the interface; model calls and operating-system tools require the native app.
+Sprites run on your desktop or a Docker host. Paired devices can chat with them through [Solar Relay](relay.md). Model calls and operating-system tools run on the Sprite’s host.

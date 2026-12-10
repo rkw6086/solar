@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { root, checkVersions, compareVersions, releaseNotes } from '../release.mjs';
-import { betaNeedsBuild, betaNotes, completePackageInventory, previousBeta } from './release-channels.mjs';
+import { betaNeedsBuild, completePackageInventory, previousBeta, taggedReleaseNotes } from './release-channels.mjs';
 
 const REPOSITORY = 'rkw6086/solar';
 const SHA = /^[0-9a-f]{40}$/;
@@ -133,7 +133,7 @@ export async function checkGitHubBuild({ env = process.env, directory = root, ev
         console.log(`Main remains at ${sha}; the published beta is current.`);
         return { build: false, channel, version, sha };
       }
-      notes = betaNotes({ sha, previous, eventName: env.GITHUB_EVENT_NAME, git,
+      notes = taggedReleaseNotes({ sha, git,
         server: new URL('https://github.com'), repository: REPOSITORY });
     } else {
       version = env.GITHUB_REF.slice('refs/tags/'.length);
@@ -157,7 +157,10 @@ export async function checkGitHubBuild({ env = process.env, directory = root, ev
         console.log(`Solar ${version} is already published; its files remain unchanged.`);
         return { build: false, channel, version, sha };
       }
-      notes = notesForVersion(directory, version);
+      const authored = notesForVersion(directory, version).trim();
+      const sourceHistory = taggedReleaseNotes({ sha, version, git, server: new URL('https://github.com'), repository: REPOSITORY,
+        maxBytes: Math.min(96 * 1024, 128 * 1024 - Buffer.byteLength(authored, 'utf8') - 4) });
+      notes = `${authored}\n\n${sourceHistory}`;
     }
     const temporary = env.RUNNER_TEMP;
     const job = env.SOLAR_JOB_ID;

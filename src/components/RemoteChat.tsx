@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, ArrowUp, Check, FileText, History, LoaderCircle, Paperclip, ShieldCheck, Square, X } from "lucide-react";
 import { api } from "../api";
@@ -14,16 +14,26 @@ import { remoteUpdateEvent, type RemoteHistory, type RemoteSprite, type RemoteUp
 import { useChatScroll } from "./useChatScroll";
 import "./remoteSprites.css";
 
+const MobileAttachment = lazy(() => import("./MobileAttachment").then(module => ({ default: module.MobileAttachment })));
 const noRecoveryIds = new Set<string>();
 const noLocalTasks: Task[] = [];
 
-export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
+interface MobileChatOptions {
+  relayOnline: boolean;
+  backToInbox: boolean;
+  threadId?: string;
+  onThread: (threadId?: string) => void;
+  enterToSend: boolean;
+}
+export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobile }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   initialThreadId?: string;
+  mobile?: MobileChatOptions;
   onBack: () => void;
 }) {
-  const [selectedThread, setSelectedThread] = useState(initialThreadId);
+  const [desktopThread, setSelectedThread] = useState(initialThreadId);
+  const selectedThread = mobile ? mobile.threadId : desktopThread;
   const [browsing, setBrowsing] = useState(false);
   const [threads, setThreads] = useState<Conversation[]>([]);
   const [cursor, setCursor] = useState<string>();
@@ -36,7 +46,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
     .map(id => hostSprites.find(member => member.spriteId === id)).filter(member => member !== undefined);
   const team = [sprite, ...teammates];
 
-  async function loadThreads(before?: string) {
+  const loadThreads = useCallback(async (before?: string) => {
     if (threadReading.current) return;
     threadReading.current = true;
     setThreadsBusy(true);
@@ -51,11 +61,18 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
       threadReading.current = false;
       setThreadsBusy(false);
     }
-  }
+  }, [host]);
+  const restoredThread = useRef<string>(undefined);
+  useEffect(() => {
+    if (!mobile?.threadId || !sprite.online || threads.some(row => row.id === mobile.threadId)
+      || restoredThread.current === mobile.threadId) return;
+    restoredThread.current = mobile.threadId;
+    void loadThreads();
+  }, [mobile?.threadId, sprite.online, threads, loadThreads]);
 
   return <section className="chat-view remote-chat">
     <header className="chat-header">
-      <button type="button" className="icon-button" onClick={onBack} aria-label="Back to Solar system" title="Back to Solar system">
+      <button type="button" className="icon-button" onClick={onBack} aria-label={mobile ? (selectedThread && !mobile.backToInbox ? `Back to ${sprite.name} main chat` : "Back to Sprite inbox") : "Back to Solar system"} title={mobile ? "Back" : "Back to Solar system"}>
         <ArrowLeft size={18} />
       </button>
       <div className="chat-team-avatar">
@@ -63,7 +80,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
           identity={member.avatarSeed || member.spriteId} size={42} />)}
       </div>
       <div className="chat-heading">
-        <h2>{thread?.title || sprite.name}</h2>
+        <h2>{thread?.title || (selectedThread && mobile ? `${sprite.name} thread` : sprite.name)}</h2>
         <p>{team.length > 1 ? team.map(member => member.name).join(", ") : sprite.role || "Sprite"}
           {sprite.hostName && ` · ${sprite.hostName}`}</p>
       </div>
@@ -73,12 +90,13 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
           setBrowsing(!browsing);
           if (!browsing) void loadThreads();
         }}><History size={16} /><span>Threads</span></button>
-      <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : "Host offline"} />
+      <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
     {browsing && <div className="remote-thread-picker">
       <label>Remote threads
         <select value={selectedThread || ""} disabled={threadsBusy} onChange={event => {
-          setSelectedThread(event.target.value || undefined);
+          const id = event.target.value || undefined;
+          if (mobile) mobile.onThread(id); else setSelectedThread(id);
           setBrowsing(false);
         }}>
           <option value="">Main chat</option>
@@ -89,19 +107,25 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack }: {
       {cursor && <button className="button button-quiet button-small" type="button" disabled={threadsBusy || !sprite.online} onClick={() => void loadThreads(cursor)}>More threads</button>}
       {threadError && <p role="alert">{threadError}</p>}
     </div>}
-    <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread} />
+    <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread}
+      enterToSend={mobile?.enterToSend ?? true} mobile={!!mobile} relayOffline={mobile?.relayOnline === false} />
   </section>;
 }
 
-function RemoteConversation({ sprite, hostSprites, requestedThread }: {
+function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   requestedThread?: string;
+  enterToSend: boolean;
+  mobile: boolean;
+  relayOffline: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<RemoteHistory>();
   const [older, setOlder] = useState<Message[]>([]);
   const [olderCursor, setOlderCursor] = useState<string | null>();
   const [readingEarlier, setReadingEarlier] = useState(false);
+  const [previewFile, setPreviewFile] = useState<File>();
+  const [readingFile, setReadingFile] = useState(false);
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
   const [draftPresent, setDraftPresent] = useState(false);
   const [sending, setSending] = useState(false);
@@ -205,12 +229,14 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void listen<RemoteUpdate>(remoteUpdateEvent, ({ payload }) => {
-      if (payload.hostId === target.hostId && (!payload.spriteId || payload.spriteId === target.spriteId)) scheduleRefresh();
+      if (document.visibilityState === "visible" && payload.hostId === target.hostId && (!payload.spriteId || payload.spriteId === target.spriteId)) scheduleRefresh();
     }).then(unlisten => {
       if (disposed) unlisten();
       else unsubscribe = unlisten;
     }).catch(() => {});
-    const interval = setInterval(scheduleRefresh, 8000);
+    const visible = () => { if (document.visibilityState === "visible") scheduleRefresh(); };
+    const interval = setInterval(visible, 8000);
+    document.addEventListener("visibilitychange", visible);
     scheduleRefresh();
     return () => {
       disposed = true;
@@ -220,6 +246,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
       clearTimeout(refreshTimer.current);
       refreshTimer.current = undefined;
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", visible);
       unsubscribe?.();
     };
   }, [scheduleRefresh, sprite.online, target]);
@@ -315,14 +342,20 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
   }
 
   const download = useCallback(async (attachment: ChatAttachment, conversationId: string) => {
-    if (!sprite.online || downloadInProgress.current.has(attachment.id)) return;
+    if (!sprite.online || downloadInProgress.current.has(attachment.id) || (mobile && downloadInProgress.current.size > 0)) return;
     downloadInProgress.current.add(attachment.id);
     setError("");
     try {
-      await api("relay_remote_attachment", { ...target, conversationId, attachmentId: attachment.id });
+      const args = { ...target, conversationId, attachmentId: attachment.id };
+      if (mobile) {
+        setReadingFile(true);
+        const [{ decodeMobileAttachment }, data] = await Promise.all([import("./MobileAttachment"),
+          api<{name: string; mimeType?: string; dataBase64: string}>("relay_remote_attachment_data", args)]);
+        setPreviewFile(decodeMobileAttachment(data));
+      } else await api("relay_remote_attachment", args);
     } catch (failure) { setError(errorText(failure)); }
-    finally { downloadInProgress.current.delete(attachment.id); }
-  }, [sprite.online, target]);
+    finally { downloadInProgress.current.delete(attachment.id); if (mobile) setReadingFile(false); }
+  }, [mobile, sprite.online, target]);
 
   return <>
     {nextBefore && <div className="remote-history-control">
@@ -356,7 +389,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
         <VirtualMessages preservePrepend messages={messages} keys={keys} scrollPane={pane} following={following} orbits={authors}
           onError={setError} tasks={noLocalTasks} conversationId={currentId || ""} noticeTaskIds={noRecoveryIds}
           dismissedRecoveryIds={noRecoveryIds} recoveryPaused loaded={Boolean(snapshot)} onRemoteAttachment={download}
-          remoteAttachmentDisabled={!sprite.online} />
+          remoteAttachmentDisabled={!sprite.online || readingFile} />
         {recovery && <div className="system-message earlier-run-notice">
           {recovery.status === "cancelled" ? "Earlier stopped run" : "Earlier interrupted run"}
           {Number.isFinite(Date.parse(recovery.createdAt)) && <time dateTime={recovery.createdAt}> · {new Date(recovery.createdAt).toLocaleString()}</time>}
@@ -384,11 +417,13 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
         </div>)}
       </div>
     </div>
+    {previewFile && <Suspense fallback={null}><MobileAttachment file={previewFile} close={() => setPreviewFile(undefined)} /></Suspense>}
     <div className="composer-region">
+      {readingFile && <p className="thinking-indicator" role="status"><LoaderCircle size={14} className="spin" /> Loading attachment…</p>}
       {(error || readError) && <div className="inline-error" role="alert">
         {error || readError}<button type="button" aria-label="Dismiss error" onClick={() => { setError(""); setReadError(""); }}>×</button>
       </div>}
-      {!sprite.online && <div className="connection-hint" role="status">This Sprite’s computer is offline.</div>}
+      {!sprite.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message." : "This Sprite’s computer is offline."}</div>}
       {snapshot?.providerConnected === false && sprite.online && <div className="connection-hint" role="status">
         This Sprite needs a model connection on its computer.
       </div>}
@@ -415,12 +450,12 @@ function RemoteConversation({ sprite, hostSprites, requestedThread }: {
               }} aria-label={`Remove ${file.name}`} title="Remove attachment"><X size={13} /></button>
           </div>)}
         </div>}
-        <textarea ref={input} rows={3} placeholder={`Message ${sprite.name}…`} aria-label={`Message ${sprite.name}`}
+        <textarea ref={input} rows={3} enterKeyHint={enterToSend ? "send" : "enter"} placeholder={`Message ${sprite.name}…`} aria-label={`Message ${sprite.name}`}
           onChange={event => {
             setDraftPresent(Boolean(event.target.value.trim()));
             setSendFailed(false);
           }} disabled={!sprite.online} onKeyDown={event => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+            if (enterToSend && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
           }} />
         <div className="composer-actions">
           <div className="button-row">

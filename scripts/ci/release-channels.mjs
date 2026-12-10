@@ -1,5 +1,8 @@
 // Pure release-channel helpers shared by GitHub validation and tests.
+import { compareVersions } from '../release.mjs';
+
 const MARKER = /<!-- solar-beta:v1 commit=([0-9a-f]{40})(?: [^>\r\n]*)? -->/g;
+const NUMBERED_TAG = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
 export function previousBeta(current) {
   if (!current) return '';
@@ -49,35 +52,35 @@ export function betaNeedsBuild(eventName, current, tag, sha) {
     && tag?.commit?.sha === sha && current.target_commitish === sha);
 }
 
-export function betaNotes({ sha, previous, eventName, git, server, repository }) {
-  if (previous === sha) {
-    return eventName === 'workflow_dispatch'
-      ? 'Manually rebuilt main with no source changes since the previous beta.'
-      : 'No source changes since the previous beta build; restoring the rolling beta downloads.';
-  }
-  let range = sha;
-  let introduction = 'Initial rolling beta from main.';
-  if (previous) {
-    let ancestor = false;
-    try { git('merge-base', '--is-ancestor', previous, sha); ancestor = true; } catch { /* Use recent history after a main rewrite. */ }
-    if (ancestor) {
-      range = `${previous}..${sha}`;
-      introduction = `Changes since the previous beta (\`${previous.slice(0, 12)}\`):`;
-    } else {
-      introduction = 'Main history changed since the previous beta. Recent commits:';
-    }
-  }
-  const commits = git('log', '--format=%h %s', '--max-count=201', range, '--').split('\n').filter(Boolean);
+export function taggedReleaseNotes({ sha, version, git, server, repository, maxBytes = 96 * 1024 }) {
+  // Stable tags survive the rolling release cleanup and must be in this
+  // source's history. The currently published beta stays a cutover input only.
+  const baseline = git('tag', '--merged', sha, '--list').split('\n')
+    .filter(tag => NUMBERED_TAG.test(tag) && (!version || compareVersions(tag, version) < 0))
+    .sort(compareVersions).at(-1);
+  const range = baseline ? `${baseline}..${sha}` : sha;
+  const heading = baseline ? `## Changes since Solar ${baseline}` : '## Source changes';
+  const link = baseline
+    ? `[Compare all changes](${server.origin}/${repository}/compare/${baseline}...${sha})`
+    : `[View the full commit history](${server.origin}/${repository}/commits/${sha})`;
+  const budget = maxBytes - Buffer.byteLength(`${heading}\n\n\n\n${link}`) - 150;
   const lines = [];
   let bytes = 0;
-  for (const line of commits.slice(0, 200)) {
-    const bullet = `- ${line.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 500)}`;
-    bytes += Buffer.byteLength(bullet, 'utf8') + 1;
-    if (bytes > 96 * 1024) break;
-    lines.push(bullet);
+  let truncated = false;
+  const pageSize = 256;
+  for (let offset = 0; !truncated; offset += pageSize) {
+    const commits = git('log', '--format=%h %s', `--max-count=${pageSize}`, `--skip=${offset}`, range, '--').split('\n').filter(Boolean);
+    for (const line of commits) {
+      const safe = line.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 500)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const bullet = `- ${safe}`;
+      bytes += Buffer.byteLength(bullet, 'utf8') + 1;
+      if (bytes > budget) { truncated = true; break; }
+      lines.push(bullet);
+    }
+    if (commits.length < pageSize) break;
   }
-  let notes = `${introduction}\n\n${lines.join('\n') || '- No source changes.'}`;
-  if (commits.length > lines.length) notes += `\n\nShowing the latest ${lines.length} commits within the release-note limit.`;
-  if (previous) notes += `\n\n[Compare changes](${server.origin}/${repository}/compare/${previous}...${sha})`;
-  return notes;
+  const list = lines.length ? `\n\n${lines.join('\n')}` : truncated ? '' : '\n\nThere are no additional source changes.';
+  const limit = truncated ? '\n\nThe full history is available in the link below.' : '';
+  return `${heading}${list}${limit}\n\n${link}`;
 }

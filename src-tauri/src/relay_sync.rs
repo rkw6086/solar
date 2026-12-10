@@ -3,9 +3,12 @@ use super::{
     mailbox::{ManualSyncProgress, ManualSyncReport},
     require_main,
 };
+#[cfg(feature = "desktop")]
 use crate::relay_host::{RelayHost, host_name};
 use serde::{Deserialize, Serialize};
-use solar_relay_protocol::{DISCOVERY_TTL_SECS, Payload};
+#[cfg(feature = "desktop")]
+use solar_relay_protocol::DISCOVERY_TTL_SECS;
+use solar_relay_protocol::Payload;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
@@ -241,6 +244,7 @@ pub(crate) fn relay_sync_status(
     remote.0.synchronization.status()
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn relay_sync(
     window: WebviewWindow,
@@ -270,8 +274,39 @@ pub(crate) async fn relay_sync(
             sprite_ids: Vec::new(),
         }),
     };
-    let remote = remote.inner().clone();
-    remote.0.synchronization.begin(&app)?;
+    start_sync(&app, remote.inner().clone(), &session, pull, publish)
+}
+
+#[cfg(not(feature = "desktop"))]
+#[tauri::command]
+pub(crate) async fn relay_sync(
+    window: WebviewWindow,
+    app: AppHandle,
+    remote: State<'_, RelayRemote>,
+    direction: Option<ResyncDirection>,
+) -> Result<(), String> {
+    require_main(&window)?;
+    if matches!(direction, Some(ResyncDirection::Send)) {
+        return Err("This companion can receive Sprite updates; it does not host Sprites.".into());
+    }
+    let session = remote
+        .0
+        .session
+        .read()
+        .await
+        .clone()
+        .ok_or("Solar is still connecting to Relay. Check your pairing in Connections.")?;
+    start_sync(&app, remote.inner().clone(), &session, true, None)
+}
+
+fn start_sync(
+    app: &AppHandle,
+    remote: RelayRemote,
+    session: &super::mailbox::Session,
+    pull: bool,
+    publish: Option<Payload>,
+) -> Result<(), String> {
+    remote.0.synchronization.begin(app)?;
     let progress = {
         let remote = remote.clone();
         let app = app.clone();
@@ -280,10 +315,11 @@ pub(crate) async fn relay_sync(
     let receiver = match session.request_sync(pull, publish, progress) {
         Ok(receiver) => receiver,
         Err(error) => {
-            remote.0.synchronization.finish(&app, Err(error.clone()));
+            remote.0.synchronization.finish(app, Err(error.clone()));
             return Err(error);
         }
     };
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = receiver.await.unwrap_or_else(|_| {
             Err("The Relay connection ended during sync. Try again when it reconnects.".into())

@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
-import { BookOpen, Plus, Search, Settings2, Trash2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { BookOpen, LoaderCircle, Plus, Search, Settings2, Trash2, WandSparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api } from "../api";
-import { errorText } from "../types";
+import { api, native } from "../api";
+import { errorText, isProviderConfigured } from "../types";
 import type { Bootstrap, Skill, SkillDraft, SkillScope } from "../types";
 import { Modal } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
+import { modelOptions } from "./modelSearch";
 import "./skills.css";
 
 const scopes: Record<SkillScope, string> = {
@@ -108,12 +110,14 @@ function SkillEditor({ data, existing, onClose, onSaved }: {
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const ai = useSkillEditor(data, draft);
+  const instructionsId = useId();
   const key = draft.scope === "sprite" ? "spriteIds" : "projectIds";
   const choices = draft.scope === "sprite" ? data.orbits : data.projects;
   const selected = draft[key];
 
   async function save() {
-    if (busy) return;
+    if (busy || ai.running) return;
     if (draft.scope !== "system" && !selected.length) {
       setError(`Choose at least one ${draft.scope === "sprite" ? "Sprite" : "project"}.`);
       return;
@@ -144,14 +148,86 @@ function SkillEditor({ data, existing, onClose, onSaved }: {
             onChange={event => setDraft({ ...draft, [key]: event.target.checked ? [...selected, choice.id] : selected.filter(id => id !== choice.id) })} />{choice.name}</label>)}
           {!choices.length && <p className="subtle-label">Add a {draft.scope === "sprite" ? "Sprite" : "project"} to use this scope.</p>}
         </fieldset>}
-        <label className="field"><span>Instructions</span><textarea required rows={8} maxLength={16_000} value={draft.instructions}
-          onChange={event => setDraft({ ...draft, instructions: event.target.value })} placeholder="Write steps, examples, or conventions. Markdown is supported." /></label>
+        <div className="field">
+          <div className="skill-editor-toolbar">
+            <label htmlFor={instructionsId}>Instructions</label>
+            <button type="button" className="button button-secondary button-small" disabled={busy || ai.running || !ai.model.model || !draft.instructions.trim()}
+              onClick={() => void ai.rewrite()}><WandSparkles size={15} aria-hidden="true" /> Edit with AI</button>
+          </div>
+          <textarea id={instructionsId} required rows={8} maxLength={16_000} value={draft.instructions}
+            onChange={event => setDraft({ ...draft, instructions: event.target.value })} placeholder="Write steps, examples, or conventions. Markdown is supported." />
+        </div>
+        {ai.providers.length ? <details className="skill-editor-model">
+          <summary>{ai.model.model ? `${ai.model.model} (${ai.providers.find(provider => provider.id === ai.model.providerId)?.name ?? "AI editor"})` : "Choose the AI editor model"}</summary>
+          <ModelPicker label="AI editor model" providers={ai.providers} providerId={ai.model.providerId} model={ai.model.model}
+            onChange={ai.setModel} disabled={busy || ai.running} description="Only the skill draft is sent to this model." />
+        </details> : <small className="subtle-label">{native ? "Connect a model in Connections to use AI editing." : "Open the desktop app to edit skills with AI."}</small>}
+        {ai.running && <div className="skill-editor-toolbar" role="status"><span><LoaderCircle className="spin" size={14} /> Revising instructions…</span>
+          <button className="button button-quiet button-small" type="button" onClick={ai.cancel}>Cancel AI edit</button></div>}
+        {ai.error && <p className="form-error" role="alert">{ai.error}</p>}
+        {ai.suggestion && <section className="skill-edit-suggestion" aria-label="AI revision">
+          <h3>Suggested revision</h3>
+          <div className="routine-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{ai.suggestion}</ReactMarkdown></div>
+          <div className="resource-actions">
+            <button type="button" className="button button-secondary" onClick={ai.discard}>Keep original</button>
+            <button type="button" className="button button-primary" disabled={busy || ai.running}
+              onClick={() => { setDraft(current => ({ ...current, instructions: ai.suggestion ?? current.instructions })); ai.discard(); }}>Use revised instructions</button>
+          </div>
+        </section>}
         {error && <p role="alert" className="form-error">{error}</p>}
       </div>
       <div className="form-footer"><button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>Cancel</button>
-        <button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving…" : "Save skill"}</button></div>
+        <button type="submit" className="button button-primary" disabled={busy || ai.running}>{busy ? "Saving…" : "Save skill"}</button></div>
     </form>
   </Modal>;
+}
+
+function useSkillEditor(data: Bootstrap, draft: SkillDraft) {
+  const providers = useMemo(() => native ? (data.providers ?? []).filter(provider => isProviderConfigured(provider)
+    && (provider.kind !== "claude" || data.settings?.experimentalClaude)) : [], [data.providers, data.settings?.experimentalClaude]);
+  const defaultModel = useMemo(() => {
+    const sprite = data.orbits.find(sprite => sprite.enabled && sprite.model && providers.some(provider => provider.id === sprite.providerId));
+    return sprite ? { providerId: sprite.providerId, model: sprite.model } : modelOptions(providers)[0];
+  }, [data.orbits, providers]);
+  const [selection, setModel] = useState<{ providerId: string; model: string }>();
+  const model = selection ?? defaultModel ?? { providerId: "", model: "" };
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<{ source: string; instructions: string }>();
+  const active = useRef<string | null>(null);
+  const source = { title: draft.title, description: draft.description, instructions: draft.instructions };
+  const snapshot = JSON.stringify(source);
+
+  function stop() {
+    const requestId = active.current;
+    active.current = null;
+    if (requestId) void api("cancel_orbit_prompt_analysis", { requestId }).catch(() => undefined);
+  }
+  useEffect(() => stop, []);
+
+  async function rewrite() {
+    if (active.current || !model.model || !draft.instructions.trim()) return;
+    const requestId = crypto.randomUUID();
+    active.current = requestId;
+    setResult(undefined);
+    setError("");
+    setRunning(true);
+    try {
+      const instructions = await api<string>("rewrite_skill", { requestId, providerId: model.providerId, model: model.model, source });
+      if (active.current === requestId) setResult({ source: snapshot, instructions });
+    } catch (failure) {
+      if (active.current === requestId) setError(errorText(failure));
+    } finally {
+      if (active.current === requestId) {
+        active.current = null;
+        setRunning(false);
+      }
+    }
+  }
+
+  return { providers, model, setModel, rewrite, running, error: error || (result && result.source !== snapshot ? "The draft changed during the edit. Run AI editing again to revise the current text." : ""),
+    suggestion: result?.source === snapshot ? result.instructions : undefined,
+    discard: () => setResult(undefined), cancel: () => { stop(); setRunning(false); } };
 }
 
 function DeleteSkill({ skill, onClose, onDeleted }: { skill: Skill; onClose: () => void; onDeleted: () => void }) {

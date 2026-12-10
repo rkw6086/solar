@@ -1,18 +1,13 @@
 import { lazy, StrictMode, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { installClickSounds } from "./soundEffects";
 import { installDiagnostics, reportDiagnostic } from "./diagnostics";
 import "./styles.css";
 
-// Each native window loads only its own surface, with common modules shared
-// between chunks instead of one large eagerly loaded application bundle.
-const App = lazy(() => import("./App").then(module => ({ default: module.App })));
-const DesktopWidget = lazy(() => import("./DesktopWidget").then(module => ({ default: module.DesktopWidget })));
-const AttentionWidget = lazy(() => import("./AttentionWidget").then(module => ({ default: module.AttentionWidget })));
-const RelayPairingPanel = lazy(() => import("./components/RelayPairingPanel").then(module => ({ default: module.RelayPairingPanel })));
+const MobileApp = lazy(() => import("./components/MobileApp").then(module => ({ default: module.MobileApp })));
+// The phone distribution never bundles the desktop launcher, widgets, setup or desktop settings.
+const Desktop = import.meta.env.VITE_SOLAR_MOBILE === "1" ? undefined : lazy(() => import("./DesktopSurface").then(module => ({ default: module.DesktopSurface })));
 
 function Root() {
-  useEffect(installClickSounds, []);
   useEffect(() => {
     // A file dropped outside a chat must never navigate the app webview.
     // Chat handlers still receive these events and stage supported files.
@@ -32,21 +27,13 @@ function Root() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
-  const [type, id] = route.split("/");
-  const widget = ["sun", "orbit", "chat", "attention"].includes(type);
-  useEffect(() => {
-    document.documentElement.classList.toggle("widget-root", widget);
-  }, [widget]);
-  const surface = type === "attention" ? (
-    <AttentionWidget />
-  ) : widget ? (
-    <DesktopWidget type={type as "sun" | "orbit" | "chat"} spriteId={id} />
-  ) : type === "relay-mobile" ? (
-    <main className="relay-mobile"><RelayPairingPanel mobile /></main>
-  ) : (
-    <App />
-  );
-  return <Suspense fallback={widget ? null : <div className="startup-black" aria-busy="true" />}>{surface}</Suspense>;
+  const type = route.split("/", 1)[0];
+  const mobile = !Desktop || type === "relay-mobile";
+  const widget = !mobile && ["sun", "orbit", "chat", "attention"].includes(type);
+  useEffect(() => { document.documentElement.classList.toggle("widget-root", widget); }, [widget]);
+  return <Suspense fallback={widget ? null : <div className="startup-black" aria-busy="true" />}>
+    {mobile ? <MobileApp routeHash={`#${route}`} /> : <Desktop route={route} />}
+  </Suspense>;
 }
 
 installDiagnostics();

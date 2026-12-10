@@ -1748,6 +1748,7 @@ pub fn run() {
             crate::skills::list_skills,
             crate::skills::save_skill,
             crate::skills::delete_skill,
+            crate::skill_rewrite::rewrite_skill,
             export_orbit,
             import_orbit,
             save_settings,

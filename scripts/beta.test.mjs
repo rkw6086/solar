@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { previousBeta, betaNeedsBuild, betaNotes, packageNames, updateNames, updateMarker, PACKAGE_MARKER } from './ci/release-channels.mjs';
+import { previousBeta, betaNeedsBuild, taggedReleaseNotes, packageNames, updateNames, updateMarker, PACKAGE_MARKER } from './ci/release-channels.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -27,21 +27,47 @@ test('only a complete owned same-source push beta is skipped', () => {
   }
 });
 
-test('notes use the published baseline, sanitize controls and bound long histories', () => {
-  let command;
+test('notes include every commit after the highest reachable numbered tag', () => {
+  const commands = [];
+  const commits = Array.from({ length: 301 }, (_, i) => i + ' title\u0001');
+  commits[0] = '0000000 Fix notes <!-- solar-beta:v1 commit=example -->';
   const git = (...args) => {
-    if (args[0] === 'merge-base') throw new Error('history rewritten');
-    command = args;
-    return Array.from({ length: 201 }, (_, i) => `${i} title\u0001`).join('\n');
+    commands.push(args);
+    if (args[0] === 'tag') return '1.0.10\n1.0.9\n2.0.0-rc.1\nbeta\nnightly\nbeta-stage-test';
+    const offset = Number(args[3].slice('--skip='.length));
+    return commits.slice(offset, offset + 256).join('\n');
   };
-  const notes = betaNotes({ sha: SHA, previous: OLD, eventName: 'push', git,
+  const notes = taggedReleaseNotes({ sha: SHA, git,
     server: new URL('https://github.com'), repository: 'rkw6086/solar' });
-  assert.ok(command.includes(SHA));
-  assert.ok(!command.includes(`${OLD}..${SHA}`));
-  assert.match(notes, /Main history changed/);
-  assert.match(notes, /latest 200 commits/);
-  assert.match(notes, new RegExp(`compare/${OLD}\.\.\.${SHA}`));
-  assert.doesNotMatch(notes, /\u0001/);
+  assert.deepEqual(commands[0], ['tag', '--merged', SHA, '--list']);
+  assert.ok(commands.slice(1).every(command => command[4] === '1.0.10..' + SHA));
+  assert.equal(commands.length, 3);
+  assert.match(notes, /Changes since Solar 1\.0\.10/);
+  assert.match(notes, /- 300 title/);
+  assert.ok(notes.includes('compare/1.0.10...' + SHA));
+  assert.doesNotMatch(notes, /\u0001|<!--/);
+});
+
+test('stable notes exclude the releasing tag and link overflow to the full comparison', () => {
+  const git = (...args) => args[0] === 'tag' ? '1.0.10\n1.0.9\n1.0.8' : '123abc ' + '•'.repeat(499);
+  const notes = taggedReleaseNotes({ sha: SHA, version: '1.0.10', git,
+    server: new URL('https://github.com'), repository: 'rkw6086/solar', maxBytes: 500 });
+  assert.match(notes, /Changes since Solar 1\.0\.9/);
+  assert.match(notes, /full history/);
+  assert.ok(notes.includes('compare/1.0.9...' + SHA));
+  assert.ok(Buffer.byteLength(notes) <= 500);
+});
+
+test('the first numbered release includes the source history', () => {
+  const git = (...args) => {
+    if (args[0] === 'tag') return '1.0.0\nbeta';
+    assert.equal(args[4], SHA);
+    return '123abc Start Solar';
+  };
+  const notes = taggedReleaseNotes({ sha: SHA, version: '1.0.0', git,
+    server: new URL('https://github.com'), repository: 'rkw6086/solar' });
+  assert.match(notes, /Start Solar/);
+  assert.ok(notes.includes('commits/' + SHA));
 });
 
 test('legacy macOS-only beta rebuilds to add the other platforms', () => {

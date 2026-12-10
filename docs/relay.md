@@ -53,16 +53,9 @@ Paired desktops receive a Sprite’s notifications through Relay. Open a notific
 
 Use **Sync** under **Settings → Solar Relay** to check for updates right away. The status shows each stage, how many devices are being checked, and how many responded. **Force Resync** can send this computer’s entire shared Sprite list through Relay, rebuild the incoming list from paired devices, or do both. Open remote chats refresh from their hosts. Conversation history and files stay on the Sprite’s host and load as you need them.
 
-### Build the mobile pairing screen
+### Build the phone app
 
-Mobile uses Tauri’s native camera plugin. Set up the platform SDK before initializing its generated project. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
-
-```sh
-corepack pnpm tauri android init
-corepack pnpm tauri android build --apk --target aarch64 --features relay-mobile -- --no-default-features
-```
-
-On a Mac with Xcode, use `corepack pnpm tauri ios init` and build with the `relay-mobile` feature. Open the installed Solar app to scan. The pairing QR contains an HTTPS Relay address with the owner’s fingerprint or the first-owner setup token.
+The lightweight phone app pairs with Relay and chats with remote Sprites. See the [Android beta and iOS Simulator build guide](mobile.md) for SDK setup, installable APKs, and the unsigned Simulator validation workflow. The pairing QR contains an HTTPS Relay address with the owner’s fingerprint or the first-owner setup token.
 
 ## Pair and use a Sprite with the CLI
 

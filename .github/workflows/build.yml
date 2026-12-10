@@ -1,6 +1,6 @@
 name: Build Solar
 
-run-name: ${{ github.ref == 'refs/heads/main' && 'Solar Nightly Beta' || (github.event_name == 'pull_request' && 'Solar pull request checks') || format('Solar release {0}', github.ref_name) }}
+run-name: ${{ github.ref == 'refs/heads/main' && 'Solar Beta' || (github.event_name == 'pull_request' && 'Solar pull request checks') || format('Solar release {0}', github.ref_name) }}
 
 on:
   pull_request:
@@ -113,6 +113,18 @@ jobs:
     steps:
       - name: Forward validated inputs
         run: echo 'Validated Solar build inputs are ready.'
+
+  mobile:
+    needs: prepare
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.build == 'true' &&
+          github.repository == 'rkw6086/solar' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && !github.event.deleted }}
+    uses: ./.github/workflows/mobile-builds.yml
+    with:
+      source-sha: ${{ needs.prepare.outputs.sha }}
+    permissions:
+      contents: read
 
   packages:
     needs: prepare

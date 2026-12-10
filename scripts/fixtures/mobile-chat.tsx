@@ -1,0 +1,117 @@
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import "../../src/styles.css";
+
+function expect(check: unknown, why: string) { if (!check) throw new Error(why); }
+async function wait<T>(read: () => T | null | false | undefined, why: string) {
+  for (let n=0; n<180; n++) { const value=read(); if (value) return value; await new Promise(r=>setTimeout(r, 20)); }
+  throw new Error(why);
+}
+const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")]
+  .find(el => (el.getAttribute("aria-label") || el.textContent.trim()) === label);
+const click = (el: HTMLElement | undefined | null) => { if (!el) throw new Error("Missing button"); flushSync(()=>el.click()); };
+const words = () => document.body.textContent ?? "";
+const setInput = (el: HTMLTextAreaElement, value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(el,value);
+  flushSync(()=>el.dispatchEvent(new Event("input",{bubbles:true})));
+};
+
+async function run() {
+  const calls: {command:string;args:Record<string,unknown>}[] = [];
+  let paired = false, online = true, approvals = true, serial = 0;
+  const at = "2026-12-10T11:00:00.000Z";
+  const code = "<b>Plain & safe</b>";
+  const callbacks = new Map(), listeners = new Map();
+  function emit(event: string, payload: unknown) {
+    for (const [id,name] of listeners) if (name === event) callbacks.get(id)?.({ event,id,payload });
+  }
+  Object.assign(window, { isTauri:true, __TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener(){}}, __TAURI_INTERNALS__:{
+    metadata:{currentWindow:{label:"main"},currentWebview:{label:"main",windowLabel:"main"}}, unregisterCallback() {},
+    transformCallback(cb: unknown) { callbacks.set(++serial,cb); return serial; },
+    async invoke(command: string, args: Record<string,unknown> = {}) {
+      calls.push({command,args});
+      if (command === "plugin:event|listen") { listeners.set(args.handler,args.event); return args.handler; }
+      if (command === "plugin:event|unlisten") { listeners.delete(args.eventId); return; }
+      if (command === "relay_pair" || command === "relay_pairing_status") {
+        if (command === "relay_pair") paired=true;
+        return paired ? {state:"connected",paired:true,url:"https://fixture.invalid",deviceId:"mobile",role:"client"} : {state:"unpaired"};
+      }
+      if (command === "relay_remote_sprites") return [
+        {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",online},
+        {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",online:true}];
+      if (command === "relay_remote_threads") return {conversations:[{id:"night",title:"Nightly report",spriteIds:["same/id"]}]};
+      if (command === "relay_remote_history") { const id = args.conversationId || "main-thread";
+        return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
+          attachments:[{id:"txt",name:"note.txt",kind:"text",size:20,mimeType:"text/plain"}]}],providerConnected:true,
+          tasks: approvals ? [{id:"task",spriteId:"same/id",conversationId:id,status:"running",createdAt:at}] : [],
+          approvals: approvals ? [{id:"approval",taskId:"task",spriteId:"same/id",tool:"shell_run",arguments:{command:"pwd"}}] : []};
+      }
+      if (command === "relay_remote_send") return {submission:{delivery:"started",taskId:"sent"}};
+      if (command === "relay_remote_approval") { approvals=false;return; }
+      if (command === "relay_remote_attachment_data") return {name:"note.txt",mimeType:"text/plain",dataBase64:btoa(code)};
+      return null;
+    }
+  } });
+  history.replaceState({},"","#relay-mobile");
+  const root=createRoot(document.getElementById("root")!);
+  const {MobileApp}=await import("../../src/components/MobileApp");
+  function Surface() {
+    const [hash,setHash]=useState(location.hash);
+    useEffect(()=>{const update=()=>setHash(location.hash);window.addEventListener("hashchange",update);return()=>window.removeEventListener("hashchange",update);},[]);
+    return <div style={{width:375}}><MobileApp routeHash={hash} /></div>;
+  }
+  flushSync(()=>root.render(<Surface/>));
+  click(await wait(()=>button("Open Relay settings"),"Unpaired mobile launch did not explain setup"));
+  await wait(()=>button("Scan pairing QR"),"Mobile settings did not expose QR pairing");
+  // Simulate native approval finishing on the second device.
+  paired=true;
+  const switches=[...document.querySelectorAll<HTMLInputElement>('input[role=switch]')];
+  expect(switches.length===2 && switches.every(input=>!input.checked), "Unexpected chat preferences");
+  click(switches[0]); click(switches[1]);
+  click(button("Back to Sprite inbox")); await wait(()=>find(".mobile-sprite"),"Paired directory failed");
+  expect(words().includes("Office") && words().includes("Studio"),"Hosts not separated");
+  await wait(()=>!button("Refresh Sprite list")?.disabled,"Refresh never enabled");
+  click(button("Refresh Sprite list")); await wait(()=>calls.some(call=>call.command==="relay_sync" && call.args.direction==="receive"),"Refresh did not request fresh host inventories");
+  click(find(".mobile-sprite")); await wait(()=>words().includes("Hi from Office") && button("Allow once"),"Main chat, transcript, or approvals missing");
+  expect(location.hash.includes("office/same%2Fid") && find(".large-chat-text"),"Host selection or saved chat size lost");
+  click(button("Allow once")); await wait(()=>!button("Allow once"),"Approval did not refresh");
+  click(button("Download note.txt")); await wait(()=>find(".mobile-file pre")?.textContent===code,"Plain file was not previewed verbatim");
+  expect(!find(".mobile-file pre b"),"File preview rendered untrusted markup");
+  history.back(); await wait(()=>!find(".mobile-file") && button("Back to Sprite inbox"),"System Back left the chat instead of closing its attachment");
+  click(button("Browse remote threads")); const select=await wait(()=>document.querySelector<HTMLSelectElement>(".remote-thread-picker select option[value=night]")?.parentElement as HTMLSelectElement | undefined,"Thread not listed");
+  flushSync(()=>{select.value="night";select.dispatchEvent(new Event("change",{bubbles:true}));});
+  await wait(()=>words().includes("Routine history"),"Remote thread history not loaded");
+  const input=document.querySelector("textarea")!;
+  setInput(input,"Hi from mobile");
+  const transfer=new DataTransfer();transfer.items.add(new File(["hello"],"upload.txt",{type:"text/plain"}));
+  const fileInput=document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  flushSync(()=>{fileInput.files=transfer.files;fileInput.dispatchEvent(new Event("change",{bubbles:true}));});
+  const enter=new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});flushSync(()=>input.dispatchEvent(enter));
+  const sent=await wait(()=>calls.find(call=>call.command==="relay_remote_send"),"Saved Enter preference didn't send");
+  expect(enter.defaultPrevented && sent.args.hostId==="office" && sent.args.spriteId==="same/id" && sent.args.conversationId==="night" && (sent.args.files as {name:string}[])[0]?.name==="upload.txt","Wrong chat target, attachment, or Enter behavior");
+  history.back(); await wait(()=>words().includes("Hi from Office"),"System Back did not return to main chat");
+  online=false;emit("solar://relay-remote-updated",{hostId:"office"});
+  await wait(()=>document.querySelector<HTMLTextAreaElement>("textarea")?.disabled && words().includes("offline"),"Offline Sprite allowed sending");
+  click(button("Back to Sprite inbox")); await wait(()=>find(".mobile-sprite"),"Back to inbox failed");
+  click(button("Open mobile settings")); await wait(()=>document.querySelector<HTMLInputElement>('input[role=switch]')?.checked,"Preferences were not saved");
+  click(document.querySelectorAll<HTMLInputElement>('input[role=switch]')[1]);
+  click(button("Back to Sprite inbox")); online=true;click(await wait(()=>find(".mobile-sprite"),"Back to inbox failed"));
+  await wait(()=>words().includes("Hi from Office"),"Chat did not reopen");
+  const multiline=document.querySelector("textarea")!;setInput(multiline,"draft");
+  const newline=new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});flushSync(()=>multiline.dispatchEvent(newline));
+  expect(!newline.defaultPrevented && multiline.value==="draft" && calls.filter(i=>i.command==="relay_remote_send").length===1,"Enter could accidentally send a multiline draft");
+  expect(!calls.some(call=>["get_bootstrap","play_sound_effect","stop_sound_effects","shell_run","get_messages"].includes(call.command)),"Desktop-only IPC on mobile");
+  const pane=find(".chat-messages")!, composer=find(".composer")!;
+  expect(pane.clientHeight>15 && composer.getBoundingClientRect().right<=380,"Composer or transcript did not fit a phone viewport");
+  click(button("Back to Sprite inbox"));await wait(()=>find(".mobile-sprite"),"Back from main chat failed");
+  await wait(()=>calls.some(call=>call.command==="get_remote_attention"),"Mobile did not listen for attention");
+  emit("solar://relay-attention",[{id:"notice",taskId:"t",spriteId:"same/id",conversationId:"night",kind:"approval",title:"Review the overnight run",createdAt:at,
+    remote:{hostId:"office",spriteId:"same/id"}}]);
+  click(await wait(()=>find(".mobile-attention button"),"A pending approval did not link to its thread"));
+  await wait(()=>words().includes("Routine history"),"Attention opened the wrong thread");
+  click(button("Back to Sprite inbox"));await wait(()=>find(".mobile-search"),"Back from an attention link did not return to the inbox");
+  root.unmount();
+}
+void run().then(()=>document.body.dataset.testResult="passed",err=>document.body.dataset.testResult=String(err));

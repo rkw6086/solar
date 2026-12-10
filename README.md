@@ -227,7 +227,7 @@ corepack pnpm run version:check
 
 Add matching notes to `CHANGELOG.md`, commit and push `main`, then run `corepack pnpm run release:tag VERSION --push` with the prepared version. Use `minor`, `major`, or an exact version in place of `patch` when appropriate. The initial release is `0.1.0`; prerelease tags are not currently supported.
 
-All builds and checks run on GitHub Actions. Pushing a new version tag builds a stable release. The build workflow checks current `main` every night at **3:00 a.m. America/Chicago**, including daylight saving time; it skips a complete beta when the source has not changed. Run **Build Solar** manually on `main` to rebuild beta. Pull requests build without Apple credentials.
+All builds and checks run on GitHub Actions. Pushing a numbered tag builds a stable release. Pushing to `main` builds **Solar Beta** and cancels superseded beta builds. The release notes list changes since the latest numbered tag. Run **Build Solar** manually on `main` to rebuild the desktop beta. Pull requests build without Apple credentials.
 
 [GitHub Releases](https://github.com/rkw6086/solar/releases) retains **one current stable release and one rolling `beta` release**. Each contains a signed, notarized, stapled DMG and its checksum. New downloads are verified before old release records and assets are deleted. Numbered Git tags remain permanent source references; only the `beta` channel moves. Temporary package transfers expire after one day and are deleted after successful publication.
 
@@ -237,7 +237,7 @@ Source and downloads are available on [GitHub](https://github.com/rkw6086/solar)
 
 ## Architecture and license
 
-Remote Sprites run in Docker and connect to Solar Relay for encrypted messaging. See the [Solar Relay and Sprite guide](docs/relay.md) for Docker Compose, Helm, pairing, and provider setup.
+Remote Sprites run in Docker or on a paired desktop and connect to Solar Relay for encrypted messaging. See the [Solar Relay and Sprite guide](docs/relay.md) for Docker Compose, Helm, pairing, and provider setup. The [mobile guide](docs/mobile.md) covers Android and iOS companion builds.
 
 - `crates/solar-agent-core` contains Galaxy-derived, UI-independent runtime contracts. Its old provider-run format remains readable for interrupted-task recovery; new Sprite tasks use Rig’s agent state machine.
 - `crates/solar-providers` contains selected Rig adapters, request/stream translation, credential services, and provider regression fixtures. `RigOrbitRun` uses Rig’s serializable `AgentRun` for the model/tool loop and canonical conversation history, with a small receipt journal for host actions.

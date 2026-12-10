@@ -29,7 +29,6 @@ pub(crate) struct RelayConnections {
     operation: Arc<Mutex<()>>,
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) struct ConnectedRelay {
     pub(crate) data: PathBuf,
     pub(crate) relay: Relay,
@@ -37,7 +36,6 @@ pub(crate) struct ConnectedRelay {
     state_path: PathBuf,
 }
 
-#[cfg(feature = "desktop")]
 impl ConnectedRelay {
     pub(crate) fn is_current(&self) -> bool {
         matches!(read_local_record(&self.state_path), Ok(SavedPairing::Connected { trust, role, device_id })
@@ -75,7 +73,6 @@ impl RelayConnections {
         })
     }
 
-    #[cfg(feature = "desktop")]
     pub(crate) async fn connected_relay(&self) -> Result<Option<ConnectedRelay>, String> {
         let storage = self.open().await?;
         let Some(SavedPairing::Connected {
@@ -95,7 +92,7 @@ impl RelayConnections {
         }))
     }
 
-    #[cfg(all(test, feature = "desktop"))]
+    #[cfg(test)]
     pub(crate) async fn fixture_connection(&self, relay: Relay, trust: Trust) -> ConnectedRelay {
         let storage = self.open().await.unwrap();
         let device = relay.identity.public();

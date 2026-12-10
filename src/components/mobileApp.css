@@ -1,0 +1,111 @@
+.mobile-companion {
+  --mobile-gutter: clamp(16px, 4.7vw, 30px);
+  --chat-font: 15px;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 840px;
+  height: 100vh;
+  height: var(--mobile-height, 100dvh);
+  margin: 0 auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--background);
+  overflow: hidden;
+  color-scheme: dark;
+}
+.mobile-companion.large-chat-text { --chat-font: 19px; }
+.mobile-toolbar { min-height: 58px; flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding: 4px var(--mobile-gutter); border-bottom: 1px solid var(--border); }
+.mobile-brand { display: flex; align-items: center; gap: 9px; font-size: 22px; font-weight: 650; letter-spacing: -.055em; }
+.mobile-sun { color: var(--accent); }
+.mobile-icon { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: #c2cccd; background: transparent; flex-shrink: 0; }
+.mobile-icon:active, .mobile-sprite:active { background: var(--surface-hover); }
+.mobile-brand > .mobile-icon { margin-left: -9px; }
+.mobile-body { min-width: 0; min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 0 var(--mobile-gutter) 28px; }
+.mobile-title { padding: 26px 0 20px; }
+.mobile-title h1 { font-size: clamp(28px, 5vw, 38px); line-height: 1.14; font-weight: 640; letter-spacing: -.045em; }
+.mobile-title p, .mobile-empty p { margin-top: .55rem; color: #a6b1b4; font-size: .91rem; line-height: 1.55; }
+.mobile-eyebrow { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: .75rem; margin-bottom: 8px; }
+.mobile-connection { display: flex; align-items: center; gap: 8px; color: #b8c6c5; font-size: .84rem; border-block: 1px solid var(--border); }
+.mobile-connection .mobile-icon { margin-left: auto; }
+.mobile-light { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #919699; flex-shrink: 0; }
+.mobile-light.on { background: #99c6af; }
+.mobile-alert { overflow-wrap: anywhere; color: #e9c99e; padding-block: 9px; font-size: .85rem; line-height: 1.5; }
+.mobile-status { display: flex; align-items: center; gap: 8px; color: #bdc6c7; padding: 16px 0; font-size: .9rem; }
+.mobile-search { display: flex; gap: 9px; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 0 13px; margin: 17px 0; color: #9aa7ab; }
+.mobile-search input { width: 100%; height: 44px; color: inherit; font-size: 16px; background: transparent; border: none; }
+.mobile-host { margin-block: 17px 23px; }
+.mobile-host h2 { font-size: .81rem; font-weight: 600; color: #b6c2c6; margin: 0 0 8px 3px; overflow-wrap: anywhere; }
+.mobile-host ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.mobile-host li + li { border-top: 1px solid var(--border); }
+.mobile-sprite { display: flex; align-items: center; gap: .65rem; width: 100%; min-height: 69px; text-align: start; padding: 8px 12px; background: var(--surface); }
+.mobile-sprite > svg:last-child { color: #879498; flex-shrink: 0; }
+.mobile-sprite-info { flex: 1; min-width: 0; display: grid; gap: .22rem; }
+.mobile-sprite-info strong, .mobile-sprite-info small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-sprite-info strong { font-size: 1rem; font-weight: 600; color: #e6e8e6; }
+.mobile-sprite-info small { color: #a4afb3; font-size: .79rem; }
+.mobile-online { display: flex; gap: 5px; align-items: center; color: #acb8b9; font-size: .74rem; }
+.mobile-empty { margin-top: 16px; display: grid; justify-items: start; align-content: start; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: clamp(19px, 4vw, 30px); }
+.mobile-empty-icon { display: grid; place-items: center; width: 42px; height: 42px; background: #302b22; color: var(--accent); border-radius: 10px; margin-bottom: 15px; }
+.mobile-empty h2, .mobile-settings-card h2 { font-size: 1.08rem; font-weight: 600; }
+.mobile-empty p { max-width: 48ch; }
+.mobile-empty > button, .mobile-empty > .button-row { margin-top: 15px; }
+.mobile-settings .relay-pairing, .mobile-settings-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 17px; }
+.mobile-companion button.button, .mobile-settings .relay-form input { min-height: 44px; }
+.mobile-settings input[type="text"], .mobile-settings .relay-form input { font-size: 16px; }
+.mobile-settings .relay-device-prompt { align-items: flex-start; }
+.mobile-settings .relay-form-row { flex-wrap: wrap; }
+.mobile-settings .relay-form-row input { flex: 1 1 8rem; }
+.mobile-settings-card { margin-top: 16px; }
+.mobile-settings-card h2 { padding-bottom: 7px; }
+.mobile-setting { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: 14px 0; min-height: 48px; }
+.mobile-setting + .mobile-setting { border-top: 1px solid var(--border); }
+.mobile-setting:last-child { padding-bottom: 2px; }
+.mobile-setting span { display: grid; gap: 4px; }
+.mobile-setting strong { font-size: .94rem; font-weight: 570; }
+.mobile-setting small { font-size: .8rem; color: #a5b1b5; line-height: 1.5; }
+.mobile-setting input { flex-shrink: 0; width: 22px; height: 22px; accent-color: var(--accent); }
+.mobile-companion .remote-chat { width: 100%; height: 100%; min-height: 0; }
+.mobile-companion .chat-header { min-height: 60px; padding: 6px max(8px, calc(var(--mobile-gutter) - 8px)); gap: 7px; }
+.mobile-companion .chat-heading h2 { font-size: 17px; }
+.mobile-companion .chat-heading p { font-size: 12px; margin-top: 2px; }
+.mobile-companion .chat-header .icon-button, .mobile-companion .chat-threads-button, .mobile-companion .send-button, .mobile-companion .stop-button, .mobile-companion .composer-tool { min-width: 44px; min-height: 44px; }
+.mobile-companion .remote-sprite-badge, .mobile-companion .chat-threads-button span { display: none; }
+.mobile-companion .remote-thread-picker { flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+.mobile-companion .remote-thread-picker, .mobile-companion .remote-history-control { padding: 5px var(--mobile-gutter); }
+.mobile-companion .remote-thread-picker label { flex: 1 1 220px; font-size: .83rem; }
+.mobile-companion .remote-thread-picker select { min-width: 0; max-width: 100%; flex: 1; min-height: 44px; font-size: 16px; }
+.mobile-companion .chat-messages { padding: 15px var(--mobile-gutter) 9px; overscroll-behavior: contain; }
+.mobile-companion .message { gap: 8px; margin-bottom: 19px; }
+.mobile-companion .message-avatar { width: 27px; }
+.mobile-companion .message-avatar > svg { width: 27px; height: 27px; }
+.mobile-companion .message-body { padding-top: 3px; }
+.mobile-companion .message-body header { margin-bottom: 5px; }
+.mobile-companion .message-body header strong { font-size: 13px; }
+.mobile-companion .message-body time { font-size: 11px; }
+.mobile-companion .markdown, .mobile-companion .markdown strong { font-size: var(--chat-font); line-height: 1.55; }
+.mobile-companion .markdown pre, .mobile-companion .markdown code { font-size: .9em; }
+.mobile-companion .composer-region { padding: 5px var(--mobile-gutter) 6px; max-height: 44%; overflow-y: auto; }
+.mobile-companion .composer { padding: 7px 9px 4px; }
+.mobile-companion .composer textarea { display: block; min-height: 40px; height: 44px; font-size: 16px; line-height: 1.4; resize: none; }
+.mobile-companion .composer-actions { margin-top: 0; }
+.mobile-companion .composer-tool { font-size: 12px; }
+.mobile-companion .composer-caption, .mobile-companion .composer-delivery-hint { font-size: 10px; line-height: 1.35; margin: 5px 0 0; }
+.mobile-companion .chat-welcome { padding: 4px; }
+.mobile-companion .chat-welcome-planet svg { max-height: 84px; }
+.mobile-companion .chat-welcome h3 { margin: 6px 0; }
+.mobile-companion .suggestion-chips { margin-top: 12px; }
+.mobile-companion .suggestion-chips button { min-height: 44px; }
+@media (max-height: 440px) {
+  .mobile-companion .chat-header { min-height: 46px; padding-block: 0; }
+  .mobile-companion .composer-caption { display: none; }
+  .mobile-companion .composer textarea { height: 34px; min-height: 32px; }
+}
+.mobile-file { display: grid; gap: 14px; min-height: 0; padding: 17px; overflow: auto; }
+.mobile-file img { max-width: 100%; max-height: 52dvh; object-fit: contain; margin-inline: auto; }
+.mobile-file pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.5 ui-monospace, monospace; margin: 0; }
+.mobile-file > p { font-size: .85rem; color: #acb8b9; }
+.mobile-file a { min-height: 44px; text-decoration: none; }
+.mobile-companion .modal { max-height: 80dvh; min-width: 0; }
+.mobile-companion .modal-header h2 { overflow-wrap: anywhere; }
+
+.mobile-attention h2 { display: flex; align-items: center; gap: 7px; color: var(--accent); }

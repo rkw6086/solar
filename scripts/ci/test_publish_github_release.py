@@ -463,7 +463,7 @@ class PublishTests(unittest.TestCase):
         self.assertFalse(beta['draft'])
         self.assertTrue(beta['prerelease'])
         self.assertEqual(beta['target_commitish'], self.config.commit)
-        self.assertEqual(beta['name'], 'Solar Nightly Beta')
+        self.assertEqual(beta['name'], 'Solar Beta')
         self.assertEqual(self.client.tags['beta'], self.config.commit)
         self.assertEqual(self.client.tags['0.1.3'], self.config.commit)
         self.assertNotIn(old['id'], self.client.releases)
@@ -562,7 +562,7 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn(old['id'], self.client.releases)
         self.assertEqual(self.client.tags['beta'], self.config.commit)
         self.assertEqual(self.client.release['target_commitish'], self.config.commit)
-        self.assertEqual(self.client.release['name'], 'Solar Nightly Beta')
+        self.assertEqual(self.client.release['name'], 'Solar Beta')
         MODULE.remote_healthy(self.client, self.client.release, allow_legacy=False)
         # The coherent public beta survives; optional stage cleanup waits for
         # the next fresh publisher after main has advanced.
@@ -596,15 +596,15 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn(newer['id'], self.client.releases)
         self.assertEqual(self.client.tags['beta'], self.config.commit)
 
-    def test_exact_beta_retry_normalizes_the_public_nightly_name(self):
+    def test_exact_beta_retry_normalizes_the_public_beta_name(self):
         self.beta()
         self.publish()
         release_id = self.client.release['id']
-        self.client.release['name'] = 'Solar Beta'
+        self.client.release['name'] = 'Solar Nightly Beta'
         self.client.calls.clear()
         self.publish()
         self.assertEqual(self.client.release['id'], release_id)
-        self.assertEqual(self.client.release['name'], 'Solar Nightly Beta')
+        self.assertEqual(self.client.release['name'], 'Solar Beta')
         self.assertEqual(self.mutations(), [('PATCH', f'/releases/{release_id}')])
 
     def test_unverified_or_diverged_previous_beta_is_never_adopted(self):

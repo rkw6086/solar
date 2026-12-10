@@ -20,7 +20,8 @@ export async function runBrowserFixture(t, entry, virtualTimeMs = 0) {
   const chrome = await findChrome();
   if (!chrome) return t.skip("Set SOLAR_CHROME to run the browser regression.");
   const dir = await mkdtemp(join(tmpdir(), "solar-browser-test-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  // Chromium helpers may finish their final profile writes after the browser exits.
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
   await build({ configFile: false, logLevel: "error", publicDir: false, esbuild: { jsx: "automatic" },
     define: { "process.env.NODE_ENV": '"development"' }, build: { outDir: dir, lib: {
       entry: fileURLToPath(entry),

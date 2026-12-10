@@ -1,8 +1,10 @@
-use crate::{engine::validate_id, model::AttentionItem, relay_remote::RemoteSprite};
+use crate::{model::AttentionItem, relay_remote::RemoteSprite, validation::validate_id};
 use serde::Serialize;
 use solar_relay_protocol::RelayAttention;
 use std::{collections::VecDeque, sync::Mutex};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 const MAX_PENDING: usize = 64;
 const MAX_SEEN: usize = 512;
@@ -27,6 +29,8 @@ struct Inbox {
     seen: VecDeque<String>,
     active_chat: Option<(String, String)>,
     revision: u64,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    foreground: bool,
 }
 
 impl Inbox {
@@ -148,9 +152,14 @@ impl RemoteAttention {
     }
 
     pub(crate) fn unseen(&self, app: &AppHandle) -> Vec<PresentedAttention> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let visible = app.get_webview_window("main").is_some_and(|window| {
             window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
         });
+        // Android reports every native window as invisible. Use actual app
+        // lifecycle events on phones so viewed chats consume their notices.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let visible = self.0.lock().is_ok_and(|inbox| inbox.foreground);
         let (items, consumed) = self.0.lock().map_or_else(
             |_| (Vec::new(), false),
             |mut inbox| {
@@ -166,6 +175,7 @@ impl RemoteAttention {
         items
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn item(&self, id: &str) -> Option<PresentedAttention> {
         self.0
             .lock()
@@ -176,9 +186,18 @@ impl RemoteAttention {
             .cloned()
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn dismiss(&self, app: &AppHandle, id: &str) {
         if let Ok(mut inbox) = self.0.lock() {
             inbox.items.retain(|notice| notice.item.id != id);
+        }
+        self.refresh(app);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn set_foreground(&self, app: &AppHandle, foreground: bool) {
+        if let Ok(mut inbox) = self.0.lock() {
+            inbox.foreground = foreground;
         }
         self.refresh(app);
     }
@@ -204,6 +223,7 @@ impl RemoteAttention {
 
     fn refresh(&self, app: &AppHandle) {
         let _ = app.emit_to("main", "solar://relay-attention", self.unseen(app));
+        #[cfg(feature = "desktop")]
         crate::desktop_attention::refresh(app);
     }
 }

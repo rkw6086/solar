@@ -9,7 +9,7 @@ type PairingState =
   | "unpaired" | "claimRequired" | "awaitingApproval" | "confirmRequired"
   | "connected" | "unreachable" | "rejected" | "expired";
 
-interface PairingStatus {
+export interface PairingStatus {
   state: PairingState;
   paired?: boolean;
   url?: string;
@@ -24,7 +24,7 @@ function showError(failure: unknown) {
   return typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Solar could not complete pairing.";
 }
 
-export function RelayPairingPanel({ mobile = false }: { mobile?: boolean }) {
+export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?: boolean; onStatusChange?: (status: PairingStatus) => void }) {
   const native = isTauri();
   const headingId = useId();
   const urlId = useId();
@@ -86,6 +86,8 @@ export function RelayPairingPanel({ mobile = false }: { mobile?: boolean }) {
       clearTimeout(timeout);
     };
   }, [native, pending, devicePanel, statusAttempt]);
+
+  useEffect(() => { if (statusLoaded) onStatusChange?.(status); }, [status, statusLoaded, onStatusChange]);
 
   async function perform(action: () => Promise<void>) {
     if (inProgress.current) return;

@@ -2,15 +2,59 @@ use crate::relay_connections::{
     RelayConnections, relay_approve_pairing, relay_cancel_pairing, relay_confirm_pairing,
     relay_pair, relay_pairing_link, relay_pairing_qr, relay_pairing_requests, relay_pairing_status,
 };
+use crate::{relay_remote::RelayRemote, remote_attention::RemoteAttention};
 use tauri::Manager;
+use tauri_plugin_opener::OpenerExt;
 
-#[tauri::mobile_entry_point]
+#[tauri::command]
+fn open_external_url(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    url: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Open Solar to follow this link.".into());
+    }
+    let parsed = url::Url::parse(&url).map_err(|_| "Invalid link")?;
+    if !["http", "https"].contains(&parsed.scheme()) || parsed.host_str().is_none() {
+        return Err("Only web links can be opened externally".into());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<String>)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios"),
+    tauri::mobile_entry_point
+)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_barcode_scanner::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.on_window_event(|window, event| {
+        let foreground = match event {
+            tauri::WindowEvent::Suspended => false,
+            tauri::WindowEvent::Resumed => true,
+            _ => return,
+        };
+        if let Some(attention) = window.app_handle().try_state::<RemoteAttention>() {
+            attention.set_foreground(window.app_handle(), foreground);
+        }
+    });
+    builder
         .setup(|app| {
             let directory = app.path().app_data_dir()?.join("relay");
-            app.manage(RelayConnections::new(directory));
+            let connections = RelayConnections::new(directory);
+            let remote = RelayRemote::default();
+            app.manage(connections.clone());
+            app.manage(RemoteAttention::default());
+            app.manage(remote.clone());
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            app.state::<RemoteAttention>()
+                .set_foreground(app.handle(), true);
+            remote.start_companion(app.handle().clone(), connections);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -22,6 +66,18 @@ pub fn run() {
             relay_cancel_pairing,
             relay_pairing_link,
             relay_pairing_qr,
+            crate::relay_remote::synchronization::relay_sync_status,
+            crate::relay_remote::synchronization::relay_sync,
+            crate::relay_remote::relay_remote_sprites,
+            crate::relay_remote::relay_remote_threads,
+            crate::relay_remote::relay_remote_history,
+            crate::relay_remote::relay_remote_send,
+            crate::relay_remote::relay_remote_action,
+            crate::relay_remote::relay_remote_approval,
+            crate::relay_remote::relay_remote_attachment_data,
+            crate::remote_attention::get_remote_attention,
+            crate::remote_attention::set_active_remote_chat,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("run Solar Relay mobile companion");

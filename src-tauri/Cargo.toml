@@ -16,49 +16,52 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
-relay-mobile = ["dep:tauri", "dep:tauri-plugin-barcode-scanner", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
+desktop = ["dep:tauri", "tauri/tray-icon", "tauri/image-png", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
+relay-mobile = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-barcode-scanner", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-solar-agent-core = { path = "../crates/solar-agent-core" }
-solar-providers = { path = "../crates/solar-providers" }
 solar-relay-client = { path = "../crates/solar-relay-client", optional = true }
 solar-relay-protocol = { path = "../crates/solar-relay-protocol", optional = true }
-solar-tools = { path = "../crates/solar-tools" }
 anyhow = { version = "1", optional = true }
-async-trait = "0.1"
 base64 = "0.22"
-cap-std = "4.0.3"
-chacha20poly1305 = "=0.11.0"
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
+qrcode = { version = "0.14", default-features = false, optional = true }
+semver = "1"
+sha2 = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2.1"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+url = "2"
+tauri = { version = "2", optional = true, features = [] }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2.14.1", optional = true }
+
+# Engine and host automation are not part of the Relay-only phone client.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+solar-agent-core = { path = "../crates/solar-agent-core" }
+solar-providers = { path = "../crates/solar-providers" }
+solar-tools = { path = "../crates/solar-tools" }
+async-trait = "0.1"
+cap-std = "4.0.3"
+chacha20poly1305 = "=0.11.0"
 getrandom = "0.4"
 libc = "0.2"
 regex = "1"
 minisign-verify = "0.2.5"
 oauth2 = { version = "=5.0.0", default-features = false }
-qrcode = { version = "0.14", default-features = false, optional = true }
-semver = "1"
-sha2 = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "=3.5.0", default-features = false, features = ["auth", "client", "reqwest"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sqlite-vec = "=0.1.9"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "1.2.1"
-tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
-uuid = { version = "1", features = ["v4", "serde"] }
-url = "2"
 zeroize = { version = "1", features = ["serde"] }
-tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
-tauri-plugin-dialog = { version = "2", optional = true }
-tauri-plugin-opener = { version = "2", optional = true }
-tauri-plugin-updater = { version = "2.14.1", optional = true }
 croner = { version = "4.0.3", features = ["chrono"] }
 pdf-extract = "=0.12.1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

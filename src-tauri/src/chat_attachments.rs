@@ -16,18 +16,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const MAX_ATTACHMENTS: usize = 8;
+pub(crate) use crate::chat_upload::{AttachmentUpload, MAX_ATTACHMENTS};
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 20 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 25_000_000;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AttachmentUpload {
-    pub name: String,
-    pub data_base64: String,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

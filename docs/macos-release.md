@@ -7,7 +7,7 @@ The signed Mac release target is Apple Silicon macOS 14.2+. Native builds use Gi
 ## Stable and beta channels
 
 - A new bare Semantic Version tag, such as `0.1.4`, builds its exact source as a stable release.
-- A push to `main` builds the rolling **Solar Nightly Beta**. New pushes cancel superseded beta package builds. If the pushed commit already has a complete published beta, Solar skips the rebuild. There is no timed build.
+- A push to `main` builds the rolling **Solar Beta**. New pushes cancel superseded beta package builds. If the pushed commit already has a complete published beta, Solar skips the rebuild. There is no timed build.
 - Manually running **Build Solar** on `main` always rebuilds the beta.
 - Pull requests build an unsigned app without signing credentials or publication access.
 - **Solar checks** validates frontend builds, tests, and release scripts on branch pushes and pull requests.
@@ -27,6 +27,8 @@ Configure `SOLAR_UPDATE_SIGNING_KEY` and `SOLAR_UPDATE_SIGNING_PASSWORD` as GitH
 The four platform entries are `darwin-aarch64` (the signed app archive), `windows-x86_64` (NSIS), `linux-x86_64` (AppImage), and `linux-x86_64-deb` (Debian package). The app chooses the entry matching its installation format. Existing releases without updater metadata remain valid downloads during the transition, but new publication requires the full signed update set. Existing Solar 1.0.0 installations need one manual installation of an updater-enabled build before in-app updates become available.
 
 ## Publish a stable version
+
+The beta description lists commits since the latest numbered tag in its source history. Stable release notes include the changelog entry and commits since the preceding numbered tag. Both descriptions link to the full comparison on GitHub.
 
 From a checkout of the GitHub repository:
 

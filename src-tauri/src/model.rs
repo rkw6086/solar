@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use solar_providers::ProviderProfile;
 
 pub fn id() -> String {
@@ -97,6 +98,7 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn is_routine(&self) -> bool {
         self.routine_run || self.routine_id.is_some()
     }
@@ -349,6 +351,7 @@ pub struct McpServer {
     pub revision: u64,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderView {
@@ -357,6 +360,7 @@ pub struct ProviderView {
     pub connected: bool,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {

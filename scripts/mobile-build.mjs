@@ -1,0 +1,113 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const android = join(root, "src-tauri/gen/android");
+const apple = join(root, "src-tauri/gen/apple");
+
+// The current CLI template targets an SDK newer than the stable SDK used by
+// these beta builds. Keep generated projects reproducible rather than editing
+// ignored Gradle files by hand after each `tauri android init`.
+export function androidSdkConfiguration(source, sdk = 36) {
+  if (!Number.isInteger(sdk) || sdk < 24 || sdk > 99) throw new Error("Use a valid Android SDK level.");
+  for (const field of ["compileSdk", "targetSdk"]) {
+    const pattern = new RegExp(`(^\\s*${field}\\s*=\\s*)\\d+`, "gm");
+    if ([...source.matchAll(pattern)].length !== 1) throw new Error(`Cannot locate generated Android ${field}.`);
+    source = source.replace(pattern, `$1${sdk}`);
+  }
+  return source;
+}
+
+function run(program, args, extra = {}) {
+  const result = spawnSync(program, args, {
+    cwd: root,
+    env: { ...process.env, SOLAR_MOBILE_BUILD: "1", VITE_SOLAR_MOBILE: "1", ...extra },
+    stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${program} exited with status ${result.status ?? result.signal}.`);
+}
+
+function tauri(args, env) { run("corepack", ["pnpm", "tauri", ...args], env); }
+
+function initialize(platform) {
+  if (platform === "ios" && process.platform !== "darwin") throw new Error("iOS builds require a Mac with Xcode.");
+  const directory = platform === "android" ? android : apple;
+  if (!existsSync(directory)) tauri([platform, "init", "--ci", "--skip-targets-install"]);
+  if (platform === "android") {
+    const path = join(android, "app/build.gradle.kts");
+    const original = readFileSync(path, "utf8");
+    const updated = androidSdkConfiguration(original);
+    if (updated !== original) writeFileSync(path, updated);
+  }
+}
+
+function products(directory, suffix) {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = join(directory, entry.name);
+    if (entry.isSymbolicLink()) return [];
+    if (entry.name.endsWith(suffix)) return [path];
+    return entry.isDirectory() ? products(path, suffix) : [];
+  });
+}
+
+function checksum(path) {
+  writeFileSync(join(dirname(path), "SHA256SUMS"), `${createHash("sha256").update(readFileSync(path)).digest("hex")}  ${path.split(/[\\/]/).at(-1)}\n`);
+}
+
+export function main(mode = process.argv[2]) {
+  if (!["init-android", "android", "init-ios", "ios-simulator", "ios-device"].includes(mode)) {
+    throw new Error("Usage: node scripts/mobile-build.mjs <init-android|android|init-ios|ios-simulator|ios-device>");
+  }
+  const platform = mode.includes("android") ? "android" : "ios";
+  initialize(platform);
+  if (mode.startsWith("init-")) return;
+  if (mode === "ios-device") {
+    tauri(["ios", "dev", "--open", "--host", "--features", "relay-mobile", "--", "--no-default-features"]);
+    return;
+  }
+  const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  const output = join(root, "artifacts/mobile", platform);
+  mkdirSync(output, { recursive: true });
+  if (platform === "android") {
+    // Debug APKs carry a local testing signature and are directly installable.
+    // Release/store signing is a separate, explicit publishing step.
+    tauri(["android", "build", "--ci", "--debug", "--apk", "--target", "aarch64", "--features", "relay-mobile", "--", "--no-default-features"]);
+    const candidates = products(join(android, "app/build/outputs/apk"), ".apk").filter(path => path.includes("debug") && !path.includes("androidTest"));
+    if (candidates.length !== 1) throw new Error(`Expected one Android beta APK, found ${candidates.length}.`);
+    const apk = join(output, `Solar-Relay-beta-${version}-arm64.apk`);
+    copyFileSync(candidates[0], apk);
+    const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+    if (!sdk) throw new Error("Set ANDROID_HOME before verifying the beta APK.");
+    run(join(sdk, "build-tools/36.0.0/apksigner"), ["verify", apk]);
+    const manifest = spawnSync(join(sdk, "cmdline-tools/latest/bin/apkanalyzer"), ["manifest", "permissions", apk], { encoding: "utf8" });
+    if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA"].every(permission => manifest.stdout.includes(permission))) {
+      throw new Error("The beta APK must declare Internet and camera permissions.");
+    }
+    checksum(apk);
+    console.log(`Installable Android beta: ${apk}`);
+  } else {
+    const target = process.arch === "arm64" ? "aarch64-sim" : "x86_64";
+    tauri(["ios", "build", "--ci", "--debug", "--no-sign", "--target", target, "--features", "relay-mobile", "--", "--no-default-features"], {
+      CODE_SIGNING_ALLOWED: "NO", CODE_SIGNING_REQUIRED: "NO",
+    });
+    const apps = products(join(apple, "build"), ".app");
+    if (apps.length !== 1) throw new Error(`Expected one iOS Simulator app, found ${apps.length}.`);
+    const check = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleSupportedPlatforms:0", join(apps[0], "Info.plist")], { encoding: "utf8" });
+    if (check.status !== 0 || check.stdout.trim() !== "iPhoneSimulator") throw new Error("The archive must contain an iOS Simulator app.");
+    const camera = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :NSCameraUsageDescription", join(apps[0], "Info.plist")], { encoding: "utf8" });
+    if (camera.status !== 0 || !camera.stdout.trim()) throw new Error("The Simulator app is missing its camera permission description.");
+    const archive = join(output, `Solar-Relay-simulator-${version}.zip`);
+    run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", apps[0], archive]);
+    checksum(archive);
+    console.log(`iOS Simulator archive (not an iPhone/TestFlight package): ${archive}`);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

@@ -1,0 +1,105 @@
+name: Build Solar Relay mobile
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source-sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: solar-relay-mobile-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  CI: 'true'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_INCREMENTAL: '0'
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  SOLAR_MOBILE_BUILD: '1'
+  VITE_SOLAR_MOBILE: '1'
+  SOLAR_SOURCE_COMMIT: ${{ inputs.source-sha || github.sha }}
+  SOLAR_SOURCE_MODIFIED: 'false'
+
+jobs:
+  android:
+    name: Android ARM64 beta APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-sha || github.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.17.0'
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up the Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global corepack@0.36.0
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/solar-relay-android-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+      - name: Install exact frontend dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Build the installable beta
+        run: corepack pnpm mobile:android
+      - name: Retain APK and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solar-relay-android-beta
+          path: artifacts/mobile/android/*
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+
+  ios-simulator:
+    name: iOS Simulator validation
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-sha || github.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.17.0'
+      - name: Set up the iOS Simulator toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]
+          npm install --global corepack@0.36.0
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-ios-sim
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcrun --sdk iphonesimulator --show-sdk-path
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/solar-relay-ios-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+      - name: Install exact frontend dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Compile and archive the unsigned Simulator app
+        run: corepack pnpm mobile:ios
+      - name: Retain Simulator archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solar-relay-ios-simulator
+          path: artifacts/mobile/ios/*
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
