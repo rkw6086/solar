@@ -136,6 +136,35 @@ fn private_options() -> OpenOptions {
     options
 }
 
+#[cfg(any(target_os = "android", all(test, unix)))]
+fn rename_record_once(temporary: &Path, path: &Path, parent: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Android blocks hard links in app storage. Serialize first writes and
+    // publish the complete record with a same-directory rename.
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(parent.join(".record-create.lock"))?;
+    ensure!(
+        lock.metadata()?.is_file(),
+        "The Relay record lock must be a regular file"
+    );
+    lock.lock()?;
+
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::rename(temporary, path)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 // Publish only complete records. Exclusive mode preserves the first identity
 // or owner pin if a provisioning command races another process.
 fn save_record<T: Serialize>(path: &Path, value: &T, replace: bool) -> Result<()> {
@@ -151,6 +180,9 @@ fn save_record<T: Serialize>(path: &Path, value: &T, replace: bool) -> Result<()
         if replace {
             fs::rename(&temporary, path)?;
         } else {
+            #[cfg(target_os = "android")]
+            rename_record_once(&temporary, path, parent)?;
+            #[cfg(not(target_os = "android"))]
             match fs::hard_link(&temporary, path) {
                 Ok(()) => (),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
@@ -534,4 +566,91 @@ pub fn next_revision(roster: &Roster, device: &PublicDevice) -> Result<u64> {
         .revision
         .checked_add(1)
         .context("Membership revision exhausted")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::Barrier,
+        thread,
+    };
+
+    #[test]
+    fn rename_record_once_preserves_a_complete_first_record_under_contention() {
+        const WRITERS: usize = 8;
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path();
+        let record = parent.join("identity.json");
+        let barrier = Barrier::new(WRITERS);
+        let candidates: Vec<_> = (0..WRITERS)
+            .map(|index| {
+                let path = parent.join(format!("pending-{index}"));
+                let mut file = private_options().open(&path).unwrap();
+                serde_json::to_writer(&mut file, &index).unwrap();
+                path
+            })
+            .collect();
+
+        thread::scope(|scope| {
+            let barrier = &barrier;
+            let record = &record;
+            let reads: Vec<_> = candidates
+                .iter()
+                .map(|candidate| {
+                    scope.spawn(move || {
+                        barrier.wait();
+                        rename_record_once(candidate, record, parent).unwrap();
+                        read_local_record::<usize>(record).unwrap()
+                    })
+                })
+                .collect();
+            let values: Vec<_> = reads.into_iter().map(|read| read.join().unwrap()).collect();
+            let actual = read_local_record::<usize>(record).unwrap();
+            assert!(values.into_iter().all(|value| value == actual));
+        });
+
+        let actual = read_local_record::<usize>(&record).unwrap();
+        assert!(
+            candidates
+                .iter()
+                .enumerate()
+                .all(|(index, candidate)| candidate.exists() == (index != actual))
+        );
+        assert_eq!(
+            fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(parent.join(".record-create.lock"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn rename_record_once_does_not_follow_or_replace_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path();
+        let temporary = parent.join("pending");
+        let record = parent.join("identity.json");
+        let destination = parent.join("missing");
+        fs::write(&temporary, b"1").unwrap();
+        symlink(&destination, &record).unwrap();
+
+        rename_record_once(&temporary, &record, parent).unwrap();
+        assert_eq!(fs::read_link(&record).unwrap(), destination);
+        assert!(read_local_record::<usize>(&record).is_err());
+        assert!(!destination.exists());
+
+        let lock = parent.join(".record-create.lock");
+        fs::remove_file(&lock).unwrap();
+        symlink(&destination, &lock).unwrap();
+        assert!(rename_record_once(&temporary, &record, parent).is_err());
+        assert!(!destination.exists());
+    }
 }

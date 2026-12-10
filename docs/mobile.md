@@ -36,7 +36,7 @@ To install with an already authorized Android device connected, run `adb install
 adb install -r /path/printed/by/the/build.apk
 ```
 
-Open Solar and scan or paste the pairing code from your Relay setup.
+Open Solar and tap **Scan pairing QR**. Allow camera access when the phone asks, or paste the pairing link. On older Relays, approve the request from the original owner’s device.
 
 ### iOS Simulator
 

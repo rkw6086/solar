@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import type { PermissionState } from "@tauri-apps/api/core";
 import { emptyBootstrap } from "../../src/types";
 import "../../src/styles.css";
 
@@ -20,6 +21,7 @@ async function check() {
   const qr = { link, width: 21, modules: Array.from({ length: 21 * 21 }, (_, i) => i % 2 === 0) };
   const request = { id:"request-1",deviceId:"fixture-client-2",code:"1234-5678-ABCD-EF12",expiresAt:Math.floor(Date.now()/1000)+600 };
   let requests = [request];
+  let camera: PermissionState = "prompt", allowCamera = true;
   const calls: { command: string; args: Record<string,unknown> }[] = [];
   let complete: (()=>void) | undefined, copied = "";
   const count = (command: string) => calls.filter(item => item.command === command).length;
@@ -39,6 +41,17 @@ async function check() {
       if (command === "relay_pairing_status") {
         if (statusFails) throw new Error("Status read failed");
         return { ...status, url:"https://relay.example.test/team",deviceId:"fixture-device" };
+      }
+      if (command === "plugin:barcode-scanner|check_permissions") return {camera};
+      if (command === "plugin:barcode-scanner|request_permissions") {
+        camera = allowCamera ? "granted" : "denied";
+        return {camera};
+      }
+      if (command === "plugin:barcode-scanner|open_app_settings") { camera = "granted"; return; }
+      if (command === "plugin:barcode-scanner|scan") return {content:link};
+      if (command === "relay_pair") {
+        status = {state:"awaitingApproval",role:"client",code:request.code};
+        return status;
       }
       if (command === "relay_pairing_qr") { if (qrFails) throw new Error("QR unavailable"); return qr; }
       if (command === "relay_pairing_link") return link;
@@ -103,6 +116,38 @@ async function check() {
   statusFails=true; panel({state:"unpaired"}); await until(()=>button("Retry connection"), "Missing initial status retry");
   expect(!button("Pair"), "A failed status check misrepresented a saved pairing as unpaired");
   statusFails=false; click(button("Retry connection")); await until(()=>button("Pair"), "Connection status retry did not recover");
+
+  const cameraCalls = () => calls.filter(call => call.command.startsWith("plugin:barcode-scanner|"))
+    .map(call => call.command.split("|")[1]).join(",");
+  panel({state:"unpaired"},true);
+  await until(()=>button("Scan pairing QR"), "Mobile QR scan missing");
+  expect(!cameraCalls(), "Camera permissions were checked before the Scan pairing QR button was pressed");
+  click(button("Scan pairing QR"));
+  await until(()=>text().includes("Waiting for device approval"), "QR data did not go through Relay pairing after permission grant");
+  expect(cameraCalls()==="check_permissions,request_permissions,scan", "First tap did not request camera permission before scanning");
+  expect(calls.findLast(call=>call.command==="relay_pair")?.args.url===link, "Scanned link changed before Relay pairing");
+
+  camera="prompt-with-rationale"; allowCamera=false;
+  panel({state:"unpaired"},true);
+  click(await until(()=>button("Scan pairing QR"), "Expected Scan button before permission denial"));
+  await until(()=>button("Open app settings") && text().includes("Allow camera access in Settings"), "Permission denial lacks recovery guidance");
+  expect(cameraCalls()==="check_permissions,request_permissions,scan,check_permissions,request_permissions", "Denied permission still started scanning");
+  const pairingUrl = document.querySelector<HTMLInputElement>(".relay-form input")!;
+  expect(!pairingUrl.disabled, "Camera denial disabled the URL fallback");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(pairingUrl, link);
+  flushSync(()=>pairingUrl.dispatchEvent(new Event("input",{bubbles:true})));
+  await until(()=>button("Pair")?.disabled===false, "URL fallback did not accept a pairing link after denial");
+  click(button("Pair"));
+  await until(()=>text().includes("Waiting for device approval"), "URL fallback did not submit to Relay pairing");
+
+  panel({state:"unpaired"},true);
+  click(await until(()=>button("Scan pairing QR"), "Expected Scan button after permission denial"));
+  click(await until(()=>button("Open app settings"), "App settings recovery was unavailable"));
+  await until(()=>button("Scan pairing QR")?.disabled===false && count("plugin:barcode-scanner|open_app_settings")===1, "App settings action was not sent");
+  click(button("Scan pairing QR"));
+  await until(()=>text().includes("Waiting for device approval"), "QR scanning did not recover after permission was granted in settings");
+  expect(cameraCalls()==="check_permissions,request_permissions,scan,check_permissions,request_permissions,check_permissions,open_app_settings,check_permissions,scan",
+    "Settings recovery issued an unnecessary permission request");
   root.unmount();
 }
 void check().then(()=>{document.body.dataset.testResult="passed";}, reason=>{document.body.dataset.testResult=String(reason);});

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { checkPermissions, invoke, isTauri, requestPermissions, type PermissionState } from "@tauri-apps/api/core";
 import { Link2, LoaderCircle, QrCode, RadioTower, ScanLine } from "lucide-react";
 import { RelayApprovalInbox, RelayInvite } from "./RelayInvite";
 import type { RelayDeviceRequest } from "./RelayInvite";
@@ -8,6 +8,9 @@ import "./relayPairing.css";
 type PairingState =
   | "unpaired" | "claimRequired" | "awaitingApproval" | "confirmRequired"
   | "connected" | "unreachable" | "rejected" | "expired";
+
+type CameraPermission = { camera: PermissionState };
+const barcodeScanner = "barcode-scanner";
 
 export interface PairingStatus {
   state: PairingState;
@@ -36,6 +39,7 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
   const [url, setUrl] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cameraDenied, setCameraDenied] = useState(false);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
   const [openIdentity, setOpenIdentity] = useState<string | null>(null);
@@ -117,7 +121,16 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
 
   function scan() {
     void perform(async () => {
-      const code = await invoke<{ content: string }>("plugin:barcode-scanner|scan", {
+      setCameraDenied(false);
+      let { camera } = await checkPermissions<CameraPermission>(barcodeScanner);
+      if (camera === "prompt" || camera === "prompt-with-rationale") {
+        ({ camera } = await requestPermissions<CameraPermission>(barcodeScanner));
+      }
+      if (camera !== "granted") {
+        setCameraDenied(true);
+        return;
+      }
+      const code = await invoke<{ content: string }>(`plugin:${barcodeScanner}|scan`, {
         windowed: false, formats: ["QR_CODE"],
       });
       await pair(code.content);
@@ -145,6 +158,11 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
       {mobile && <button type="button" className="button button-primary" disabled={busy} onClick={scan}>
         <ScanLine size={17} /> Scan pairing QR
       </button>}
+      {mobile && cameraDenied && <div className="inline-error" role="alert">
+        Allow camera access in Settings to scan, or paste the pairing link below.
+        <button type="button" className="button button-quiet button-small" disabled={busy}
+          onClick={() => void perform(() => invoke<void>(`plugin:${barcodeScanner}|open_app_settings`))}>Open app settings</button>
+      </div>}
       <form className="relay-form" onSubmit={event => {
         event.preventDefault();
         void perform(() => pair(url));

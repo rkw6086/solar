@@ -4,5 +4,11 @@
   "description": "The bundled mobile Relay screen can scan pairing QR codes.",
   "platforms": ["android", "iOS"],
   "windows": ["main"],
-  "permissions": ["core:default", "barcode-scanner:allow-scan"]
+  "permissions": [
+    "core:default",
+    "barcode-scanner:allow-check-permissions",
+    "barcode-scanner:allow-request-permissions",
+    "barcode-scanner:allow-open-app-settings",
+    "barcode-scanner:allow-scan"
+  ]
 }

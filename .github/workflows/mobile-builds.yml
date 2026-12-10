@@ -58,7 +58,21 @@ jobs:
       - name: Install exact frontend dependencies
         run: corepack pnpm install --frozen-lockfile
       - name: Build the installable beta
-        run: corepack pnpm mobile:android
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp "$RUNNER_TEMP/solar-android.XXXXXX")
+          trap 'rm -f "$log"' EXIT
+          for retry_delay in 20 60 0; do
+            if corepack pnpm mobile:android 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if [[ "$retry_delay" == 0 ]] || ! grep -Eq "Could not (GET|HEAD) 'https://(repo\.maven\.apache\.org|plugins\.gradle\.org)/[^']+'.*Received status code (429|50[0234])" "$log"; then
+              exit 1
+            fi
+            echo "The Android dependency registry is busy. Retrying in $retry_delay seconds."
+            sleep "$retry_delay"
+          done
       - name: Retain APK and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
