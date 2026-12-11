@@ -9,8 +9,9 @@ async function wait<T>(read: () => T | null | false | undefined, why: string) {
   throw new Error(why);
 }
 const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+const visible = (el: HTMLElement | null) => !!el?.getClientRects().length;
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")]
-  .find(el => (el.getAttribute("aria-label") || el.textContent.trim()) === label);
+  .find(el => visible(el) && (el.getAttribute("aria-label") || el.textContent.trim()) === label);
 const click = (el: HTMLElement | undefined | null) => { if (!el) throw new Error("Missing button"); flushSync(()=>el.click()); };
 const words = () => document.body.textContent ?? "";
 const setInput = (el: HTMLTextAreaElement, value: string) => {
@@ -60,7 +61,7 @@ async function run() {
   function Surface() {
     const [hash,setHash]=useState(location.hash);
     useEffect(()=>{const update=()=>setHash(location.hash);window.addEventListener("hashchange",update);return()=>window.removeEventListener("hashchange",update);},[]);
-    return <div style={{width:375}}><MobileApp routeHash={hash} /></div>;
+    return <div id="mobile-viewport" style={{ width: 375 }}><MobileApp routeHash={hash} /></div>;
   }
   flushSync(()=>root.render(<Surface/>));
   click(await wait(()=>button("Open Relay settings"),"Unpaired mobile launch did not explain setup"));
@@ -94,7 +95,7 @@ async function run() {
   history.back(); await wait(()=>words().includes("Hi from Office"),"System Back did not return to main chat");
   online=false;emit("solar://relay-remote-updated",{hostId:"office"});
   await wait(()=>document.querySelector<HTMLTextAreaElement>("textarea")?.disabled && words().includes("offline"),"Offline Sprite allowed sending");
-  click(button("Back to Sprite inbox")); await wait(()=>find(".mobile-sprite"),"Back to inbox failed");
+  click(button("Back to Sprite inbox")); await wait(()=>button("Open mobile settings"),"Back to inbox failed");
   click(button("Open mobile settings")); await wait(()=>document.querySelector<HTMLInputElement>('input[role=switch]')?.checked,"Preferences were not saved");
   click(document.querySelectorAll<HTMLInputElement>('input[role=switch]')[1]);
   click(button("Back to Sprite inbox")); online=true;click(await wait(()=>find(".mobile-sprite"),"Back to inbox failed"));
@@ -105,13 +106,31 @@ async function run() {
   expect(!calls.some(call=>["get_bootstrap","play_sound_effect","stop_sound_effects","shell_run","get_messages"].includes(call.command)),"Desktop-only IPC on mobile");
   const pane=find(".chat-messages")!, composer=find(".composer")!;
   expect(pane.clientHeight>15 && composer.getBoundingClientRect().right<=380,"Composer or transcript did not fit a phone viewport");
-  click(button("Back to Sprite inbox"));await wait(()=>find(".mobile-sprite"),"Back from main chat failed");
+  const viewport = find("#mobile-viewport")!;
+  expect(!visible(find(".mobile-inbox")), "The cover screen should show only the active chat");
+  multiline.focus();
+  multiline.setSelectionRange(2, 2);
+  viewport.style.width = "720px";
+  await wait(() => visible(find(".mobile-inbox")), "Unfolding did not bring back the Sprite inbox");
+  const roster = find(".mobile-inbox")!.getBoundingClientRect();
+  const conversation = find(".mobile-conversation")!.getBoundingClientRect();
+  expect(roster.width > 0 && roster.right <= conversation.left + 1 && conversation.right <= viewport.getBoundingClientRect().right,
+    "The inbox and chat must fit side by side on the inner screen");
+  expect(find('.mobile-sprite[aria-current="true"]')?.textContent?.includes("Nova"), "The active Sprite was not marked in the unfolded inbox");
+  expect(document.activeElement === multiline && multiline.value === "draft" && multiline.selectionStart === 2,
+    "Unfolding lost the chat draft or caret");
+  viewport.style.width = "320px";
+  await wait(() => !visible(find(".mobile-inbox")), "Refolding did not return to full-width chat");
+  expect(document.activeElement === multiline && multiline.value === "draft" && multiline.selectionStart === 2,
+    "Refolding lost the chat draft or caret");
+  expect(composer.getBoundingClientRect().right <= viewport.getBoundingClientRect().right, "Composer overflowed the cover screen after refolding");
+  click(button("Back to Sprite inbox"));await wait(()=>button("Open mobile settings"),"Back from main chat failed");
   await wait(()=>calls.some(call=>call.command==="get_remote_attention"),"Mobile did not listen for attention");
   emit("solar://relay-attention",[{id:"notice",taskId:"t",spriteId:"same/id",conversationId:"night",kind:"approval",title:"Review the overnight run",createdAt:at,
     remote:{hostId:"office",spriteId:"same/id"}}]);
   click(await wait(()=>find(".mobile-attention button"),"A pending approval did not link to its thread"));
   await wait(()=>words().includes("Routine history"),"Attention opened the wrong thread");
-  click(button("Back to Sprite inbox"));await wait(()=>find(".mobile-search"),"Back from an attention link did not return to the inbox");
+  click(button("Back to Sprite inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
   root.unmount();
 }
-void run().then(()=>document.body.dataset.testResult="passed",err=>document.body.dataset.testResult=String(err));
+void run().then(()=>document.body.dataset.testResult="passed",err=>document.body.dataset.testResult=err.stack ?? String(err));
