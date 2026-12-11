@@ -684,8 +684,17 @@ impl Engine {
         attachment_ids: Vec<String>,
         authorize: &dyn Fn(&Conversation) -> Result<(), String>,
     ) -> Result<ChatSubmission, String> {
-        let (task, delivery) = self.submit(conversation_id, content, attachment_ids, true, Some(authorize))?;
-        Ok(ChatSubmission { task_id: task.id, delivery })
+        let (task, delivery) = self.submit(
+            conversation_id,
+            content,
+            attachment_ids,
+            true,
+            Some(authorize),
+        )?;
+        Ok(ChatSubmission {
+            task_id: task.id,
+            delivery,
+        })
     }
 
     pub(crate) fn enqueue_message(
@@ -719,7 +728,11 @@ impl Engine {
         let _conversation = if authorize.is_some() {
             // Keep Relay authorization and the exact roster stable until this
             // input is accepted. Match the lock order used by Team edits.
-            Some(self.conversation_creation.lock().map_err(|_| "Conversation lock unavailable")?)
+            Some(
+                self.conversation_creation
+                    .lock()
+                    .map_err(|_| "Conversation lock unavailable")?,
+            )
         } else {
             None
         };
