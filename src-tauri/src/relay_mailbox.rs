@@ -678,10 +678,6 @@ impl Session {
                         .await
                 {
                     self.settle_initial_peer(notify, &sender.id);
-                    if let Ok(mut probes) = self.probes.lock() {
-                        probes.remove(&sender.id);
-                    }
-                    self.wake.notify_one();
                 }
             }
             Payload::HostActivity { sprite_ids } if sender.role != Role::Sprite => {
