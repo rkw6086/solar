@@ -12,6 +12,7 @@ import { attachmentSize, readAttachmentFile, validateAttachmentSelection } from 
 import { useRemoteChatPresence } from "./remoteNotifications";
 import { remoteUpdateEvent, type RemoteHistory, type RemoteSprite, type RemoteUpdate } from "./remoteSprites";
 import { useChatScroll } from "./useChatScroll";
+import { TeamObjective } from "./TeamObjective";
 import "./remoteSprites.css";
 
 const MobileAttachment = lazy(() => import("./MobileAttachment").then(module => ({ default: module.MobileAttachment })));
@@ -42,9 +43,10 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
   const threadReading = useRef(false);
   const host = useMemo(() => ({ hostId: sprite.hostId, spriteId: sprite.spriteId }), [sprite.hostId, sprite.spriteId]);
   const thread = threads.find(item => item.id === selectedThread);
-  const teammates = (thread?.spriteIds ?? []).filter(id => id !== sprite.spriteId)
+  const isTeam = sprite.kind === "team";
+  const teammates = (thread?.spriteIds ?? sprite.spriteIds ?? []).filter(id => id !== sprite.spriteId)
     .map(id => hostSprites.find(member => member.spriteId === id)).filter(member => member !== undefined);
-  const team = [sprite, ...teammates];
+  const team = isTeam && teammates.length ? teammates : [sprite, ...teammates];
 
   const loadThreads = useCallback(async (before?: string) => {
     if (threadReading.current) return;
@@ -82,7 +84,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
       <div className="chat-heading">
         <h2>{thread?.title || (selectedThread && mobile ? `${sprite.name} thread` : sprite.name)}</h2>
         <p>{team.length > 1 ? team.map(member => member.name).join(", ") : sprite.role || "Sprite"}
-          {sprite.hostName && ` · ${sprite.hostName}`}</p>
+          {sprite.relayName && ` · ${sprite.relayName}`}{sprite.hostName && ` · ${sprite.hostName}`}</p>
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>Remote</span>
       <button type="button" className="button button-quiet chat-threads-button" aria-expanded={browsing}
@@ -92,6 +94,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
         }}><History size={16} /><span>Threads</span></button>
       <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
+    {isTeam && <TeamObjective objective={sprite.objective} />}
     {browsing && <div className="remote-thread-picker">
       <label>Remote threads
         <select value={selectedThread || ""} disabled={threadsBusy} onChange={event => {

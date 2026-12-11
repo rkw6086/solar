@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronRight, Clock3, Folder, ListChecks, MessageCircle, Pencil, Pin, Users, X } from "lucide-react";
 import { Modal } from "./Modal";
-import { associatedThreads, isRoutineRun, threadName } from "./conversationSidebar";
+import { associatedThreads, isRoutineRun, isTeamConversation, threadName } from "./conversationSidebar";
 import type { ThreadScope } from "./conversationSidebar";
 import type { Bootstrap, Conversation } from "../types";
 import { errorText } from "../types";
@@ -60,12 +60,12 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
       {visible.length === 0 && <p className="muted">{search ? "No threads match your search." : routineHistory ? "No linked runs yet." : "No threads yet."}</p>}
       <ul className="thread-browser-list">{visible.map(thread => {
         const isRun = isRoutineRun(thread);
-        const group = new Set(thread.spriteIds).size > 1;
+        const group = isTeamConversation(thread);
         const project = data.projects.find(item => item.id === thread.projectId);
         const Icon = thread.mainThread ? Pin : thread.parentConversationId ? ListChecks : isRun ? Clock3 : group ? Users : project ? Folder : MessageCircle;
         const created = Date.parse(thread.createdAt);
         const when = Number.isFinite(created) ? runDate.format(created) : "";
-        const kind = thread.mainThread ? "Pinned main thread" : thread.parentConversationId ? "Task thread" : isRun ? "Routine run" : group ? "Group chat" : "Direct chat";
+        const kind = thread.mainThread ? "Pinned main thread" : thread.parentConversationId ? "Task thread" : isRun ? "Routine run" : group ? "Team chat" : "Direct chat";
         if (editingId === thread.id) return <li key={thread.id}><form className="thread-rename" aria-label="Rename thread"
           onSubmit={event => { event.preventDefault(); void rename(thread.id); }}>
           <input aria-label="Thread name" autoFocus required value={name} disabled={saving}

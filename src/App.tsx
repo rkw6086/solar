@@ -78,8 +78,8 @@ import { BusyMessageSetting } from "./components/BusyMessageSetting";
 import { AutoResumeSetting } from "./components/AutoResumeSetting";
 import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
+import { TeamForm, TeamRelaySharing } from "./components/TeamForm";
 import {
-  GroupForm,
   McpForm,
   MemoryForm,
   OrbitForm,
@@ -110,7 +110,9 @@ type Dialog =
   | { kind: "routine"; value?: Routine }
   | { kind: "threads"; scope: ThreadScope; title: string }
   | { kind: "mcp"; value?: McpServer }
-  | { kind: "group" | "help" }
+  | { kind: "team"; value?: Conversation }
+  | { kind: "team-sharing"; conversationId: string }
+  | { kind: "help" }
   | { kind: "memory"; value?: Memory }
   | { kind: "export"; json: string };
 
@@ -177,9 +179,11 @@ export function App() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<RemoteSprite | null>(null);
   const [selectedRemoteThread, setSelectedRemoteThread] = useState<string>();
-  const remoteSprites = useRemoteSprites();
+  const remoteEntries = useRemoteSprites();
+  const remoteSprites = remoteEntries.filter(entry => entry.kind !== "team");
+  const remoteTeams = remoteEntries.filter(entry => entry.kind === "team");
   const remoteNotices = useRemoteNotifications();
-  const remote = selectedRemote && (remoteSprites.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
+  const remote = selectedRemote && (remoteEntries.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
     ?? { ...selectedRemote, online: false });
   const spriteCount = data.orbits.length + remoteSprites.length;
   const localNotices = (data.attentionItems ?? []).filter(item => !item.id.startsWith("preview:") &&
@@ -212,7 +216,7 @@ export function App() {
   );
   const running = data.tasks.filter(activeTask);
   const sidebarChats = useMemo(() => conversationSidebar(data.orbits, data.conversations), [data.orbits, data.conversations]);
-  const canCreateGroup = data.orbits.filter(orbit => orbit.enabled).length >= 2;
+  const canCreateTeam = data.orbits.filter(orbit => orbit.enabled).length >= 2;
   const currentParticipants = [...new Set(currentConversation?.spriteIds ?? [])];
   const selectedDirectOrbit = page === "chat" && currentParticipants.length === 1 ? currentParticipants[0] : undefined;
   const showingDiffs = page === "projects" && projectView === "diffs";
@@ -506,7 +510,7 @@ export function App() {
     `${orbit.name} ${orbit.role}`.toLowerCase().includes(search.toLowerCase()),
   );
   const filteredRemote = remoteSprites.filter(sprite =>
-    `${sprite.name} ${sprite.role} ${sprite.hostName ?? ""}`.toLowerCase().includes(search.toLowerCase()),
+    `${sprite.name} ${sprite.role} ${sprite.hostName ?? ""} ${sprite.relayName ?? ""}`.toLowerCase().includes(search.toLowerCase()),
   );
 
   if (loading && !data.orbits.length) {
@@ -582,13 +586,13 @@ export function App() {
                 const key = remoteSpriteKey(sprite);
                 const active = page === "remoteChat" && remote && remoteSpriteKey(remote) === key;
                 return <button className={`sidebar-chat ${active ? "selected" : ""}`} key={key}
-                  aria-label={`Chat with remote Sprite ${sprite.name} on ${sprite.hostName || "a paired computer"}`}
+                  aria-label={`Chat with remote Sprite ${sprite.name} on ${sprite.relayName || sprite.hostName || "a paired computer"}`}
                   aria-current={active ? "page" : undefined}
-                  title={`${sprite.name} · ${sprite.hostName || "Remote computer"}${sprite.online ? "" : " · Offline"}`}
+                  title={`${sprite.name} · ${sprite.relayName || sprite.hostName || "Remote computer"}${sprite.online ? "" : " · Offline"}`}
                   onClick={() => openRemote(sprite)}>
                   <Planet identity={sprite.avatarSeed || sprite.spriteId} color={sprite.color} name={sprite.name} size={32} />
                   <span className="sidebar-chat-name">{sprite.name}</span>
-                  <span className="remote-sprite-badge">Remote</span>
+                  <span className="remote-sprite-badge" title={sprite.relayName}>{sprite.relayName || "Remote"}</span>
                 </button>;
               })}
             </nav>
@@ -599,33 +603,43 @@ export function App() {
               </button>
             )}
             <div className="sidebar-chat-divider" role="separator" />
-            <h2 className="sidebar-chat-heading">Groups</h2>
-            <nav className="sidebar-chat-list" aria-label="Group chats">
+            <h2 className="sidebar-chat-heading">Teams</h2>
+            <nav className="sidebar-chat-list" aria-label="Teams">
               {sidebarChats.groups.map(conversation => (
                 <button
                   className={`sidebar-chat ${page === "chat" && conversation.id === conversationId ? "selected" : ""}`}
                   aria-current={page === "chat" && conversation.id === conversationId ? "page" : undefined}
-                  aria-label={`Open group ${conversation.title || "Group chat"}`}
-                  title={conversation.title || "Group chat"}
+                  aria-label={`Open team ${conversation.title || "Team chat"}`}
+                  title={conversation.title || "Team chat"}
                   key={conversation.id}
                   onClick={() => { setPage("chat"); setConversationId(conversation.id); setSearch(""); }}
                 >
                   <span className="sidebar-group-avatar" aria-hidden="true"><Users size={16} /></span>
-                  <span className="sidebar-chat-name">{conversation.title || "Group chat"}</span>
+                  <span className="sidebar-chat-name">{conversation.title || "Team chat"}</span>
                   {running.some(task => task.conversationId === conversation.id) && <span aria-hidden="true" className="tiny-dot working" />}
                 </button>
               ))}
+              {remoteTeams.map(team => {
+                const key = remoteSpriteKey(team);
+                const active = page === "remoteChat" && remote && remoteSpriteKey(remote) === key;
+                return <button className={`sidebar-chat ${active ? "selected" : ""}`} type="button" key={key}
+                  aria-current={active ? "page" : undefined} title={team.relayName} onClick={() => openRemote(team)}>
+                  <span className="sidebar-group-avatar" aria-hidden="true"><Users size={16} /></span>
+                  <span className="sidebar-chat-name">{team.name}</span>
+                  <span className="remote-sprite-badge" title={team.relayName}>{team.relayName || "Remote"}</span>
+                </button>;
+              })}
             </nav>
-            {!sidebarChats.groups.length && <p className="sidebar-chat-empty">No group chats yet</p>}
+            {!sidebarChats.groups.length && !remoteTeams.length && <p className="sidebar-chat-empty">No teams yet</p>}
             <button
               className="sidebar-chat sidebar-chat-add"
-              onClick={() => setDialog({ kind: "group" })}
-              disabled={!canCreateGroup}
-              aria-label="New group"
-              title={canCreateGroup ? "Create a group chat" : "Create at least two enabled Sprites to start a group"}
+              onClick={() => setDialog({ kind: "team" })}
+              disabled={!canCreateTeam}
+              aria-label="New team"
+              title={canCreateTeam ? "Create a team" : "Enable at least two Sprites to start a team"}
             >
               <Plus size={17} />
-              <span className="sidebar-chat-name">New group</span>
+              <span className="sidebar-chat-name">New team</span>
             </button>
           </section>
         </div>
@@ -732,11 +746,11 @@ export function App() {
                 >
                   <button
                     className="button button-quiet"
-                    onClick={() => setDialog({ kind: "group" })}
-                    disabled={!data.orbits.length}
+                    onClick={() => setDialog({ kind: "team" })}
+                    disabled={!canCreateTeam}
                   >
                     <Users size={16} />
-                    Group chat
+                    New team
                   </button>
                   <button
                     className="button button-primary"
@@ -966,7 +980,7 @@ export function App() {
                     style={{ "--orbit-color": sprite.color } as CSSProperties}>
                     <div className="orbit-card-top">
                       <span className="status-pill"><span />{sprite.online ? "Host online" : "Host offline"}</span>
-                      <span className="remote-sprite-badge">Remote</span>
+                      <span className="remote-sprite-badge" title={sprite.relayName}>{sprite.relayName || "Remote"}</span>
                     </div>
                     <div className="card-planet">
                       <Planet identity={sprite.avatarSeed || sprite.spriteId} color={sprite.color} name={sprite.name} size={103} />
@@ -1017,6 +1031,8 @@ export function App() {
                 onBack={() => go("home")}
                 onConnections={() => go("connections")}
                 onOrbitChanged={() => { go("home"); void refresh(); }}
+                onEditTeam={() => setDialog({ kind: "team", value: currentConversation })}
+                onShareTeam={() => setDialog({ kind: "team-sharing", conversationId: currentConversation.id })}
                 onBrowseThreads={currentThreadOrbit ? () => browseSpriteThreads(currentThreadOrbit) : undefined}
                 onOpenThread={openThread}
                 diffStats={chatDiffStats}
@@ -1025,7 +1041,7 @@ export function App() {
             ) : (
               <div className="page-content">
                 <Empty icon={<MessageCircle size={24} />} title="Choose a chat" action={<button className="button button-primary" onClick={() => go("home")}>Go to your Solar system</button>}>
-                  Pick a direct message or group from the sidebar.
+                  Pick a direct message or team from the sidebar.
                 </Empty>
               </div>
             ))}
@@ -1686,18 +1702,21 @@ export function App() {
           onSaved={saved}
         />
       )}
-      {dialog?.kind === "group" && (
-        <GroupForm
+      {dialog?.kind === "team" && (
+        <TeamForm
           data={data}
+          existing={dialog.value}
           onClose={() => setDialog(null)}
-          onCreated={(conversation) => {
-            setDialog(null);
-            setConversationId(conversation.id);
-            setPage("chat");
+          onSaved={(conversation) => {
+            openThread(conversation);
             void refresh();
           }}
         />
       )}
+      {dialog?.kind === "team-sharing" && <TeamRelaySharing
+        teamId={dialog.conversationId} orbits={data.orbits}
+        onConnections={() => { closeDialog(); go("connections"); }} onClose={closeDialog}
+      />}
       {dialog?.kind === "export" && (
         <Modal
           title="Portable Sprite profile"

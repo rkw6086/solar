@@ -3,10 +3,12 @@ import { ArrowLeft, Bell, ChevronRight, Link2, LoaderCircle, MessageCircle, Radi
 import { api, native } from "../api";
 import { errorText } from "../types";
 import { Planet } from "./Planet";
+import { MobileNotificationSettings } from "./MobileNotificationSettings";
 import { RelayPairingPanel, type PairingStatus } from "./RelayPairingPanel";
 import { RemoteChat } from "./RemoteChat";
 import { useRemoteNotifications } from "./remoteNotifications";
 import { remoteSpriteKey, useRemoteSpriteDirectory, type RemoteSprite } from "./remoteSprites";
+import { useRelayProfiles } from "./relayProfiles";
 import { backToMobile, openMobile, readMobileChatSettings, readMobileRoute, writeMobileChatSettings, type MobileChatSettings, type MobileRoute } from "./mobileNavigation";
 import "./mobileApp.css";
 
@@ -81,6 +83,7 @@ function MobileSettings({ preferences, change, onStatus, preferenceError }: {
           <input type="checkbox" role="switch" checked={preferences.enterToSend} onChange={e => change({ ...preferences, enterToSend: e.target.checked })} /></label>
         {preferenceError && <p className="inline-error" role="alert">{preferenceError}</p>}
       </section>
+    <MobileNotificationSettings />
     </div>
   </div>;
 }
@@ -111,9 +114,11 @@ function Directory({ route, preferences, connection }: {
   route: MobileRoute; preferences: MobileChatSettings; connection: ReturnType<typeof useConnection>;
 }) {
   const { status, error: statusError } = connection;
-  const connected = status?.state === "connected" && !statusError && !connection.offline;
-  const paired = status?.state === "connected" || (status?.state === "unreachable" && status.paired);
-  const directory = useRemoteSpriteDirectory(connected);
+  const { profiles } = useRelayProfiles();
+  const pairedProfiles = profiles.filter(profile => profile.paired);
+  const paired = pairedProfiles.length > 0 || status?.state === "connected" || (status?.state === "unreachable" && status.paired);
+  const directory = useRemoteSpriteDirectory(!!paired);
+  const connected = !connection.offline && ((status?.state === "connected" && !statusError) || directory.sprites.some(entry => entry.online));
   const [query, setQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
@@ -125,7 +130,7 @@ function Directory({ route, preferences, connection }: {
     const groups = new Map<string, typeof sprites>();
     const search = query.trim().toLocaleLowerCase();
     for (const sprite of sprites) {
-      if (search && ![sprite.name, sprite.role, sprite.hostName].some(value => value?.toLocaleLowerCase().includes(search))) continue;
+      if (search && ![sprite.name, sprite.role, sprite.hostName, sprite.relayName].some(value => value?.toLocaleLowerCase().includes(search))) continue;
       const group = groups.get(sprite.hostId) ?? [];
       group.push(sprite); groups.set(sprite.hostId, group);
     }
@@ -136,16 +141,21 @@ function Directory({ route, preferences, connection }: {
   const refresh = async () => {
     if (syncBusy.current) return;
     connection.refresh();
-    if (!connected) return;
+    if (!paired || connection.offline) return;
     syncBusy.current = true; setSyncing(true); setSyncError("");
-    try { await api("relay_sync", { direction: "receive" }); }
-    catch (failure) { setSyncError(errorText(failure)); }
+    try {
+      const targets = pairedProfiles.length ? pairedProfiles.map(profile => profile.id) : [undefined];
+      const results = await Promise.allSettled(targets.map(relayId => api("relay_sync", { direction: "receive", relayId })));
+      const failures = results.filter(result => result.status === "rejected");
+      if (failures.length && failures.length === results.length) throw failures[0].reason;
+      if (failures.length) setSyncError("Some Relays are still connecting. Solar will keep trying.");
+    } catch (failure) { setSyncError(errorText(failure)); }
     finally { syncBusy.current = false; setSyncing(false); directory.refresh(); }
   };
   const pair = <button type="button" className="button button-primary" onClick={() => openMobile(settings)}>Open Relay settings</button>;
   const retry = <button type="button" className="button button-secondary" onClick={refresh} disabled={connection.working || directory.loading || syncing}>Try again</button>;
-  const checking = native && !status && !statusError && !connection.offline;
-  const unavailable = connection.offline || statusError || !connected && status?.state === "unreachable";
+  const checking = native && !paired && !status && !statusError && !connection.offline;
+  const unavailable = !connected && (connection.offline || statusError || status?.state === "unreachable");
   const waiting = status?.state === "awaitingApproval" || status?.state === "confirmRequired";
   const mainChat = selected && { page: "chat", hostId: selected.hostId, spriteId: selected.spriteId } as const;
   const backToInbox = window.history.state?.solarMobilePrevious === "#relay-mobile";
@@ -154,7 +164,7 @@ function Directory({ route, preferences, connection }: {
       <TopBar onBack={route.page === "chat" && !selected ? () => backToMobile(inbox) : undefined} />
       <div className="mobile-body">
         <div className="mobile-title"><div className="mobile-eyebrow"><MessageCircle size={14} aria-hidden="true" /> Inbox</div><h1>Your Sprites</h1>
-          <p>Pick a Sprite to open its chat and threads.</p></div>
+          <p>Open a Sprite or shared Team to chat.</p></div>
         {!native ? <Empty icon={<Sun />} title="Open Solar on your phone">Install the mobile app to pair with a Solar Relay.</Empty>
           : checking ? <div className="mobile-status" role="status"><LoaderCircle className="spin" size={16} /> Checking your Relay connection…</div>
           : !paired && unavailable ? <Empty icon={<WifiOff />} title="Can’t connect to the Relay" action={<div className="button-row">{retry}{pair}</div>}>{connection.offline ? "This device is offline. Reconnect and try again." : statusError || status?.error || "Check the connection and pairing for this device."}</Empty>
@@ -167,12 +177,12 @@ function Directory({ route, preferences, connection }: {
             {unavailable && <p className="mobile-alert" role="status">Check your connection. You can send messages when the Relay reconnects.</p>}
             {(directory.error || syncError) && <p className="mobile-alert" role="alert">{directory.error || syncError}</p>}
             {route.page === "chat" && directory.loaded && !selected && <p className="mobile-alert" role="status">This Sprite is no longer available on this device.</p>}
-            {sprites.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Sprites" placeholder="Search Sprites" value={query} onChange={event => setQuery(event.target.value)} /></div>}
+            {sprites.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Sprites and Teams" placeholder="Search Sprites and Teams" value={query} onChange={event => setQuery(event.target.value)} /></div>}
             {!hosts.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared Sprites…</div>
               : <Empty icon={connected ? <Radio /> : <WifiOff />} title={query.trim() ? "No matching Sprites" : connected ? "No shared Sprites yet" : "No Sprites available offline"}>
                 {query.trim() ? "Try another Sprite or host name." : connected ? "Open Solar on your paired computer, then check that your Sprite is enabled and shared with this Relay." : "Reconnect to see which Sprites are available."}</Empty>)}
             {connected && !query && <MobileAttention sprites={sprites} />}
-            {hosts.map(group => <section className="mobile-host" key={group[0].hostId}><h2>{group[0].hostName || "Paired computer"}</h2>
+            {hosts.map(group => <section className="mobile-host" key={group[0].hostId}><h2>{[group[0].relayName, group[0].hostName].filter(Boolean).join(" · ") || "Paired computer"}</h2>
               <ul>{group.map(sprite => <li key={remoteSpriteKey(sprite)}><button type="button" className="mobile-sprite" aria-current={sprite === selected ? true : undefined} onClick={() => openMobile({ page: "chat", hostId: sprite.hostId, spriteId: sprite.spriteId })}>
                 <Planet size={48} color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} />
                 <span className="mobile-sprite-info"><strong>{sprite.name}</strong><small>{sprite.role || "Sprite"}</small></span>
@@ -221,6 +231,6 @@ export function MobileApp({ routeHash }: { routeHash: string }) {
   }
   return <main ref={surface} className={'mobile-companion' + (preferences.largerText ? ' large-chat-text' : '')}>
     {route.page === "settings" ? <MobileSettings preferences={preferences} change={change} preferenceError={preferenceError} onStatus={connection.accept} />
-      : <Directory key={JSON.stringify([connection.status?.url, connection.status?.deviceId])} route={route} connection={connection} preferences={preferences} />}
+      : <Directory route={route} connection={connection} preferences={preferences} />}
   </main>;
 }

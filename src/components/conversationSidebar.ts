@@ -29,6 +29,10 @@ export function isDirectThread(thread: Conversation, spriteId: string, projectId
     && thread.spriteIds.length > 0 && thread.spriteIds.every(id => id === spriteId);
 }
 
+export function isTeamConversation(thread: Conversation): boolean {
+  return !thread.mainThread && !thread.parentConversationId && !isRoutineRun(thread) && new Set(thread.spriteIds).size > 1;
+}
+
 export type ThreadScope = { spriteId: string } | { routineId: string };
 
 export function associatedThreads(conversations: Conversation[], scope: ThreadScope): Conversation[] {
@@ -38,7 +42,7 @@ export function associatedThreads(conversations: Conversation[], scope: ThreadSc
   ).sort((left, right) => Number(Boolean(right.mainThread)) - Number(Boolean(left.mainThread)) || newestFirst(left, right));
 }
 
-/** Keep direct messages person-based and group conversations independently selectable. */
+/** Keep direct messages person-based and Teams independently selectable. */
 export function conversationSidebar(orbits: Orbit[], conversations: Conversation[]) {
   const uniqueConversations = new Map<string, Conversation>();
   for (const conversation of [...conversations].sort(newestFirst)) {
@@ -49,7 +53,7 @@ export function conversationSidebar(orbits: Orbit[], conversations: Conversation
   const groups: Conversation[] = [];
   for (const conversation of uniqueConversations.values()) {
     const participants = [...new Set(conversation.spriteIds)];
-    if (participants.length > 1 && !conversation.parentConversationId) groups.push(conversation);
+    if (isTeamConversation(conversation)) groups.push(conversation);
     else if (conversation.mainThread && participants.length === 1 && isDirectThread(conversation, participants[0])) {
       directByOrbit.set(participants[0], conversation);
     }

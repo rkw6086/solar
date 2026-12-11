@@ -1,0 +1,17 @@
+.team-objective {
+  flex-shrink: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  color: #bac6c9;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.team-objective summary { display: flex; align-items: center; min-height: 24px; gap: 8px; cursor: pointer; }
+.team-objective summary svg { flex-shrink: 0; color: var(--accent); }
+.team-objective summary strong { font-weight: 600; color: #d9dfdd; }
+.team-objective summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-objective summary::after { content: "›"; flex-shrink: 0; margin-inline-start: auto; }
+.team-objective[open] summary::after { transform: rotate(90deg); }
+.team-objective[open] summary span { display: none; }
+.team-objective p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24dvh; overflow: auto; padding: 5px 0 3px 23px; }
+.mobile-companion .team-objective summary { min-height: 36px; }

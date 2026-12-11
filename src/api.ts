@@ -5,7 +5,7 @@ import { orbitProfileNeedsGeneration } from "./components/orbitProfile";
 import { previewProjectLocation, previewRepository } from "./projectLocation";
 import { previewMcpJson } from "./components/mcpPreview";
 import { ChatAttachmentPreviewStore } from "./chatAttachmentPreview";
-import { isDirectThread, threadName } from "./components/conversationSidebar";
+import { isDirectThread, isTeamConversation, threadName } from "./components/conversationSidebar";
 import { previewKey, previewSchemaVersion, readPreviewStorage } from "./previewStorage";
 import { ensurePreviewMainThread } from "./previewMainThread";
 import { activeTask } from "./types";
@@ -397,6 +397,26 @@ async function previewCommand(
       thread.title = threadName(requiredString(args, "title"));
       savePreview();
       return thread;
+    }
+    case "create_team":
+    case "update_team": {
+      const conversation = command === "update_team" ? preview.conversations.find(item => item.id === args.conversationId && isTeamConversation(item)) : undefined;
+      if (command === "update_team" && !conversation) throw new Error("This team is no longer available.");
+      const spriteIds = [...new Set(args.spriteIds as string[])];
+      const leadSpriteId = requiredString(args, "leadSpriteId");
+      if (spriteIds.length < 2 || !spriteIds.includes(leadSpriteId)) throw new Error("Choose at least two Sprites and pick one to lead the team.");
+      if (spriteIds.some(id => !preview.orbits.some(orbit => orbit.id === id && (orbit.enabled || conversation?.spriteIds.includes(id))))) {
+        throw new Error("Choose Sprites that are available for this team.");
+      }
+      const objective = typeof args.objective === "string" ? args.objective.trim() : undefined;
+      if ((!conversation && !objective) || objective === "" || Array.from(objective ?? "").length > 2000) {
+        throw new Error("Enter a team objective between 1 and 2,000 characters.");
+      }
+      const title = threadName(requiredString(args, "title"));
+      if (!conversation) return previewCommand("create_conversation", { spriteIds, leadSpriteId, title, objective, projectId: args.projectId });
+      Object.assign(conversation, { spriteIds, leadSpriteId, title, objective: objective ?? conversation.objective });
+      savePreview();
+      return conversation;
     }
     case "create_conversation": {
       const ids = args.spriteIds as string[];

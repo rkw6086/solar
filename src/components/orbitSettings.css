@@ -27,3 +27,6 @@
 
 .orbit-settings-avatar { margin-top: 7px; padding: 5px 8px; font-size: 11px; }
 .orbit-avatar-status { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+
+.sprite-relay-toggle { display: flex; align-items: center; gap: 8px; padding-block: 5px; overflow-wrap: anywhere; }
+.sprite-relay-toggle input { accent-color: var(--accent); flex: none; }

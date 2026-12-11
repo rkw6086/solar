@@ -11,6 +11,11 @@ export interface RemoteSprite {
   color: string;
   avatarSeed?: string;
   hostName?: string;
+  relayId?: string;
+  relayName?: string;
+  kind?: "team";
+  objective?: string;
+  spriteIds?: string[];
   online: boolean;
 }
 

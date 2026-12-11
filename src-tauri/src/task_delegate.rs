@@ -20,7 +20,7 @@ struct Args {
 pub(super) fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "task_delegate".into(),
-        description: "Delegate one saved checklist item to a linked thread. Use the itemId returned by task_checklist. A new item defaults to yourself, or choose a group teammate with spriteId. A repeated call reports the original run status and any error. It reuses the original assignee and does not launch work again. Review completed results before updating task_checklist. Follow the returned next step for unfinished work.".into(),
+        description: "Delegate one saved checklist item to a linked thread. Use the itemId returned by task_checklist. A new item defaults to yourself, or choose a Team member with spriteId. A repeated call reports the original run status and any error. It reuses the original assignee and does not launch work again. Review completed results before updating task_checklist. Follow the returned next step for unfinished work.".into(),
         input_schema: json!({"type":"object","properties":{
             "itemId":{"type":"string","minLength":1,"description":"The saved id of an item on this Sprite's checklist in the current thread."},
             "spriteId":{"type":["string","null"],"description":"Optional teammate for a new delegation."},
@@ -141,6 +141,7 @@ impl Engine {
         let conversation = Conversation {
             id: child_id.clone(),
             title: title.clone(),
+            objective: String::new(),
             sprite_ids: ctx.conversation.sprite_ids.clone(),
             lead_sprite_id: target.into(),
             project_id: ctx.conversation.project_id.clone(),

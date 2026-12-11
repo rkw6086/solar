@@ -1,12 +1,12 @@
 # Solar user guide
 
-Solar is a desktop home for a team of AI companions called **Sprites**. Give each Sprite a purpose, personality, and model connection, then work with it in a direct message or bring several Sprites into a group.
+Solar is a desktop home for AI companions called **Sprites**. Give each Sprite a purpose, personality, and model connection, then work with it in a direct message or bring several Sprites into a team.
 
 Solar runs on your computer and stores its data in `~/.solar`. The model you choose may run locally or on a provider's servers. Messages and tool context needed for a task are sent to that model connection.
 
 - [Install or update Solar](#install-or-update-solar)
 - [Set up your first Sprite](#set-up-your-first-sprite)
-- [Direct messages and groups](#direct-messages-and-groups)
+- [Direct messages and teams](#direct-messages-and-teams)
 - [Use the desktop companions](#use-the-desktop-companions)
 - [Projects and shared folders](#projects-and-shared-folders)
 - [Tools, approvals, and screen sharing](#tools-approvals-and-screen-sharing)
@@ -100,15 +100,17 @@ Choose projects to include in the Sprite’s context and decide when tools shoul
 
 If setup discovers familiar configuration folders such as `.config` or `.kube`, nothing is selected automatically. Choose only the items you want linked into all current and future Sprite workspaces. You can manage those choices later in **Projects → Shared folders**.
 
-## Direct messages and groups
+## Direct messages and teams
 
-The left sidebar has **Direct messages** above **Groups**, with a divider between them. Its main list scrolls so larger teams and longer group lists fit; **Connections** and **Settings** stay available at the bottom.
+The left sidebar has **Direct messages** above **Teams**. Its main list scrolls while **Connections** and **Settings** stay available at the bottom.
 
 - Select a Sprite under Direct messages to open its main chat. It carries the Sprite’s name and stays first in **Threads**. Select the Sprite again to return there from another thread.
-- Select a group to reopen that group's conversation.
-- Choose **New group** below the group list to create a group. Select at least two enabled Sprites, name the conversation, and choose a lead Sprite. You can also choose a shared project.
+- Select a team to reopen its conversation.
+- Choose **New team** below the team list. Name it, describe the objective, and select at least two enabled Sprites, including a lead. You can also choose a shared project.
+- Open **Team settings** in the chat header to edit the name, objective, and members. The team’s Sprites can update its objective as work progresses, and new members see it when they start work.
+- Use **Team Relay sharing** in the chat header to share the team with a paired Relay. Solar asks before sharing any private Sprites the team needs on that Relay.
 
-The lead coordinates the group and can delegate work to its members. Group membership does not change tool-approval settings or which project memories belong in the conversation.
+The lead coordinates the team and can delegate work to its members. Sprites keep their tool-approval settings when working in a team. Project memories follow the conversation’s project.
 
 Give requests enough context to be useful: the goal, relevant project or files, expected output, and any actions you want it to ask about first. You can watch its tool cards as it works and answer approval requests in the conversation.
 
@@ -266,7 +268,7 @@ Routines can run on a schedule, after project files change, or after a task comp
 | Writing partner | “Review this shared draft for clarity and consistency. Suggest changes first; preserve my tone.” |
 | Project guide | “Read the assigned project's README and explain how its pieces fit together. Make a setup checklist without changing files.” |
 | QA companion | “Review this change against the acceptance criteria. Run relevant checks if permitted, then report reproducible issues and any remaining test gaps.” |
-| Group review | “Researcher: investigate the options. QA: challenge the assumptions. Lead: give me a concise recommendation and the unresolved questions.” |
+| Team review | “Researcher: investigate the options. QA: challenge the assumptions. Lead: give me a concise recommendation and the unresolved questions.” |
 
 For a first task, ask for a review or a plan before authorizing edits. This helps you see whether the Sprite understands the goal and has the right context.
 
@@ -301,7 +303,7 @@ Prefer Settings for everyday changes. If you edit TOML files directly, quit Sola
 
 ### Reset one Sprite or all of Solar
 
-- **Reset Sprite**, in that Sprite's settings, clears its private conversations, memories, and activity while keeping its profile and workspace files. Shared group conversations remain.
+- **Reset Sprite**, in that Sprite's settings, clears its private conversations, memories, and activity while keeping its profile, workspace files, and team conversations.
 - **Delete Sprite** removes that companion from the team.
 - **Settings → Welcome experience → Replay welcome tour** shows setup again without wiping your data.
 - **Settings → Start over → Reset Solar** asks for confirmation, then clears Solar-managed data and credentials and restarts setup.

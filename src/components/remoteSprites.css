@@ -1,7 +1,10 @@
 .remote-sprite-badge {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
   flex-shrink: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: .16rem .42rem;
   border-radius: .33rem;
   background: rgba(130, 176, 219, .13);

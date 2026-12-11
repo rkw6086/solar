@@ -33,7 +33,7 @@ pub struct Engine {
     pub(crate) orbit_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) model_active: Mutex<usize>,
     pub(crate) model_notify: Notify,
-    conversation_creation: Mutex<()>,
+    pub(crate) conversation_creation: Mutex<()>,
     // A write generation also detects deletion and recreation of an identical
     // profile while its model-generated instructions are still in flight.
     pub(crate) orbit_write: Mutex<HashMap<String, u64>>,
@@ -96,6 +96,35 @@ struct OrbitExport {
 }
 
 pub(crate) use crate::validation::{validate_id, validate_text};
+
+fn team_title(title: &str) -> Result<&str, String> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
+        return Err("Enter a Team name between 1 and 200 characters on one line.".into());
+    }
+    Ok(title)
+}
+
+fn team_objective(objective: &str) -> Result<&str, String> {
+    let objective = objective.trim();
+    if objective.is_empty()
+        || objective.chars().count() > 2000
+        || objective
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return Err("Enter a Team objective between 1 and 2,000 characters.".into());
+    }
+    Ok(objective)
+}
+
+fn validate_team_members(sprite_ids: &[String]) -> Result<(), String> {
+    let unique: HashSet<_> = sprite_ids.iter().collect();
+    if unique.len() < 2 || unique.len() != sprite_ids.len() {
+        return Err("Choose at least two different Sprites for the Team.".into());
+    }
+    Ok(())
+}
 
 /// Synchronous desktop commands run on the UI thread, outside Tokio's entered
 /// context. Obtain a handle explicitly before accepting background work.
@@ -762,6 +791,96 @@ impl Engine {
         self.create_conversation_with_routine(sprite_ids, lead_sprite_id, title, project_id, None)
     }
 
+    pub fn create_team(
+        &self,
+        sprite_ids: Vec<String>,
+        lead_sprite_id: String,
+        title: &str,
+        objective: &str,
+        project_id: Option<String>,
+    ) -> Result<Conversation, String> {
+        validate_team_members(&sprite_ids)?;
+        self.create_conversation_record(
+            sprite_ids,
+            lead_sprite_id,
+            team_title(title)?.to_owned(),
+            project_id,
+            None,
+            team_objective(objective)?.to_owned(),
+        )
+    }
+
+    pub fn update_team(
+        &self,
+        conversation_id: &str,
+        sprite_ids: Vec<String>,
+        lead_sprite_id: String,
+        title: &str,
+        objective: Option<&str>,
+    ) -> Result<Conversation, String> {
+        let title = team_title(title)?;
+        let objective = objective.map(team_objective).transpose()?;
+        validate_team_members(&sprite_ids)?;
+        // Match Sprite deletion's lock order and exclude new submissions during roster changes.
+        let _writes = self
+            .orbit_write
+            .lock()
+            .map_err(|_| "Sprite storage unavailable")?;
+        let _active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+        let _conversation = self
+            .conversation_creation
+            .lock()
+            .map_err(|_| "Conversation lock unavailable")?;
+        self.ensure_running()?;
+        let previous = self
+            .store
+            .get::<Conversation>("conversations", conversation_id)?
+            .filter(Conversation::is_team)
+            .ok_or("Team not found")?;
+        if sprite_ids != previous.sprite_ids || lead_sprite_id != previous.lead_sprite_id {
+            if self.store.has_active_team_runs(conversation_id)? {
+                return Err(
+                    "Finish or stop the Team’s active work before changing its Sprites.".into(),
+                );
+            }
+            self.validate_conversation_members(
+                &sprite_ids,
+                &lead_sprite_id,
+                previous.project_id.as_deref(),
+            )?;
+        }
+        let team = self.store.edit_team(conversation_id, |team| {
+            team.title = title.to_owned();
+            if let Some(objective) = objective {
+                team.objective = objective.to_owned();
+            }
+            team.sprite_ids = sprite_ids;
+            team.lead_sprite_id = lead_sprite_id;
+            Ok(())
+        })?;
+        self.changed();
+        Ok(team)
+    }
+
+    pub(crate) fn update_team_objective(
+        &self,
+        conversation_id: &str,
+        sprite_id: &str,
+        objective: &str,
+    ) -> Result<Conversation, String> {
+        self.ensure_running()?;
+        let objective = team_objective(objective)?;
+        let team = self.store.edit_team(conversation_id, |team| {
+            if !team.sprite_ids.iter().any(|id| id == sprite_id) {
+                return Err("This Sprite is no longer on the Team.".into());
+            }
+            team.objective = objective.to_owned();
+            Ok(())
+        })?;
+        self.changed();
+        Ok(team)
+    }
+
     pub fn open_main_thread(&self, sprite_id: &str) -> Result<Conversation, String> {
         self.ensure_running()?;
         let (thread, changed) = self.store.main_thread(sprite_id)?;
@@ -790,30 +909,66 @@ impl Engine {
         project_id: Option<String>,
         routine_id: Option<String>,
     ) -> Result<Conversation, String> {
+        self.create_conversation_record(
+            sprite_ids,
+            lead_sprite_id,
+            title,
+            project_id,
+            routine_id,
+            String::new(),
+        )
+    }
+
+    fn validate_conversation_members(
+        &self,
+        sprite_ids: &[String],
+        lead_sprite_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<(), String> {
+        if !sprite_ids.iter().any(|id| id == lead_sprite_id) {
+            return Err("Choose at least one Sprite and a lead from the team".into());
+        }
+        let denied = project_id
+            .map(|id| {
+                self.project(id)
+                    .and_then(|project| self.current_project_denials(&[project]))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        for sprite_id in sprite_ids {
+            let orbit = self.orbit(sprite_id)?;
+            if !orbit.enabled {
+                return Err(format!("{} is disabled", orbit.name));
+            }
+            if let Some(project_id) = project_id
+                && (!orbit.project_ids.iter().any(|id| id == project_id)
+                    || denied.iter().any(|item| item.sprite_id == orbit.id))
+            {
+                return Err(format!(
+                    "Add this project to {}’s context before selecting it for the conversation",
+                    orbit.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn create_conversation_record(
+        &self,
+        sprite_ids: Vec<String>,
+        lead_sprite_id: String,
+        title: String,
+        project_id: Option<String>,
+        routine_id: Option<String>,
+        objective: String,
+    ) -> Result<Conversation, String> {
         self.ensure_running()?;
         let _lock = self
             .conversation_creation
             .lock()
             .map_err(|_| "Conversation lock unavailable")?;
         let project_id = project_id.filter(|s| !s.is_empty());
-        if sprite_ids.is_empty() || !sprite_ids.contains(&lead_sprite_id) {
-            return Err("Choose at least one Sprite and a lead from the team".into());
-        }
-        for sprite_id in &sprite_ids {
-            let orbit = self.orbit(sprite_id)?;
-            if !orbit.enabled {
-                return Err(format!("{} is disabled", orbit.name));
-            }
-            if let Some(project_id) = project_id.as_ref().filter(|s| !s.is_empty()) {
-                self.project(project_id)?;
-                if !orbit.project_ids.contains(project_id) {
-                    return Err(format!(
-                        "Add this project to {}’s context before selecting it for the conversation",
-                        orbit.name
-                    ));
-                }
-            }
-        }
+        self.validate_conversation_members(&sprite_ids, &lead_sprite_id, project_id.as_deref())?;
         if sprite_ids.len() == 1 && routine_id.is_none() && project_id.is_none() {
             return self.open_main_thread(&lead_sprite_id);
         }
@@ -839,6 +994,7 @@ impl Engine {
             } else {
                 title
             },
+            objective,
             sprite_ids,
             lead_sprite_id,
             project_id,

@@ -27,6 +27,8 @@ mod run_context;
 pub(crate) use chat_schedule::ChatSchedule;
 #[path = "task_delegate.rs"]
 mod task_delegate;
+#[path = "team_context.rs"]
+mod team_context;
 #[path = "thread_tools.rs"]
 mod thread_tools;
 
@@ -657,7 +659,7 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
     ) -> Result<Task, String> {
-        self.submit(conversation_id, content, attachment_ids, true)
+        self.submit(conversation_id, content, attachment_ids, true, None)
             .map(|(task, _)| task)
     }
 
@@ -667,11 +669,23 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
     ) -> Result<ChatSubmission, String> {
-        let (task, delivery) = self.submit(conversation_id, content, attachment_ids, true)?;
+        let (task, delivery) = self.submit(conversation_id, content, attachment_ids, true, None)?;
         Ok(ChatSubmission {
             task_id: task.id,
             delivery,
         })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn submit_relay_chat_message(
+        self: &Arc<Self>,
+        conversation_id: &str,
+        content: String,
+        attachment_ids: Vec<String>,
+        authorize: &dyn Fn(&Conversation) -> Result<(), String>,
+    ) -> Result<ChatSubmission, String> {
+        let (task, delivery) = self.submit(conversation_id, content, attachment_ids, true, Some(authorize))?;
+        Ok(ChatSubmission { task_id: task.id, delivery })
     }
 
     pub(crate) fn enqueue_message(
@@ -685,6 +699,7 @@ impl Engine {
             content,
             Vec::new(),
             allow_completion_routines,
+            None,
         )
         .map(|(task, _)| task)
     }
@@ -695,11 +710,19 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
         interactive: bool,
+        authorize: Option<&dyn Fn(&Conversation) -> Result<(), String>>,
     ) -> Result<(Task, ChatDelivery), String> {
         // Resolve scheduling before saving the user message/task, so a missing
         // runtime cannot leave accepted work stranded in the queue.
         let runtime = background_runtime()?;
         let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+        let _conversation = if authorize.is_some() {
+            // Keep Relay authorization and the exact roster stable until this
+            // input is accepted. Match the lock order used by Team edits.
+            Some(self.conversation_creation.lock().map_err(|_| "Conversation lock unavailable")?)
+        } else {
+            None
+        };
         self.ensure_running()?;
         if attachment_ids.is_empty() || !content.trim().is_empty() {
             validate_text(&content, "Message", 64_000)?;
@@ -710,6 +733,9 @@ impl Engine {
             .store
             .get("conversations", conversation_id)?
             .ok_or("Conversation not found")?;
+        if let Some(authorize) = authorize {
+            authorize(&conversation)?;
+        }
         let orbit = self.orbit(&conversation.lead_sprite_id)?;
         if self
             .resetting_orbits
@@ -1458,6 +1484,7 @@ impl Engine {
                         let runtime = self.providers.runtime(&profile, &orbit.model).await?;
                         let tools = self.available_tools(ctx).await?;
                         let mut system = self.system_prompt(&orbit, ctx)?;
+                        self.append_team_context(ctx, &messages, &mut system)?;
                         if turn.is_multiple_of(24) {
                             system.push_str("\n\nReview progress before calling more tools. What has changed since your earlier checks, and what specific unresolved question or action would the next tool address? If you can answer now or further attempts are unlikely to help, report your best supported result and any remaining blockers. If more work is justified, state the concrete progress made and the next step.");
                         }
@@ -2339,6 +2366,9 @@ impl Engine {
         }
         tools.extend(routine_tools::definitions());
         tools.extend(thread_tools::definitions());
+        if self.active_team(ctx)?.is_some() {
+            tools.push(team_context::definition());
+        }
         Ok(tools)
     }
 
@@ -2864,6 +2894,7 @@ impl Engine {
             "thread_list" | "thread_read" | "thread_rename" => {
                 self.execute_thread_tool(ctx, &call.name, &call.arguments)
             }
+            team_context::TOOL => self.execute_team_objective(ctx, &call.arguments),
             name if name.starts_with("routine_") => {
                 self.execute_routine_tool(ctx, name, &call.arguments)
             }
@@ -2923,7 +2954,7 @@ impl Engine {
                 let prompt = argument(&call.arguments, "task")?;
                 validate_text(prompt, "Delegated task", 16_000)?;
                 if !ctx.conversation.sprite_ids.iter().any(|id| id == target) {
-                    return Err("Add that Sprite to this group before delegating to it".into());
+                    return Err("Add that Sprite to this Team before delegating to it".into());
                 }
                 if ctx.ancestry.len() >= 3 || ctx.ancestry.iter().any(|id| id == target) {
                     return Err("Delegation would create a cycle or exceed the depth limit".into());

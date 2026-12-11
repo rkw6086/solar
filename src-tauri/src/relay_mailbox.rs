@@ -84,6 +84,8 @@ impl Drop for PendingRequest<'_> {
 
 struct Inventory {
     sprites: Vec<RemoteSprite>,
+    teams: Vec<RemoteSprite>,
+    teams_checked_at: Option<Instant>,
     checked_at: Instant,
     sampled_at: i64,
 }
@@ -181,6 +183,15 @@ impl Session {
                 sprite.online = online;
                 sprite
             }));
+            if host
+                .teams_checked_at
+                .is_some_and(|time| time.elapsed() < ACTIVE_FOR)
+            {
+                result.extend(host.teams.iter().cloned().map(|mut team| {
+                    team.online = online;
+                    team
+                }));
+            }
         }
         result.sort_by(|left, right| {
             left.name
@@ -189,6 +200,22 @@ impl Session {
                 .then_with(|| left.sprite_id.cmp(&right.sprite_id))
         });
         result
+    }
+
+    pub(super) fn peer_for_route(&self, host_id: &str) -> Option<String> {
+        let inventory = self.inventory.lock().ok()?;
+        inventory
+            .keys()
+            .find(|peer| super::qualified_host(&self.connection.trust.audience, peer) == host_id)
+            .cloned()
+    }
+
+    pub(super) fn is_team(&self, host_id: &str, id: &str) -> bool {
+        self.inventory.lock().is_ok_and(|inventory| {
+            inventory
+                .get(host_id)
+                .is_some_and(|host| host.teams.iter().any(|team| team.sprite_id == id))
+        })
     }
 
     pub(super) fn initial_discovery_progress(&self) -> Option<(usize, usize)> {
@@ -272,6 +299,10 @@ impl Session {
             host.sprites
                 .iter()
                 .any(|sprite| sprite.sprite_id == sprite_id)
+                || (host
+                    .teams_checked_at
+                    .is_some_and(|time| time.elapsed() < ACTIVE_FOR)
+                    && host.teams.iter().any(|team| team.sprite_id == sprite_id))
         });
         let Some(shared) = shared else {
             return Err("This Sprite is unavailable or is no longer shared by its host.".into());
@@ -572,17 +603,24 @@ impl Session {
             return Ok(None);
         }
         match payload {
-            Payload::Discover { .. } | Payload::ForSprite { .. } if sender.role != Role::Sprite => {
+            Payload::Discover { .. }
+            | Payload::DiscoverTeams { .. }
+            | Payload::ForSprite { .. }
+            | Payload::ForTeam { .. }
+                if sender.role != Role::Sprite =>
+            {
                 let relay = &self.connection.relay;
                 let durable = match &payload {
-                    Payload::Discover { .. } => false,
-                    Payload::ForSprite { payload, .. } => !matches!(
-                        payload.as_ref(),
-                        Payload::Ping
-                            | Payload::Status { .. }
-                            | Payload::Threads { .. }
-                            | Payload::AttachmentRequest { .. }
-                    ),
+                    Payload::Discover { .. } | Payload::DiscoverTeams { .. } => false,
+                    Payload::ForSprite { payload, .. } | Payload::ForTeam { payload, .. } => {
+                        !matches!(
+                            payload.as_ref(),
+                            Payload::Ping
+                                | Payload::Status { .. }
+                                | Payload::Threads { .. }
+                                | Payload::AttachmentRequest { .. }
+                        )
+                    }
                     _ => true,
                 };
                 let receipt = durable.then(|| journal.receive(envelope)).transpose()?;
@@ -640,6 +678,10 @@ impl Session {
                         .await
                 {
                     self.settle_initial_peer(notify, &sender.id);
+                    if let Ok(mut probes) = self.probes.lock() {
+                        probes.remove(&sender.id);
+                    }
+                    self.wake.notify_one();
                 }
             }
             Payload::HostActivity { sprite_ids } if sender.role != Role::Sprite => {
@@ -653,7 +695,7 @@ impl Session {
                 if let Ok(inventory) = self.inventory.lock()
                     && let Some(host) = inventory.get(&sender.id)
                 {
-                    for sprite in host.sprites.iter().filter(|sprite| {
+                    for sprite in host.sprites.iter().chain(&host.teams).filter(|sprite| {
                         sprite_ids
                             .iter()
                             .take(MAX_SPRITES_PER_HOST)
@@ -1007,6 +1049,9 @@ impl Session {
                             Err(_) => false,
                         };
                         session.settle_initial_peer(&notify, &peer.id);
+                        if responded && peer.role != Role::Sprite {
+                            session.read_teams(&notify, &peer).await;
+                        }
                         responded
                     }
                 })
@@ -1051,9 +1096,13 @@ impl Session {
                     .call_inner(&peer, request, Duration::from_secs(18), false)
                     .await
                 {
-                    session
+                    if session
                         .record_inventory(&notify, &peer, reply, now, false)
-                        .await;
+                        .await
+                        && peer.role != Role::Sprite
+                    {
+                        session.read_teams(&notify, &peer).await;
+                    }
                 } else if let Ok(mut probes) = session.probes.lock()
                     && probes.get(&peer.id) == Some(&next)
                 {
@@ -1061,6 +1110,87 @@ impl Session {
                 }
                 session.settle_initial_peer(&notify, &peer.id);
             });
+        }
+    }
+
+    async fn read_teams(&self, notify: &Notify, peer: &PublicDevice) {
+        let request = Payload::DiscoverTeams {
+            expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
+        };
+        let Ok(Payload::HostTeams {
+            host_name, teams, ..
+        }) = self
+            .call_inner(peer, request, Duration::from_secs(12), false)
+            .await
+        else {
+            return;
+        };
+        let roster = self.roster.read().await;
+        if roster
+            .as_ref()
+            .and_then(|state| active_device(&state.roster, &peer.id))
+            != Some(peer)
+        {
+            return;
+        }
+        let Ok(mut inventory) = self.inventory.lock() else {
+            return;
+        };
+        let Some(host) = inventory.get_mut(&peer.id) else {
+            return;
+        };
+        let host_name = display_text(&host_name, 80, "Solar desktop");
+        let mut seen = HashSet::new();
+        let teams: Vec<_> = teams
+            .into_iter()
+            .take(MAX_SPRITES_PER_HOST)
+            .filter(|team| {
+                team.sprite_ids.len() >= 2
+                    && team.sprite_ids.len() <= MAX_SPRITES_PER_HOST
+                    && seen.insert(team.id.clone())
+                    && team.sprite_ids.contains(&team.lead_sprite_id)
+                    && !host
+                        .sprites
+                        .iter()
+                        .any(|sprite| sprite.sprite_id == team.id)
+                    && team
+                        .sprite_ids
+                        .iter()
+                        .all(|id| host.sprites.iter().any(|sprite| &sprite.sprite_id == id))
+            })
+            .filter_map(|team| {
+                let lead = host
+                    .sprites
+                    .iter()
+                    .find(|sprite| sprite.sprite_id == team.lead_sprite_id)?;
+                let mut entry = display_sprite(
+                    &peer.id,
+                    Some(&host_name),
+                    HostedSprite {
+                        id: team.id.clone(),
+                        name: team.name,
+                        role: "Team".into(),
+                        color: lead.color.clone(),
+                        avatar_seed: team.id,
+                    },
+                )?;
+                entry.kind = Some("team");
+                entry.objective = Some(
+                    team.objective
+                        .chars()
+                        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                        .take(6000)
+                        .collect(),
+                );
+                entry.sprite_ids = team.sprite_ids;
+                Some(entry)
+            })
+            .collect();
+        let changed = host.teams != teams;
+        host.teams = teams;
+        host.teams_checked_at = Some(Instant::now());
+        if changed {
+            notify(&peer.id, None);
         }
     }
 
@@ -1140,10 +1270,23 @@ impl Session {
         let changed = inventory.get(&peer.id).is_none_or(|previous| {
             previous.sprites != sprites || previous.checked_at.elapsed() >= ACTIVE_FOR
         });
+        let (mut teams, teams_checked_at) = inventory.remove(&peer.id).map_or_else(
+            || (Vec::new(), None),
+            |old| (old.teams, old.teams_checked_at),
+        );
+        let previous_team_count = teams.len();
+        teams.retain(|team| {
+            team.sprite_ids
+                .iter()
+                .all(|id| sprites.iter().any(|sprite| &sprite.sprite_id == id))
+        });
+        let changed = changed || teams.len() != previous_team_count;
         inventory.insert(
             peer.id.clone(),
             Inventory {
                 sprites,
+                teams,
+                teams_checked_at,
                 checked_at: Instant::now(),
                 sampled_at,
             },
@@ -1221,6 +1364,11 @@ pub(super) fn display_sprite(
         host_id: host_id.to_owned(),
         sprite_id: sprite.id.clone(),
         name: display_text(&sprite.name, 80, "Remote Sprite"),
+        relay_id: String::new(),
+        relay_name: String::new(),
+        kind: None,
+        objective: None,
+        sprite_ids: Vec::new(),
         role: display_text(&sprite.role, 80, "Assistant"),
         avatar_seed: Some(display_text(&sprite.avatar_seed, 120, &sprite.id)),
         color,

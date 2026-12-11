@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     engine::Engine,
-    model::{Approval, AttentionItem, now},
+    model::{Approval, AttentionItem, Task, now},
     test_support::add_assistant,
 };
 use solar_relay_client::{Relay, Trust};
@@ -18,6 +18,16 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+#[test]
+fn route_ids_isolate_the_same_peer_across_relays() {
+    let peer = "shared-peer";
+    let first = super::qualified_host("https://first.example", peer);
+    let second = super::qualified_host("https://second.example", peer);
+    assert_ne!(first, second);
+    assert_eq!(first, super::qualified_host("https://first.example", peer));
+    assert!(crate::validation::validate_id(&first).is_ok());
+}
 
 /// Exercise both directions through the production mailbox on the same fresh,
 /// loopback TLS Relay used by the host integration test.
@@ -32,7 +42,9 @@ pub(crate) async fn verify_pairing_mailboxes(
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
     add_assistant(&viewer_engine);
     let viewer_thread = viewer_engine.open_main_thread("assistant").unwrap();
-    let viewer_host = LocalHost::Desktop(Arc::new(RelayHost::new(viewer_engine.clone())));
+    let viewer_host = LocalHost::Desktop(Arc::new(
+        RelayHost::new(viewer_engine.clone()).session_host(&client.audience, true),
+    ));
     let host = LocalHost::Desktop(Arc::new(host));
     let owner_id = owner.identity.public().id.clone();
     let viewer_id = client.identity.public().id.clone();
@@ -130,6 +142,26 @@ pub(crate) async fn verify_pairing_mailboxes(
             tool: "fixture".to_owned(),
             arguments: serde_json::json!({}),
         };
+        viewer_engine
+            .store
+            .put(
+                "tasks",
+                &approval.task_id,
+                &Task {
+                    id: approval.task_id.clone(),
+                    conversation_id: viewer_thread.id.clone(),
+                    sprite_id: approval.sprite_id.clone(),
+                    status: "waiting".into(),
+                    summary: "Waiting for permission".into(),
+                    created_at: now(),
+                    error: None,
+                    user_message_id: None,
+                    can_resume: false,
+                    resumed_from_task_id: None,
+                    automatic_resume: false,
+                },
+            )
+            .unwrap();
         let (decision, response) = tokio::sync::oneshot::channel();
         viewer_engine
             .approvals

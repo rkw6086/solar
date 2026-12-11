@@ -1,6 +1,25 @@
 use super::{Store, query_document};
 use crate::model::{Conversation, Message, Orbit, Task, id, now};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+pub(super) fn preferred_main_thread(
+    db: &Connection,
+    sprite_id: &str,
+) -> Result<Option<Conversation>, String> {
+    let existing: Option<String> = db.query_row(
+        "SELECT data FROM documents WHERE kind='conversations'
+         AND json_extract(data,'$.leadSpriteId')=?1 AND json_array_length(data,'$.spriteIds')=1
+         AND json_extract(data,'$.spriteIds[0]')=?1 AND nullif(json_extract(data,'$.projectId'),'') IS NULL
+         AND coalesce(json_extract(data,'$.routineRun'),0)=0 AND json_extract(data,'$.routineId') IS NULL
+         AND coalesce(json_array_length(data,'$.delegationAncestry'),0)=0 AND json_extract(data,'$.parentConversationId') IS NULL
+         ORDER BY coalesce(json_extract(data,'$.mainThread'),0) DESC, json_extract(data,'$.createdAt'), id LIMIT 1",
+        [sprite_id], |row| row.get(0),
+    ).optional().map_err(|e| e.to_string())?;
+    existing
+        .map(|data| serde_json::from_str(&data))
+        .transpose()
+        .map_err(|e| e.to_string())
+}
 
 impl Store {
     /// Child metadata and the first task share a single transaction. A retried
@@ -84,18 +103,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let profile = query_document(&tx, "orbits", sprite_id)?.ok_or("Sprite no longer exists")?;
         let sprite: Orbit = serde_json::from_str(&profile.data).map_err(|e| e.to_string())?;
-        let existing: Option<String> = tx.query_row(
-            "SELECT data FROM documents WHERE kind='conversations'
-             AND json_extract(data,'$.leadSpriteId')=?1 AND json_array_length(data,'$.spriteIds')=1
-             AND json_extract(data,'$.spriteIds[0]')=?1 AND nullif(json_extract(data,'$.projectId'),'') IS NULL
-             AND coalesce(json_extract(data,'$.routineRun'),0)=0 AND json_extract(data,'$.routineId') IS NULL
-             AND coalesce(json_array_length(data,'$.delegationAncestry'),0)=0 AND json_extract(data,'$.parentConversationId') IS NULL
-             ORDER BY coalesce(json_extract(data,'$.mainThread'),0) DESC, json_extract(data,'$.createdAt'), id LIMIT 1",
-            [sprite_id], |row| row.get(0),
-        ).optional().map_err(|e| e.to_string())?;
-        let (thread, changed) = if let Some(data) = existing {
-            let mut thread: Conversation =
-                serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        let (thread, changed) = if let Some(mut thread) = preferred_main_thread(&tx, sprite_id)? {
             let changed = !thread.main_thread || thread.title != sprite.name;
             if changed {
                 thread.main_thread = true;
@@ -111,6 +119,7 @@ impl Store {
             let thread = Conversation {
                 id: id(),
                 title: sprite.name,
+                objective: String::new(),
                 sprite_ids: vec![sprite_id.into()],
                 lead_sprite_id: sprite_id.into(),
                 project_id: None,
@@ -172,5 +181,55 @@ impl Store {
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(thread)
+    }
+
+    pub(crate) fn has_active_team_runs(&self, team_id: &str) -> Result<bool, String> {
+        let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        state.main.query_row(
+            "WITH RECURSIVE related(id) AS (
+               SELECT ?1 UNION
+               SELECT c.id FROM documents c JOIN related r
+               ON json_extract(c.data,'$.parentConversationId')=r.id WHERE c.kind='conversations'
+             ) SELECT EXISTS (
+               SELECT 1 FROM related r JOIN documents t ON json_extract(t.data,'$.conversationId')=r.id
+               WHERE t.kind='tasks' AND json_extract(t.data,'$.status') IN ('queued','running','waiting')
+             )",
+            [team_id], |row| row.get(0),
+        ).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn edit_team(
+        &self,
+        conversation_id: &str,
+        edit: impl FnOnce(&mut Conversation) -> Result<(), String>,
+    ) -> Result<Conversation, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let tx = state
+            .main
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let row = query_document(&tx, "conversations", conversation_id)?.ok_or("Team not found")?;
+        let mut team: Conversation = serde_json::from_str(&row.data).map_err(|e| e.to_string())?;
+        if !team.is_team() {
+            return Err("Team not found".into());
+        }
+        edit(&mut team)?;
+        let sprite_ids = serde_json::to_string(&team.sprite_ids).map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE documents SET data=json_set(data,'$.title',?2,'$.objective',?3,
+             '$.spriteIds',json(?4),'$.leadSpriteId',?5),updated_at=?6
+             WHERE kind='conversations' AND id=?1",
+            params![
+                conversation_id,
+                team.title,
+                team.objective,
+                sprite_ids,
+                team.lead_sprite_id,
+                now()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(team)
     }
 }

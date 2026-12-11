@@ -10,7 +10,6 @@ import { api, native } from "../api";
 import { errorText } from "../types";
 import type {
   Bootstrap,
-  Conversation,
   Memory,
   Orbit,
   Project,
@@ -412,122 +411,6 @@ export function ProviderForm({
           )}
         </div>
         <FormFooter {...status} label="Save connection" onClose={onClose} />
-      </form>
-    </Modal>
-  );
-}
-
-export function GroupForm({
-  data,
-  onClose,
-  onCreated,
-}: {
-  data: Bootstrap;
-  onClose: () => void;
-  onCreated: (conversation: Conversation) => void;
-}) {
-  const [participants, setParticipants] = useState<string[]>(
-    data.orbits.filter((orbit) => orbit.enabled).map((orbit) => orbit.id),
-  );
-  const [lead, setLead] = useState(participants[0] ?? "");
-  const [title, setTitle] = useState("");
-  const [projectId, setProjectId] = useState("");
-  const status = useSubmit(() => {});
-  return (
-    <Modal
-      title="Bring your Sprites together"
-      subtitle="One conversation. Different perspectives. A shared result."
-      onClose={onClose}
-    >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void status.submit(async () => {
-            if (participants.length < 2)
-              throw new Error("Choose at least two Sprites for a group chat.");
-            const conversation = await api<Conversation>(
-              "create_conversation",
-              {
-                spriteIds: participants,
-                leadSpriteId: lead,
-                title: title || "Team conversation",
-                projectId: projectId || undefined,
-              },
-            );
-            onCreated(conversation);
-          });
-        }}
-      >
-        <div className="form-body">
-          <label className="field">
-            <span>Conversation name</span>
-            <input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="What are we working on?"
-            />
-          </label>
-          <fieldset className="participant-options">
-            <legend>Invite Sprites</legend>
-            {data.orbits
-              .filter((orbit) => orbit.enabled)
-              .map((orbit) => (
-                <label className="participant-option" key={orbit.id}>
-                  <input
-                    type="checkbox"
-                    checked={participants.includes(orbit.id)}
-                    onChange={(event) => {
-                      const next = event.target.checked
-                        ? [...participants, orbit.id]
-                        : participants.filter((item) => item !== orbit.id);
-                      setParticipants(next);
-                      if (!next.includes(lead)) setLead(next[0] ?? "");
-                    }}
-                  />
-                  <Planet identity={orbit.avatarSeed || orbit.id} color={orbit.color} name={orbit.name} size={45} />
-                  <span>
-                    <strong>{orbit.name}</strong>
-                    <small>{orbit.role}</small>
-                  </span>
-                </label>
-              ))}
-          </fieldset>
-          <label className="field">
-            <span>Who should lead?</span>
-            <select
-              value={lead}
-              required
-              onChange={(event) => setLead(event.target.value)}
-            >
-              {data.orbits
-                .filter((orbit) => participants.includes(orbit.id))
-                .map((orbit) => (
-                  <option value={orbit.id} key={orbit.id}>
-                    {orbit.name} — {orbit.role}
-                  </option>
-                ))}
-            </select>
-            <small>
-              The lead coordinates specialists and brings the result back to
-              you.
-            </small>
-          </label>
-          <label className="field">
-            <span>Shared project</span>
-            <select
-              value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-            >
-              <option value="">No project</option>
-              {data.projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <FormFooter {...status} label="Create group" onClose={onClose} />
       </form>
     </Modal>
   );

@@ -47,7 +47,7 @@
   font-size: .83rem;
 }
 
-.relay-form input {
+.relay-form input, .relay-form select {
   padding: .65rem .75rem;
   border-radius: .45rem;
   border: 1px solid var(--border, #353d42);
@@ -56,7 +56,7 @@
   font: inherit;
 }
 
-.relay-form input:focus-visible {
+.relay-form input:focus-visible, .relay-form select:focus-visible {
   outline: 2px solid var(--accent, #edb470);
   outline-offset: 2px;
 }

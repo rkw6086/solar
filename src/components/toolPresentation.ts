@@ -341,6 +341,10 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   if (name === "thread_rename") {
     return { ...base, category: "team", title: "Rename thread", summary: compact(result.title) || compact(args.title) || "Change the thread name" };
   }
+  if (name === "team_objective") {
+    return { ...base, category: "team", title: typeof args.objective === "string" ? "Update team objective" : "Read team objective",
+      summary: compact(result.objective, 240) || "Review the team’s current objective" };
+  }
   if (name === "routine_list") {
     const parsed = parse(activity.output);
     const routines = Array.isArray(parsed) ? parsed : Array.isArray(result.routines) ? result.routines : undefined;

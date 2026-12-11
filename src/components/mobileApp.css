@@ -114,6 +114,8 @@
 .mobile-setting strong { font-size: .94rem; font-weight: 570; }
 .mobile-setting small { font-size: .8rem; color: #a5b1b5; line-height: 1.5; }
 .mobile-setting input { flex-shrink: 0; width: 22px; height: 22px; accent-color: var(--accent); }
+.mobile-delivery-card .mobile-setting { flex-wrap: wrap; row-gap: 8px; }
+.mobile-delivery-card .mobile-setting > span { flex: 1 1 12rem; }
 .mobile-companion .remote-chat { width: 100%; height: 100%; min-height: 0; }
 .mobile-companion .chat-header { min-height: 60px; padding: 6px max(8px, calc(var(--mobile-gutter) - 8px)); gap: 7px; }
 .mobile-companion .chat-heading h2 { font-size: 17px; }

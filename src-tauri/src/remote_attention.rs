@@ -23,6 +23,15 @@ impl From<AttentionItem> for PresentedAttention {
     }
 }
 
+impl PresentedAttention {
+    fn is_in_chat(&self, host: &str, conversation: &str) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|sprite| sprite.host_id == host)
+            && self.item.conversation_id == conversation
+    }
+}
+
 #[derive(Default)]
 struct Inbox {
     items: Vec<PresentedAttention>,
@@ -36,6 +45,7 @@ struct Inbox {
 impl Inbox {
     fn receive(
         &mut self,
+        relay_id: &str,
         host_id: &str,
         items: Vec<RelayAttention>,
         approvals: Option<Vec<String>>,
@@ -54,9 +64,10 @@ impl Inbox {
             if validate_id(source_id).is_err() || validate_id(&notice.conversation_id).is_err() {
                 continue;
             }
-            let Some(sprite) = RemoteSprite::from_attention(host_id, notice.sprite) else {
+            let Some(mut sprite) = RemoteSprite::from_attention(host_id, notice.sprite) else {
                 continue;
             };
+            sprite.set_relay(relay_id);
             let id = format!("relay:{host_id}:{}", notice.id);
             if self.seen.contains(&id) {
                 continue;
@@ -119,13 +130,8 @@ impl Inbox {
 
     fn unseen(&mut self, visible: bool) -> Vec<PresentedAttention> {
         if visible && let Some((host, conversation)) = &self.active_chat {
-            self.items.retain(|notice| {
-                notice
-                    .remote
-                    .as_ref()
-                    .is_none_or(|sprite| &sprite.host_id != host)
-                    || &notice.item.conversation_id != conversation
-            });
+            self.items
+                .retain(|notice| !notice.is_in_chat(host, conversation));
         }
         self.items.clone()
     }
@@ -138,16 +144,42 @@ impl RemoteAttention {
     pub(crate) fn receive(
         &self,
         app: &AppHandle,
+        relay_id: &str,
         host_id: &str,
         items: Vec<RelayAttention>,
         approvals: Option<Vec<String>>,
     ) {
-        if self
-            .0
-            .lock()
-            .is_ok_and(|mut inbox| inbox.receive(host_id, items, approvals))
-        {
+        let Ok(mut inbox) = self.0.lock() else { return };
+        #[cfg(target_os = "android")]
+        let previous: std::collections::HashSet<_> = inbox
+            .items
+            .iter()
+            .map(|notice| notice.item.id.clone())
+            .collect();
+        let changed = inbox.receive(relay_id, host_id, items, approvals);
+        #[cfg(target_os = "android")]
+        let alerts = inbox
+            .items
+            .iter()
+            .filter(|notice| {
+                !previous.contains(&notice.item.id)
+                    && !(inbox.foreground
+                        && inbox
+                            .active_chat
+                            .as_ref()
+                            .is_some_and(|(host, conversation)| {
+                                notice.is_in_chat(host, conversation)
+                            }))
+            })
+            .cloned()
+            .collect();
+        #[cfg(target_os = "android")]
+        let foreground = inbox.foreground;
+        drop(inbox);
+        if changed {
             self.refresh(app);
+            #[cfg(target_os = "android")]
+            crate::android_notifications::post(app, foreground, alerts);
         }
     }
 
@@ -202,18 +234,14 @@ impl RemoteAttention {
         self.refresh(app);
     }
 
-    pub(crate) fn retain_hosts(&self, app: &AppHandle, hosts: &[String]) {
+    pub(crate) fn retain_hosts(&self, app: &AppHandle, relay_id: &str, hosts: &[String]) {
         let changed = self.0.lock().is_ok_and(|mut inbox| {
             let before = inbox.items.len();
             inbox.items.retain(|notice| {
-                notice
-                    .remote
-                    .as_ref()
-                    .is_some_and(|sprite| hosts.contains(&sprite.host_id))
+                notice.remote.as_ref().is_some_and(|sprite| {
+                    sprite.relay_id != relay_id || hosts.contains(&sprite.host_id)
+                })
             });
-            if hosts.is_empty() {
-                inbox.seen.clear();
-            }
             before != inbox.items.len()
         });
         if changed {
@@ -301,13 +329,13 @@ mod tests {
             ..Inbox::default()
         };
         for host in ["first", "second"] {
-            assert!(inbox.receive(host, vec![notice("task:dup", "message")], None));
+            assert!(inbox.receive("relay", host, vec![notice("task:dup", "message")], None));
         }
         assert_eq!(inbox.unseen(false).len(), 2);
         let visible = inbox.unseen(true);
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].item.id, "relay:second:task:dup");
-        assert!(!inbox.receive("first", vec![notice("task:dup", "message")], None));
+        assert!(!inbox.receive("relay", "first", vec![notice("task:dup", "message")], None));
         assert_eq!(inbox.unseen(false).len(), 1);
     }
 
@@ -316,6 +344,7 @@ mod tests {
         let mut inbox = Inbox::default();
         for host in ["first", "second"] {
             assert!(inbox.receive(
+                "relay",
                 host,
                 vec![
                     notice("approval:pending", "approval"),
@@ -324,10 +353,15 @@ mod tests {
                 Some(vec!["pending".into()])
             ));
         }
-        assert!(inbox.receive("first", Vec::new(), Some(Vec::new())));
+        assert!(inbox.receive("relay", "first", Vec::new(), Some(Vec::new())));
         let remaining = inbox.unseen(false);
         assert_eq!(remaining.len(), 3);
         assert_eq!(remaining[0].item.id, "relay:second:approval:pending");
-        assert!(!inbox.receive("first", vec![notice("preview:ignored", "message")], None));
+        assert!(!inbox.receive(
+            "relay",
+            "first",
+            vec![notice("preview:ignored", "message")],
+            None
+        ));
     }
 }

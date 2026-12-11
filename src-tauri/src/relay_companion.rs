@@ -4,6 +4,7 @@ use solar_relay_protocol::{DISCOVERY_TTL_SECS, Payload, PublicDevice, RelayAtten
 #[cfg(feature = "desktop")]
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(super) enum LocalHost {
     #[cfg(feature = "desktop")]
     Desktop(Arc<crate::relay_host::RelayHost>),
@@ -15,6 +16,17 @@ pub(super) enum LocalHost {
 }
 
 impl LocalHost {
+    pub(super) fn for_connection(&self, relay_id: &str, legacy: bool) -> Self {
+        match self {
+            #[cfg(feature = "desktop")]
+            Self::Desktop(host) => Self::Desktop(Arc::new(host.session_host(relay_id, legacy))),
+            Self::Companion => {
+                let _ = (relay_id, legacy);
+                Self::Companion
+            }
+        }
+    }
+
     pub(super) async fn handle(
         &self,
         relay: &Relay,
@@ -72,7 +84,18 @@ fn companion_reply(request_id: &str, payload: Payload) -> Result<Option<Payload>
                 sprites: Vec::new(),
             }))
         }
-        Payload::ForSprite { .. } => {
+        Payload::DiscoverTeams { expires_at } => {
+            let now = chrono::Utc::now().timestamp();
+            if expires_at <= now || expires_at > now + DISCOVERY_TTL_SECS + 10 {
+                return Ok(None);
+            }
+            Ok(Some(Payload::HostTeams {
+                request_id: request_id.to_owned(),
+                host_name: "Solar Mobile".into(),
+                teams: Vec::new(),
+            }))
+        }
+        Payload::ForSprite { .. } | Payload::ForTeam { .. } => {
             Err("This device is a chat companion and does not host Sprites.".into())
         }
         _ => Ok(None),

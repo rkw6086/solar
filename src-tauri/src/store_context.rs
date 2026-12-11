@@ -305,6 +305,7 @@ fn load_context(
     db: &mut Connection,
     conversation_id: &str,
     sprite_id: &str,
+    migrate_legacy: bool,
 ) -> Result<ModelContext, String> {
     let row = db
         .query_row(
@@ -355,10 +356,12 @@ fn load_context(
             .map_err(|e| e.to_string())?,
         ..ModelContext::default()
     };
-    let tx = db.transaction().map_err(|e| e.to_string())?;
-    upsert_context(&tx, conversation_id, sprite_id, &context)?;
-    remove_legacy(&tx, conversation_id, sprite_id)?;
-    tx.commit().map_err(|e| e.to_string())?;
+    if migrate_legacy {
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        upsert_context(&tx, conversation_id, sprite_id, &context)?;
+        remove_legacy(&tx, conversation_id, sprite_id)?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(context)
 }
 
@@ -409,6 +412,7 @@ impl Store {
             state.connection(owner.as_deref())?,
             conversation_id,
             sprite_id,
+            true,
         )?;
         if let Some(id) = &context.last_user_id {
             let input_owner = state.message_owner(conversation_id)?;
@@ -418,6 +422,22 @@ impl Store {
             }
         }
         Ok(context)
+    }
+
+    /// Recall accepted context without opening a thread, replaying its input, or
+    /// changing its model checkpoints. The caller only supplies the Sprite owner.
+    pub(crate) fn own_main_model_context(&self, sprite_id: &str) -> Result<ModelContext, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let Some(thread) = super::threads::preferred_main_thread(&state.main, sprite_id)? else {
+            return Ok(ModelContext::default());
+        };
+        let owner = context_owner(&state, &thread.id, sprite_id)?;
+        load_context(
+            state.connection(owner.as_deref())?,
+            &thread.id,
+            sprite_id,
+            false,
+        )
     }
 
     pub(crate) fn input_order(

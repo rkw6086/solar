@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,44 @@ export function androidSdkConfiguration(source, sdk = 36) {
   return source;
 }
 
+const deliveryPermissions = [
+  "android.permission.POST_NOTIFICATIONS",
+  "android.permission.FOREGROUND_SERVICE",
+  "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
+];
+
+export function androidDeliveryManifest(source) {
+  if (!source.includes("<application") || !source.includes("</application>")) {
+    throw new Error("Cannot locate the generated Android application.");
+  }
+  const permissions = deliveryPermissions.filter(name => !source.includes(`android:name="${name}"`));
+  if (permissions.length) {
+    const entries = permissions.map(name => `<uses-permission android:name="${name}" />`);
+    source = source.replace("<application", `${entries.join("\n    ")}\n\n    <application`);
+  }
+  if (!source.includes('android:name=".notifications.SolarRelayService"')) {
+    source = source.replace("</application>", `    <service
+            android:name=".notifications.SolarRelayService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging"
+            android:stopWithTask="true" />
+    </application>`);
+  }
+  if (!source.includes('android:name=".notifications.SolarChimeProvider"')) {
+    source = source.replace("</application>", `    <provider
+            android:name=".notifications.SolarChimeProvider"
+            android:authorities="\${applicationId}.sprite-sounds"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/sprite_chimes" />
+        </provider>
+    </application>`);
+  }
+  return source;
+}
+
 function run(program, args, extra = {}) {
   const result = spawnSync(program, args, {
     cwd: root,
@@ -33,6 +72,24 @@ function run(program, args, extra = {}) {
 
 function tauri(args, env) { run("corepack", ["pnpm", "tauri", ...args], env); }
 
+function installMobileIcons(platform) {
+  const generated = mkdtempSync(join(tmpdir(), "solar-icons-"));
+  try {
+    tauri(["icon", join(root, "src-tauri/icons/icon.png"), "--output", generated, "--ios-color", "#14161a"]);
+    if (platform === "android") {
+      cpSync(join(generated, "android"), join(android, "app/src/main/res"), { recursive: true });
+    } else {
+      const icons = join(apple, "Assets.xcassets/AppIcon.appiconset");
+      const catalog = JSON.parse(readFileSync(join(icons, "Contents.json"), "utf8"));
+      for (const { filename } of catalog.images) {
+        if (filename) copyFileSync(join(generated, "ios", filename), join(icons, filename));
+      }
+    }
+  } finally {
+    rmSync(generated, { recursive: true, force: true });
+  }
+}
+
 function initialize(platform) {
   if (platform === "ios" && process.platform !== "darwin") throw new Error("iOS builds require a Mac with Xcode.");
   const directory = platform === "android" ? android : apple;
@@ -42,7 +99,14 @@ function initialize(platform) {
     const original = readFileSync(path, "utf8");
     const updated = androidSdkConfiguration(original);
     if (updated !== original) writeFileSync(path, updated);
+    const main = join(android, "app/src/main");
+    const manifest = join(main, "AndroidManifest.xml");
+    const initialManifest = readFileSync(manifest, "utf8");
+    const delivery = androidDeliveryManifest(initialManifest);
+    if (delivery !== initialManifest) writeFileSync(manifest, delivery);
+    cpSync(join(root, "src-tauri/mobile/android"), main, { recursive: true });
   }
+  installMobileIcons(platform);
 }
 
 function products(directory, suffix) {
@@ -108,8 +172,15 @@ export function main(mode = process.argv[2]) {
     if (!sdk) throw new Error("Set ANDROID_HOME before verifying the beta APK.");
     run(join(sdk, "build-tools/36.0.0/apksigner"), ["verify", apk]);
     const manifest = spawnSync(join(sdk, "cmdline-tools/latest/bin/apkanalyzer"), ["manifest", "permissions", apk], { encoding: "utf8" });
-    if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA"].every(permission => manifest.stdout.includes(permission))) {
-      throw new Error("The beta APK must declare Internet and camera permissions.");
+    if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA", ...deliveryPermissions].every(permission => manifest.stdout.includes(permission))) {
+      throw new Error("The beta APK is missing Internet, camera, or notification permissions.");
+    }
+    const resources = spawnSync(join(sdk, "build-tools/36.0.0/aapt2"), ["dump", "resources", "--no-values", apk], {
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    if (resources.status !== 0 || !["mipmap/ic_launcher_foreground", "drawable/ic_sprite_alert"].every(icon => resources.stdout.includes(icon))) {
+      throw new Error("The beta APK is missing the launcher or Sprite alert icon.");
     }
     recordArtifact(apk, artifact.info);
     console.log(`Installable Android beta: ${apk}`);
@@ -124,6 +195,7 @@ export function main(mode = process.argv[2]) {
     if (check.status !== 0 || check.stdout.trim() !== "iPhoneSimulator") throw new Error("The archive must contain an iOS Simulator app.");
     const camera = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :NSCameraUsageDescription", join(apps[0], "Info.plist")], { encoding: "utf8" });
     if (camera.status !== 0 || !camera.stdout.trim()) throw new Error("The Simulator app is missing its camera permission description.");
+    if (!existsSync(join(apps[0], "Assets.car"))) throw new Error("The Simulator app is missing its icon asset catalog.");
     const archive = join(output, artifact.name);
     run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", apps[0], archive]);
     recordArtifact(archive, artifact.info);

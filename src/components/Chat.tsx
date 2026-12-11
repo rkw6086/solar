@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   Monitor,
   Paperclip,
+  Radio,
   Settings2,
   ShieldCheck,
   Square,
@@ -30,6 +31,8 @@ import { ChatAttachments } from "./ChatAttachments";
 import { ThreadTasks } from "./ThreadTasks";
 import { DiffLineCounts } from "./DiffLineCounts";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
+import { isTeamConversation } from "./conversationSidebar";
+import { TeamObjective } from "./TeamObjective";
 import "./chatDiffStats.css";
 
 let presenceRevision = Date.now() * 1_000;
@@ -64,6 +67,8 @@ export function Chat({
   onExpand,
   onConnections,
   onOrbitChanged,
+  onEditTeam,
+  onShareTeam,
   onBrowseThreads,
   diffStats,
   onOpenDiffs,
@@ -76,6 +81,8 @@ export function Chat({
   onExpand?: () => void;
   onConnections?: () => void;
   onOrbitChanged?: () => void;
+  onEditTeam?: () => void;
+  onShareTeam?: () => void;
   onBrowseThreads?: () => void;
   diffStats?: ChatDiffStats;
   onOpenDiffs?: () => void;
@@ -116,6 +123,7 @@ export function Chat({
   const team = data.orbits.filter((item) =>
     conversation.spriteIds.includes(item.id),
   );
+  const teamChat = isTeamConversation(conversation);
   const running = data.tasks.filter(
     (task) => task.conversationId === conversation.id && activeTask(task),
   );
@@ -411,7 +419,11 @@ export function Chat({
         <ThreadTasks conversationId={conversation.id} data={data} onOpenThread={onOpenThread} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
           title="Browse threads" aria-label="Browse threads"><History size={16} /><span>Threads</span></button>}
-        {orbit && <button
+        {teamChat && onShareTeam && <button type="button" className="icon-button"
+          onClick={onShareTeam} aria-label="Team Relay sharing" title="Team Relay sharing"><Radio size={17} /></button>}
+        {teamChat && onEditTeam ? <button type="button" className="icon-button"
+          onClick={onEditTeam} aria-label="Team settings" title="Team settings"><Settings2 size={17} /></button>
+          : orbit && <button
           type="button"
           className="icon-button"
           onClick={() => setSettingsOpen(true)}
@@ -432,6 +444,7 @@ export function Chat({
           title={connected ? "Model connected" : "Model connection needed"}
         />
       </header>
+      {teamChat && <TeamObjective objective={conversation.objective} />}
       <div
         className="chat-messages"
         ref={messagePane}

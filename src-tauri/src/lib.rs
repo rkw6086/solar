@@ -41,8 +41,12 @@ mod project_observation;
 mod relay_connections;
 #[cfg(feature = "desktop")]
 mod relay_host;
+#[cfg(feature = "desktop")]
+mod relay_sharing;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 mod relay_mobile;
+#[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
+mod android_notifications;
 #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod relay_remote;
 mod validation;
@@ -90,7 +94,7 @@ mod vault_use;
 
 #[cfg(feature = "desktop")]
 mod attention_geometry;
-#[cfg(any(feature = "desktop", test))]
+#[cfg(any(feature = "desktop", test, all(feature = "relay-mobile", target_os = "android")))]
 mod attention_sound;
 #[cfg(feature = "desktop")]
 mod desktop;

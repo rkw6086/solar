@@ -17,7 +17,7 @@ use crate::{
     AttachmentUpload,
     chat_upload::MAX_ATTACHMENTS,
     model::{Approval, Conversation, Message, Task},
-    relay_connections::RelayConnections,
+    relay_connections::{RelayConnections, relay_name},
     remote_attention::RemoteAttention,
     validation::{validate_id, validate_text},
 };
@@ -29,12 +29,14 @@ use companion::LocalHost;
 use mailbox::Session;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use solar_relay_client::{
     RelayStatus,
     journal::{CHUNK_MAX, FILE_MAX, TOTAL_MAX},
 };
 use solar_relay_protocol::{Payload, PublicDevice, Role, TaskAction};
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -54,8 +56,7 @@ pub(crate) struct RelayRemote(Arc<RemoteInner>);
 #[derive(Default)]
 struct RemoteInner {
     started: AtomicBool,
-    session: RwLock<Option<Arc<Session>>>,
-    synchronization: Synchronization,
+    sessions: RwLock<BTreeMap<String, Arc<RunningRelay>>>,
 }
 
 impl RelayRemote {
@@ -79,128 +80,60 @@ impl RelayRemote {
             return;
         }
         let remote = self.clone();
-        let notify: mailbox::Notify = {
-            let app = app.clone();
-            Arc::new(move |host_id, sprite_id| announce(&app, host_id, sprite_id))
-        };
-        let notify_attention: mailbox::AttentionNotify = {
-            let app = app.clone();
-            Arc::new(move |host_id, notices, approvals| {
-                app.state::<RemoteAttention>()
-                    .receive(&app, host_id, notices, approvals);
-            })
-        };
         tauri::async_runtime::spawn(async move {
-            let mut open_failure = None;
+            let mut previous_failure = None;
             loop {
-                let opened = match connections.connected_relay().await {
-                    Ok(Some(connection)) => Session::open(connection)
-                        .map(Some)
-                        .map_err(|_| "open_mailbox"),
-                    Ok(None) => Ok(None),
-                    Err(_) => Err("load_connection"),
-                };
-                let (session, mut journal) = match opened {
-                    Ok(Some(session)) => {
-                        open_failure = None;
-                        session
-                    }
-                    Ok(None) => {
-                        open_failure = None;
-                        remote.0.synchronization.background(
-                            &app,
-                            SyncPhase::Unpaired,
-                            "Pair this computer to sync Sprites.",
-                        );
-                        tokio::time::sleep(POLL_INTERVAL).await;
-                        continue;
-                    }
-                    Err(phase) => {
-                        if open_failure != Some(phase) {
-                            report_mailbox(false, phase);
-                            remote.0.synchronization.background(&app, SyncPhase::Unavailable, "Solar could not open the Relay connection. It will retry automatically.");
-                            open_failure = Some(phase);
-                        }
-                        tokio::time::sleep(POLL_INTERVAL).await;
-                        continue;
-                    }
-                };
-                session.set_attention_notify(notify_attention.clone());
-                *remote.0.session.write().await = Some(session.clone());
-                remote.0.synchronization.background(
-                    &app,
-                    SyncPhase::Connecting,
-                    "Connecting to Relay and checking paired devices…",
-                );
-                let mut delay = POLL_INTERVAL;
-                let mut previous = None;
-                while session.connection.is_current() {
-                    let result = session.sync(&notify, &host, &mut journal).await;
-                    let ok = result.is_ok();
-                    if previous != Some(ok) {
-                        if ok {
-                            if previous.is_some() {
-                                remote.0.synchronization.background(
-                                    &app,
-                                    SyncPhase::Connecting,
-                                    "Relay reconnected. Checking for remote Sprites…",
-                                );
+                let active = remote.0.sessions.read().await.keys().cloned().collect();
+                let mut failure = None;
+                match connections.connected_relays(&active).await {
+                    Ok(new_connections) => {
+                        for connection in new_connections {
+                            let relay_id = connection.trust.audience.clone();
+                            match Session::open(connection) {
+                                Ok((session, journal)) => {
+                                    let relay_host = host
+                                        .for_connection(&relay_id, session.connection.is_legacy());
+                                    let running = Arc::new(RunningRelay {
+                                        session,
+                                        synchronization: Synchronization::new(relay_id.clone()),
+                                    });
+                                    remote
+                                        .0
+                                        .sessions
+                                        .write()
+                                        .await
+                                        .insert(relay_id.clone(), running.clone());
+                                    let remote = remote.clone();
+                                    let app = app.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        run_session(&app, &relay_id, &running, relay_host, journal)
+                                            .await;
+                                        remote.0.sessions.write().await.remove(&relay_id);
+                                    });
+                                }
+                                Err(_) => failure = Some("open_mailbox"),
                             }
-                        } else {
-                            remote.0.synchronization.background(
-                                &app,
-                                SyncPhase::Unavailable,
-                                "Solar can’t reach Relay. It will retry automatically.",
-                            );
                         }
-                        report_mailbox(
-                            ok,
-                            if previous.is_none() {
-                                "initial_sync"
-                            } else {
-                                "sync"
-                            },
-                        );
-                        previous = Some(ok);
                     }
-                    if ok {
-                        if let Some(hosts) = session.authorized_hosts() {
-                            app.state::<RemoteAttention>().retain_hosts(&app, &hosts);
-                        }
-                        remote
-                            .0
-                            .synchronization
-                            .initial_discovery(&app, session.initial_discovery_progress());
-                    }
-                    if let Err(error) = result {
-                        session.set_reachable(&notify, false);
-                        if error.downcast_ref::<RelayStatus>().is_some_and(|status| {
-                            matches!(
-                                status.0,
-                                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
-                            )
-                        }) {
-                            session.clear_cached_peers(&notify).await;
-                            app.state::<RemoteAttention>().retain_hosts(&app, &[]);
-                        }
-                        delay = (delay * 2).min(Duration::from_secs(20));
-                    } else {
-                        delay = POLL_INTERVAL;
-                    }
-                    session.wait_for_work(delay).await;
+                    Err(_) => failure = Some("load_connection"),
                 }
-                *remote.0.session.write().await = None;
-                session.retire(&notify);
-                app.state::<RemoteAttention>().retain_hosts(&app, &[]);
-                notify("", None);
-                remote.0.synchronization.background(
-                    &app,
-                    SyncPhase::Unpaired,
-                    "Pair this computer to sync Sprites.",
-                );
+                if failure != previous_failure {
+                    if let Some(phase) = failure {
+                        report_mailbox(false, phase);
+                    }
+                    previous_failure = failure;
+                }
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
         });
+    }
+
+    async fn selected_session(&self, relay_id: Option<&str>) -> Option<Arc<RunningRelay>> {
+        let sessions = self.0.sessions.read().await;
+        match relay_id {
+            Some(id) => sessions.get(id).cloned(),
+            None => sessions.values().next().cloned(),
+        }
     }
 
     async fn target(
@@ -210,15 +143,15 @@ impl RelayRemote {
     ) -> Result<(Arc<Session>, PublicDevice), String> {
         validate_id(host_id)?;
         validate_id(sprite_id)?;
-        let session = self
-            .0
-            .session
-            .read()
-            .await
-            .clone()
-            .ok_or("Pair Solar with a Relay to reach remote Sprites.")?;
-        let peer = session.target(host_id, sprite_id).await?;
-        Ok((session, peer))
+        let sessions: Vec<_> = self.0.sessions.read().await.values().cloned().collect();
+        for running in sessions {
+            let session = &running.session;
+            if let Some(peer) = session.peer_for_route(host_id) {
+                let peer = session.target(&peer, sprite_id).await?;
+                return Ok((session.clone(), peer));
+            }
+        }
+        Err("This Sprite’s Relay or host is unavailable.".into())
     }
 
     async fn request(
@@ -230,6 +163,126 @@ impl RelayRemote {
         let (session, peer) = self.target(host_id, sprite_id).await?;
         sprite_call(&session, &peer, sprite_id, payload).await
     }
+}
+
+struct RunningRelay {
+    session: Arc<Session>,
+    synchronization: Synchronization,
+}
+
+fn qualified_host(relay_id: &str, host_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(relay_id.as_bytes());
+    hash.update([0]);
+    hash.update(host_id.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+async fn run_session(
+    app: &AppHandle,
+    relay_id: &str,
+    running: &RunningRelay,
+    host: LocalHost,
+    mut journal: solar_relay_client::journal::Journal,
+) {
+    let session = &running.session;
+    let sync = &running.synchronization;
+    let notify: mailbox::Notify = {
+        let app = app.clone();
+        let relay_id = relay_id.to_owned();
+        Arc::new(move |host_id, sprite_id| {
+            let key = if host_id.is_empty() {
+                String::new()
+            } else {
+                qualified_host(&relay_id, host_id)
+            };
+            announce(&app, &key, sprite_id);
+        })
+    };
+    let notify_attention: mailbox::AttentionNotify = {
+        let app = app.clone();
+        let relay_id = relay_id.to_owned();
+        Arc::new(move |host_id, notices, approvals| {
+            app.state::<RemoteAttention>().receive(
+                &app,
+                &relay_id,
+                &qualified_host(&relay_id, host_id),
+                notices,
+                approvals,
+            );
+        })
+    };
+    session.set_attention_notify(notify_attention);
+    sync.background(
+        app,
+        SyncPhase::Connecting,
+        "Connecting to Relay and checking paired devices…",
+    );
+    let mut delay = POLL_INTERVAL;
+    let mut previous = None;
+    while session.connection.is_current() {
+        let result = session.sync(&notify, &host, &mut journal).await;
+        let ok = result.is_ok();
+        if previous != Some(ok) {
+            if ok && previous.is_some() {
+                sync.background(
+                    app,
+                    SyncPhase::Connecting,
+                    "Relay reconnected. Checking for remote Sprites…",
+                );
+            } else if !ok {
+                sync.background(
+                    app,
+                    SyncPhase::Unavailable,
+                    "Solar can’t reach this Relay. It will retry automatically.",
+                );
+            }
+            report_mailbox(
+                ok,
+                if previous.is_none() {
+                    "initial_sync"
+                } else {
+                    "sync"
+                },
+            );
+            previous = Some(ok);
+        }
+        if let Err(error) = result {
+            session.set_reachable(&notify, false);
+            if error.downcast_ref::<RelayStatus>().is_some_and(|status| {
+                matches!(
+                    status.0,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                )
+            }) {
+                session.clear_cached_peers(&notify).await;
+                app.state::<RemoteAttention>()
+                    .retain_hosts(app, relay_id, &[]);
+            }
+            delay = (delay * 2).min(Duration::from_secs(20));
+        } else {
+            if let Some(hosts) = session.authorized_hosts() {
+                let keys: Vec<_> = hosts
+                    .iter()
+                    .map(|host| qualified_host(relay_id, host))
+                    .collect();
+                app.state::<RemoteAttention>()
+                    .retain_hosts(app, relay_id, &keys);
+            }
+            sync.initial_discovery(app, session.initial_discovery_progress());
+            delay = POLL_INTERVAL;
+        }
+        session.wait_for_work(delay).await;
+    }
+    session.retire(&notify);
+    app.state::<RemoteAttention>()
+        .retain_hosts(app, relay_id, &[]);
+    sync.background(
+        app,
+        SyncPhase::Unpaired,
+        "Pair this device to sync Sprites.",
+    );
+    notify("", None);
 }
 
 fn report_mailbox(ready: bool, phase: &'static str) {
@@ -257,7 +310,15 @@ fn report_mailbox(ready: bool, phase: &'static str) {
 pub(crate) struct RemoteSprite {
     pub(crate) host_id: String,
     pub(crate) sprite_id: String,
-    name: String,
+    pub(crate) name: String,
+    pub(crate) relay_id: String,
+    relay_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    objective: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sprite_ids: Vec<String>,
     role: String,
     color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -268,6 +329,11 @@ pub(crate) struct RemoteSprite {
 }
 
 impl RemoteSprite {
+    pub(crate) fn set_relay(&mut self, relay_id: &str) {
+        self.relay_id = relay_id.to_owned();
+        self.relay_name = relay_name(relay_id);
+    }
+
     pub(crate) fn from_attention(
         host_id: &str,
         sprite: solar_relay_protocol::HostedSprite,
@@ -299,9 +365,16 @@ fn require_main(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-fn route(peer: &PublicDevice, sprite_id: &str, payload: Payload) -> Result<Payload, String> {
+fn route(
+    session: &Session,
+    peer: &PublicDevice,
+    sprite_id: &str,
+    payload: Payload,
+) -> Result<Payload, String> {
     if peer.role == Role::Sprite {
         Ok(payload)
+    } else if session.is_team(&peer.id, sprite_id) {
+        Payload::for_team(sprite_id.to_owned(), payload).map_err(|error| error.to_string())
     } else {
         Payload::for_sprite(sprite_id.to_owned(), payload).map_err(|error| error.to_string())
     }
@@ -315,7 +388,11 @@ async fn sprite_call(
 ) -> Result<Payload, String> {
     session.target(&peer.id, sprite_id).await?;
     let reply = session
-        .call(peer, route(peer, sprite_id, request)?, REQUEST_WAIT)
+        .call(
+            peer,
+            route(session, peer, sprite_id, request)?,
+            REQUEST_WAIT,
+        )
         .await?;
     if let Payload::ChatResult {
         error: Some(error), ..
@@ -342,13 +419,16 @@ pub(crate) async fn relay_remote_sprites(
     remote: State<'_, RelayRemote>,
 ) -> Result<Vec<RemoteSprite>, String> {
     require_main(&window)?;
-    Ok(remote
-        .0
-        .session
-        .read()
-        .await
-        .as_ref()
-        .map_or_else(Vec::new, |session| session.sprites()))
+    let mut sprites = Vec::new();
+    for running in remote.0.sessions.read().await.values() {
+        let relay_id = &running.session.connection.trust.audience;
+        sprites.extend(running.session.sprites().into_iter().map(|mut sprite| {
+            sprite.host_id = qualified_host(relay_id, &sprite.host_id);
+            sprite.set_relay(relay_id);
+            sprite
+        }));
+    }
+    Ok(sprites)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -487,7 +567,9 @@ pub(crate) async fn relay_remote_send(
                 name: name.clone(),
                 data: BASE64_URL_SAFE_NO_PAD.encode(chunk),
             };
-            session.send(&peer, route(&peer, &sprite_id, part)?).await?;
+            session
+                .send(&peer, route(&session, &peer, &sprite_id, part)?)
+                .await?;
         }
         attachment_transfers.push(transfer_id);
     }

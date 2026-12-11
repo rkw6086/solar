@@ -78,6 +78,8 @@ pub struct SharedFolder {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub objective: String,
     pub sprite_ids: Vec<String>,
     pub lead_sprite_id: String,
     pub project_id: Option<String>,
@@ -98,6 +100,15 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    pub fn is_team(&self) -> bool {
+        self.sprite_ids.len() > 1
+            && !self.main_thread
+            && !self.routine_run
+            && self.routine_id.is_none()
+            && self.parent_conversation_id.is_none()
+            && self.delegation_ancestry.is_empty()
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn is_routine(&self) -> bool {
         self.routine_run || self.routine_id.is_some()

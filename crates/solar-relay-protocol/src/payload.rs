@@ -33,6 +33,17 @@ pub struct HostedSprite {
     pub avatar_seed: String,
 }
 
+/// A separately shared Team. It is published only to the Relay the owner selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostedTeam {
+    pub id: String,
+    pub name: String,
+    pub objective: String,
+    pub sprite_ids: Vec<String>,
+    pub lead_sprite_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelayAttention {
@@ -62,6 +73,15 @@ pub enum Payload {
         version: String,
         sprites: Vec<HostedSprite>,
     },
+    /// Independent discovery keeps existing Sprite clients compatible with new hosts.
+    DiscoverTeams {
+        expires_at: i64,
+    },
+    HostTeams {
+        request_id: String,
+        host_name: String,
+        teams: Vec<HostedTeam>,
+    },
     /// A fresh full inventory published by a paired desktop without a request.
     HostSnapshot {
         host_name: String,
@@ -83,6 +103,10 @@ pub enum Payload {
     /// Address one of the multiple Sprites on a paired desktop host.
     ForSprite {
         sprite_id: String,
+        payload: Box<Payload>,
+    },
+    ForTeam {
+        team_id: String,
         payload: Box<Payload>,
     },
     Ping,
@@ -161,6 +185,7 @@ impl Payload {
     pub fn response_to(&self) -> Option<&str> {
         match self {
             Self::HostInventory { request_id, .. }
+            | Self::HostTeams { request_id, .. }
             | Self::Pong { request_id }
             | Self::ChatResult { request_id, .. } => Some(request_id),
             Self::State { request_id, .. } | Self::File { request_id, .. } => request_id.as_deref(),
@@ -189,6 +214,16 @@ impl Payload {
         }
         Ok(Self::ForSprite {
             sprite_id,
+            payload: Box::new(payload),
+        })
+    }
+
+    pub fn for_team(team_id: String, payload: Self) -> Result<Self, Error> {
+        if !valid_sprite_target(&team_id) || !payload.is_sprite_request() {
+            return Err(Error::InvalidPayload);
+        }
+        Ok(Self::ForTeam {
+            team_id,
             payload: Box::new(payload),
         })
     }

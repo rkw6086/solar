@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidSdkConfiguration, mobileArtifact } from "./mobile-build.mjs";
+import { androidDeliveryManifest, androidSdkConfiguration, mobileArtifact } from "./mobile-build.mjs";
 
 test("Android initialization pins only SDK fields and preserves generated project settings", () => {
   const source = "android {\n    compileSdk = 37\n    defaultConfig {\n        targetSdk = 37\n        minSdk = 24\n        applicationId = \"net.solar.orbits\"\n    }\n}\n";
@@ -13,6 +13,18 @@ test("an unexpected Android project template fails instead of silently building 
   assert.throws(() => androidSdkConfiguration("compileSdk = 37\n"), /targetSdk/);
   assert.throws(() => androidSdkConfiguration("compileSdk = 37\ncompileSdk = 37\ntargetSdk = 37\n"), /compileSdk/);
   assert.throws(() => androidSdkConfiguration("", 0), /valid Android SDK/);
+});
+
+test("Android delivery adds opt-in notification components exactly once", () => {
+  const original = '<manifest><application android:icon="@mipmap/ic_launcher"><activity /></application></manifest>';
+  const configured = androidDeliveryManifest(original);
+  assert.equal(androidDeliveryManifest(configured), configured);
+  assert.match(configured, /android\.permission\.POST_NOTIFICATIONS/);
+  assert.match(configured, /android\.permission\.FOREGROUND_SERVICE_REMOTE_MESSAGING/);
+  assert.match(configured, /android:foregroundServiceType="remoteMessaging"[\s\S]+android:stopWithTask="true"/);
+  assert.match(configured, /android:authorities="\$\{applicationId\}\.sprite-sounds"/);
+  assert.match(configured, /<activity \/>/);
+  assert.throws(() => androidDeliveryManifest("<manifest/>"), /generated Android application/);
 });
 
 test("release mobile archives identify the same source and target as desktop packages", () => {

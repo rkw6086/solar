@@ -5,6 +5,7 @@ import { errorText } from "../types";
 import type { Bootstrap, Orbit } from "../types";
 import { Modal } from "./Modal";
 import { Planet } from "./Planet";
+import { SpriteRelaySharing } from "./SpriteRelaySharing";
 import { generateOrbitAvatarSeed } from "./orbitIdentity";
 import { OrbitForm } from "./Forms";
 import "./orbitSettings.css";
@@ -195,6 +196,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged }: {
         <p>Use your normal shell, tools, and sign-ins from this Sprite’s workspace.</p>
         <button type="button" className="button button-secondary" onClick={() => void loadCli()}><Terminal size={16} />Terminal options</button>
       </div>
+      {native && <SpriteRelaySharing spriteId={orbit.id} />}
       <div className="orbit-settings-data">
         <h3>Saved data</h3>
         <p>Clear learned context without changing this Sprite’s setup.</p>

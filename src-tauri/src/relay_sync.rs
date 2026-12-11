@@ -1,5 +1,5 @@
 use super::{
-    RelayRemote,
+    RelayRemote, RunningRelay,
     mailbox::{ManualSyncProgress, ManualSyncReport},
     require_main,
 };
@@ -38,6 +38,8 @@ impl SyncPhase {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RelaySyncStatus {
     revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay_id: Option<String>,
     phase: SyncPhase,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +54,7 @@ impl Default for RelaySyncStatus {
     fn default() -> Self {
         Self {
             revision: 0,
+            relay_id: None,
             phase: SyncPhase::Unpaired,
             message: "Pair this computer to sync Sprites.".into(),
             completed: None,
@@ -65,6 +68,13 @@ impl Default for RelaySyncStatus {
 pub(super) struct Synchronization(Mutex<RelaySyncStatus>);
 
 impl Synchronization {
+    pub(super) fn new(relay_id: String) -> Self {
+        Self(Mutex::new(RelaySyncStatus {
+            relay_id: Some(relay_id),
+            ..RelaySyncStatus::default()
+        }))
+    }
+
     fn status(&self) -> Result<RelaySyncStatus, String> {
         self.0
             .lock()
@@ -236,12 +246,24 @@ pub(crate) enum ResyncDirection {
 }
 
 #[tauri::command]
-pub(crate) fn relay_sync_status(
+pub(crate) async fn relay_sync_status(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
+    relay_id: Option<String>,
 ) -> Result<RelaySyncStatus, String> {
     require_main(&window)?;
-    remote.0.synchronization.status()
+    remote
+        .selected_session(relay_id.as_deref())
+        .await
+        .map_or_else(
+            || {
+                Ok(RelaySyncStatus {
+                    relay_id,
+                    ..RelaySyncStatus::default()
+                })
+            },
+            |running| running.synchronization.status(),
+        )
 }
 
 #[cfg(feature = "desktop")]
@@ -252,29 +274,31 @@ pub(crate) async fn relay_sync(
     remote: State<'_, RelayRemote>,
     host: State<'_, Arc<RelayHost>>,
     direction: Option<ResyncDirection>,
+    relay_id: Option<String>,
 ) -> Result<(), String> {
     require_main(&window)?;
-    let session = remote
-        .0
-        .session
-        .read()
+    let running = remote
+        .selected_session(relay_id.as_deref())
         .await
-        .clone()
-        .ok_or("Solar is still connecting to Relay. Check your pairing in Connections.")?;
+        .ok_or("Solar is still connecting to this Relay. Check your pairing in Connections.")?;
+    let session = &running.session;
     let pull = !matches!(direction, Some(ResyncDirection::Send));
     let publish = match direction {
         Some(ResyncDirection::Receive) => None,
         Some(ResyncDirection::Send | ResyncDirection::Both) => Some(Payload::HostSnapshot {
             host_name: host_name(&session.connection.relay.identity.public().id),
             version: env!("CARGO_PKG_VERSION").into(),
-            sprites: host.inventory()?,
+            sprites: host.inventory_for_relay(
+                &session.connection.trust.audience,
+                session.connection.is_legacy(),
+            )?,
             expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
         }),
         None => Some(Payload::HostActivity {
             sprite_ids: Vec::new(),
         }),
     };
-    start_sync(&app, remote.inner().clone(), &session, pull, publish)
+    start_sync(&app, running, pull, publish)
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -284,38 +308,35 @@ pub(crate) async fn relay_sync(
     app: AppHandle,
     remote: State<'_, RelayRemote>,
     direction: Option<ResyncDirection>,
+    relay_id: Option<String>,
 ) -> Result<(), String> {
     require_main(&window)?;
     if matches!(direction, Some(ResyncDirection::Send)) {
         return Err("This companion can receive Sprite updates; it does not host Sprites.".into());
     }
-    let session = remote
-        .0
-        .session
-        .read()
+    let running = remote
+        .selected_session(relay_id.as_deref())
         .await
-        .clone()
-        .ok_or("Solar is still connecting to Relay. Check your pairing in Connections.")?;
-    start_sync(&app, remote.inner().clone(), &session, true, None)
+        .ok_or("Solar is still connecting to this Relay. Check your pairing in Connections.")?;
+    start_sync(&app, running, true, None)
 }
 
 fn start_sync(
     app: &AppHandle,
-    remote: RelayRemote,
-    session: &super::mailbox::Session,
+    running: Arc<RunningRelay>,
     pull: bool,
     publish: Option<Payload>,
 ) -> Result<(), String> {
-    remote.0.synchronization.begin(app)?;
+    running.synchronization.begin(app)?;
     let progress = {
-        let remote = remote.clone();
+        let running = running.clone();
         let app = app.clone();
-        Arc::new(move |state| remote.0.synchronization.progress(&app, state))
+        Arc::new(move |state| running.synchronization.progress(&app, state))
     };
-    let receiver = match session.request_sync(pull, publish, progress) {
+    let receiver = match running.session.request_sync(pull, publish, progress) {
         Ok(receiver) => receiver,
         Err(error) => {
-            remote.0.synchronization.finish(app, Err(error.clone()));
+            running.synchronization.finish(app, Err(error.clone()));
             return Err(error);
         }
     };
@@ -324,7 +345,7 @@ fn start_sync(
         let result = receiver.await.unwrap_or_else(|_| {
             Err("The Relay connection ended during sync. Try again when it reconnects.".into())
         });
-        remote.0.synchronization.finish(&app, result);
+        running.synchronization.finish(&app, result);
     });
     Ok(())
 }

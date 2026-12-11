@@ -309,6 +309,34 @@ fn create_conversation(
     engine.create_conversation(sprite_ids, lead_sprite_id, title, project_id)
 }
 #[tauri::command]
+fn create_team(
+    engine: AppState<'_>,
+    sprite_ids: Vec<String>,
+    lead_sprite_id: String,
+    title: String,
+    objective: String,
+    project_id: Option<String>,
+) -> Result<Conversation, String> {
+    engine.create_team(sprite_ids, lead_sprite_id, &title, &objective, project_id)
+}
+#[tauri::command]
+fn update_team(
+    engine: AppState<'_>,
+    conversation_id: String,
+    sprite_ids: Vec<String>,
+    lead_sprite_id: String,
+    title: String,
+    objective: Option<String>,
+) -> Result<Conversation, String> {
+    engine.update_team(
+        &conversation_id,
+        sprite_ids,
+        lead_sprite_id,
+        &title,
+        objective.as_deref(),
+    )
+}
+#[tauri::command]
 fn open_main_thread(engine: AppState<'_>, sprite_id: String) -> Result<Conversation, String> {
     engine.open_main_thread(&sprite_id)
 }
@@ -1686,6 +1714,11 @@ pub fn run() {
             crate::remote_attention::get_remote_attention,
             crate::remote_attention::set_active_remote_chat,
             crate::desktop_attention::preview_attention,
+            crate::relay_connections::relay_connections,
+            crate::relay_sharing::relay_team_sharing,
+            crate::relay_sharing::relay_set_team_sharing,
+            crate::relay_sharing::relay_sprite_sharing,
+            crate::relay_sharing::relay_set_sprite_sharing,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,
             crate::relay_connections::relay_confirm_pairing,
@@ -1729,6 +1762,8 @@ pub fn run() {
             crate::project_location::resolve_project_directory,
             crate::project_access::set_project_sprite_access,
             create_conversation,
+            create_team,
+            update_team,
             open_main_thread,
             rename_thread,
             get_messages,

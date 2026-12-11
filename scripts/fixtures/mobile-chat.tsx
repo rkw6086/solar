@@ -41,7 +41,8 @@ async function run() {
       }
       if (command === "relay_remote_sprites") return [
         {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",online},
-        {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",online:true}];
+        {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",online:true},
+        {spriteId:"survey",hostId:"work",name:"Survey",role:"Team",color:"#114488",hostName:"Work",relayName:"team.example",kind:"team",objective:"Review the survey results.",online:true}];
       if (command === "relay_remote_threads") return {conversations:[{id:"night",title:"Nightly report",spriteIds:["same/id"]}]};
       if (command === "relay_remote_history") { const id = args.conversationId || "main-thread";
         return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
@@ -131,6 +132,10 @@ async function run() {
   click(await wait(()=>find(".mobile-attention button"),"A pending approval did not link to its thread"));
   await wait(()=>words().includes("Routine history"),"Attention opened the wrong thread");
   click(button("Back to Sprite inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
+  click([...document.querySelectorAll<HTMLButtonElement>(".mobile-sprite")].find(entry => entry.textContent.includes("Survey")));
+  await wait(() => visible(find(".remote-chat")) && words().includes("Review the survey results."), "The shared Team did not show its objective");
+  expect(find(".remote-chat .chat-heading")?.textContent?.includes("team.example"), "The shared Team did not identify its Relay");
+  await wait(() => calls.some(call => call.command === "relay_remote_history" && call.args.hostId === "work" && call.args.spriteId === "survey"), "The shared Team opened against the wrong Relay host");
   root.unmount();
 }
 void run().then(()=>document.body.dataset.testResult="passed",err=>document.body.dataset.testResult=err.stack ?? String(err));

@@ -27,6 +27,8 @@ fn open_external_url(
 )]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(crate::android_notifications::init());
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -55,6 +57,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            crate::android_notifications::android_delivery_settings,
+            crate::android_notifications::configure_android_delivery,
+            crate::relay_connections::relay_connections,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,
             crate::relay_connections::relay_confirm_pairing,

@@ -1,0 +1,233 @@
+package net.solar.orbits.notifications
+
+import android.Manifest
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Base64
+import android.util.Log
+import android.webkit.WebView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import app.tauri.PermissionState
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import java.io.File
+import java.io.IOException
+import net.solar.orbits.R
+
+private const val NOTIFICATIONS = "notifications"
+private const val MAX_SPRITE_CHANNELS = 64
+private const val CHIME_BYTES = 70_604 // 800 ms mono PCM + RIFF header
+private const val SPRITE_CHANNEL = "solar.sprite."
+private const val DEFAULT_CHANNEL = "solar.spriteAlerts"
+private val digest = Regex("[0-9a-f]{64}")
+
+@InvokeArg
+internal class DeliveryArgs {
+    lateinit var action: String
+}
+
+@InvokeArg
+internal class NoticeArgs {
+    lateinit var id: String
+    lateinit var voice: String
+    lateinit var spriteName: String
+    lateinit var title: String
+    lateinit var chime: String
+}
+
+@TauriPlugin(permissions = [
+    Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = NOTIFICATIONS)
+])
+class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
+    private val context = activity.applicationContext
+    private val notifications = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+
+    private fun enabled() = NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    private fun canRequest() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !enabled() && getPermissionState(NOTIFICATIONS) in
+        setOf(PermissionState.PROMPT, PermissionState.PROMPT_WITH_RATIONALE)
+
+    private fun settings() = JSObject().apply {
+        put("notificationsEnabled", enabled())
+        put("canRequestNotifications", canRequest())
+        put("backgroundEnabled", SolarRelayService.optedIn(context))
+        put("batteryUnrestricted", power.isIgnoringBatteryOptimizations(context.packageName))
+    }
+
+    @Command
+    fun status(invoke: Invoke) = invoke.resolve(settings())
+
+    override fun load(webView: WebView) {
+        val current = activity as? AppCompatActivity ?: return
+        if (current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onResume(current)
+    }
+
+    override fun onResume(activity: AppCompatActivity) {
+        val service = Intent(context, SolarRelayService::class.java)
+        if (!enabled() && SolarRelayService.running) activity.stopService(service)
+        if (enabled() && SolarRelayService.optedIn(context) && !SolarRelayService.running) {
+            try {
+                ContextCompat.startForegroundService(activity, service)
+            } catch (_: RuntimeException) {
+                SolarRelayService.setOptIn(context, false)
+                Log.w("SolarDelivery", "Android declined to resume the Relay service")
+            }
+        }
+    }
+
+    @Command
+    fun configure(invoke: Invoke) {
+        val args = invoke.parseArgs(DeliveryArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                when (args.action) {
+                    "requestNotifications" -> if (canRequest()) {
+                        requestPermissionForAlias(NOTIFICATIONS, invoke, "notificationPermission")
+                        return@runOnUiThread
+                    }
+                    "openNotificationSettings" -> activity.startActivity(notificationSettingsIntent())
+                    "enableBackground" -> {
+                        if (!enabled()) {
+                            invoke.reject("Allow notifications before enabling background delivery.")
+                            return@runOnUiThread
+                        }
+                        startBackground()
+                        SolarRelayService.setOptIn(context, true)
+                    }
+                    "disableBackground" -> {
+                        SolarRelayService.setOptIn(context, false)
+                        activity.stopService(Intent(context, SolarRelayService::class.java))
+                    }
+                    "openBatterySettings" -> {
+                        val battery = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        try {
+                            activity.startActivity(battery)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            activity.startActivity(appSettingsIntent())
+                        }
+                    }
+                    else -> {
+                        invoke.reject("Unknown Android notification setting.")
+                        return@runOnUiThread
+                    }
+                }
+                invoke.resolve(settings())
+            } catch (_: RuntimeException) {
+                invoke.reject("Android couldn’t change this delivery setting.")
+            }
+        }
+    }
+
+    @PermissionCallback
+    fun notificationPermission(invoke: Invoke) = invoke.resolve(settings())
+
+    private fun startBackground() {
+        ContextCompat.startForegroundService(activity, Intent(context, SolarRelayService::class.java))
+    }
+
+    private fun appSettingsIntent() = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")
+    )
+
+    private fun notificationSettingsIntent() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    } else {
+        appSettingsIntent()
+    }
+
+    @Command
+    fun postNotice(invoke: Invoke) {
+        val notice = invoke.parseArgs(NoticeArgs::class.java)
+        if (!enabled() || !digest.matches(notice.id) || !digest.matches(notice.voice)) {
+            invoke.resolve()
+            return
+        }
+        try {
+            val channel = SPRITE_CHANNEL + notice.voice
+            val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+            val hasRoom = legacy || notifications.getNotificationChannel(channel) != null ||
+                notifications.notificationChannels.count { it.id.startsWith(SPRITE_CHANNEL) } < MAX_SPRITE_CHANNELS
+            val chime = if (hasRoom) storeChime(notice) else null
+            val channelId = if (chime != null) channel else DEFAULT_CHANNEL
+            val sound = chime ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            if (!legacy) {
+                val label = if (chime == null) "Sprite alerts" else notice.spriteName
+                notifications.createNotificationChannel(
+                    NotificationChannel(channelId, label, NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Messages and approvals from Solar Sprites"
+                        setSound(sound, AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
+                    }
+                )
+            }
+            val alert = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_sprite_alert)
+                .setContentTitle(notice.spriteName)
+                .setContentText(notice.title)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(notice.title))
+                .setContentIntent(SolarRelayService.openApp(context))
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+            if (legacy) alert.setSound(sound)
+            notifications.notify(notice.id, 0, alert.build())
+            invoke.resolve()
+        } catch (_: RuntimeException) {
+            Log.w("SolarDelivery", "Android declined to show a Sprite notification")
+            invoke.reject("Android couldn’t show the Sprite notification.")
+        }
+    }
+
+    private fun storeChime(notice: NoticeArgs): Uri? {
+        return try {
+            val directory = File(context.filesDir, "sprite-chimes")
+            val file = File(directory, "${notice.voice}.wav")
+            if (file.length() != CHIME_BYTES.toLong()) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O &&
+                    directory.list()?.size?.let { it >= MAX_SPRITE_CHANNELS } == true) {
+                    return null
+                }
+                if (notice.chime.length > 94_144) return null
+                val wav = Base64.decode(notice.chime, Base64.NO_WRAP)
+                if (wav.size != CHIME_BYTES || !wav.copyOf(4).contentEquals(byteArrayOf(82, 73, 70, 70))) {
+                    return null
+                }
+                directory.mkdirs()
+                file.writeBytes(wav)
+            }
+            FileProvider.getUriForFile(context, "${context.packageName}.sprite-sounds", file)
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+}
+
+// Keep the published sound URI stable across installations and restrict it to
+// the app's small, generated WAV files.
+class SolarChimeProvider : FileProvider()

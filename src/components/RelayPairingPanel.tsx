@@ -3,6 +3,7 @@ import { checkPermissions, invoke, isTauri, requestPermissions, type PermissionS
 import { Link2, LoaderCircle, QrCode, RadioTower, ScanLine } from "lucide-react";
 import { RelayApprovalInbox, RelayInvite } from "./RelayInvite";
 import type { RelayDeviceRequest } from "./RelayInvite";
+import { refreshRelayProfiles, useRelayProfiles } from "./relayProfiles";
 import "./relayPairing.css";
 
 type PairingState =
@@ -35,7 +36,10 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
   const devicesId = useId();
   const inProgress = useRef(false);
   const actionRevision = useRef(0);
+  const { profiles } = useRelayProfiles();
+  const [relayId, setRelayId] = useState<string>();
   const [status, setStatus] = useState<PairingStatus>({ state: "unpaired" });
+  const selectedRelay = relayId ?? status.url ?? profiles[0]?.id;
   const [url, setUrl] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,7 +74,7 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
       const canApply = () => current && !inProgress.current && revision === actionRevision.current;
       try {
         if (!inProgress.current) {
-          const next = await invoke<PairingStatus>("relay_pairing_status");
+          const next = await invoke<PairingStatus>("relay_pairing_status", { relayId });
           if (canApply()) {
             setStatus(previous => previous.state === "claimRequired" && next.state === "unpaired" ? previous : next);
             setStatusLoaded(true);
@@ -89,7 +93,7 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
       current = false;
       clearTimeout(timeout);
     };
-  }, [native, pending, devicePanel, statusAttempt]);
+  }, [native, pending, devicePanel, statusAttempt, relayId]);
 
   useEffect(() => { if (statusLoaded) onStatusChange?.(status); }, [status, statusLoaded, onStatusChange]);
 
@@ -115,6 +119,8 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
     if (!value) return;
     const result = await invoke<PairingStatus>("relay_pair", { url: value });
     setStatus(result);
+    if (result.url) setRelayId(result.url);
+    refreshRelayProfiles();
     setUrl("");
     setConfirmation("");
   }
@@ -146,6 +152,29 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
       </div>
       {connected && <span className="status-pill connected"><span />{owner ? "Owner connected" : "Connected"}</span>}
     </div>
+
+    {native && (profiles.length > 0 || knownDevice) && <div className="relay-form">
+      <label htmlFor={`${urlId}-relay`}>Relay connection</label>
+      <select id={`${urlId}-relay`} value={selectedRelay ?? status.url ?? ""} disabled={busy || deciding}
+        onChange={event => {
+          const next = event.target.value;
+          actionRevision.current++;
+          setRelayId(next);
+          setStatus({ state: "unpaired" });
+          setStatusLoaded(false);
+          setChecking(true);
+          setError("");
+          setPollError("");
+          setOpenIdentity(null);
+          setCameraDenied(false);
+          setConfirmation("");
+          setUrl("");
+        }}>
+        {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name ?? profile.url}</option>)}
+        {status.url && !profiles.some(profile => profile.id === status.url) && <option value={status.url}>{status.url}</option>}
+        <option value="">Add another Relay</option>
+      </select>
+    </div>}
 
     {!native && <p className="relay-pairing-message">Open Solar to pair a device.</p>}
 
@@ -188,8 +217,9 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
       </> : <form className="relay-form" onSubmit={event => {
         event.preventDefault();
         void perform(async () => {
-          const next = await invoke<PairingStatus>("relay_confirm_pairing", { code: confirmation });
+          const next = await invoke<PairingStatus>("relay_confirm_pairing", { code: confirmation, relayId: status.url });
           setStatus(next);
+          refreshRelayProfiles();
           setConfirmation("");
         });
       }}>
@@ -209,7 +239,9 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
 
     {(pending || canRetry || (offline && !status.paired)) && <button type="button" className="button button-quiet button-small" disabled={busy}
       onClick={() => void perform(async () => {
-        await invoke("relay_cancel_pairing");
+        await invoke("relay_cancel_pairing", { relayId: status.url });
+        setRelayId("");
+        refreshRelayProfiles();
         setStatus({ state: "unpaired" });
         setUrl("");
         setConfirmation("");
@@ -229,8 +261,8 @@ export function RelayPairingPanel({ mobile = false, onStatusChange }: { mobile?:
         </button>
       </div>
       {devicePanel && <div key={shareIdentity} id={devicesId} className="relay-device-panel">
-        <RelayInvite />
-        {canApprove ? <RelayApprovalInbox client={!owner} onBusy={setDeciding} approved={lastApproval?.identity === shareIdentity ? lastApproval?.request : undefined}
+        <RelayInvite relayId={status.url} />
+        {canApprove ? <RelayApprovalInbox relayId={status.url} client={!owner} onBusy={setDeciding} approved={lastApproval?.identity === shareIdentity ? lastApproval?.request : undefined}
           onApproved={request => setLastApproval({ identity: shareIdentity, request })} /> : <div className="relay-request-list">
           <h3>Pairing requests</h3>
           <p>{offline ? "Reconnect to the Relay to check for pairing requests." : status.role === "client"

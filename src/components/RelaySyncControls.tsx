@@ -4,6 +4,7 @@ import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 import { errorText } from "../types";
 import { Modal } from "./Modal";
+import { useRelayProfiles } from "./relayProfiles";
 import "./relaySync.css";
 
 type Direction = "send" | "receive" | "both";
@@ -11,6 +12,7 @@ type SyncPhase = "unpaired" | "connecting" | "ready" | "checking" | "publishing"
 
 interface SyncStatus {
   revision: number;
+  relayId?: string;
   phase: SyncPhase;
   message: string;
   completed?: number;
@@ -21,6 +23,21 @@ interface SyncStatus {
 const timestamp = new Intl.DateTimeFormat([], { dateStyle: "medium", timeStyle: "short" });
 
 export function RelaySyncControls({ onConnections }: { onConnections: () => void }) {
+  const { profiles } = useRelayProfiles();
+  const paired = profiles.filter(profile => profile.paired);
+  const [selectedId, setSelectedId] = useState("");
+  const relayId = paired.find(profile => profile.id === selectedId)?.id ?? paired[0]?.id;
+  return <>
+    {paired.length > 1 && <label className="field"><span>Sync Relay</span>
+      <select value={relayId} onChange={event => setSelectedId(event.target.value)}>
+        {paired.map(profile => <option key={profile.id} value={profile.id}>{profile.name ?? profile.url}</option>)}
+      </select>
+    </label>}
+    <RelaySyncStatus key={relayId} relayId={relayId} onConnections={onConnections} />
+  </>;
+}
+
+function RelaySyncStatus({ relayId, onConnections }: { relayId?: string; onConnections: () => void }) {
   const [status, setStatus] = useState<SyncStatus>();
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -35,10 +52,10 @@ export function RelaySyncControls({ onConnections }: { onConnections: () => void
     let current = true;
     let unsubscribe: (() => void) | undefined;
     function update(next: SyncStatus) {
-      if (current && next) setStatus(previous => !previous || next.revision >= previous.revision ? next : previous);
+      if (current && next && (!relayId || next.relayId === relayId)) setStatus(previous => !previous || next.revision >= previous.revision ? next : previous);
     }
     function readStatus() {
-      return api<SyncStatus>("relay_sync_status").then(update);
+      return api<SyncStatus>("relay_sync_status", { relayId }).then(update);
     }
     void listen<SyncStatus>("solar://relay-sync-status", ({ payload }) => update(payload)).then(unlisten => {
       if (current) unsubscribe = unlisten;
@@ -47,7 +64,7 @@ export function RelaySyncControls({ onConnections }: { onConnections: () => void
     void readStatus().catch(failure => { if (current) setError(errorText(failure)); });
     const poll = setInterval(() => void readStatus().catch(() => {}), 5000);
     return () => { current = false; clearInterval(poll); unsubscribe?.(); };
-  }, []);
+  }, [relayId]);
 
   async function sync(force?: Direction) {
     if (disabled) return;
@@ -55,8 +72,8 @@ export function RelaySyncControls({ onConnections }: { onConnections: () => void
     setChoosingDirection(false);
     setSubmitting(true);
     try {
-      await api("relay_sync", { direction: force });
-      const next = await api<SyncStatus>("relay_sync_status");
+      await api("relay_sync", { direction: force, relayId });
+      const next = await api<SyncStatus>("relay_sync_status", { relayId });
       if (next) setStatus(previous => !previous || next.revision >= previous.revision ? next : previous);
     } catch (failure) {
       setError(errorText(failure));

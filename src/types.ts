@@ -60,6 +60,7 @@ export interface HomeShareCandidate {
 export interface Conversation {
   id: string;
   title: string;
+  objective?: string;
   spriteIds: string[];
   leadSpriteId: string;
   projectId?: string;

@@ -28,7 +28,7 @@ function RelayQr({ qr }: { qr: PairingCode }) {
     aria-label="QR code to pair another device with this Solar Relay" />;
 }
 
-export function RelayInvite() {
+export function RelayInvite({ relayId }: { relayId?: string }) {
   const linkId = useId();
   const [attempt, setAttempt] = useState(0);
   const [invite, setInvite] = useState<Invite>();
@@ -44,19 +44,19 @@ export function RelayInvite() {
         // The native commands construct the link from locally verified Relay
         // trust. An inbox read and a failed QR renderer must not hide it.
         try {
-          const qr = await invoke<PairingCode>("relay_pairing_qr");
+          const qr = await invoke<PairingCode>("relay_pairing_qr", { relayId });
           if (!qr?.link) throw new Error("Missing pairing link");
           if (current) setInvite({ link: qr.link, qr: Number.isInteger(qr.width) && qr.width >= 21 && qr.width <= 177 && qr.modules?.length === qr.width * qr.width ? qr : undefined });
         } catch {
           if (!current) return;
-          const link = await invoke<string>("relay_pairing_link");
+          const link = await invoke<string>("relay_pairing_link", { relayId });
           if (!link) throw new Error("Solar could not create a trusted pairing link.");
           if (current) setInvite({ link });
         }
       } catch (reason) { if (current) setError(showError(reason)); }
     }
     void load(); return () => { current = false; };
-  }, [attempt]);
+  }, [attempt, relayId]);
 
   async function copy() {
     if (!invite || copying) return;
@@ -89,8 +89,8 @@ export function RelayInvite() {
   </div>;
 }
 
-export function RelayApprovalInbox({ client, onBusy, approved, onApproved }: {
-  client: boolean; onBusy: (busy: boolean) => void; approved?: RelayDeviceRequest; onApproved: (request: RelayDeviceRequest) => void;
+export function RelayApprovalInbox({ relayId, client, onBusy, approved, onApproved }: {
+  relayId?: string; client: boolean; onBusy: (busy: boolean) => void; approved?: RelayDeviceRequest; onApproved: (request: RelayDeviceRequest) => void;
 }) {
   const [requests, setRequests] = useState<RelayDeviceRequest[] | null>(null);
   const [declined, setDeclined] = useState(false);
@@ -110,21 +110,21 @@ export function RelayApprovalInbox({ client, onBusy, approved, onApproved }: {
       const usable = () => active && !inProgress.current && started === revision.current;
       try {
         if (!inProgress.current) {
-          const result = await invoke<{ requests: RelayDeviceRequest[] }>("relay_pairing_requests");
+          const result = await invoke<{ requests: RelayDeviceRequest[] }>("relay_pairing_requests", { relayId });
           if (usable()) { setRequests(result.requests); setReadError(""); }
         }
       } catch (reason) { if (usable()) { setRequests(null); setReadError(showError(reason)); } }
       finally { if (active) timer = setTimeout(() => void poll(), 2500); }
     }
     void poll(); return () => { active = false; clearTimeout(timer); };
-  }, [attempt]);
+  }, [attempt, relayId]);
 
   async function decide(request: RelayDeviceRequest, allow: boolean) {
     if (inProgress.current) return;
     revision.current++; inProgress.current = true;
     onBusy(true); setActing(request.id); setActionError(""); setDeclined(false);
     try {
-      await invoke("relay_approve_pairing", { id: request.id, allow, code: request.code });
+      await invoke("relay_approve_pairing", { id: request.id, allow, code: request.code, relayId });
       if (mounted.current) {
         setRequests(items => items?.filter(item => item.id !== request.id) ?? []);
         if (allow) onApproved(request); else setDeclined(true);

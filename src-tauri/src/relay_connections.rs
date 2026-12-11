@@ -11,6 +11,7 @@ use solar_relay_protocol::{
     owner_link, pairing_code,
 };
 use std::{
+    collections::HashSet,
     fs::{self, File},
     future::Future,
     path::{Path, PathBuf},
@@ -37,6 +38,12 @@ pub(crate) struct ConnectedRelay {
 }
 
 impl ConnectedRelay {
+    pub(crate) fn is_legacy(&self) -> bool {
+        self.state_path
+            .file_name()
+            .is_some_and(|name| name == STATE_FILE)
+    }
+
     pub(crate) fn is_current(&self) -> bool {
         matches!(read_local_record(&self.state_path), Ok(SavedPairing::Connected { trust, role, device_id })
             if trust.audience == self.trust.audience && trust.owner == self.trust.owner
@@ -67,29 +74,47 @@ impl RelayConnections {
             "Solar is already checking Relay pairing. Try again in a moment.".to_owned()
         })?;
         Ok(PairingStorage {
+            state_path: data.join(STATE_FILE),
             data,
             _lock: lock,
             _operation: operation,
         })
     }
 
-    pub(crate) async fn connected_relay(&self) -> Result<Option<ConnectedRelay>, String> {
-        let storage = self.open().await?;
-        let Some(SavedPairing::Connected {
-            trust,
-            role,
-            device_id,
-        }) = storage.load()?
-        else {
-            return Ok(None);
-        };
-        let (data, relay) = load_paired_device(&storage, &trust, role, &device_id)?;
-        Ok(Some(ConnectedRelay {
-            data,
-            relay,
-            trust,
-            state_path: storage.data.join(STATE_FILE),
-        }))
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn verify_paired(&self, relay_id: &str) -> Result<bool, String> {
+        let mut storage = self.open().await?;
+        storage.select(Some(relay_id))?;
+        let legacy = storage
+            .state_path
+            .file_name()
+            .is_some_and(|name| name == STATE_FILE);
+        paired_connection(&storage)?;
+        Ok(legacy)
+    }
+
+    pub(crate) async fn connected_relays(
+        &self,
+        active: &HashSet<String>,
+    ) -> Result<Vec<ConnectedRelay>, String> {
+        let mut storage = self.open().await?;
+        let paths = storage.paths()?;
+        let mut connections = Vec::new();
+        let mut failure = None;
+        for path in paths {
+            storage.state_path = path;
+            match storage.connection(active) {
+                Ok(Some(connection)) => connections.push(connection),
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
+            }
+        }
+        if connections.is_empty()
+            && let Some(failure) = failure
+        {
+            return Err(failure);
+        }
+        Ok(connections)
     }
 
     #[cfg(test)]
@@ -119,6 +144,7 @@ impl RelayConnections {
 
 struct PairingStorage {
     data: PathBuf,
+    state_path: PathBuf,
     // Serialize changes across windows and multiple instances of Solar.
     _lock: File,
     _operation: OwnedMutexGuard<()>,
@@ -153,17 +179,92 @@ impl SavedPairing {
 }
 
 impl PairingStorage {
+    fn profile_path(&self, url: &str) -> PathBuf {
+        self.data.join(format!(
+            "connection-{:x}.json",
+            Sha256::digest(url.as_bytes())
+        ))
+    }
+
+    fn paths(&self) -> Result<Vec<PathBuf>, String> {
+        let mut profiles = Vec::new();
+        for entry in fs::read_dir(&self.data).map_err(local_error)? {
+            let entry = entry.map_err(local_error)?;
+            if entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("connection-")
+                    .and_then(|suffix| suffix.strip_suffix(".json"))
+                    .is_some_and(|key| {
+                        key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            }) {
+                profiles.push(entry.path());
+            }
+        }
+        profiles.sort();
+        profiles.insert(0, self.data.join(STATE_FILE));
+        Ok(profiles)
+    }
+
+    fn select(&mut self, url: Option<&str>) -> Result<(), String> {
+        if let Some(url) = url {
+            if !matches!(PairingLink::parse(url, false), Ok(PairingLink::Relay { audience }) if audience == url)
+            {
+                return Err("Select a saved Solar Relay.".into());
+            }
+            self.state_path = self.data.join(STATE_FILE);
+            if self
+                .load()
+                .ok()
+                .flatten()
+                .is_none_or(|saved| saved.url() != url)
+            {
+                self.state_path = self.profile_path(url);
+            }
+        } else {
+            for path in self.paths()? {
+                self.state_path = path;
+                if self.load().ok().flatten().is_some() {
+                    return Ok(());
+                }
+            }
+            self.state_path = self.data.join(STATE_FILE);
+        }
+        Ok(())
+    }
+
+    fn connection(&self, active: &HashSet<String>) -> Result<Option<ConnectedRelay>, String> {
+        let Some(SavedPairing::Connected {
+            trust,
+            role,
+            device_id,
+        }) = self.load()?
+        else {
+            return Ok(None);
+        };
+        if active.contains(&trust.audience) {
+            return Ok(None);
+        }
+        let (data, relay) = load_paired_device(self, &trust, role, &device_id)?;
+        Ok(Some(ConnectedRelay {
+            data,
+            relay,
+            trust,
+            state_path: self.state_path.clone(),
+        }))
+    }
+
     fn load(&self) -> Result<Option<SavedPairing>, String> {
-        let path = self.data.join(STATE_FILE);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => read_local_record(&path).map(Some).map_err(local_error),
+        match fs::symlink_metadata(&self.state_path) {
+            Ok(_) => read_local_record(&self.state_path)
+                .map(Some)
+                .map_err(local_error),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(local_error(error)),
         }
     }
 
     fn save(&self, state: &SavedPairing) -> Result<(), String> {
-        write_local_record(&self.data.join(STATE_FILE), state).map_err(local_error)
+        write_local_record(&self.state_path, state).map_err(local_error)
     }
 
     fn clear_attempt(&self) -> Result<(), String> {
@@ -171,7 +272,7 @@ impl PairingStorage {
             Some(SavedPairing::Connected { .. }) => {
                 Err("This device already has a verified Relay pairing.".into())
             }
-            Some(_) => fs::remove_file(self.data.join(STATE_FILE)).map_err(local_error),
+            Some(_) => fs::remove_file(&self.state_path).map_err(local_error),
             None => Ok(()),
         }
     }
@@ -289,6 +390,19 @@ struct ApprovalRequest {
     device_id: String,
     code: String,
     expires_at: i64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RelayProfile {
+    id: String,
+    url: String,
+    name: String,
+    paired: bool,
+    state: ConnectionState,
+}
+
+pub(crate) fn relay_name(url: &str) -> String {
+    url.strip_prefix("https://").unwrap_or(url).to_owned()
 }
 
 #[derive(Serialize)]
@@ -641,13 +755,53 @@ async fn join_owner(
 }
 
 #[tauri::command]
+pub(crate) async fn relay_connections(
+    window: WebviewWindow,
+    connections: State<'_, RelayConnections>,
+) -> Result<Vec<RelayProfile>, String> {
+    require_main(&window)?;
+    let mut storage = connections.open().await?;
+    let mut profiles = Vec::new();
+    for path in storage.paths()? {
+        storage.state_path = path;
+        let Some(saved) = storage.load().ok().flatten() else {
+            continue;
+        };
+        let url = saved.url().to_owned();
+        if profiles
+            .iter()
+            .any(|profile: &RelayProfile| profile.id == url)
+        {
+            continue;
+        }
+        let state = match saved {
+            SavedPairing::Claiming { .. } => ConnectionState::ClaimRequired,
+            SavedPairing::Joining { .. } => ConnectionState::AwaitingApproval,
+            SavedPairing::Connected { .. } => ConnectionState::Connected,
+        };
+        profiles.push(RelayProfile {
+            id: url.clone(),
+            name: relay_name(&url),
+            url,
+            paired: state == ConnectionState::Connected,
+            state,
+        });
+    }
+    Ok(profiles)
+}
+
+#[tauri::command]
 pub(crate) async fn relay_pair(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
     url: String,
 ) -> Result<ConnectionStatus, String> {
     require_main(&window)?;
-    pair_input(&connections.open().await?, &url).await
+    let parsed = PairingLink::parse(&url, false)
+        .map_err(|_| "Enter an HTTPS Solar Relay URL or a valid Solar pairing link.".to_owned())?;
+    let mut storage = connections.open().await?;
+    storage.select(Some(parsed.audience()))?;
+    pair_input(&storage, &url).await
 }
 
 async fn pair_input(storage: &PairingStorage, input: &str) -> Result<ConnectionStatus, String> {
@@ -697,9 +851,14 @@ async fn pair_input(storage: &PairingStorage, input: &str) -> Result<ConnectionS
 pub(crate) async fn relay_pairing_status(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    relay_id: Option<String>,
 ) -> Result<ConnectionStatus, String> {
     require_main(&window)?;
-    let storage = connections.open().await?;
+    if relay_id.as_deref() == Some("") {
+        return Ok(ConnectionStatus::unpaired());
+    }
+    let mut storage = connections.open().await?;
+    storage.select(relay_id.as_deref())?;
     status(&storage, storage.load()?).await
 }
 
@@ -708,9 +867,11 @@ pub(crate) async fn relay_confirm_pairing(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
     code: String,
+    relay_id: Option<String>,
 ) -> Result<ConnectionStatus, String> {
     require_main(&window)?;
-    let storage = connections.open().await?;
+    let mut storage = connections.open().await?;
+    storage.select(relay_id.as_deref())?;
     let Some(SavedPairing::Joining {
         url,
         request,
@@ -727,9 +888,11 @@ pub(crate) async fn relay_confirm_pairing(
 pub(crate) async fn relay_cancel_pairing(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    relay_id: Option<String>,
 ) -> Result<ConnectionStatus, String> {
     require_main(&window)?;
-    let storage = connections.open().await?;
+    let mut storage = connections.open().await?;
+    storage.select(relay_id.as_deref())?;
     storage.clear_attempt()?;
     Ok(ConnectionStatus::unpaired())
 }
@@ -794,9 +957,11 @@ async fn pending_requests(relay: &Relay) -> Result<Vec<PairingRequest>, String> 
 pub(crate) async fn relay_pairing_requests(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    relay_id: Option<String>,
 ) -> Result<ApprovalRequests, String> {
     require_main(&window)?;
-    let storage = connections.open().await?;
+    let mut storage = connections.open().await?;
+    storage.select(relay_id.as_deref())?;
     let (_, trust, relay) = paired_connection(&storage)?;
     let now = chrono::Utc::now().timestamp();
     let requests = pending_requests(&relay)
@@ -820,9 +985,12 @@ pub(crate) async fn relay_approve_pairing(
     id: String,
     allow: bool,
     code: String,
+    relay_id: Option<String>,
 ) -> Result<(), String> {
     require_main(&window)?;
-    decide_pairing(&connections.open().await?, &id, allow, &code).await
+    let mut storage = connections.open().await?;
+    storage.select(relay_id.as_deref())?;
+    decide_pairing(&storage, &id, allow, &code).await
 }
 
 async fn decide_pairing(
@@ -891,9 +1059,12 @@ async fn decide_pairing(
 pub(crate) async fn relay_pairing_link(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    relay_id: Option<String>,
 ) -> Result<String, String> {
     require_main(&window)?;
-    pairing_link(&connections.open().await?)
+    let mut storage = connections.open().await?;
+    storage.select(relay_id.as_deref())?;
+    pairing_link(&storage)
 }
 
 fn pairing_link(storage: &PairingStorage) -> Result<String, String> {
@@ -906,8 +1077,9 @@ fn pairing_link(storage: &PairingStorage) -> Result<String, String> {
 pub(crate) async fn relay_pairing_qr(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    relay_id: Option<String>,
 ) -> Result<PairingQr, String> {
-    let link = relay_pairing_link(window, connections).await?;
+    let link = relay_pairing_link(window, connections, relay_id).await?;
     let qr = QrCode::new(link.as_bytes())
         .map_err(|_| "Solar could not encode the Relay pairing QR code.".to_owned())?;
     Ok(PairingQr {
@@ -924,6 +1096,55 @@ pub(crate) async fn relay_pairing_qr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pairing_profiles_keep_separate_device_keys_and_preserve_legacy_pairing() {
+        let root = tempfile::tempdir().unwrap();
+        let connections = RelayConnections::new(root.path().join("relay"));
+        let first = "https://first.example";
+        let second = "https://second.example";
+        let owner = Identity::generate(Role::Owner);
+        let trust = Trust {
+            audience: first.into(),
+            owner: owner.public().clone(),
+        };
+        let legacy = connections
+            .fixture_connection(Relay::new(owner, first.into(), None, false).unwrap(), trust)
+            .await;
+        let mut storage = connections.open().await.unwrap();
+        storage.select(Some(second)).unwrap();
+        assert!(storage.load().unwrap().is_none());
+        let owner = Identity::generate(Role::Owner);
+        let trust = Trust {
+            audience: second.into(),
+            owner: owner.public().clone(),
+        };
+        let id = owner.public().id.clone();
+        let data = storage.device_path(second, Role::Owner, Some(&id)).unwrap();
+        store_identity(&data, &owner).unwrap();
+        pin_trust(&data, &trust, false).unwrap();
+        storage
+            .save(&SavedPairing::Connected {
+                trust,
+                role: Role::Owner,
+                device_id: id,
+            })
+            .unwrap();
+        drop(storage);
+        let profiles = connections.connected_relays(&HashSet::new()).await.unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles[0].is_legacy());
+        assert!(!profiles[1].is_legacy());
+        assert_eq!(profiles[1].trust.audience, second);
+        assert_ne!(profiles[0].data, profiles[1].data);
+        assert!(legacy.is_current());
+        let remaining = connections
+            .connected_relays(&HashSet::from([first.into()]))
+            .await
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].trust.audience, second);
+    }
 
     #[test]
     fn confirmation_requires_every_group_of_the_trusted_code() {

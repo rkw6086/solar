@@ -17,12 +17,21 @@ type Status = { state: string; role?: string; canApprovePairing?: boolean; paire
 async function check() {
   let status: Status = { state: "connected", role: "client", paired: true, canApprovePairing: true };
   let listFails = true, qrFails = false, clipboardFails = false, statusFails = false, serial = 0;
-  const link = "https://relay.example.test/team/setup#owner=fixture-public-owner";
+  const firstRelay = "https://relay.example.test/team";
+  const secondRelay = "https://second-relay.example.test";
+  const thirdRelay = "https://third-relay.example.test";
+  const setupLink = (url: string) => `${url}/setup#owner=fixture-public-owner`;
+  const link = setupLink(firstRelay);
   const qr = { link, width: 21, modules: Array.from({ length: 21 * 21 }, (_, i) => i % 2 === 0) };
   const request = { id:"request-1",deviceId:"fixture-client-2",code:"1234-5678-ABCD-EF12",expiresAt:Math.floor(Date.now()/1000)+600 };
   let requests = [request];
   let camera: PermissionState = "prompt", allowCamera = true;
   const calls: { command: string; args: Record<string,unknown> }[] = [];
+  let multiple = false;
+  const relays = new Map<string, Status>([
+    [firstRelay, { state: "connected", paired: true, role: "owner", canApprovePairing: true }],
+    [secondRelay, { state: "connected", paired: true, role: "client", canApprovePairing: false }],
+  ]);
   let complete: (()=>void) | undefined, copied = "";
   const count = (command: string) => calls.filter(item => item.command === command).length;
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { async writeText(value: string) {
@@ -38,9 +47,19 @@ async function check() {
       if (command === "relay_remote_sprites" || command === "get_remote_attention") return [];
       if (command === "get_update_state") return {status:"idle",channel:"development",currentVersion:"1.0.9"};
       if (command === "plugin:app|version") return "1.0.9";
+      if (command === "relay_connections") return multiple ? [...relays].map(([url, entry]) => ({
+        id: url, url, state: entry.state, paired: !!entry.paired,
+      })) : [];
       if (command === "relay_pairing_status") {
         if (statusFails) throw new Error("Status read failed");
-        return { ...status, url:"https://relay.example.test/team",deviceId:"fixture-device" };
+        if (multiple) {
+          const url = String(args.relayId ?? firstRelay);
+          if (!url) return { state: "unpaired" };
+          const relay = relays.get(url);
+          if (!relay) throw new Error("Unknown Relay");
+          return { ...relay, url, deviceId: `fixture-device-${url}` };
+        }
+        return { ...status, url: firstRelay, deviceId:"fixture-device" };
       }
       if (command === "plugin:barcode-scanner|check_permissions") return {camera};
       if (command === "plugin:barcode-scanner|request_permissions") {
@@ -50,11 +69,26 @@ async function check() {
       if (command === "plugin:barcode-scanner|open_app_settings") { camera = "granted"; return; }
       if (command === "plugin:barcode-scanner|scan") return {content:link};
       if (command === "relay_pair") {
+        if (multiple) {
+          if (args.url !== thirdRelay) throw new Error("Pairing submitted to the wrong Relay");
+          const status = {state:"confirmRequired",role:"client",code:request.code};
+          relays.set(thirdRelay, status);
+          return {...status, url: thirdRelay};
+        }
         status = {state:"awaitingApproval",role:"client",code:request.code};
         return status;
       }
-      if (command === "relay_pairing_qr") { if (qrFails) throw new Error("QR unavailable"); return qr; }
-      if (command === "relay_pairing_link") return link;
+      if (command === "relay_confirm_pairing" && multiple) {
+        if (args.relayId !== thirdRelay || args.code !== request.code) throw new Error("Code submitted to the wrong Relay");
+        const status = {state:"connected",role:"client",paired:true,canApprovePairing:true};
+        relays.set(thirdRelay, status);
+        return {...status, url: thirdRelay};
+      }
+      if (command === "relay_pairing_qr") {
+        if (qrFails) throw new Error("QR unavailable");
+        return multiple ? {...qr, link:setupLink(String(args.relayId))} : qr;
+      }
+      if (command === "relay_pairing_link") return multiple ? setupLink(String(args.relayId)) : link;
       if (command === "relay_pairing_requests") { if (listFails) throw new Error("Request inbox unavailable"); return {requests}; }
       if (command === "relay_approve_pairing") { await new Promise<void>(resolve => {complete = resolve;}); requests = []; return; }
       return null;
@@ -148,6 +182,52 @@ async function check() {
   await until(()=>text().includes("Waiting for device approval"), "QR scanning did not recover after permission was granted in settings");
   expect(cameraCalls()==="check_permissions,request_permissions,scan,check_permissions,request_permissions,check_permissions,open_app_settings,check_permissions,scan",
     "Settings recovery issued an unnecessary permission request");
+
+  multiple = true;
+  requests = [request];
+  const scopedCalls = calls.length;
+  const select = () => document.querySelector<HTMLSelectElement>(".relay-pairing select");
+  const selectRelay = (id: string) => {
+    const control = select()!;
+    flushSync(() => { control.value = id; control.dispatchEvent(new Event("change", { bubbles: true })); });
+  };
+  const enter = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    flushSync(() => input.dispatchEvent(new Event("input", { bubbles: true })));
+  };
+  panel({state:"unpaired"});
+  await until(() => select()?.options.length === 3 && text().includes("Owner connected"), "Two saved Relays were not selectable");
+  click(button("Add a device"));
+  await until(() => invite()?.value === setupLink(firstRelay) && button("Approve"), "First Relay did not open its trusted link and approval inbox");
+  selectRelay(secondRelay);
+  await until(() => select()?.value === secondRelay && text().includes(secondRelay) && button("Add a device"), "Switching to the second Relay did not load its status");
+  click(button("Add a device"));
+  await until(() => invite()?.value === setupLink(secondRelay) && text().includes("update your Relay"), "Second Relay did not show its own trusted link and limited permissions");
+  expect(!button("Approve"), "Second Relay inherited the first Relay’s approval controls");
+
+  selectRelay("");
+  await until(() => button("Pair"), "Adding a third Relay was unavailable while paired to others");
+  enter(document.querySelector<HTMLInputElement>(".relay-form input")!, thirdRelay);
+  click(button("Pair"));
+  await until(() => text().includes("Verify the pairing code") && select()?.value === thirdRelay, "Pairing did not select the new Relay for confirmation");
+  enter(document.querySelector<HTMLInputElement>(".relay-form input")!, request.code);
+  click(button("Confirm"));
+  await until(() => select()?.options.length === 4 && button("Add a device") && text().includes(thirdRelay), "Confirmed Relay did not join the list with the previously paired Relays");
+
+  selectRelay(firstRelay);
+  click(await until(() => text().includes("Owner connected") && button("Add a device"), "Returning to the first Relay did not restore its status"));
+  click(await until(() => invite()?.value === setupLink(firstRelay) && button("Approve"), "Returning to the first Relay did not restore its trusted inbox"));
+  complete!();
+  await until(() => text().includes("Device approved"), "Approval did not complete on the selected Relay");
+  const scoped = calls.slice(scopedCalls);
+  expect([firstRelay, secondRelay].every(id => scoped.some(call => call.command === "relay_pairing_qr" && call.args.relayId === id)),
+    "QR generation did not use the selected Relay");
+  expect([firstRelay, secondRelay, thirdRelay].every(id => scoped.some(call => call.command === "relay_pairing_status" && call.args.relayId === id)),
+    "Selected Relay status did not use the requested Relay ID");
+  expect(scoped.filter(call => call.command === "relay_pairing_requests").every(call => call.args.relayId === firstRelay),
+    "Approval request polling leaked across Relays");
+  expect(scoped.find(call => call.command === "relay_approve_pairing")?.args.relayId === firstRelay &&
+    scoped.find(call => call.command === "relay_confirm_pairing")?.args.relayId === thirdRelay, "Approval or confirmation used the wrong Relay");
   root.unmount();
 }
 void check().then(()=>{document.body.dataset.testResult="passed";}, reason=>{document.body.dataset.testResult=String(reason);});

@@ -17,7 +17,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "thread_list".into(),
-            description: "Find conversations you participate in. Main threads are pinned first, followed by direct, group and routine run threads, newest first. Filter with a routine ID from routine_list. Use nextOffset for more results.".into(),
+            description: "Find conversations you participate in. Main threads are pinned first, followed by direct chats, teams and routine run threads, newest first. Filter with a routine ID from routine_list. Use nextOffset for more results.".into(),
             input_schema: json!({"type":"object","properties":{
                 "routineId":{"type":"string"},"offset":{"type":"integer","minimum":0}
             },"additionalProperties":false}),
@@ -73,7 +73,7 @@ struct ThreadItem {
     text: String,
 }
 
-fn exposed_text(text: &str) -> Option<&str> {
+pub(super) fn exposed_text(text: &str) -> Option<&str> {
     // Runtime shutdown markers and document extraction envelopes are private protocol additions.
     if text.starts_with("[Solar task state]")
         || text.starts_with("[Solar conversation summary — historical reference]\n")
@@ -313,7 +313,7 @@ impl Engine {
                 });
                 let end = args.offset.saturating_add(PAGE);
                 let page: Vec<_> = threads.iter().skip(args.offset).take(PAGE).map(|c| {
-                    let kind = if !c.delegation_ancestry.is_empty() { "task" } else if c.is_routine() { "routine" } else if c.sprite_ids.len() > 1 { "group" } else { "direct" };
+                    let kind = if !c.delegation_ancestry.is_empty() { "task" } else if c.is_routine() { "routine" } else if c.is_team() { "team" } else { "direct" };
                     json!({"conversationId":c.id,"title":c.title,"mainThread":c.main_thread,"kind":kind,"routineId":c.routine_id,"createdAt":c.created_at})
                 }).collect();
                 Ok(ToolOutput::json(
@@ -375,6 +375,7 @@ mod tests {
         let conversation = Conversation {
             id: "group".into(),
             title: "Group".into(),
+            objective: String::new(),
             sprite_ids: vec!["a".into(), "b".into()],
             lead_sprite_id: "a".into(),
             project_id: None,

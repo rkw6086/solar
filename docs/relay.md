@@ -39,13 +39,17 @@ For the first owner, open the private setup link supplied by the Relay administr
 
 To add a device, open **Add a device** on any approved Solar desktop or phone. Scan its QR code in Solar, paste the copied pairing link, or enter the Relay’s HTTPS address in **Connections**. Both devices display a code. Check that all groups match and approve the request on the paired device. If the new device started with a plain address, enter the matching code there as well. Requests expire after ten minutes.
 
+To connect Solar to another Relay, select **Add another Relay** under **Relay connection** in desktop Connections or phone Settings. Pick a saved Relay from the same control when you want to copy its link or approve a device. Each Relay has its own pairing keys and membership.
+
 Update Relay and the Solar apps to approve requests from any paired device. Older builds can continue using grants signed directly by the original owner. Update a desktop, phone, or container before using it with a device approved by another paired user device.
 
 Back up the owner’s Solar data before resetting or deleting that installation. The original owner can revoke or restore user device access and enroll headless Sprites. Revocation also disables devices whose approvals depend on that grant. The owner can restore those devices individually.
 
 ### Use Sprites from another computer
 
-Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. Enabled Sprites show up automatically under **Direct messages** and **Your Sprites** on the other computer with a **Remote** badge. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.
+Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. In a Sprite’s settings, use **Relay sharing** to choose which Relays can open its direct chats. New Relay connections start with private Sprites. Solar preserves access for existing enabled Sprites when upgrading a previously paired desktop. Shared Sprites appear under **Direct messages** and **Your Sprites**, labeled with their Relay. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.
+
+Use **Team Relay sharing** in a Team’s chat header to pick its Relays. Solar asks before granting access to a private member’s direct chats. The Team’s name, objective, and history are then available to paired devices on that Relay. A Team becomes unavailable through the Relay if any of its members loses access there.
 
 Work runs on the Sprite’s host using that host’s workspace, model connections, and tool permissions. Keep Solar running and the host online while you use its Sprites. Only devices in the Relay’s approved membership can access the shared Sprites.
 

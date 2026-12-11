@@ -81,7 +81,7 @@ function SecretForm({ secret, sprites, onClose, onSaved }: {
         <small>{secret?.fileName ? `Saved file: ${secret.fileName}. Leave empty to keep it. ` : ""}Up to 2 MiB.</small>
       </label>}
       <fieldset className="vault-grants" disabled={busy}><legend>Sprites that may use this secret</legend>
-        <small>Access is off until you choose a Sprite. In a group chat, all participating Sprites need access.</small>
+        <small>Access is off until you choose a Sprite. Every participating Sprite needs access to use the secret in a team chat.</small>
         {sprites.length ? sprites.map(sprite => <label key={sprite.id}><input type="checkbox" checked={grants.includes(sprite.id)}
           onChange={event => setGrants(previous => event.target.checked ? [...previous, sprite.id] : previous.filter(id => id !== sprite.id))} />{sprite.name}</label>)
           : <small>You can grant access after creating your first Sprite.</small>}

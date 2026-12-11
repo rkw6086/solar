@@ -244,7 +244,7 @@ async fn pair_fixture(root: &Path, engine: Arc<Engine>) -> Fixture {
     let owner_data = root.join("owner");
     std::fs::create_dir(&owner_data).unwrap();
     Fixture {
-        host: RelayHost::new(engine),
+        host: RelayHost::new(engine).session_host(&owner.audience, true),
         owner,
         client,
         trust,

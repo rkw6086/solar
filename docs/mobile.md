@@ -38,6 +38,14 @@ adb install -r /path/printed/by/the/build.apk
 
 Open Solar and tap **Scan pairing QR**. Allow camera access when the phone asks, or paste the pairing link. On older Relays, approve the request from the original owner’s device.
 
+#### Android notification delivery
+
+Open Solar’s **Settings → Android notifications** and tap **Allow notifications**. Every Sprite’s alerts use its Solar chime and appear in the Android notification tray.
+
+To keep receiving alerts when you switch apps, turn on **Listen in background**. Android displays an ongoing notification with a **Stop** action while Solar listens to your Relays. If Android puts Solar to sleep, open **Battery settings**, select Solar in the app list, and allow it to run without battery optimization. The name of this option varies by device.
+
+Solar receives notifications directly from your encrypted Relay connection. If you remove Solar from recent apps, stop it from Android’s running apps list, or force-stop it, open Solar again to reconnect. Android can still interrupt delivery when reclaiming resources or applying device-specific power rules.
+
 ### iOS Simulator
 
 Use an Apple Silicon Mac with Xcode, the iOS Simulator SDK, and XcodeGen. iOS commands require macOS; they cannot compile on the Linux Android builder. [Tauri's CLI reference](https://v2.tauri.app/reference/cli/#ios-build) lists the supported Simulator targets.
