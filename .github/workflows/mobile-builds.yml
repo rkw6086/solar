@@ -62,15 +62,22 @@ jobs:
         run: |
           set -euo pipefail
           log=$(mktemp "$RUNNER_TEMP/solar-android.XXXXXX")
-          trap 'rm -f "$log"' EXIT
+          mirror_init=''
+          trap 'rm -f "$log" ${mirror_init:+"$mirror_init"}' EXIT
           for retry_delay in 20 60 0; do
             if corepack pnpm mobile:android 2>&1 | tee "$log"; then
               exit 0
             fi
-            if [[ "$retry_delay" == 0 ]] || ! grep -Eq "Could not (GET|HEAD) 'https://(repo\.maven\.apache\.org|plugins\.gradle\.org)/[^']+'.*Received status code (429|50[0234])" "$log"; then
+            if [[ "$retry_delay" == 0 ]] || ! grep -Eq "Could not (GET|HEAD) 'https://(repo\.maven\.apache\.org|repo1\.maven\.org|plugins\.gradle\.org|maven-central\.storage-download\.googleapis\.com)/[^']+'.*Received status code (429|50[0234])" "$log"; then
               exit 1
             fi
-            echo "The Android dependency registry is busy. Retrying in $retry_delay seconds."
+            if [[ -z "$mirror_init" ]]; then
+              init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+              mkdir -p "$init_dir"
+              mirror_init=$(mktemp --suffix=.gradle "$init_dir/solar-central-mirror.XXXXXX")
+              cp scripts/ci/android-maven-mirror.gradle "$mirror_init"
+            fi
+            echo "The Android dependency registry is busy. Retrying with the Maven Central mirror in $retry_delay seconds."
             sleep "$retry_delay"
           done
       - name: Retain APK and checksum

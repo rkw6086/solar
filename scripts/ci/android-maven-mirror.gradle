@@ -1,0 +1,26 @@
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+// Google Cloud's Maven Central mirror, used only on Android CI retries.
+def centralMirror = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+
+gradle.settingsEvaluated { settings ->
+    def repositories = settings.pluginManagement.repositories
+    if (repositories.empty) {
+        repositories.gradlePluginPortal()
+    }
+
+    // The Plugin Portal redirects Kotlin's plugin dependencies to Maven Central.
+    def mirror = repositories.maven { url = centralMirror }
+    repositories.remove(mirror)
+    repositories.addFirst(mirror)
+}
+
+gradle.beforeProject { project ->
+    [project.buildscript.repositories, project.repositories].each { repositories ->
+        repositories.withType(MavenArtifactRepository).all { repository ->
+            if (repository.url?.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                repository.url = centralMirror
+            }
+        }
+    }
+}
