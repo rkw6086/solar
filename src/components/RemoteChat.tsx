@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, ArrowUp, Check, ChevronDown, FileText, History, LoaderCircle, Paperclip, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Check, ChevronDown, FileText, GitCompareArrows, History, LoaderCircle, Paperclip, ShieldCheck, Square, X } from "lucide-react";
 import { api } from "../api";
 import { activeTask, errorText } from "../types";
 import type { ChatAttachment, Conversation, Message, SendMessageReceipt, Task, ThreadTask } from "../types";
@@ -31,12 +31,13 @@ interface MobileChatOptions {
   onDetails?: () => void;
   enterToSend: boolean;
 }
-export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobile }: {
+export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpenDiffs, mobile }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   initialThreadId?: string;
   mobile?: MobileChatOptions;
   onBack: () => void;
+  onOpenDiffs?: () => void;
 }) {
   const [desktopThread, setSelectedThread] = useState(initialThreadId);
   const selectedThread = mobile ? mobile.threadId : desktopThread;
@@ -111,6 +112,10 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
           {sprite.relayName && ` · ${sprite.relayName}`}{sprite.hostName && ` · ${sprite.hostName}`}</p>
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>Remote</span>
+      {onOpenDiffs && <button type="button" className="button button-quiet chat-threads-button"
+        title="Review remote project changes" aria-label="Review remote project changes" onClick={onOpenDiffs}>
+        <GitCompareArrows size={16} aria-hidden="true" /><span>Diffs</span>
+      </button>}
       <ThreadTasksPopover key={selectedThread ?? "main"} items={checklistItems ?? null} disabled={!checklistItems} remote mobile={!!mobile}
         ownerName={task => task.spriteId === sprite.spriteId ? sprite.name : hostSprites.find(member => member.spriteId === task.spriteId)?.name}
         taskLink={task => {

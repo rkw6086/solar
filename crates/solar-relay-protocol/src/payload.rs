@@ -29,6 +29,7 @@ pub enum ResourceKind {
     Skills,
     Routines,
     Secrets,
+    Projects,
 }
 
 /// Display information published only inside a host's encrypted discovery response.
@@ -165,6 +166,9 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
+    ProjectDiff {
+        project_id: String,
+    },
     State {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
@@ -224,6 +228,7 @@ impl Payload {
                 | Self::Threads { .. }
                 | Self::RoutineThreads { .. }
                 | Self::SpriteResources { .. }
+                | Self::ProjectDiff { .. }
                 | Self::AttachmentRequest { .. }
                 | Self::FilePart { .. }
                 | Self::Approval { .. }
@@ -246,7 +251,9 @@ impl Payload {
             || !payload.is_sprite_request()
             || matches!(
                 payload,
-                Self::SpriteResources { .. } | Self::RoutineThreads { .. }
+                Self::SpriteResources { .. }
+                    | Self::RoutineThreads { .. }
+                    | Self::ProjectDiff { .. }
             )
         {
             return Err(Error::InvalidPayload);

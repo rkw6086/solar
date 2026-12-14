@@ -16,7 +16,7 @@ use crate::relay_host::RelayHost;
 use crate::{
     AttachmentUpload,
     chat_upload::MAX_ATTACHMENTS,
-    model::{Approval, Conversation, Message, Task},
+    model::{Approval, Conversation, Message, ProjectDiff, Task},
     relay_connections::{RelayConnections, relay_name},
     remote_attention::RemoteAttention,
     validation::{validate_id, validate_text},
@@ -507,6 +507,45 @@ pub(crate) async fn relay_remote_resources(
         )
         .await?;
     state_details(reply, "spriteResources")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteProjectDiff {
+    project_id: String,
+    diff: ProjectDiff,
+}
+
+#[tauri::command]
+pub(crate) async fn relay_remote_project_diff(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+    project_id: String,
+) -> Result<ProjectDiff, String> {
+    require_main(&window)?;
+    validate_id(&project_id)?;
+    let reply = remote
+        .request(
+            &host_id,
+            &sprite_id,
+            Payload::ProjectDiff {
+                project_id: project_id.clone(),
+            },
+        )
+        .await?;
+    let response: RemoteProjectDiff = state_details(reply, "projectDiff")?;
+    if response.project_id != project_id
+        || response
+            .diff
+            .checkouts
+            .iter()
+            .any(|checkout| checkout.sprite_id.as_deref() != Some(&sprite_id))
+    {
+        return Err("The response belongs to a different project or Sprite.".into());
+    }
+    Ok(response.diff)
 }
 
 #[derive(Deserialize, Serialize)]

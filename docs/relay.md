@@ -55,6 +55,8 @@ Paired desktops show shared routines under **Routines**. On phones, tap the Spri
 
 **Secrets** shows references granted to shared Sprites. Values and files stay in the host vault. The host checks the Sprite’s grant when it uses a reference in an approved shell command, including from a remote chat.
 
+The desktop **Projects** page lists projects attached to shared Sprites, and its **Diffs** tab shows current file changes grouped by Sprite. On phones, open the Sprite’s details from its chat and choose **Projects**. A Remote review shows changes in that Sprite’s managed Git checkout or in shared working-folder files that Solar observed the Sprite editing. Refresh the review to see newer edits. Project access and checkout settings are managed on the host.
+
 Use **Team Relay sharing** in a Team’s chat header to pick its Relays. Solar asks before granting access to a private member’s direct chats. The Team’s name, objective, and history are then available to paired devices on that Relay. A Team becomes unavailable through the Relay if any of its members loses access there.
 
 Use **Delete team chat** in Team settings on the host to remove a Team and its conversation history. The host also removes the Team from shared Relay inventories.

@@ -1,6 +1,11 @@
 //! Read-only, per-tool working-tree snapshots. Existing edits are the baseline;
 //! Git's index, HEAD, hooks, and configuration are never changed.
-use crate::{model::FileDiff, store::Store};
+#[cfg(feature = "desktop")]
+use crate::model::ProjectDiff;
+use crate::{
+    model::{CheckoutDiff, FileDiff},
+    store::Store,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,7 +17,6 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-#[cfg(any(feature = "desktop", test))]
 #[path = "project_diff_review.rs"]
 mod review;
 
@@ -117,23 +121,6 @@ impl ProjectDiffObservations {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(feature = "desktop")]
-pub(crate) struct ProjectDiff {
-    is_git: bool,
-    checkouts: Vec<CheckoutDiff>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(any(feature = "desktop", test))]
-struct CheckoutDiff {
-    sprite_id: Option<String>,
-    files: Vec<FileDiff>,
-    truncated: bool,
-}
-
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn get_project_diff(
@@ -179,7 +166,6 @@ async fn working_tree(root: &Path) -> Result<Option<CheckoutDiff>, String> {
     Ok(Some(review::materialize(&root, tree, None, |_| true).await))
 }
 
-#[cfg(any(feature = "desktop", test))]
 async fn tracked_patch(
     root: &Path,
     path: &str,
@@ -216,7 +202,6 @@ async fn tracked_patch(
     Some(bounded_patch(text))
 }
 
-#[cfg(any(feature = "desktop", test))]
 async fn untracked_patch(root: &Path, relative: &Path, label: &str) -> Option<(String, bool)> {
     let bytes = review::read_working_file(root, relative, MAX_FILE).await?;
     let content = std::str::from_utf8(&bytes).ok()?;

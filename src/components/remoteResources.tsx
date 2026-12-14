@@ -3,13 +3,13 @@ import { RefreshCw } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, native } from "../api";
-import { errorText, type Memory, type RemoteSecretReference, type Routine, type Skill } from "../types";
+import { errorText, type Memory, type RemoteProject, type RemoteSecretReference, type Routine, type Skill } from "../types";
 import { memorySpriteIds } from "./memoryScope";
 import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
 import "./remoteSprites.css";
 import "./remoteResources.css";
 
-interface ResourceKinds { memories: Memory; skills: Skill; routines: Routine; secrets: RemoteSecretReference }
+interface ResourceKinds { memories: Memory; skills: Skill; routines: Routine; secrets: RemoteSecretReference; projects: RemoteProject }
 type ResourceKind = keyof ResourceKinds;
 type ResourceTarget = Pick<RemoteSprite, "hostId" | "spriteId">;
 interface ResourcePage<T> { items: T[]; nextCursor?: string }
@@ -26,6 +26,7 @@ function resourceSpriteIds(kind: ResourceKind, item: ResourceKinds[ResourceKind]
   if (kind === "skills" && "instructions" in item && item.scope === "sprite") return item.spriteIds;
   if (kind === "memories" && "content" in item) return memorySpriteIds(item);
   if (kind === "secrets" && "kind" in item && "spriteId" in item) return [item.spriteId];
+  if (kind === "projects" && "source" in item && "spriteId" in item) return [item.spriteId];
   return [];
 }
 
@@ -107,7 +108,7 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
       if (!ids.includes(sprite.spriteId)) continue;
       const keys = ids.map(spriteId => remoteSpriteKey({ hostId: sprite.hostId, spriteId }));
       if (keys.some(key => !available.has(key) || current?.errors.has(key))) continue;
-      const key = JSON.stringify(kind === "secrets" ? [sprite.hostId, sprite.spriteId, item.id] : [sprite.hostId, item.id]);
+      const key = JSON.stringify(kind === "secrets" || kind === "projects" ? [sprite.hostId, sprite.spriteId, item.id] : [sprite.hostId, item.id]);
       items.set(key, { key, item, sprites: keys.map(key => available.get(key)!) });
     }
   }

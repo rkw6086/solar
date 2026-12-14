@@ -140,6 +140,15 @@ fn resource_page<T: Serialize>(
     before: Option<&str>,
     id: impl Fn(&T) -> &str,
 ) -> Result<Value, String> {
+    let (items, next_cursor) = page_items(items, before, id)?;
+    Ok(json!({"kind": "spriteResources", "items": items, "nextCursor": next_cursor}))
+}
+
+pub(crate) fn page_items<T>(
+    items: impl Iterator<Item = T>,
+    before: Option<&str>,
+    id: impl Fn(&T) -> &str,
+) -> Result<(Vec<T>, Option<String>), String> {
     if let Some(cursor) = before {
         validate_id(cursor)?;
     }
@@ -149,8 +158,8 @@ fn resource_page<T: Serialize>(
     items.sort_unstable_by(|left, right| id(right).cmp(id(left)));
     let has_more = items.len() > PAGE_SIZE;
     items.truncate(PAGE_SIZE);
-    let next_cursor = has_more.then(|| id(&items[PAGE_SIZE - 1]));
-    Ok(json!({"kind": "spriteResources", "items": items, "nextCursor": next_cursor}))
+    let next_cursor = has_more.then(|| id(&items[PAGE_SIZE - 1]).to_owned());
+    Ok((items, next_cursor))
 }
 
 #[cfg(test)]

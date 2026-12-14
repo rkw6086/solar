@@ -620,6 +620,7 @@ impl Session {
                                 | Payload::Threads { .. }
                                 | Payload::RoutineThreads { .. }
                                 | Payload::SpriteResources { .. }
+                                | Payload::ProjectDiff { .. }
                                 | Payload::AttachmentRequest { .. }
                         )
                     }

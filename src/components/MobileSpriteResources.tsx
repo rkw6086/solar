@@ -1,14 +1,16 @@
 import { useState } from "react";
-import type { Routine } from "../types";
+import type { RemoteProject, Routine } from "../types";
 import { Modal } from "./Modal";
 import { useMobileDialogHistory } from "./mobileNavigation";
+import { RemoteProjectCard, RemoteProjectDiff } from "./RemoteProjects";
 import { remoteRoutineTitle, RemoteRoutineCard, RemoteRoutineHistory } from "./RemoteRoutines";
 import { RemoteSecretCard } from "./RemoteSecretCard";
 import { remoteResourceSource, RemoteResourceControls, RemoteResourceMarkdown, RemoteResourceSource, useRemoteResources } from "./remoteResources";
 import type { RemoteSprite } from "./remoteSprites";
 
-const sections = { routines: "Routines", memories: "Memories", skills: "Skills", secrets: "Secrets" } as const;
+const sections = { routines: "Routines", memories: "Memories", skills: "Skills", secrets: "Secrets", projects: "Projects" } as const;
 type Section = keyof typeof sections;
+type ResourceDetail = { routine: Routine } | { project: RemoteProject };
 
 export function MobileSpriteResources({ sprite, hostSprites, onClose, onOpenThread }: {
   sprite: RemoteSprite;
@@ -17,29 +19,50 @@ export function MobileSpriteResources({ sprite, hostSprites, onClose, onOpenThre
   onOpenThread: (threadId: string) => void;
 }) {
   const [section, setSection] = useState<Section>("routines");
-  const [routine, setRoutine] = useState<Routine>();
-  const closeHistory = useMobileDialogHistory(!!routine, () => setRoutine(undefined));
+  const [detail, setDetail] = useState<ResourceDetail>();
+  const closeDetail = useMobileDialogHistory(!!detail, () => setDetail(undefined));
 
   return <>
-    <div inert={!!routine}>
+    <div inert={!!detail}>
       <Modal title={`${sprite.name}’s details`} subtitle={remoteResourceSource(sprite)} onClose={onClose}>
         <div className="mobile-sprite-resources">
           <div className="mobile-resource-sections" role="group" aria-label="Shared Sprite details">
             {(Object.keys(sections) as Section[]).map(kind => <button key={kind} type="button"
               className="button button-quiet" aria-pressed={kind === section} onClick={() => setSection(kind)}>{sections[kind]}</button>)}
           </div>
-          {sprite.online ? <MobileResourceFeed key={section} kind={section} sprite={sprite} hostSprites={hostSprites} onBrowse={setRoutine} />
-            : <p className="muted" role="status">Shared details are unavailable while this Sprite is offline.</p>}
+          {!sprite.online ? <p className="muted" role="status">Shared details are unavailable while this Sprite is offline.</p>
+            : section === "projects" ? <MobileProjectFeed sprite={sprite} hostSprites={hostSprites} onReview={project => setDetail({ project })} />
+            : <MobileResourceFeed key={section} kind={section} sprite={sprite} hostSprites={hostSprites} onBrowse={routine => setDetail({ routine })} />}
         </div>
       </Modal>
     </div>
-    {routine && <RemoteRoutineHistory sprite={sprite} routineId={routine.id} title={remoteRoutineTitle(routine)}
-      onClose={() => closeHistory()} onOpen={(_, id) => closeHistory(() => onOpenThread(id))} />}
+    {detail && "routine" in detail && <RemoteRoutineHistory sprite={sprite} routineId={detail.routine.id} title={remoteRoutineTitle(detail.routine)}
+      onClose={() => closeDetail()} onOpen={(_, id) => closeDetail(() => onOpenThread(id))} />}
+    {detail && "project" in detail && <Modal title={sprite.online ? detail.project.name : "Project changes"}
+      subtitle={`Remote · ${sprite.name} · ${remoteResourceSource(sprite)}`} onClose={() => closeDetail()} wide>
+      <div className="mobile-project-review">
+        {sprite.online ? <RemoteProjectDiff project={detail.project} sprite={sprite} />
+          : <p className="muted" role="status">Project changes are unavailable while this Sprite is offline.</p>}
+      </div>
+    </Modal>}
   </>;
 }
 
+function MobileProjectFeed({ sprite, hostSprites, onReview }: {
+  sprite: RemoteSprite;
+  hostSprites: RemoteSprite[];
+  onReview: (project: RemoteProject) => void;
+}) {
+  const feed = useRemoteResources("projects", hostSprites, sprite);
+  return <section aria-label="Remote projects" className="mobile-resource-feed">
+    {!feed.loading && !feed.error && !feed.items.length && <p className="muted">No shared projects for this Sprite.</p>}
+    {feed.items.map(({ key, item }) => <RemoteProjectCard key={key} project={item} sprite={sprite} onReview={() => onReview(item)} />)}
+    <RemoteResourceControls kind="projects" feed={feed} />
+  </section>;
+}
+
 function MobileResourceFeed({ kind, sprite, hostSprites, onBrowse }: {
-  kind: Section;
+  kind: Exclude<Section, "projects">;
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   onBrowse: (routine: Routine) => void;

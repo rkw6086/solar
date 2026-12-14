@@ -62,6 +62,7 @@ import { SpriteRelaySharing } from "./components/SpriteRelaySharing";
 import { SharedFoldersPanel } from "./components/SharedFoldersPanel";
 import { ProjectControls } from "./components/ProjectControls";
 import { ProjectDiffs } from "./components/ProjectDiffs";
+import { RemoteProjectDiffs, RemoteProjects, type RemoteProjectFocus } from "./components/RemoteProjects";
 import { useProjectDiffOverview } from "./useProjectDiffOverview";
 import { SecretsVault } from "./components/SecretsVault";
 import { SkillsPanel } from "./components/SkillsPanel";
@@ -181,6 +182,7 @@ export function App() {
   const [page, setPage] = useState<Page>("home");
   const [projectView, setProjectView] = useState<"projects" | "diffs">("projects");
   const [diffSpriteId, setDiffSpriteId] = useState<string>();
+  const [remoteDiffFocus, setRemoteDiffFocus] = useState<RemoteProjectFocus>();
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<RemoteSprite | null>(null);
   const [selectedRemoteThread, setSelectedRemoteThread] = useState<string>();
@@ -188,6 +190,9 @@ export function App() {
   const remoteSprites = remoteEntries.filter(entry => entry.kind !== "team");
   const remoteTeams = remoteEntries.filter(entry => entry.kind === "team");
   const remoteRoutines = useRemoteResources("routines", page === "routines" ? remoteSprites : []);
+  const projectSprite = remoteDiffFocus && remoteSprites.find(sprite => remoteSpriteKey(sprite) === remoteDiffFocus.spriteKey);
+  const projectDirectory = page === "projects" && (!remoteDiffFocus || projectSprite) ? remoteSprites : [];
+  const remoteProjects = useRemoteResources("projects", projectDirectory, projectSprite);
   const remoteNotices = useRemoteNotifications();
   const remote = selectedRemote && (remoteEntries.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
     ?? { ...selectedRemote, online: false });
@@ -227,7 +232,7 @@ export function App() {
   const selectedDirectOrbit = page === "chat" && currentParticipants.length === 1 ? currentParticipants[0] : undefined;
   const showingDiffs = page === "projects" && projectView === "diffs";
   const diffOverview = useProjectDiffOverview(
-    showingDiffs || (Boolean(selectedDirectOrbit) && data.projects.length > 0),
+    (showingDiffs && !remoteDiffFocus) || (Boolean(selectedDirectOrbit) && data.projects.length > 0),
     showingDiffs ? diffSpriteId : selectedDirectOrbit,
   );
   const chatDiffStats = useMemo(() => {
@@ -414,6 +419,13 @@ export function App() {
   }
   function showSpriteDiffs(spriteId: string) {
     setDiffSpriteId(spriteId);
+    setRemoteDiffFocus(undefined);
+    setProjectView("diffs");
+    go("projects");
+  }
+  function showRemoteDiffs(sprite: RemoteSprite, projectId?: string) {
+    setDiffSpriteId(undefined);
+    setRemoteDiffFocus({ spriteKey: remoteSpriteKey(sprite), projectId });
     setProjectView("diffs");
     go("projects");
   }
@@ -1057,7 +1069,8 @@ export function App() {
             ))}
             {page === "remoteChat" && remote && <RemoteChat key={`${remoteSpriteKey(remote)}:${selectedRemoteThread ?? ""}`}
               sprite={remote} initialThreadId={selectedRemoteThread}
-              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")} />}
+              hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")}
+              onOpenDiffs={remote.kind === "team" || !remote.online ? undefined : () => showRemoteDiffs(remote)} />}
             {page === "projects" && (
               <div className="page-content">
                 <PageHeading
@@ -1073,12 +1086,14 @@ export function App() {
                   </button>
                 </PageHeading>
                 <div className="project-view-tabs" role="group" aria-label="Project views">
-                  <button type="button" aria-pressed={projectView === "projects"} onClick={() => { setProjectView("projects"); setDiffSpriteId(undefined); }}>Projects</button>
+                  <button type="button" aria-pressed={projectView === "projects"} onClick={() => { setProjectView("projects"); setDiffSpriteId(undefined); setRemoteDiffFocus(undefined); }}>Projects</button>
                   <button type="button" aria-pressed={projectView === "diffs"} onClick={() => setProjectView("diffs")}>Diffs</button>
                 </div>
-                {showingDiffs ? (
-                  <ProjectDiffs data={data} {...diffOverview} spriteId={diffSpriteId} onClearSprite={() => setDiffSpriteId(undefined)} />
-                ) : <>
+                {showingDiffs ? <>
+                  {!remoteDiffFocus && <ProjectDiffs data={data} {...diffOverview} spriteId={diffSpriteId} onClearSprite={() => setDiffSpriteId(undefined)} />}
+                  {!diffSpriteId && <RemoteProjectDiffs key={JSON.stringify(remoteDiffFocus ?? null)} feed={remoteProjects}
+                    focus={remoteDiffFocus} onClearFocus={() => setRemoteDiffFocus(undefined)} />}
+                </> : <>
                 {data.projects.length ? (
                   <div className="project-grid">
                     {data.projects.map((project) => (
@@ -1109,7 +1124,7 @@ export function App() {
                       </article>
                     ))}
                   </div>
-                ) : (
+                ) : !remoteProjects.items.length && !remoteProjects.loading ? (
                   <Empty
                     icon={<Folder size={29} />}
                     title="Add your first project"
@@ -1125,7 +1140,8 @@ export function App() {
                   >
                     Use an existing folder on this computer, or give your Sprites a Git repository to check out in their own workspaces.
                   </Empty>
-                )}
+                ) : null}
+                <RemoteProjects feed={remoteProjects} onReview={showRemoteDiffs} />
                 <SharedFoldersPanel data={data} refresh={refresh} />
                 </>}
               </div>

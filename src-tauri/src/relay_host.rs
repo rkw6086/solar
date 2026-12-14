@@ -141,9 +141,11 @@ impl RelayHost {
             }
             Payload::ForSprite { sprite_id, payload } if payload.is_sprite_request() => {
                 validate_id(&sprite_id)?;
-                if let Payload::SpriteResources { kind, before } = *payload {
+                if let Payload::SpriteResources { kind, before } = &*payload
+                    && *kind != ResourceKind::Projects
+                {
                     return self
-                        .sprite_resources(&sprite_id, request_id, kind, before.as_deref())
+                        .sprite_resources(&sprite_id, request_id, *kind, before.as_deref())
                         .map(Some);
                 }
                 if !self.scope()?.permits_sprite(&sprite_id) {
@@ -165,7 +167,9 @@ impl RelayHost {
             Payload::ForTeam { team_id, payload } if payload.is_sprite_request() => {
                 if matches!(
                     *payload,
-                    Payload::SpriteResources { .. } | Payload::RoutineThreads { .. }
+                    Payload::SpriteResources { .. }
+                        | Payload::RoutineThreads { .. }
+                        | Payload::ProjectDiff { .. }
                 ) {
                     return Err("Open the shared Sprite to view its resources.".into());
                 }
@@ -220,6 +224,9 @@ impl RelayHost {
             ResourceKind::Skills => self.engine.relay_skills_page(sprite_id, before, shared)?,
             ResourceKind::Routines => self.engine.relay_routines_page(sprite_id, before)?,
             ResourceKind::Secrets => self.engine.relay_secrets_page(sprite_id, before)?,
+            ResourceKind::Projects => {
+                return Err("Project lists require a direct Sprite request.".into());
+            }
         };
         let sprite = self.engine.orbit(sprite_id)?;
         Ok(state(
@@ -452,6 +459,29 @@ impl RelayHost {
             format!("{}:{sprite_id}", sender.id)
         };
         let response = match payload {
+            Payload::SpriteResources {
+                kind: ResourceKind::Projects,
+                before,
+            } => {
+                let details = self
+                    .engine
+                    .relay_projects_page(sprite_id, before.as_deref())
+                    .await?;
+                if !self.scope()?.permits_sprite(sprite_id) {
+                    return Err("This Sprite is unavailable on this Relay.".into());
+                }
+                state(target, request_id, details)
+            }
+            Payload::ProjectDiff { project_id } => {
+                let details = self
+                    .engine
+                    .relay_project_diff(sprite_id, &project_id)
+                    .await?;
+                if !self.scope()?.permits_sprite(sprite_id) {
+                    return Err("This Sprite is unavailable on this Relay.".into());
+                }
+                state(target, request_id, details)
+            }
             Payload::Ping => Payload::Pong {
                 request_id: request_id.to_owned(),
             },

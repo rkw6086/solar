@@ -15,6 +15,13 @@
 .project-diffs .project-diff-project-body :first-child { margin-top: 0; }
 .project-diffs-empty { display: flex; align-items: center; gap: 12px; margin: 0; padding: 18px; border: 1px solid var(--border); border-radius: 9px; color: #b8c7c5; background: #1a1f23; line-height: 1.6; font-size: 13px; }
 .project-diff-attribution { color: var(--muted); margin: -4px 16px 12px; font-size: 12px; line-height: 1.55; }
+.remote-project-section, .remote-project-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.remote-project-section { margin-top: 22px; }
+.remote-project-section h2 { font-size: 16px; margin: 0; }
+.remote-project-section .remote-resource-controls { margin-top: 0; }
+.remote-project-card .surface-card-title { gap: 8px; flex-wrap: wrap; }
+.remote-project-card .resource-actions { flex-wrap: wrap; }
+.remote-project-files { padding-top: 10px; }
 @media (max-width: 480px) {
   .project-diff-opener { flex-wrap: wrap; }
   .project-diff-opener .review-project-files { font-size: 10px; }

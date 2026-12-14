@@ -1,33 +1,37 @@
 //! Working-tree review for the launcher. Counts do not generate text patches.
+#[cfg(feature = "desktop")]
+use super::ProjectDiffObservations;
 use super::{
     CheckoutDiff, FileDiff, FileFingerprint, MAX_FILE, MAX_FILES, MAX_PATCHES, MAX_SNAPSHOT,
     Observations, bounded_patch, deletion_stamp, git, path_from_bytes, tracked_patch,
     untracked_patch,
 };
 #[cfg(feature = "desktop")]
-use super::{ProjectDiff, ProjectDiffObservations};
-#[cfg(feature = "desktop")]
+use crate::model::Orbit;
 use crate::{
     engine::Engine,
-    model::{Orbit, Project},
+    model::{Project, ProjectDiff},
+    project_location::{git_remote, verify_checkout},
+    sprite_resources::page_items,
+    validation::validate_id,
 };
-#[cfg(feature = "desktop")]
 use futures::{StreamExt, stream};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "desktop")]
+use std::sync::atomic::Ordering;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
 };
-#[cfg(feature = "desktop")]
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    sync::atomic::Ordering,
     time::Duration,
 };
 use tokio::io::AsyncReadExt;
 
-#[cfg(feature = "desktop")]
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(8);
+const RELAY_OVERVIEW_TIMEOUT: Duration = Duration::from_secs(4);
 #[cfg(feature = "desktop")]
 const CACHE_FRESHNESS: Duration = Duration::from_millis(850);
 
@@ -45,12 +49,19 @@ struct Change {
 pub(super) struct Worktree {
     files: BTreeMap<PathBuf, Change>,
     partial: bool,
-    #[cfg(feature = "desktop")]
     index_revision: Option<std::time::SystemTime>,
     remaining_bytes: u64,
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(super) async fn scan(root: &Path) -> Result<Option<Worktree>, String> {
+    scan_visible(root, |_| true).await
+}
+
+async fn scan_visible(
+    root: &Path,
+    visible: impl Fn(&Path) -> bool,
+) -> Result<Option<Worktree>, String> {
     let Some(repository) = git(root, &["rev-parse", "--show-toplevel"]).await else {
         return if root
             .ancestors()
@@ -115,13 +126,12 @@ pub(super) async fn scan(root: &Path) -> Result<Option<Worktree>, String> {
     let mut tree = Worktree {
         files: BTreeMap::new(),
         partial: false,
-        #[cfg(feature = "desktop")]
         index_revision: None,
         remaining_bytes: MAX_SNAPSHOT as u64,
     };
     for (output, staged) in [(staged, true), (unstaged, false)] {
         if let Some(output) = output {
-            tree.partial |= !merge_numstat(&mut tree.files, &output, staged);
+            tree.partial |= !merge_numstat(&mut tree.files, &output, staged, &visible);
         } else {
             tree.partial = true;
         }
@@ -132,6 +142,9 @@ pub(super) async fn scan(root: &Path) -> Result<Option<Worktree>, String> {
                 tree.partial = true;
                 continue;
             };
+            if !visible(&path) {
+                continue;
+            }
             let Some(change) = bounded_change(&mut tree.files, path.clone()) else {
                 tree.partial = true;
                 break;
@@ -151,7 +164,6 @@ pub(super) async fn scan(root: &Path) -> Result<Option<Worktree>, String> {
     } else {
         tree.partial = true;
     }
-    #[cfg(feature = "desktop")]
     if tree.files.values().any(|change| change.staged)
         && let Some(index) = git(root, &["rev-parse", "--git-path", "index"]).await
         && let Some(index) = git_path(&index)
@@ -194,7 +206,12 @@ fn bounded_change(files: &mut BTreeMap<PathBuf, Change>, path: PathBuf) -> Optio
     Some(files.entry(path).or_default())
 }
 
-fn merge_numstat(files: &mut BTreeMap<PathBuf, Change>, output: &[u8], staged: bool) -> bool {
+fn merge_numstat(
+    files: &mut BTreeMap<PathBuf, Change>,
+    output: &[u8],
+    staged: bool,
+    visible: impl Fn(&Path) -> bool,
+) -> bool {
     let mut complete = true;
     for row in records(output) {
         let mut parts = row.splitn(3, |byte| *byte == b'\t');
@@ -208,6 +225,9 @@ fn merge_numstat(files: &mut BTreeMap<PathBuf, Change>, output: &[u8], staged: b
             complete = false;
             continue;
         };
+        if !visible(&path) {
+            continue;
+        }
         let Some(change) = bounded_change(files, path) else {
             return false;
         };
@@ -357,7 +377,6 @@ pub(crate) struct Overview {
     partial: bool,
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OverviewRow {
@@ -378,7 +397,6 @@ pub(super) struct CachedOverview {
     data: Overview,
 }
 
-#[cfg(feature = "desktop")]
 struct CheckoutScope {
     project_id: String,
     sprite_id: Option<String>,
@@ -517,7 +535,6 @@ pub(super) async fn project_overview(
     Ok(overview)
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Default)]
 struct Stats {
     additions: u64,
@@ -527,7 +544,6 @@ struct Stats {
     revision: DefaultHasher,
 }
 
-#[cfg(feature = "desktop")]
 async fn count_rows(
     scope: &CheckoutScope,
     tree: Worktree,
@@ -589,6 +605,216 @@ async fn count_rows(
         })
         .collect();
     (rows, partial)
+}
+
+struct RelayProjectGrants {
+    projects: Vec<Project>,
+    denied: Vec<PathBuf>,
+}
+
+fn same_project(left: &Project, right: &Project) -> bool {
+    left.id == right.id
+        && left.directory == right.directory
+        && left.git_url == right.git_url
+        && left.git_identity == right.git_identity
+}
+
+impl Engine {
+    fn relay_project_grants(&self, sprite_id: &str) -> Result<RelayProjectGrants, String> {
+        let _write = self
+            .orbit_write
+            .lock()
+            .map_err(|_| "Project access is unavailable")?;
+        self.ensure_running()?;
+        let sprite = self.orbit(sprite_id)?;
+        if !sprite.enabled {
+            return Err("This Sprite is unavailable.".into());
+        }
+        let denied = self.denied_project_roots(&[sprite_id.to_owned()])?;
+        let mut projects = self.projects_for_sprites(&[sprite])?;
+        projects.retain(|project| {
+            project.git_url.is_some()
+                || !denied
+                    .iter()
+                    .any(|root| Path::new(&project.directory).starts_with(root))
+        });
+        Ok(RelayProjectGrants { projects, denied })
+    }
+
+    pub async fn relay_projects_page(
+        &self,
+        sprite_id: &str,
+        before: Option<&str>,
+    ) -> Result<Value, String> {
+        let RelayProjectGrants { projects, denied } = self.relay_project_grants(sprite_id)?;
+        let (page, next_cursor) = page_items(projects.into_iter(), before, |project| &project.id)?;
+        let observed = super::ProjectDiffObservations::load(&self.store)?;
+        let sprites = BTreeSet::from([sprite_id.to_owned()]);
+        let mut summaries = BTreeMap::new();
+        {
+            let scans = stream::iter(page.clone())
+                .map(|project| {
+                    let (observed, sprites, denied) = (&observed, &sprites, &denied);
+                    async move {
+                        if project.git_url.is_none()
+                            && !observed.iter().any(|(path, item)| {
+                                item.sprite_id == sprite_id && path.starts_with(&project.directory)
+                            })
+                        {
+                            return None;
+                        }
+                        let (scope, tree) =
+                            relay_worktree(self, &project, sprite_id, observed, sprites, denied)
+                                .await
+                                .ok()??;
+                        let (rows, _) =
+                            count_rows(&scope, tree, Some(sprite_id), observed, sprites).await;
+                        rows.into_iter().next()
+                    }
+                })
+                .buffer_unordered(4);
+            tokio::pin!(scans);
+            let deadline = tokio::time::Instant::now() + RELAY_OVERVIEW_TIMEOUT;
+            while let Ok(Some(row)) = tokio::time::timeout_at(deadline, scans.next()).await {
+                if let Some(row) = row {
+                    summaries.insert(row.project_id.clone(), row);
+                }
+            }
+        }
+        let current = self.relay_project_grants(sprite_id)?;
+        if denied != current.denied {
+            summaries.clear();
+        }
+        let items: Vec<_> = page.iter().filter_map(|project| {
+            let project = current.projects.iter().find(|candidate| same_project(project, candidate))?;
+            let mut item = json!({
+                "id": project.id, "spriteId": sprite_id, "name": project.name,
+                "source": if project.git_url.is_some() { "git" } else { "folder" },
+            });
+            if let Some(row) = summaries.remove(&project.id) {
+                item["diff"] = json!({
+                    "additions": row.additions, "deletions": row.deletions, "fileCount": row.file_count,
+                    "truncated": row.truncated, "revision": row.revision,
+                });
+            }
+            Some(item)
+        }).collect();
+        Ok(json!({"kind": "spriteResources", "items": items, "nextCursor": next_cursor}))
+    }
+
+    pub async fn relay_project_diff(
+        &self,
+        sprite_id: &str,
+        project_id: &str,
+    ) -> Result<Value, String> {
+        validate_id(project_id)?;
+        let RelayProjectGrants { projects, denied } = self.relay_project_grants(sprite_id)?;
+        let project = projects
+            .into_iter()
+            .find(|project| project.id == project_id)
+            .ok_or("This project is unavailable to the shared Sprite.")?;
+        let observed = super::ProjectDiffObservations::load(&self.store)?;
+        let sprites = BTreeSet::from([sprite_id.to_owned()]);
+        let mut diff = ProjectDiff {
+            is_git: project.git_url.is_some(),
+            checkouts: Vec::new(),
+        };
+        let operation = async {
+            let Some((scope, tree)) =
+                relay_worktree(self, &project, sprite_id, &observed, &sprites, &denied).await?
+            else {
+                return Ok::<_, String>(None);
+            };
+            let mut checkout = materialize(&scope.root, tree, scope.sprite_id, |_| true).await;
+            let redactor = self.vault.redactor()?;
+            for file in &mut checkout.files {
+                redactor.scrub(&mut file.path);
+                redactor.scrub(&mut file.patch);
+                let (bounded, trimmed) = bounded_patch(std::mem::take(&mut file.patch));
+                file.patch = bounded;
+                file.truncated |= trimmed;
+            }
+            Ok(Some(checkout))
+        };
+        if let Some(checkout) = tokio::time::timeout(REVIEW_TIMEOUT, operation)
+            .await
+            .map_err(|_| "Reading project changes timed out. Try refreshing the preview.")??
+        {
+            diff.is_git = true;
+            diff.checkouts.push(checkout);
+        }
+        let current = self.relay_project_grants(sprite_id)?;
+        if current.denied != denied
+            || !current
+                .projects
+                .iter()
+                .any(|candidate| same_project(candidate, &project))
+        {
+            return Err(
+                "Project access changed. Refresh the Sprite’s projects and try again.".into(),
+            );
+        }
+        self.project_directory_for_sprite(&project, sprite_id)
+            .map_err(
+                |_| "The project folder changed on the host. Refresh the preview and try again.",
+            )?;
+        Ok(json!({"kind": "projectDiff", "projectId": project_id, "diff": diff}))
+    }
+}
+
+async fn relay_worktree(
+    engine: &Engine,
+    project: &Project,
+    sprite_id: &str,
+    observed: &Observations,
+    sprites: &BTreeSet<String>,
+    denied: &[PathBuf],
+) -> Result<Option<(CheckoutScope, Worktree)>, String> {
+    let root = engine
+        .project_directory_for_sprite(project, sprite_id)
+        .map_err(|_| "The project folder is unavailable on the host.")?;
+    if denied.iter().any(|path| root.starts_with(path)) {
+        return Err("This project is unavailable to the shared Sprite.".into());
+    }
+    if let Some(url) = project.git_url.as_deref() {
+        if !root.is_dir() {
+            return Ok(None);
+        }
+        let identity = git_remote(url)?.identity;
+        let checkout = root.clone();
+        tokio::task::spawn_blocking(move || verify_checkout(&checkout, &identity))
+            .await
+            .map_err(|_| "Could not verify the host’s project checkout.")??;
+    }
+    let Some(mut tree) = scan_visible(&root, |relative| {
+        !denied
+            .iter()
+            .any(|path| root.join(relative).starts_with(path))
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    if project.git_url.is_none() {
+        let mut selected = BTreeSet::new();
+        let mut remaining = tree.remaining_bytes;
+        for (path, change) in &tree.files {
+            if owner_for_file(&root, path, change, observed, sprites, &mut remaining).await
+                == Some(sprite_id)
+            {
+                selected.insert(path.clone());
+            }
+        }
+        tree.files.retain(|path, _| selected.contains(path));
+    }
+    Ok(Some((
+        CheckoutScope {
+            root,
+            project_id: project.id.clone(),
+            sprite_id: Some(sprite_id.to_owned()),
+        },
+        tree,
+    )))
 }
 
 #[cfg(feature = "desktop")]
@@ -847,5 +1073,237 @@ mod tests {
         assert_eq!(details.files[0].path, "inside");
         assert!(details.files[0].patch.contains("+inside"));
         assert!(!details.files[0].patch.contains("outside"));
+    }
+
+    fn add_review_sprites(engine: &Engine) {
+        crate::test_support::add_assistant(engine);
+        let mut other = engine.orbit("assistant").unwrap();
+        other.id = "other".into();
+        other.name = "Other Sprite".into();
+        engine.save_orbit(other).unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_local_project_previews_follow_current_grants_and_attribution() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        let restricted = repo.join("restricted");
+        let unrelated = root.join("unrelated");
+        tokio::fs::create_dir_all(&restricted).await.unwrap();
+        tokio::fs::create_dir(&unrelated).await.unwrap();
+        let engine = Engine::open_headless(root.join("solar")).unwrap();
+        add_review_sprites(&engine);
+        // These are distinct approved folders before their parent becomes a Git repo.
+        for (id, path) in [
+            ("whole", &repo),
+            ("nested", &restricted),
+            ("unrelated", &unrelated),
+        ] {
+            engine
+                .save_project(Project {
+                    id: id.into(),
+                    name: String::new(),
+                    directory: path.to_str().unwrap().into(),
+                    description: String::new(),
+                    git_url: None,
+                    git_identity: None,
+                })
+                .unwrap();
+        }
+        for (project, sprite) in [
+            ("whole", "assistant"),
+            ("nested", "assistant"),
+            ("whole", "other"),
+            ("unrelated", "other"),
+        ] {
+            engine
+                .set_project_sprite_access(project, sprite, true)
+                .unwrap();
+        }
+
+        run_git(&repo, &["init", "-q"]).await;
+        for name in [
+            "owned.txt",
+            "other.txt",
+            "manual.txt",
+            "restricted/nested.txt",
+        ] {
+            tokio::fs::write(repo.join(name), "baseline\n")
+                .await
+                .unwrap();
+        }
+        run_git(&repo, &["add", "."]).await;
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Solar",
+                "-c",
+                "user.email=solar@example.invalid",
+                "commit",
+                "-qm",
+                "baseline",
+            ],
+        )
+        .await;
+        for (sprite, files) in [
+            (
+                "assistant",
+                &[
+                    ("owned.txt", "assistant edit\n"),
+                    ("restricted/nested.txt", "restricted edit\n"),
+                ][..],
+            ),
+            ("other", &[("other.txt", "other Sprite edit\n")][..]),
+        ] {
+            let snapshot = GitSnapshot::capture_scoped(
+                &engine.workspace(sprite).unwrap(),
+                std::slice::from_ref(&repo),
+                &[],
+            )
+            .await;
+            for (path, content) in files {
+                tokio::fs::write(repo.join(path), content).await.unwrap();
+            }
+            let (_, observed) = snapshot.finish_with_changes(|_| {}).await;
+            assert_eq!(observed.len(), files.len());
+            engine
+                .project_diff_observations
+                .record(sprite, observed, &engine.store)
+                .unwrap();
+        }
+        tokio::fs::write(repo.join("manual.txt"), "unattributed edit\n")
+            .await
+            .unwrap();
+        engine
+            .set_project_sprite_access("nested", "assistant", false)
+            .unwrap();
+
+        let catalog = engine.relay_projects_page("assistant", None).await.unwrap();
+        let projects = catalog["items"].as_array().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0]["id"], "whole");
+        assert_eq!(projects[0]["spriteId"], "assistant");
+        assert_eq!(projects[0]["source"], "folder");
+        assert_eq!(projects[0]["diff"]["fileCount"], 1);
+        assert!(projects[0].get("directory").is_none());
+        let other_catalog = engine.relay_projects_page("other", None).await.unwrap();
+        assert!(
+            other_catalog["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "unrelated" && item.get("diff").is_none())
+        );
+
+        for (sprite, path, addition) in [
+            ("assistant", "owned.txt", "+assistant edit"),
+            ("other", "other.txt", "+other Sprite edit"),
+        ] {
+            let preview = engine.relay_project_diff(sprite, "whole").await.unwrap();
+            assert_eq!(preview["diff"]["checkouts"][0]["spriteId"], sprite);
+            let files = preview["diff"]["checkouts"][0]["files"].as_array().unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0]["path"], path);
+            assert!(files[0]["patch"].as_str().unwrap().contains(addition));
+        }
+        for project in ["nested", "unrelated"] {
+            assert!(
+                engine
+                    .relay_project_diff("assistant", project)
+                    .await
+                    .is_err()
+            );
+        }
+        engine
+            .set_project_sprite_access("whole", "assistant", false)
+            .unwrap();
+        assert_eq!(
+            engine.relay_projects_page("assistant", None).await.unwrap()["items"],
+            json!([])
+        );
+        assert!(
+            engine
+                .relay_project_diff("assistant", "whole")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_git_project_reviews_only_the_selected_verified_checkout() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(directory.path().join("solar")).unwrap();
+        add_review_sprites(&engine);
+        let origin = "https://example.invalid/solar/fictional.git";
+        let project = engine
+            .save_project(Project {
+                id: "managed".into(),
+                name: String::new(),
+                directory: String::new(),
+                description: String::new(),
+                git_url: Some(origin.into()),
+                git_identity: None,
+            })
+            .unwrap();
+        for sprite in ["assistant", "other"] {
+            engine
+                .set_project_sprite_access(&project.id, sprite, true)
+                .unwrap();
+            let checkout = engine
+                .project_directory_for_sprite(&project, sprite)
+                .unwrap();
+            tokio::fs::create_dir_all(&checkout).await.unwrap();
+            run_git(&checkout, &["init", "-q"]).await;
+            run_git(&checkout, &["remote", "add", "origin", origin]).await;
+            let filename = format!("{sprite}.txt");
+            tokio::fs::write(checkout.join(&filename), format!("{sprite} edits\n"))
+                .await
+                .unwrap();
+        }
+
+        for sprite in ["assistant", "other"] {
+            let catalog = engine.relay_projects_page(sprite, None).await.unwrap();
+            let item = &catalog["items"][0];
+            assert_eq!(item["source"], "git");
+            assert_eq!(item["diff"]["fileCount"], 1);
+            assert!(item.get("gitUrl").is_none());
+            assert!(item.get("directory").is_none());
+            let result = engine
+                .relay_project_diff(sprite, &project.id)
+                .await
+                .unwrap();
+            let checkout = &result["diff"]["checkouts"][0];
+            assert_eq!(checkout["spriteId"], sprite);
+            let files = checkout["files"].as_array().unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0]["path"], format!("{sprite}.txt"));
+            assert!(
+                files[0]["patch"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("+{sprite} edits"))
+            );
+        }
+        let checkout = engine
+            .project_directory_for_sprite(&project, "assistant")
+            .unwrap();
+        run_git(
+            &checkout,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://example.invalid/solar/other.git",
+            ],
+        )
+        .await;
+        assert!(
+            engine
+                .relay_project_diff("assistant", &project.id)
+                .await
+                .is_err()
+        );
     }
 }

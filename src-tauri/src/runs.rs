@@ -2386,20 +2386,7 @@ impl Engine {
     }
 
     fn accessible_projects(&self, ctx: &RunContext) -> Result<Vec<Project>, String> {
-        let participants = self.scope_orbits(ctx)?;
-        let projects = self.store.list::<Project>("projects")?;
-        let denied = self.current_project_denials(&projects)?;
-        Ok(projects
-            .into_iter()
-            .filter(|project| {
-                participants.iter().all(|orbit| {
-                    orbit.project_ids.contains(&project.id)
-                        && !denied
-                            .iter()
-                            .any(|item| item.project_id == project.id && item.sprite_id == orbit.id)
-                })
-            })
-            .collect())
+        self.projects_for_sprites(&self.scope_orbits(ctx)?)
     }
 
     fn skill_audience(&self, ctx: &RunContext) -> Result<(Vec<String>, Vec<String>), String> {

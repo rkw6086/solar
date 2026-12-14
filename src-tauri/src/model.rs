@@ -150,6 +150,21 @@ pub struct FileDiff {
     pub truncated: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectDiff {
+    pub(crate) is_git: bool,
+    pub(crate) checkouts: Vec<CheckoutDiff>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CheckoutDiff {
+    pub(crate) sprite_id: Option<String>,
+    pub(crate) files: Vec<FileDiff>,
+    pub(crate) truncated: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolActivity {

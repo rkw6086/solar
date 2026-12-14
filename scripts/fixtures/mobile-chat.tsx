@@ -27,6 +27,7 @@ async function run() {
   let paired = false, online = true, approvals = true, serial = 0;
   const at = "2026-12-10T11:00:00.000Z";
   const code = "<b>Plain & safe</b>";
+  const projectPatch = `@@ -1 +1 @@\n-old line\n+<b data-untrusted>${"new line ".repeat(120)}</b>\n`;
   const callbacks = new Map(), listeners = new Map();
   function emit(event: string, payload: unknown) {
     for (const [id,name] of listeners) if (name === event) callbacks.get(id)?.({ event,id,payload });
@@ -57,6 +58,13 @@ async function run() {
           {id:"publish",name:"PUBLISH_TOKEN",kind:"text",spriteId:"same/id",value:"test-secret-value"},
           {id:"signing",name:"SIGNING_FILE",kind:"file",spriteId:"same/id",fileName:"private-file.fixture",dataBase64:"dGVzdC1maWxl"},
           {id:"private",name:"OTHER_TOKEN",kind:"text",spriteId:"zephyr"}]};
+        if (args.kind === "projects") return {items:[
+          {id:"field-notes",name:"Field notes",source:"git",spriteId:"same/id",diff:{additions:1,deletions:1,fileCount:1,truncated:false},directory:"/private/field-notes"},
+          {id:"zephyr-project",name:"Another Sprite’s project",source:"folder",spriteId:"zephyr"}]};
+      }
+      if (command === "relay_remote_project_diff") {
+        if (args.hostId !== "office" || args.spriteId !== "same/id" || args.projectId !== "field-notes") throw new Error("Wrong mobile project diff route");
+        return {isGit:true,checkouts:[{spriteId:"same/id",files:[{path:"notes.md",patch:projectPatch,truncated:false}],truncated:false}]};
       }
       if (command === "relay_remote_threads") {
         const thread = {spriteIds:["same/id"],leadSpriteId:"same/id",createdAt:at};
@@ -168,6 +176,22 @@ async function run() {
   expect(calls.some(call=>call.command==="relay_remote_resources" && call.args.kind==="secrets" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Secrets did not use the selected Sprite and host");
   expect(document.querySelectorAll(".remote-secret-card .remote-sprite-badge").length===2 &&
     !["test-secret-value","private-file.fixture","dGVzdC1maWxl","OTHER_TOKEN"].some(text=>words().includes(text)),"Mobile revealed secret contents or an ungranted reference");
+  click(button("Projects"));
+  const projectCard=await wait(()=>find(".remote-project-card"),"Assigned remote project was unavailable");
+  expect(projectCard.textContent?.includes("Field notes") && projectCard.querySelector(".remote-sprite-badge")?.textContent==="Remote" &&
+    !words().includes("Another Sprite’s project") && !words().includes("/private/field-notes"),"Mobile revealed another Sprite's project or its host path");
+  expect(!calls.some(call=>call.command==="relay_remote_project_diff"),"Mobile loaded a patch before review was requested");
+  const reviewButton=await wait(()=>button("Review changes in Field notes"),"Remote project lacks an accessible review action");
+  reviewButton.focus(); click(reviewButton);
+  const diffFile=await wait(()=>find(".mobile-project-review .tool-file-diff summary"),"Mobile project review did not load the patch");
+  expect(calls.some(call=>call.command==="relay_remote_project_diff" && call.args.hostId==="office" && call.args.spriteId==="same/id" && call.args.projectId==="field-notes"),"Project diff lost its Relay, Sprite, or project identity");
+  click(diffFile);
+  const patch=await wait(()=>find('.mobile-project-review pre[aria-label="Changes in notes.md"]'),"Mobile patch did not open the selected file");
+  expect(patch.textContent?.includes("+<b data-untrusted>") && !patch.querySelector("[data-untrusted]"),"Mobile patch rendered active markup");
+  expect(patch.scrollWidth>patch.clientWidth,`Long patch lines should scroll (${patch.scrollWidth}/${patch.clientWidth})`);
+  expect(diffFile.getBoundingClientRect().height>=44,`Patch file opener was too small (${diffFile.getBoundingClientRect().height})`);
+  history.back();
+  await wait(()=>!find(".mobile-project-review") && document.activeElement===reviewButton,"Back from a project diff did not return focus to its project");
   history.back();
   await wait(()=>!dialog() && document.activeElement===detailsButton,"Closing Sprite details did not restore chat focus");
   expect(location.hash===chatHash && detailsDraft.value==="Keep this draft","Browsing Sprite details lost the active chat or draft");

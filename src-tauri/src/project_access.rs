@@ -16,6 +16,22 @@ use tokio_util::sync::CancellationToken;
 const DENIALS: &str = "project_denials";
 
 impl Engine {
+    pub(crate) fn projects_for_sprites(&self, sprites: &[Orbit]) -> Result<Vec<Project>, String> {
+        let projects = self.store.list::<Project>("projects")?;
+        let denied = self.current_project_denials(&projects)?;
+        Ok(projects
+            .into_iter()
+            .filter(|project| {
+                sprites.iter().all(|sprite| {
+                    sprite.project_ids.contains(&project.id)
+                        && !denied.iter().any(|entry| {
+                            entry.project_id == project.id && entry.sprite_id == sprite.id
+                        })
+                })
+            })
+            .collect())
+    }
+
     pub(crate) fn prepare_project(&self, mut project: Project) -> Result<Project, String> {
         if project.id.is_empty() {
             project.id = id();

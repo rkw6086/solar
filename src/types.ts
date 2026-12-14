@@ -213,6 +213,20 @@ export interface RemoteSecretReference {
   spriteId: string;
 }
 
+export interface RemoteProject {
+  id: string;
+  spriteId: string;
+  name: string;
+  source: "folder" | "git";
+  diff?: {
+    additions: number;
+    deletions: number;
+    fileCount: number;
+    truncated: boolean;
+    revision?: string;
+  };
+}
+
 export interface Settings {
   busyMessageMode?: BusyMessageMode;
   autoResumeCancelled?: boolean;

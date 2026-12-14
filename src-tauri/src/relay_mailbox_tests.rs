@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     engine::Engine,
-    model::{Approval, AttentionItem, Routine, Task, now},
+    model::{Approval, AttentionItem, Project, Routine, Task, now},
     test_support::add_assistant,
 };
 use solar_relay_client::{Relay, Trust};
@@ -42,6 +42,21 @@ pub(crate) async fn verify_pairing_mailboxes(
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
     add_assistant(&viewer_engine);
     let viewer_thread = viewer_engine.open_main_thread("assistant").unwrap();
+    let folder = root.join("Review fixtures");
+    std::fs::create_dir(&folder).unwrap();
+    viewer_engine
+        .save_project(Project {
+            id: "review-fixtures".into(),
+            name: String::new(),
+            directory: folder.to_str().unwrap().into(),
+            description: "Host notes".into(),
+            git_url: None,
+            git_identity: None,
+        })
+        .unwrap();
+    viewer_engine
+        .set_project_sprite_access("review-fixtures", "assistant", true)
+        .unwrap();
     viewer_engine
         .save_routine(Routine {
             id: "test-routine".into(),
@@ -211,6 +226,36 @@ pub(crate) async fn verify_pairing_mailboxes(
         .unwrap();
         assert!(matches!(run, Payload::State { details, .. }
             if details["checklistItems"][0]["title"] == "Review the recap"));
+
+        stage.set("shared project catalog and scoped diff requests");
+        let (projects, diff) = tokio::try_join!(
+            sprite_call(
+                &owner,
+                &viewer_peer,
+                "assistant",
+                Payload::SpriteResources {
+                    kind: ResourceKind::Projects,
+                    before: None
+                }
+            ),
+            sprite_call(
+                &owner,
+                &viewer_peer,
+                "assistant",
+                Payload::ProjectDiff {
+                    project_id: "review-fixtures".into()
+                }
+            ),
+        )
+        .unwrap();
+        assert!(
+            matches!(projects, Payload::State { details, .. } if details["items"] == serde_json::json!([{
+                "id": "review-fixtures", "spriteId": "assistant", "name": "Review fixtures", "source": "folder",
+            }]))
+        );
+        assert!(
+            matches!(diff, Payload::State { details, .. } if details["projectId"] == "review-fixtures" && details["diff"]["isGit"] == false)
+        );
 
         stage.set("approval notification after local dismissal");
         let approval = Approval {

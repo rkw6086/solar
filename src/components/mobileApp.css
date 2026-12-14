@@ -176,7 +176,10 @@
 .mobile-sprite-resources { container: sprite-resources / inline-size; padding: 14px 16px 18px; }
 .mobile-resource-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-bottom: 16px; }
 @container sprite-resources (min-width: 300px) {
-  .mobile-resource-sections { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .mobile-resource-sections { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container sprite-resources (min-width: 470px) {
+  .mobile-resource-sections { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 .mobile-resource-sections .button { min-height: 44px; justify-content: center; padding-inline: 4px; }
 .mobile-resource-sections [aria-pressed="true"] { border-color: var(--border); background: var(--surface-hover); color: var(--accent); }
@@ -190,5 +193,9 @@
 .mobile-resource-card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
 .mobile-resource-card summary { align-content: center; min-height: 44px; overflow-wrap: anywhere; cursor: pointer; }
 .mobile-resource-card .routine-markdown { overflow-wrap: anywhere; }
+.mobile-project-review { padding: 14px 16px 18px; min-width: 0; }
+.mobile-project-review .button, .mobile-project-review .tool-file-diff summary { min-height: 44px; }
+.mobile-project-review .tool-file-diff summary, .mobile-project-review .tool-file-diff pre { font-size: 12px; }
+.mobile-project-review .tool-file-diff pre { max-height: min(340px, 50dvh); overscroll-behavior-inline: contain; }
 
 .mobile-attention h2 { display: flex; align-items: center; gap: 7px; color: var(--accent); }

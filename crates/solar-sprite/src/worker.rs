@@ -274,7 +274,7 @@ impl Worker {
                     &envelope.id,
                     "The Sprite received this request but could not confirm its result. Check the current conversation or task state before retrying.",
                 )),
-                Receipt::New => match self.handle(&envelope, payload) {
+                Receipt::New => match self.handle(&envelope, payload).await {
                     Ok(result) => result,
                     Err(error) => Some(error_response(&envelope.id, &error.to_string())),
                 },
@@ -457,7 +457,7 @@ impl Worker {
         ))
     }
 
-    fn handle(&mut self, envelope: &Envelope, payload: Payload) -> Result<Option<Payload>> {
+    async fn handle(&mut self, envelope: &Envelope, payload: Payload) -> Result<Option<Payload>> {
         let id = &envelope.id;
         let reply = match payload {
             Payload::Ping => Payload::Pong {
@@ -544,8 +544,21 @@ impl Worker {
                     ResourceKind::Secrets => {
                         self.engine.relay_secrets_page(sprite_id, before.as_deref())
                     }
+                    ResourceKind::Projects => {
+                        self.engine
+                            .relay_projects_page(sprite_id, before.as_deref())
+                            .await
+                    }
                 }
                 .map_err(as_error)?;
+                self.state(Some(id.clone()), details)
+            }
+            Payload::ProjectDiff { project_id } => {
+                let details = self
+                    .engine
+                    .relay_project_diff(&self.sprite.id, &project_id)
+                    .await
+                    .map_err(as_error)?;
                 self.state(Some(id.clone()), details)
             }
             Payload::Chat {
