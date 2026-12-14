@@ -1,5 +1,7 @@
 use super::{Store, private_connection};
 use crate::model::Conversation;
+#[cfg(any(feature = "desktop", test))]
+use crate::{model::Task, store::query_document};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 const OLD_ROUTINE: &str = "kind='conversations'
@@ -10,6 +12,109 @@ const OLD_ROUTINE: &str = "kind='conversations'
          julianday(json_extract(data,'$.renamedAt')) <= julianday(?1))";
 
 impl Store {
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn delete_team_threads(
+        &self,
+        team_id: &str,
+        task_is_active: impl Fn(&str) -> bool,
+        clear_files: impl FnOnce(&[String]) -> Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let state = &mut *state;
+        let main = state
+            .main
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let row = query_document(&main, "conversations", team_id)?.ok_or("Team chat not found")?;
+        let team: Conversation = serde_json::from_str(&row.data).map_err(|e| e.to_string())?;
+        if !team.is_team() {
+            return Err("Only a Team chat can be deleted here.".into());
+        }
+        let rows: Vec<String> = main
+            .prepare("WITH RECURSIVE related(id) AS (
+                SELECT ?1 UNION
+                SELECT c.id FROM documents c JOIN related r
+                ON json_extract(c.data,'$.parentConversationId')=r.id WHERE c.kind='conversations'
+              ) SELECT data FROM documents WHERE kind='conversations' AND id IN (SELECT id FROM related)")
+            .and_then(|mut statement| statement.query_map([team_id], |row| row.get(0))?.collect())
+            .map_err(|e| e.to_string())?;
+        let mut threads = Vec::new();
+        let mut owners = std::collections::BTreeSet::new();
+        let mut task_query = main
+            .prepare("SELECT data FROM documents WHERE kind='tasks' AND json_extract(data,'$.conversationId')=?1")
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let thread: Conversation = serde_json::from_str(&row).map_err(|e| e.to_string())?;
+            owners.extend(thread.sprite_ids);
+            let tasks: Vec<String> = task_query
+                .query_map([&thread.id], |row| row.get(0))
+                .and_then(|rows| rows.collect())
+                .map_err(|e| e.to_string())?;
+            let mut task_ids = Vec::new();
+            for data in tasks {
+                let task: Task = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+                if task_is_active(&task.id)
+                    || !matches!(
+                        task.status.as_str(),
+                        "completed" | "failed" | "cancelled" | "interrupted"
+                    )
+                {
+                    return Err(
+                        "Stop or finish the Team’s active work before deleting the chat.".into(),
+                    );
+                }
+                owners.insert(task.sprite_id);
+                task_ids.push(task.id);
+            }
+            threads.push((thread.id, task_ids));
+        }
+        drop(task_query);
+
+        // Former members can still own private context for a deleted Team's threads.
+        if let Some(profile) = &state.profile {
+            for sprite in &owners {
+                if profile.locations().contains_key(sprite) {
+                    private_connection(profile, &mut state.orbit_dbs, sprite)?;
+                }
+            }
+        }
+        let owners: Vec<String> = owners.into_iter().collect();
+        let mut private = Vec::new();
+        for (sprite, db) in &mut state.orbit_dbs {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            for (id, tasks) in &threads {
+                remove_transcript(
+                    &tx,
+                    id,
+                    std::slice::from_ref(sprite),
+                    tasks.iter().map(String::as_str),
+                )?;
+            }
+            private.push(tx);
+        }
+        for (id, tasks) in &threads {
+            remove_transcript(&main, id, &owners, tasks.iter().map(String::as_str))?;
+            remove_thread_documents(&main, id)?;
+            for task in tasks {
+                main.execute(
+                    "DELETE FROM documents WHERE kind='stop_requests' AND id=?1",
+                    [task],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        let ids: Vec<String> = threads.into_iter().map(|(id, _)| id).collect();
+        clear_files(&ids)?;
+        // Keep Team metadata until cleanup has succeeded so an interrupted deletion can be retried.
+        for tx in private {
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        main.commit().map_err(|e| e.to_string())?;
+        Ok(ids)
+    }
+
     pub(crate) fn old_routine_thread_ids(&self, cutoff: &str) -> Result<Vec<String>, String> {
         let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let sql = format!("SELECT id FROM documents WHERE {OLD_ROUTINE}");
@@ -86,22 +191,14 @@ impl Store {
                 private.push((sprite, tx));
             }
         }
+        let task_ids = || tasks.iter().map(|(task, _)| task.as_str());
         for (sprite, tx) in &private {
-            remove_transcript(tx, id, std::slice::from_ref(*sprite), &tasks)?;
+            remove_transcript(tx, id, std::slice::from_ref(*sprite), task_ids())?;
         }
         // Commit the thread record last: cleanup can be retried after an I/O
         // failure without leaving unreachable attachments or private records.
-        remove_transcript(&main, id, &chat.sprite_ids, &tasks)?;
-        main.execute(
-            "DELETE FROM documents WHERE kind='tasks' AND json_extract(data,'$.conversationId')=?1",
-            [id],
-        )
-        .map_err(|e| e.to_string())?;
-        main.execute(
-            "DELETE FROM documents WHERE kind='conversations' AND id=?1",
-            [id],
-        )
-        .map_err(|e| e.to_string())?;
+        remove_transcript(&main, id, &chat.sprite_ids, task_ids())?;
+        remove_thread_documents(&main, id)?;
         clear_files()?;
         for (_, tx) in private {
             tx.commit().map_err(|e| e.to_string())?;
@@ -152,11 +249,11 @@ fn has_remaining_activity(db: &Connection, id: &str, cutoff: &str) -> Result<boo
     .map_err(|e| e.to_string())
 }
 
-fn remove_transcript(
+fn remove_transcript<'a>(
     db: &Connection,
     id: &str,
     members: &[String],
-    tasks: &[(String, bool)],
+    tasks: impl Iterator<Item = &'a str>,
 ) -> Result<(), String> {
     for statement in [
         "DELETE FROM messages WHERE conversation_id=?1",
@@ -171,10 +268,24 @@ fn remove_transcript(
         db.execute("DELETE FROM documents WHERE kind IN ('history','history_origin','last_user') AND id=?1",
             [format!("{id}_{sprite}")]).map_err(|e| e.to_string())?;
     }
-    for (task, _) in tasks {
+    for task in tasks {
         db.execute("DELETE FROM documents WHERE kind='runs' AND id=?1", [task])
             .map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+fn remove_thread_documents(db: &Connection, id: &str) -> Result<(), String> {
+    db.execute(
+        "DELETE FROM documents WHERE kind='tasks' AND json_extract(data,'$.conversationId')=?1",
+        [id],
+    )
+    .map_err(|e| e.to_string())?;
+    db.execute(
+        "DELETE FROM documents WHERE kind='conversations' AND id=?1",
+        [id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -272,6 +383,100 @@ mod tests {
             .get::<Conversation>("conversations", id)
             .unwrap()
             .is_some()
+    }
+
+    #[test]
+    fn delete_team_chat_removes_its_threads_without_affecting_other_chats() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        test_support::add_assistant(&engine);
+        let mut second = engine.orbit("assistant").unwrap();
+        second.id = "second".into();
+        second.name = "Second".into();
+        engine.save_orbit(second).unwrap();
+        for (id, group) in [("team", true), ("delegated", false), ("private", false)] {
+            seed_chat(&engine, id, false, group);
+            seed_message(&engine, id, 1);
+            let attachments = root.path().join("attachments").join(id);
+            fs::create_dir_all(&attachments).unwrap();
+            fs::write(attachments.join("sample"), "attached file").unwrap();
+        }
+        let mut child = engine
+            .store
+            .get::<Conversation>("conversations", "delegated")
+            .unwrap()
+            .unwrap();
+        child.parent_conversation_id = Some("team".into());
+        engine
+            .store
+            .put("conversations", &child.id, &child)
+            .unwrap();
+        seed_task(&engine, "delegated", "running", 1);
+        assert!(
+            engine
+                .delete_team_chat("team")
+                .unwrap_err()
+                .contains("active work")
+        );
+        assert!(exists(&engine, "team") && exists(&engine, "delegated"));
+        assert!(root.path().join("attachments/team/sample").is_file());
+        assert!(engine.delete_team_chat("private").is_err());
+
+        seed_task(&engine, "delegated", "cancelled", 1);
+        engine
+            .store
+            .put("stop_requests", "task-delegated", &true)
+            .unwrap();
+        engine
+            .request_attention(crate::model::AttentionItem {
+                id: "team-done".into(),
+                sprite_id: "assistant".into(),
+                task_id: "task-delegated".into(),
+                conversation_id: "team".into(),
+                kind: "message".into(),
+                title: "Team finished".into(),
+                created_at: hours_ago(1),
+            })
+            .unwrap();
+        engine.delete_team_chat("team").unwrap();
+        for id in ["team", "delegated"] {
+            assert!(!exists(&engine, id));
+            assert!(!root.path().join("attachments").join(id).exists());
+            assert!(engine.store.messages(id).unwrap().is_empty());
+        }
+        assert!(
+            engine
+                .store
+                .get::<Task>("tasks", "task-delegated")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            engine
+                .store
+                .get::<bool>("stop_requests", "task-delegated")
+                .unwrap()
+                .is_none()
+        );
+        assert!(engine.attention_items().unwrap().is_empty());
+        let deleted_private_messages: usize = engine
+            .store
+            .0
+            .lock()
+            .unwrap()
+            .connection(Some("assistant"))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE conversation_id='delegated'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deleted_private_messages, 0);
+        assert!(exists(&engine, "private"));
+        assert_eq!(engine.store.messages("private").unwrap().len(), 1);
+        assert!(root.path().join("attachments/private/sample").is_file());
+        assert!(engine.orbit("assistant").is_ok() && engine.orbit("second").is_ok());
     }
 
     #[tokio::test(start_paused = true)]

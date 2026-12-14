@@ -70,4 +70,10 @@ export class ChatAttachmentPreviewStore {
   }
 
   clear(): void { this.files.clear(); }
+
+  clearThreads(conversationIds: ReadonlySet<string>): void {
+    for (const [id, file] of this.files) {
+      if (conversationIds.has(file.conversationId)) this.files.delete(id);
+    }
+  }
 }

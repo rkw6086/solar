@@ -29,7 +29,8 @@ pub use pairing::{
     valid_pairing_id,
 };
 pub use payload::{
-    Attachment, DISCOVERY_TTL_SECS, HostedSprite, HostedTeam, Payload, RelayAttention, TaskAction,
+    Attachment, DISCOVERY_TTL_SECS, HostedSprite, HostedTeam, Payload, RelayAttention,
+    ResourceKind, TaskAction,
 };
 
 mod pairing;

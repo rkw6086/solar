@@ -881,6 +881,42 @@ impl Engine {
         Ok(team)
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn delete_team_chat(&self, conversation_id: &str) -> Result<(), String> {
+        validate_id(conversation_id)?;
+        let _operation = self
+            .reset_operations
+            .try_read()
+            .map_err(|_| "Solar is busy")?;
+        let removed = {
+            // Follow the same lock order as Team edits and chat submissions.
+            let _writes = self
+                .orbit_write
+                .lock()
+                .map_err(|_| "Sprite storage unavailable")?;
+            let active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+            let _conversation = self
+                .conversation_creation
+                .lock()
+                .map_err(|_| "Conversation lock unavailable")?;
+            let _attachments = self
+                .attachment_write
+                .lock()
+                .map_err(|_| "Attachment storage is busy")?;
+            self.ensure_running()?;
+            self.store.delete_team_threads(
+                conversation_id,
+                |task| active.contains_key(task),
+                |ids| self.remove_thread_attachment_directories(ids),
+            )?
+        };
+        for id in removed {
+            self.clear_thread_attention(&id);
+        }
+        self.changed();
+        Ok(())
+    }
+
     pub fn open_main_thread(&self, sprite_id: &str) -> Result<Conversation, String> {
         self.ensure_running()?;
         let (thread, changed) = self.store.main_thread(sprite_id)?;

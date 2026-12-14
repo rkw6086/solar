@@ -19,6 +19,7 @@ export function refreshRelayProfiles() {
 export function useRelayProfiles() {
   const [profiles, setProfiles] = useState<RelayProfile[]>([]);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(!native);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
@@ -30,11 +31,11 @@ export function useRelayProfiles() {
         const profiles = await api<RelayProfile[]>("relay_connections");
         if (current) { setProfiles(profiles ?? []); setError(""); }
       } catch (failure) { if (current) setError(errorText(failure)); }
-      finally { if (current) timeout = setTimeout(() => void load(), 15000); }
+      finally { if (current) { setLoaded(true); timeout = setTimeout(() => void load(), 15000); } }
     }
     window.addEventListener(profilesChanged, refresh);
     void load();
     return () => { current = false; clearTimeout(timeout); window.removeEventListener(profilesChanged, refresh); };
   }, [refresh, revision]);
-  return { profiles, error, refresh };
+  return { profiles, error, loaded, refresh };
 }

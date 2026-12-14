@@ -11,6 +11,12 @@ import { Chat } from "./components/Chat";
 import { isDirectThread } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
 import { SunVisitors, useSunAntics } from "./components/SunVisitors";
+import type { RemoteSprite } from "./components/remoteSprites";
+
+interface DesktopWidgetView {
+  planetCount: number;
+  remote: RemoteSprite | null;
+}
 
 function useCharacterDrag() {
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -62,6 +68,7 @@ export function DesktopWidget({
   const [failure, setFailure] = useState("");
   const [popupPhase, setPopupPhase] = useState("opening");
   const [popupOrigin, setPopupOrigin] = useState({ x: 206, y: 216 });
+  const [widgetView, setWidgetView] = useState<DesktopWidgetView>();
   const lastInteraction = useRef(0);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -79,7 +86,9 @@ export function DesktopWidget({
   } | null>(null);
   const drag = useCharacterDrag();
   const orbit = data.orbits.find((item) => item.id === spriteId);
-  const visibleCount = data.orbits.filter(item => item.enabled).length;
+  const remote = widgetView?.remote;
+  const namedSprite = remote ?? orbit;
+  const visibleCount = widgetView?.planetCount || data.orbits.filter(item => item.enabled).length;
   const planetSize = visibleCount > 36 ? 56 : visibleCount > 18 ? 72 : 88;
   const sunAntic = useSunAntics(type === "sun" && !expanded, Boolean(data.settings.reducedMotion));
 
@@ -125,9 +134,29 @@ export function DesktopWidget({
   }, [data.settings.reducedMotion]);
 
   useEffect(() => {
-    if (!native || loading || error || type === "chat" || (type === "orbit" && !orbit)) return;
+    if (!native || type === "sun") return;
+    let active = true;
+    let revision = 0;
+    let unlisten: (() => void) | undefined;
+    function load() {
+      const started = ++revision;
+      void api<DesktopWidgetView>("get_desktop_widget_view").then(view => {
+        if (active && revision === started) setWidgetView(view);
+      }).catch(reason => {
+        if (active && revision === started) setFailure(errorText(reason));
+      });
+    }
+    void listen("solar://desktop-widget-view", load).then(stop => {
+      if (active) unlisten = stop;
+      else stop();
+    }).catch(() => {}).finally(() => { if (active) load(); });
+    return () => { active = false; unlisten?.(); };
+  }, [type]);
+
+  useEffect(() => {
+    if (!native || loading || error || type === "chat" || (type === "orbit" && !namedSprite)) return;
     void api("widget_ready").catch((reason) => setFailure(errorText(reason)));
-  }, [loading, error, type, orbit?.id]);
+  }, [loading, error, type, orbit?.id, remote?.hostId, remote?.spriteId]);
 
   useEffect(() => {
     // A refresh from the previous click must not undo the next click's intent.
@@ -275,7 +304,7 @@ export function DesktopWidget({
       </div>
     );
 
-  if (!orbit)
+  if (!namedSprite)
     return (
       <button
         className="character-button"
@@ -286,27 +315,28 @@ export function DesktopWidget({
       </button>
     );
   const busy = data.tasks.some(
-    (task) => task.spriteId === orbit.id && activeTask(task),
+    (task) => task.spriteId === orbit?.id && activeTask(task),
   );
   const needsAttention =
-    Boolean(data.attentionItems?.some((item) => item.spriteId === orbit.id)) ||
-    data.approvals.some((approval) => approval.spriteId === orbit.id);
+    Boolean(data.attentionItems?.some((item) => item.spriteId === orbit?.id)) ||
+    data.approvals.some((approval) => approval.spriteId === orbit?.id);
   return (
     <div className={`orbit-widget ${needsAttention ? "needs-attention" : ""}`} onPointerEnter={() => interaction(true)} onPointerLeave={() => interaction(false)} onPointerMove={() => interaction()}>
       <button
         className="character-button"
-        aria-label={`Chat with ${orbit.name}${needsAttention ? ", needs your attention" : ""}`}
+        aria-label={`Chat with ${namedSprite.name}${remote ? ", remote Sprite" : ""}${needsAttention ? ", needs your attention" : ""}`}
         onClick={() => {
-          void api("open_orbit_chat", { spriteId: orbit.id }).catch((reason) =>
+          const open = remote ? api("open_remote_widget_chat") : api("open_orbit_chat", { spriteId: orbit?.id });
+          void open.catch((reason) =>
             setFailure(errorText(reason)),
           );
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          void api("open_orbit_settings", { spriteId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
+          if (orbit) void api("open_orbit_settings", { spriteId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
         }}
       >
-        <Planet color={orbit.color} size={planetSize} name={orbit.name} identity={orbit.avatarSeed || orbit.id} busy={busy} />
+        <Planet color={namedSprite.color} size={planetSize} name={namedSprite.name} identity={namedSprite.avatarSeed || remote?.spriteId || orbit?.id} busy={busy} />
       </button>
       {failure && <span className="widget-error">{failure}</span>}
     </div>

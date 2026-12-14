@@ -34,6 +34,8 @@ use solar_relay_client::{
     RelayStatus,
     journal::{CHUNK_MAX, FILE_MAX, TOTAL_MAX},
 };
+#[cfg(feature = "desktop")]
+use solar_relay_protocol::ResourceKind;
 use solar_relay_protocol::{Payload, PublicDevice, Role, TaskAction};
 use std::{
     collections::BTreeMap,
@@ -134,6 +136,12 @@ impl RelayRemote {
             Some(id) => sessions.get(id).cloned(),
             None => sessions.values().next().cloned(),
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn try_sprites(&self) -> Option<Vec<RemoteSprite>> {
+        let sessions = self.0.sessions.try_read().ok()?;
+        Some(sprite_directory(&sessions))
     }
 
     async fn target(
@@ -329,6 +337,11 @@ pub(crate) struct RemoteSprite {
 }
 
 impl RemoteSprite {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn is_team(&self) -> bool {
+        self.kind == Some("team")
+    }
+
     pub(crate) fn set_relay(&mut self, relay_id: &str) {
         self.relay_id = relay_id.to_owned();
         self.relay_name = relay_name(relay_id);
@@ -419,8 +432,13 @@ pub(crate) async fn relay_remote_sprites(
     remote: State<'_, RelayRemote>,
 ) -> Result<Vec<RemoteSprite>, String> {
     require_main(&window)?;
+    let sessions = remote.0.sessions.read().await;
+    Ok(sprite_directory(&sessions))
+}
+
+fn sprite_directory(sessions: &BTreeMap<String, Arc<RunningRelay>>) -> Vec<RemoteSprite> {
     let mut sprites = Vec::new();
-    for running in remote.0.sessions.read().await.values() {
+    for running in sessions.values() {
         let relay_id = &running.session.connection.trust.audience;
         sprites.extend(running.session.sprites().into_iter().map(|mut sprite| {
             sprite.host_id = qualified_host(relay_id, &sprite.host_id);
@@ -428,7 +446,7 @@ pub(crate) async fn relay_remote_sprites(
             sprite
         }));
     }
-    Ok(sprites)
+    sprites
 }
 
 #[derive(Deserialize, Serialize)]
@@ -454,6 +472,37 @@ pub(crate) async fn relay_remote_threads(
         .request(&host_id, &sprite_id, Payload::Threads { before, limit })
         .await?;
     state_details(reply, "threads")
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteResources {
+    items: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn relay_remote_resources(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+    kind: ResourceKind,
+    before: Option<String>,
+) -> Result<RemoteResources, String> {
+    require_main(&window)?;
+    check_id(before.as_deref())?;
+    let reply = remote
+        .request(
+            &host_id,
+            &sprite_id,
+            Payload::SpriteResources { kind, before },
+        )
+        .await?;
+    state_details(reply, "spriteResources")
 }
 
 #[derive(Deserialize, Serialize)]

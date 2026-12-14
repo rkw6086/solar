@@ -56,8 +56,9 @@ import type {
 import { Planet } from "./components/Planet";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { memorySpriteIds, memoryProjectIds, memoryScope } from "./components/memoryScope";
+import { MemoriesPanel } from "./components/MemoriesPanel";
 import { OrbitSettingsPanel } from "./components/OrbitSettingsPanel";
+import { SpriteRelaySharing } from "./components/SpriteRelaySharing";
 import { SharedFoldersPanel } from "./components/SharedFoldersPanel";
 import { ProjectControls } from "./components/ProjectControls";
 import { ProjectDiffs } from "./components/ProjectDiffs";
@@ -105,6 +106,7 @@ const Onboarding = lazy(() => import("./onboarding/Onboarding").then(({ Onboardi
 type Dialog =
   | { kind: "orbit"; value?: Orbit }
   | { kind: "orbit-settings"; spriteId: string }
+  | { kind: "sprite-sharing"; spriteId: string }
   | { kind: "provider"; value?: Provider }
   | { kind: "project"; value?: Project }
   | { kind: "routine"; value?: Routine }
@@ -286,10 +288,10 @@ export function App() {
     if (!native) return;
     let disposed = false;
     let cleanup: (() => void) | undefined;
-    void listen<{ sprite: RemoteSprite; conversationId: string }>("solar://navigate-remote", ({ payload }) => {
+    void listen<{ sprite: RemoteSprite; conversationId?: string | null }>("solar://navigate-remote", ({ payload }) => {
       setDialog(null);
       setSelectedRemote(payload.sprite);
-      setSelectedRemoteThread(payload.conversationId);
+      setSelectedRemoteThread(payload.conversationId ?? undefined);
       setConversationId(null);
       setSearch("");
       setPage("remoteChat");
@@ -399,7 +401,7 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [page, memoryOwner, data]);
+  }, [page, data]);
 
   function go(next: Page) {
     setPage(next);
@@ -910,6 +912,9 @@ export function App() {
                                 <Settings2 size={14} />
                                 Edit Sprite
                               </button>
+                              {native && <button type="button" onClick={() => setDialog({ kind: "sprite-sharing", spriteId: orbit.id })}>
+                                <Radio size={14} /> Relay sharing
+                              </button>}
                               <button onClick={() => void exportOrbit(orbit)}>
                                 <FileJson size={14} />
                                 Export profile
@@ -1316,31 +1321,16 @@ export function App() {
                 <PageHeading title="Memories" description="Knowledge shared across your Solar System, selected Sprites, or projects.">
                   <button className="button button-primary" onClick={() => setDialog({ kind: "memory" })}><Plus size={16} />Add memory</button>
                 </PageHeading>
-                <div className="filter-bar"><div className="search-input"><Search size={15} /><input placeholder="Search memories…" aria-label="Search memories" value={search} onChange={event => setSearch(event.target.value)} /></div>
-                  <select value={memoryOwner} onChange={event => setMemoryOwner(event.target.value)} aria-label="Filter memories">
-                    <option value="">All memories</option><option value="system">Solar System</option>
-                    <optgroup label="Sprites">{data.orbits.map(orbit => <option key={orbit.id} value={`sprite:${orbit.id}`}>{orbit.name}</option>)}</optgroup>
-                    <optgroup label="Projects">{data.projects.map(project => <option key={project.id} value={`project:${project.id}`}>{project.name}</option>)}</optgroup>
-                  </select>
-                </div>
-                {memories.length ? <div className="memory-grid">{memories.filter(memory => {
-                  if (!memory.content.toLowerCase().includes(search.toLowerCase())) return false;
-                  if (!memoryOwner) return true;
-                  if (memoryOwner === "system") return memoryScope(memory) === "system";
-                  const [kind, owner] = memoryOwner.split(":");
-                  return kind === "sprite" ? memorySpriteIds(memory).includes(owner) : memoryProjectIds(memory).includes(owner);
-                }).map(memory => <article className="surface-card memory-card" key={memory.id}>
-                  <div className="surface-card-title"><span className="memory-owner"><Users size={13} />{memoryScope(memory) === "system" ? "Solar System" : memoryScope(memory) === "sprite" ? memorySpriteIds(memory).map(orbitName).join(", ") : memoryProjectIds(memory).map(id => data.projects.find(project => project.id === id)?.name ?? "Project").join(", ")}</span>
-                    <button className="icon-button" aria-label="Edit memory" onClick={() => setDialog({ kind: "memory", value: memory })}><Settings2 size={14} /></button>
-                    <button className="icon-button" aria-label="Delete memory" onClick={() => setConfirm({ title: "Forget this memory?", description: "This removes the shared memory for everyone attached to it. Conversation messages remain.", action: () => api("delete_memory", { id: memory.id }) })}><Trash2 size={14} /></button>
-                  </div><div className="memory-content"><ReactMarkdown remarkPlugins={[remarkGfm]}>{memory.content}</ReactMarkdown></div><time>{new Date(memory.createdAt).toLocaleDateString()}</time>
-                </article>)}</div> : <Empty icon={<Layers3 size={29} />} title="A little context goes a long way">Save preferences, decisions, and useful facts. Share with everyone, selected Sprites, or selected projects.</Empty>}
+                <MemoriesPanel data={data} memories={memories} remoteSprites={remoteSprites}
+                  query={search} owner={memoryOwner} onSearch={setSearch} onFilter={setMemoryOwner}
+                  onEdit={memory => setDialog({ kind: "memory", value: memory })}
+                  onDelete={memory => setConfirm({ title: "Forget this memory?", description: "This removes the shared memory for everyone attached to it. Conversation messages remain.", action: () => api("delete_memory", { id: memory.id }) })} />
               </div>
             )}
             {page === "skills" && (
               <div className="page-content">
                 <PageHeading title="Skills" description="Share reusable techniques and instructions with your Sprites." />
-                <SkillsPanel data={data} />
+                <SkillsPanel data={data} remoteSprites={remoteSprites} />
               </div>
             )}
             {page === "routines" && (
@@ -1658,8 +1648,13 @@ export function App() {
       {dialog?.kind === "orbit-settings" && (() => {
         const orbit = data.orbits.find((item) => item.id === dialog.spriteId);
         return orbit ? <OrbitSettingsPanel key={orbit.id} orbit={orbit} data={data}
+          onConnections={() => { setDialog(null); go("connections"); }}
           onClose={() => setDialog(null)} onChanged={(change) => { if (change !== "edit") setDialog(null); void refresh(); }} /> : null;
       })()}
+      {dialog?.kind === "sprite-sharing" && <Modal title={data.orbits.find(orbit => orbit.id === dialog.spriteId)?.name ?? "Sprite"} onClose={() => setDialog(null)}>
+        <div className="form-body"><SpriteRelaySharing spriteId={dialog.spriteId}
+          onConnections={() => { setDialog(null); go("connections"); }} /></div>
+      </Modal>}
       {dialog?.kind === "provider" && (
         <ProviderForm
           existing={dialog.value}
@@ -1709,6 +1704,11 @@ export function App() {
           onClose={() => setDialog(null)}
           onSaved={(conversation) => {
             openThread(conversation);
+            void refresh();
+          }}
+          onDeleted={() => {
+            closeDialog();
+            go("home");
             void refresh();
           }}
         />

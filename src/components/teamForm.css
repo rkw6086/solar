@@ -16,3 +16,4 @@
 .team-relay-choices li strong { font-size: 13px; }
 .team-relay-choices small, .team-share-permissions { color: #adbcc0; font-size: 12px; }
 .team-share-permissions { padding-inline-start: 20px; line-height: 1.7; }
+.team-delete { margin-inline-end: auto; }

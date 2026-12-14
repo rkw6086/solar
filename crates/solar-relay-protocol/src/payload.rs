@@ -22,6 +22,13 @@ pub enum TaskAction {
     Resume,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResourceKind {
+    Memories,
+    Skills,
+}
+
 /// Display information published only inside a host's encrypted discovery response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -144,6 +151,11 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u16>,
     },
+    SpriteResources {
+        kind: ResourceKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
     State {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
@@ -201,6 +213,7 @@ impl Payload {
                 | Self::Chat { .. }
                 | Self::Status { .. }
                 | Self::Threads { .. }
+                | Self::SpriteResources { .. }
                 | Self::AttachmentRequest { .. }
                 | Self::FilePart { .. }
                 | Self::Approval { .. }
@@ -219,7 +232,10 @@ impl Payload {
     }
 
     pub fn for_team(team_id: String, payload: Self) -> Result<Self, Error> {
-        if !valid_sprite_target(&team_id) || !payload.is_sprite_request() {
+        if !valid_sprite_target(&team_id)
+            || !payload.is_sprite_request()
+            || matches!(payload, Self::SpriteResources { .. })
+        {
             return Err(Error::InvalidPayload);
         }
         Ok(Self::ForTeam {

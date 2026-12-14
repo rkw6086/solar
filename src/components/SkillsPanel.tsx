@@ -8,6 +8,8 @@ import type { Bootstrap, Skill, SkillDraft, SkillScope } from "../types";
 import { Modal } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { modelOptions } from "./modelSearch";
+import { RemoteResourceControls, RemoteResourceMarkdown, RemoteResourceSource, remoteResourceSource, useRemoteResources } from "./remoteResources";
+import type { RemoteSprite } from "./remoteSprites";
 import "./skills.css";
 
 const scopes: Record<SkillScope, string> = {
@@ -16,7 +18,9 @@ const scopes: Record<SkillScope, string> = {
   project: "Selected projects",
 };
 
-export function SkillsPanel({ data }: { data: Bootstrap }) {
+const noRemoteSprites: RemoteSprite[] = [];
+
+export function SkillsPanel({ data, remoteSprites = noRemoteSprites }: { data: Bootstrap; remoteSprites?: RemoteSprite[] }) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -26,6 +30,7 @@ export function SkillsPanel({ data }: { data: Bootstrap }) {
   const [editing, edit] = useState<Skill | "new" | null>(null);
   const [deleting, remove] = useState<Skill | null>(null);
   const [expanded, expand] = useState<string | null>(null);
+  const feed = useRemoteResources("skills", remoteSprites);
 
   useEffect(() => {
     let active = true;
@@ -47,8 +52,15 @@ export function SkillsPanel({ data }: { data: Bootstrap }) {
   }
 
   const term = query.trim().toLowerCase();
-  const visible = skills.filter(skill => (!scope || skill.scope === scope) &&
-    (!term || [skill.title, skill.description, skill.instructions, audience(skill)].some(value => value.toLowerCase().includes(term))));
+  const matches = (skill: Skill, source: string) => (!scope || skill.scope === scope) &&
+    (!term || [skill.title, skill.description, skill.instructions, source].some(value => value.toLowerCase().includes(term)));
+  const visible: { key: string; skill: Skill; sprites?: RemoteSprite[] }[] = [
+    ...skills.filter(skill => matches(skill, audience(skill))).map(skill => ({ key: `local:${skill.id}`, skill })),
+    ...feed.items.filter(({ item, sprites }) => matches(item, [...sprites.map(sprite => sprite.name), remoteResourceSource(sprites[0])].join(" ")))
+      .map(({ key, item, sprites }) => ({ key, skill: item, sprites })),
+  ];
+  const hasSkills = skills.length > 0 || feed.items.length > 0;
+  const showsRemote = !scope || scope === "sprite";
 
   return <section aria-label="Skills library" className="skills-library">
     <div className="filter-bar skill-filters">
@@ -61,26 +73,28 @@ export function SkillsPanel({ data }: { data: Bootstrap }) {
     </div>
     {loading && <p role="status" className="muted">Loading skills…</p>}
     {error && <div role="alert" className="form-error">{error} <button type="button" className="button button-quiet button-small" onClick={() => reload(value => value + 1)}>Try again</button></div>}
-    {!loading && !error && !visible.length && <div className="surface-card skills-empty">
-      <BookOpen size={22} /><div><h3>{skills.length ? "No matching skills" : "Build your skills library"}</h3>
-        <p>{skills.length ? "Try a different search or scope." : "Save the steps for a recurring task, a preferred technique, or a project convention."}</p></div>
+    {!loading && !error && !visible.length && !(showsRemote && (feed.loading || feed.error)) && <div className="surface-card skills-empty">
+      <BookOpen size={22} /><div><h3>{hasSkills ? "No matching skills" : "Build your skills library"}</h3>
+        <p>{hasSkills ? "Try a different search or scope." : "Save the steps for a recurring task, a preferred technique, or a project convention."}</p></div>
     </div>}
-    <div className="skills-grid">{visible.map(skill => <article className="surface-card skill-card" key={skill.id}>
+    <div className="skills-grid">{visible.map(({ key, skill, sprites }) => <article className="surface-card skill-card" key={key}>
       <div className="skill-card-header">
-        <div><h3>{skill.title}</h3><span className="skill-audience">{audience(skill)}</span></div>
-        <div className="resource-actions">
+        <div><h3>{skill.title}</h3>{sprites ? <RemoteResourceSource sprites={sprites} /> : <span className="skill-audience">{audience(skill)}</span>}</div>
+        {!sprites && <div className="resource-actions">
           <button className="icon-button" type="button" aria-label={`Edit ${skill.title}`} onClick={() => edit(skill)}><Settings2 size={16} /></button>
           <button className="icon-button" type="button" aria-label={`Delete ${skill.title}`} onClick={() => remove(skill)}><Trash2 size={16} /></button>
-        </div>
+        </div>}
       </div>
       {skill.description && <p className="skill-description">{skill.description}</p>}
-      <details className="skill-instructions" open={expanded === skill.id} onToggle={event => {
+      <details className="skill-instructions" open={expanded === key} onToggle={event => {
         const open = event.currentTarget.open;
-        expand(current => open ? skill.id : current === skill.id ? null : current);
+        expand(current => open ? key : current === key ? null : current);
       }}><summary>Instructions</summary>
-        {expanded === skill.id && <div className="routine-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{skill.instructions}</ReactMarkdown></div>}
+        {expanded === key && <div className="routine-markdown">{sprites ? <RemoteResourceMarkdown text={skill.instructions} /> :
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{skill.instructions}</ReactMarkdown>}</div>}
       </details>
     </article>)}</div>
+    {showsRemote && <RemoteResourceControls kind="skills" feed={feed} />}
     {editing && <SkillEditor data={data} existing={editing === "new" ? undefined : editing} onClose={() => edit(null)}
       onSaved={skill => {
         setSkills(previous => [...previous.filter(entry => entry.id !== skill.id), skill].sort((a, b) => a.title.localeCompare(b.title)));

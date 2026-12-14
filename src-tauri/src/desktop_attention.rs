@@ -168,7 +168,7 @@ pub(crate) fn open_attention(
             .item(&id)
             .ok_or("This update has already been dismissed")?;
         let sprite = notice.remote.ok_or("This Sprite is unavailable")?;
-        crate::desktop::open_remote_chat(&app, &sprite, &notice.item.conversation_id)?;
+        crate::desktop::open_remote_chat(&app, &sprite, Some(&notice.item.conversation_id))?;
         remote.dismiss(&app, &id);
         return Ok(());
     }

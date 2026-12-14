@@ -487,20 +487,47 @@ impl Engine {
         &self,
         conversation_id: &str,
     ) -> Result<(), String> {
+        if let Some(path) = self.thread_attachment_directory(conversation_id)? {
+            fs::remove_dir_all(path)
+                .map_err(|_| "Conversation attachments could not be removed.".to_owned())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn remove_thread_attachment_directories(
+        &self,
+        ids: &[String],
+    ) -> Result<(), String> {
+        // Check the entire tree before removing anything from a Team's attachments.
+        let paths: Vec<_> = ids
+            .iter()
+            .map(|id| self.thread_attachment_directory(id))
+            .collect::<Result<_, _>>()?;
+        for path in paths.into_iter().flatten() {
+            fs::remove_dir_all(path)
+                .map_err(|_| "Conversation attachments could not be removed.".to_owned())?;
+        }
+        Ok(())
+    }
+
+    fn thread_attachment_directory(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<PathBuf>, String> {
         validate_id(conversation_id)?;
         let root = self.data_dir.join("attachments");
         if !root.exists() {
-            return Ok(());
+            return Ok(None);
         }
         secure_directory(&root).map_err(|_| "Solar's attachment storage is unsafe.".to_owned())?;
         let path = root.join(conversation_id);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                fs::remove_dir_all(path)
-                    .map_err(|_| "Conversation attachments could not be removed.".into())
+                Ok(Some(path))
             }
             Ok(_) => Err("Conversation attachment storage is unsafe.".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err("Conversation attachments could not be read.".into()),
         }
     }

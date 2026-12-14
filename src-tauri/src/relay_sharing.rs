@@ -157,12 +157,9 @@ pub(super) fn set_sprite_sharing(
         .conversation_creation
         .lock()
         .map_err(|_| "Relay sharing is unavailable")?;
-    let sprite = engine.orbit(sprite_id)?;
+    engine.orbit(sprite_id)?;
     let mut scope = read_locked(engine, relay_id, legacy)?;
     if shared {
-        if !sprite.enabled {
-            return Err("Enable this Sprite before sharing it.".into());
-        }
         scope.grants.sprites.insert(sprite_id.to_owned());
     } else {
         scope.grants.sprites.remove(sprite_id);

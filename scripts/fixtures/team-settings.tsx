@@ -34,6 +34,10 @@ async function check() {
   ];
   const shared = new Set<string>();
   const changes: Record<string, unknown>[] = [];
+  const sharedSprites = new Set<string>();
+  const spriteChanges: Record<string, unknown>[] = [];
+  const deletions: string[] = [];
+  let teamBusy = true;
   let conversation: Conversation | undefined;
   let serial = 0;
   Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, __TAURI_INTERNALS__: {
@@ -47,9 +51,21 @@ async function check() {
         case "get_update_state": return { status: "idle", channel: "development", currentVersion: "1.0.9" };
         case "relay_remote_sprites": case "get_remote_attention": case "get_messages": case "get_thread_tasks": return [];
         case "relay_connections": return relays;
+        case "relay_sprite_sharing": return sharedSprites.has(JSON.stringify([args.spriteId, args.relayId]));
+        case "relay_set_sprite_sharing": {
+          spriteChanges.push(args);
+          const key = JSON.stringify([args.spriteId, args.relayId]);
+          if (args.shared) sharedSprites.add(key); else sharedSprites.delete(key);
+          return sharedSprites.has(key);
+        }
         case "create_team": case "update_team":
           conversation = { ...conversation, ...args, id: "team-one", createdAt: "2026-12-11T12:00:00Z" } as unknown as Conversation;
           return conversation;
+        case "delete_team_chat":
+          if (teamBusy) throw new Error("Stop or finish the Team’s active work before deleting the chat.");
+          deletions.push(String(args.conversationId));
+          conversation = undefined;
+          return;
         case "relay_team_sharing": {
           const id = String(args.relayId);
           return { shared: shared.has(id), unsharedSpriteIds: id === relays[0].id && !shared.has(id) ? ["halo"] : [] };
@@ -96,6 +112,39 @@ async function check() {
   click(button("Stop sharing with Work Relay"));
   await until(() => button("Share with Work Relay"), "The UI could not unshare the team");
   expect(changes[1]?.shared === false && JSON.stringify(changes[1].approveSpriteIds) === "[]", "Unsharing requested Sprite permission changes");
+  click(button("Close dialog"));
+  click(button("Team settings"));
+  click(button("Delete team chat"));
+  expect(document.querySelector(".modal-header h2")?.textContent === "Delete team chat?" && deletions.length === 0,
+    "The Team was deleted before confirmation");
+  click(button("Cancel"));
+  expect(button("Save team") && deletions.length === 0, "Cancel did not return to Team settings");
+  click(button("Delete team chat"));
+  click(button("Delete chat"));
+  await until(() => document.querySelector('[role="alert"]')?.textContent?.includes("active work"), "An active Team deletion error was not shown");
+  expect(button("Open team Launch planning"), "The Team disappeared after a failed deletion");
+  teamBusy = false;
+  click(button("Delete chat"));
+  await until(() => !button("Open team Launch planning") && !document.querySelector(".modal"), "Deletion did not remove the Team and close settings");
+  expect(deletions.join() === "team-one" && button("Chat with Nova") && button("Chat with Halo"), "Deleting the Team affected its Sprites");
+
+  click(button("Your Sprites"));
+  const novaActions = await until(() => document.querySelector<HTMLElement>('[aria-label="Actions for Nova"]'), "Nova’s card menu was missing");
+  click(novaActions);
+  click([...novaActions.parentElement!.querySelectorAll("button")].find(item => item.textContent?.trim() === "Relay sharing"));
+  const workShare = await until(() => {
+    const action = button("Share with Work Relay");
+    return action && !action.disabled && action;
+  }, "Nova’s Work Relay control was unavailable");
+  click(workShare);
+  const stopSharing = await until(() => button("Stop sharing with Work Relay"), "Sharing Nova did not update the Work Relay row");
+  expect(button("Share with Home Relay")?.closest("li")?.querySelector('[role="status"]')?.textContent === "Private",
+    "Sharing Nova changed Home Relay");
+  click(stopSharing);
+  await until(() => button("Share with Work Relay")?.closest("li")?.querySelector('[role="status"]')?.textContent === "Private",
+    "Stopping sharing did not make Nova private on Work Relay");
+  expect(spriteChanges.length === 2 && spriteChanges.every((item, index) => item.spriteId === "nova" && item.relayId === relays[0].id && item.shared === (index === 0)),
+    "Sprite sharing changed a different Sprite or Relay");
   root.unmount();
 }
 void check().then(() => { document.body.dataset.testResult = "passed"; }, error => { document.body.dataset.testResult = error.stack ?? String(error); });

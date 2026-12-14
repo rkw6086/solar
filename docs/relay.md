@@ -49,7 +49,11 @@ Back up the owner’s Solar data before resetting or deleting that installation.
 
 Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. In a Sprite’s settings, use **Relay sharing** to choose which Relays can open its direct chats. New Relay connections start with private Sprites. Solar preserves access for existing enabled Sprites when upgrading a previously paired desktop. Shared Sprites appear under **Direct messages** and **Your Sprites**, labeled with their Relay. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.
 
+Open **Relay sharing** from a Sprite card’s actions menu to change its access on each Relay. On a paired desktop, **Memory** and **Skills** show records from online Sprite hosts with a **Remote** badge. An item assigned to several Sprites appears only when all of them are shared on that Relay. Edit or delete those items on their host.
+
 Use **Team Relay sharing** in a Team’s chat header to pick its Relays. Solar asks before granting access to a private member’s direct chats. The Team’s name, objective, and history are then available to paired devices on that Relay. A Team becomes unavailable through the Relay if any of its members loses access there.
+
+Use **Delete team chat** in Team settings on the host to remove a Team and its conversation history. The host also removes the Team from shared Relay inventories.
 
 Work runs on the Sprite’s host using that host’s workspace, model connections, and tool permissions. Keep Solar running and the host online while you use its Sprites. Only devices in the Relay’s approved membership can access the shared Sprites.
 

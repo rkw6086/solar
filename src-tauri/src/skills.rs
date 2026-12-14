@@ -32,6 +32,15 @@ pub(crate) struct Skill {
 }
 
 impl Skill {
+    pub(crate) fn relay_sprite_audience(&self) -> Option<&[String]> {
+        (self.scope == SkillScope::Sprite && self.project_ids.is_empty())
+            .then_some(self.sprite_ids.as_slice())
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     fn visible_to(&self, participants: &[String], projects: &[String]) -> bool {
         !participants.is_empty()
             && match self.scope {

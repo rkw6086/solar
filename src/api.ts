@@ -418,6 +418,28 @@ async function previewCommand(
       savePreview();
       return conversation;
     }
+    case "delete_team_chat": {
+      const teamId = requiredString(args, "conversationId");
+      const team = preview.conversations.find(item => item.id === teamId);
+      if (!team || !isTeamConversation(team)) throw new Error("This team chat is no longer available.");
+      const related = new Set([teamId]);
+      for (const id of related) {
+        for (const thread of preview.conversations) {
+          if (thread.parentConversationId === id) related.add(thread.id);
+        }
+      }
+      if (preview.tasks.some(task => related.has(task.conversationId) && activeTask(task))) {
+        throw new Error("Stop or finish the Team’s active work before deleting the chat.");
+      }
+      preview.conversations = preview.conversations.filter(thread => !related.has(thread.id));
+      preview.messages = preview.messages.filter(message => !related.has(message.conversationId));
+      preview.tasks = preview.tasks.filter(task => !related.has(task.conversationId));
+      previewAttachments.clearThreads(related);
+      previewAttention = previewAttention.filter(item => !related.has(item.conversationId));
+      savePreview();
+      emitPreviewAttention();
+      return;
+    }
     case "create_conversation": {
       const ids = args.spriteIds as string[];
       if (ids.length === 1) {

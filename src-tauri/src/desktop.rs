@@ -1,8 +1,11 @@
 use crate::{
     engine::{Engine, McpServerDraft, ProviderDraft},
     model::*,
+    relay_remote::{RelayRemote, RemoteSprite},
 };
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -38,6 +41,124 @@ static ORBIT_MOTION: LazyLock<Mutex<crate::desktop_motion::MotionState>> =
     LazyLock::new(|| Mutex::new(crate::desktop_motion::MotionState::default()));
 static READY_WIDGETS: LazyLock<Mutex<std::collections::HashSet<String>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+static REMOTE_WIDGETS: LazyLock<Mutex<BTreeMap<String, RemoteSprite>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+const REMOTE_PLANET_PREFIX: &str = "remote:";
+
+fn remote_planet_id(host_id: &str, sprite_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(host_id.as_bytes());
+    hash.update([0]);
+    hash.update(sprite_id.as_bytes());
+    // The literal colon is valid in a native window label and excluded from
+    // local Sprite IDs. Neither Relay identifier becomes part of the label.
+    format!("{REMOTE_PLANET_PREFIX}{:x}", hash.finalize())
+}
+
+#[cfg(test)]
+#[test]
+fn remote_planet_ids_keep_hosts_separate_and_do_not_overlap_local_ids() {
+    let id = remote_planet_id("relay-qualified-host-a", "nova");
+    assert_eq!(id, remote_planet_id("relay-qualified-host-a", "nova"));
+    assert_ne!(id, remote_planet_id("relay-qualified-host-b", "nova"));
+    assert_ne!(id, remote_planet_id("relay-qualified-host-a", "other"));
+    assert!(crate::validation::validate_id(&id).is_err());
+    let suffix = id.strip_prefix(REMOTE_PLANET_PREFIX).unwrap();
+    assert_eq!(suffix.len(), 64);
+    assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+}
+
+/// Returns whether the orbit roster changed, or None when there is no update.
+fn update_remote_widgets(app: &tauri::AppHandle) -> Option<bool> {
+    let remote = app.try_state::<RelayRemote>()?;
+    let next: BTreeMap<_, _> = remote
+        .try_sprites()?
+        .into_iter()
+        .filter(|sprite| !sprite.is_team())
+        .map(|sprite| (remote_planet_id(&sprite.host_id, &sprite.sprite_id), sprite))
+        .collect();
+    let mut previous = REMOTE_WIDGETS.lock().ok()?;
+    if *previous == next {
+        return None;
+    }
+    let changed = previous.keys().ne(next.keys());
+    *previous = next;
+    Some(changed)
+}
+
+fn refresh_remote_formation(app: &tauri::AppHandle) {
+    if !EXPANDED.load(Ordering::SeqCst)
+        || ANIMATING.load(Ordering::SeqCst)
+        || SUN_DRAGGING.load(Ordering::SeqCst)
+        || launcher_open(app)
+        || app
+            .webview_windows()
+            .keys()
+            .any(|label| label.starts_with("chat-"))
+    {
+        return;
+    }
+    match update_remote_widgets(app) {
+        Some(true) => {
+            RELAYOUT_REQUESTED.store(true, Ordering::SeqCst);
+            let _ = set_desktop_expanded(app.clone(), app.state(), true);
+        }
+        Some(false) => {
+            let _ = app.emit("solar://desktop-widget-view", ());
+        }
+        None => {}
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopWidgetView {
+    planet_count: usize,
+    remote: Option<RemoteSprite>,
+}
+
+#[tauri::command]
+fn get_desktop_widget_view(window: tauri::WebviewWindow) -> Result<DesktopWidgetView, String> {
+    let label = window.label();
+    if !label.starts_with("orbit-") && !label.starts_with("chat-") {
+        return Err("This window is not a Sprite companion.".into());
+    }
+    let planet_count = ORBIT_MOTION
+        .lock()
+        .map_err(|_| "Desktop motion is unavailable")?
+        .roster
+        .len();
+    let remote = label
+        .strip_prefix("orbit-")
+        .filter(|id| id.starts_with(REMOTE_PLANET_PREFIX))
+        .and_then(|id| REMOTE_WIDGETS.lock().ok()?.get(id).cloned());
+    Ok(DesktopWidgetView {
+        planet_count,
+        remote,
+    })
+}
+
+#[tauri::command]
+fn open_remote_widget_chat(window: tauri::WebviewWindow) -> Result<(), String> {
+    let expected = window
+        .label()
+        .strip_prefix("orbit-")
+        .filter(|id| id.starts_with(REMOTE_PLANET_PREFIX))
+        .ok_or("This window is not a remote Sprite companion.")?;
+    let app = window.app_handle();
+    let sprites = app
+        .state::<RelayRemote>()
+        .try_sprites()
+        .ok_or("Solar Relay is refreshing. Try again in a moment.")?;
+    let sprite = sprites
+        .into_iter()
+        .find(|sprite| {
+            !sprite.is_team() && remote_planet_id(&sprite.host_id, &sprite.sprite_id) == expected
+        })
+        .ok_or("This remote Sprite is no longer shared with this device.")?;
+    open_remote_chat(app, &sprite, None)
+}
 
 #[tauri::command]
 fn widget_ready(window: tauri::WebviewWindow) -> Result<(), String> {
@@ -337,6 +458,20 @@ fn update_team(
     )
 }
 #[tauri::command]
+async fn delete_team_chat(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    conversation_id: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Open Team settings in Solar to delete this chat.".into());
+    }
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.delete_team_chat(&conversation_id))
+        .await
+        .map_err(|_| "Could not delete the Team chat".to_owned())?
+}
+#[tauri::command]
 fn open_main_thread(engine: AppState<'_>, sprite_id: String) -> Result<Conversation, String> {
     engine.open_main_thread(&sprite_id)
 }
@@ -563,7 +698,7 @@ pub(crate) fn open_full_chat(app: tauri::AppHandle, conversation_id: String) -> 
 pub(crate) fn open_remote_chat(
     app: &tauri::AppHandle,
     sprite: &crate::relay_remote::RemoteSprite,
-    conversation_id: &str,
+    conversation_id: Option<&str>,
 ) -> Result<(), String> {
     show_launcher(app)?;
     app.emit_to(
@@ -630,13 +765,21 @@ pub(crate) fn set_desktop_expanded(
             .orbits
             .into_iter()
             .filter(|o| o.enabled)
+            .map(|o| o.id)
             .collect();
-        orbits.sort_by(|a, b| a.id.cmp(&b.id));
+        if expanded {
+            update_remote_widgets(&app);
+        }
+        orbits.extend(
+            REMOTE_WIDGETS
+                .lock()
+                .map_err(|_| "Relay widget state is unavailable")?
+                .keys()
+                .cloned(),
+        );
+        orbits.sort_unstable();
         if let Ok(mut motion) = ORBIT_MOTION.lock() {
-            motion.reset(
-                orbits.iter().map(|o| o.id.clone()).collect(),
-                std::time::Instant::now(),
-            );
+            motion.reset(orbits.clone(), std::time::Instant::now());
         }
         let layout = if expanded {
             crate::desktop_layout::orbit_layout(bounds, anchor_point, orbits.len())
@@ -655,16 +798,22 @@ pub(crate) fn set_desktop_expanded(
         };
         let mut movements = Vec::new();
         if expanded {
+            for (label, window) in app.webview_windows() {
+                if let Some(id) = label
+                    .strip_prefix("orbit-")
+                    .filter(|id| id.starts_with(REMOTE_PLANET_PREFIX))
+                    && orbits
+                        .binary_search_by(|orbit| orbit.as_str().cmp(id))
+                        .is_err()
+                {
+                    let _ = window.hide();
+                    let _ = window.destroy();
+                }
+            }
             for (orbit, target) in orbits.iter().zip(layout.planets) {
-                let label = format!("orbit-{}", orbit.id);
+                let label = format!("orbit-{orbit}");
                 if app.get_webview_window(&label).is_none() {
-                    create_companion(
-                        &app,
-                        &label,
-                        &format!("orbit/{}", orbit.id),
-                        origin.0,
-                        origin.1,
-                    )?;
+                    create_companion(&app, &label, &format!("orbit/{orbit}"), origin.0, origin.1)?;
                 }
                 if let Some(window) = app.get_webview_window(&label) {
                     // A reversed collapse starts from the current on-screen point,
@@ -851,6 +1000,7 @@ pub(crate) fn set_desktop_expanded(
             })
             .await;
         });
+        let _ = app.emit("solar://desktop-widget-view", ());
         let _ = app.emit("solar://desktop", expanded);
         engine.changed();
         Ok(())
@@ -1624,6 +1774,12 @@ pub fn run() {
                     }
                     if attention_ticks == 50 {
                         attention_ticks = 0;
+                        if EXPANDED.load(Ordering::SeqCst) {
+                            let formation_app = app_handle.clone();
+                            let _ = app_handle.run_on_main_thread(move || {
+                                refresh_remote_formation(&formation_app)
+                            });
+                        }
                         if app_handle
                             .get_webview_window("attention")
                             .is_some_and(|window| window.is_visible().unwrap_or(false))
@@ -1730,6 +1886,7 @@ pub fn run() {
             crate::relay_remote::synchronization::relay_sync_status,
             crate::relay_remote::synchronization::relay_sync,
             crate::relay_remote::relay_remote_sprites,
+            crate::relay_remote::relay_remote_resources,
             crate::relay_remote::relay_remote_threads,
             crate::relay_remote::relay_remote_history,
             crate::relay_remote::relay_remote_send,
@@ -1737,6 +1894,8 @@ pub fn run() {
             crate::relay_remote::relay_remote_approval,
             crate::relay_remote::relay_remote_attachment,
             widget_ready,
+            get_desktop_widget_view,
+            open_remote_widget_chat,
             get_bootstrap,
             get_orbit_cli_setup,
             open_orbit_cli_setup,
@@ -1764,6 +1923,7 @@ pub fn run() {
             create_conversation,
             create_team,
             update_team,
+            delete_team_chat,
             open_main_thread,
             rename_thread,
             get_messages,

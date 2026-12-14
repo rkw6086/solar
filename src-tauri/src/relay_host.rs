@@ -16,7 +16,8 @@ use solar_relay_client::{
     journal::{CHUNK_MAX, FILE_MAX, Journal, Part, TOTAL_MAX},
 };
 use solar_relay_protocol::{
-    Attachment, HostedSprite, HostedTeam, Payload, PublicDevice, RelayAttention, Role, TaskAction,
+    Attachment, HostedSprite, HostedTeam, Payload, PublicDevice, RelayAttention, ResourceKind,
+    Role, TaskAction,
 };
 use std::{
     collections::HashSet,
@@ -140,6 +141,11 @@ impl RelayHost {
             }
             Payload::ForSprite { sprite_id, payload } if payload.is_sprite_request() => {
                 validate_id(&sprite_id)?;
+                if let Payload::SpriteResources { kind, before } = *payload {
+                    return self
+                        .sprite_resources(&sprite_id, request_id, kind, before.as_deref())
+                        .map(Some);
+                }
                 if !self.scope()?.permits_sprite(&sprite_id) {
                     return Err("This Sprite is unavailable on this Relay.".into());
                 }
@@ -157,6 +163,9 @@ impl RelayHost {
                 .await
             }
             Payload::ForTeam { team_id, payload } if payload.is_sprite_request() => {
+                if matches!(*payload, Payload::SpriteResources { .. }) {
+                    return Err("Open the shared Sprite to view its memories or skills.".into());
+                }
                 validate_id(&team_id)?;
                 let scope = self.scope()?;
                 let team = self
@@ -180,6 +189,42 @@ impl RelayHost {
             }
             _ => Ok(None),
         }
+    }
+
+    fn sprite_resources(
+        &self,
+        sprite_id: &str,
+        request_id: &str,
+        kind: ResourceKind,
+        before: Option<&str>,
+    ) -> Result<Payload, String> {
+        let (relay_id, legacy) = self
+            .connection
+            .as_ref()
+            .ok_or("Relay sharing is unavailable.")?;
+        let _sharing = self
+            .engine
+            .conversation_creation
+            .lock()
+            .map_err(|_| "Relay sharing is unavailable.")?;
+        let scope = read_locked(&self.engine, relay_id, *legacy)?;
+        if !scope.permits_sprite(sprite_id) {
+            return Err("This Sprite is unavailable on this Relay.".into());
+        }
+        let shared = |id: &str| scope.permits_sprite(id);
+        let details = match kind {
+            ResourceKind::Memories => self.engine.relay_memories_page(sprite_id, before, shared)?,
+            ResourceKind::Skills => self.engine.relay_skills_page(sprite_id, before, shared)?,
+        };
+        let sprite = self.engine.orbit(sprite_id)?;
+        Ok(state(
+            Target {
+                sprite: &sprite,
+                team: None,
+            },
+            request_id,
+            details,
+        ))
     }
 
     fn enabled_sprites(&self) -> Result<Vec<Orbit>, String> {
@@ -1156,6 +1201,84 @@ mod tests {
             host.handle(&relay, peer.public(), "after", get_team, &mut journal)
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_resource_reads_recheck_every_sprites_grant() {
+        use crate::{model::Memory, relay_sharing::set_sprite_sharing};
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().join("engine")).unwrap();
+        for id in ["nova", "halo"] {
+            engine.save_orbit(sprite(id)).unwrap();
+        }
+        let relay = Relay::new(
+            Identity::generate(Role::Owner),
+            "https://relay.example".into(),
+            None,
+            false,
+        )
+        .unwrap();
+        let host = RelayHost::new(engine.clone()).session_host(&relay.audience, false);
+        let peer = Identity::generate(Role::Client);
+        let mut journal = Journal::open(&root.path().join("mailbox.sqlite3")).unwrap();
+        let request = Payload::for_sprite(
+            "nova".into(),
+            Payload::SpriteResources {
+                kind: ResourceKind::Memories,
+                before: None,
+            },
+        )
+        .unwrap();
+        for (id, owners) in [("shared", vec!["nova", "halo"]), ("personal", vec!["nova"])] {
+            engine
+                .save_memory(Memory {
+                    id: id.into(),
+                    sprite_ids: owners.into_iter().map(str::to_owned).collect(),
+                    project_ids: vec![],
+                    sprite_id: None,
+                    project_id: None,
+                    content: id.into(),
+                    created_at: now(),
+                })
+                .unwrap();
+        }
+
+        assert!(
+            host.handle(
+                &relay,
+                peer.public(),
+                "private",
+                request.clone(),
+                &mut journal
+            )
+            .await
+            .is_err()
+        );
+        set_sprite_sharing(&engine, &relay.audience, false, "nova", true).unwrap();
+        set_sprite_sharing(&engine, &relay.audience, false, "halo", true).unwrap();
+        let response = host
+            .handle(
+                &relay,
+                peer.public(),
+                "shared",
+                request.clone(),
+                &mut journal,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, Some(Payload::State { details, .. }) if details["items"].as_array().unwrap().len() == 2)
+        );
+
+        set_sprite_sharing(&engine, &relay.audience, false, "halo", false).unwrap();
+        let response = host
+            .handle(&relay, peer.public(), "revoked", request, &mut journal)
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, Some(Payload::State { details, .. }) if details["items"].as_array().unwrap().len() == 1 && details["items"][0]["id"] == "personal")
         );
     }
 }

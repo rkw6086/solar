@@ -12,7 +12,7 @@ use solar_lib::{
 use solar_providers::{ProviderKind, ProviderProfile};
 use solar_relay_client::journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX};
 use solar_relay_client::{Relay, RelayStatus, Trust, active_device, identity, learn_trust};
-use solar_relay_protocol::{Attachment, Envelope, Payload, Role, Roster, TaskAction};
+use solar_relay_protocol::{Attachment, Envelope, Payload, ResourceKind, Role, Roster, TaskAction};
 use std::{collections::HashMap, env, fs::File, io::Read, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time};
 
@@ -487,6 +487,22 @@ impl Worker {
                         "nextCursor": next_cursor,
                     }),
                 )
+            }
+            Payload::SpriteResources { kind, before } => {
+                let sprite_id = &self.sprite.id;
+                let shared = |id: &str| id == sprite_id;
+                let details = match kind {
+                    ResourceKind::Memories => {
+                        self.engine
+                            .relay_memories_page(sprite_id, before.as_deref(), shared)
+                    }
+                    ResourceKind::Skills => {
+                        self.engine
+                            .relay_skills_page(sprite_id, before.as_deref(), shared)
+                    }
+                }
+                .map_err(as_error)?;
+                self.state(Some(id.clone()), details)
             }
             Payload::Chat {
                 text,

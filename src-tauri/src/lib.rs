@@ -73,6 +73,8 @@ mod sharing;
 mod skill_rewrite;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod skills;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod sprite_resources;
 #[cfg(any(feature = "desktop", test))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod storage_root;

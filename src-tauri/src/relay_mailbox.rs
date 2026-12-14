@@ -618,6 +618,7 @@ impl Session {
                             Payload::Ping
                                 | Payload::Status { .. }
                                 | Payload::Threads { .. }
+                                | Payload::SpriteResources { .. }
                                 | Payload::AttachmentRequest { .. }
                         )
                     }

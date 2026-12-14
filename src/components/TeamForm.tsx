@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, Trash2 } from "lucide-react";
 import { api, native } from "../api";
 import type { Bootstrap, Conversation, Orbit } from "../types";
 import { errorText } from "../types";
@@ -9,11 +9,12 @@ import { Modal } from "./Modal";
 import { Planet } from "./Planet";
 import "./teamForm.css";
 
-export function TeamForm({ data, existing, onClose, onSaved }: {
+export function TeamForm({ data, existing, onClose, onSaved, onDeleted }: {
   data: Bootstrap;
   existing?: Conversation;
   onClose: () => void;
   onSaved: (team: Conversation) => void;
+  onDeleted: () => void;
 }) {
   const [members, setMembers] = useState(() => existing?.spriteIds ?? data.orbits.filter(sprite => sprite.enabled).map(sprite => sprite.id));
   const [lead, setLead] = useState(existing?.leadSpriteId ?? members[0] ?? "");
@@ -22,6 +23,7 @@ export function TeamForm({ data, existing, onClose, onSaved }: {
   const [projectId, setProjectId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const saving = useRef(false);
   const candidates = data.orbits.filter(sprite => sprite.enabled || existing?.spriteIds.includes(sprite.id));
   const unavailable = members.filter(id => !candidates.some(sprite => sprite.id === id));
@@ -54,6 +56,39 @@ export function TeamForm({ data, existing, onClose, onSaved }: {
       saving.current = false;
       setBusy(false);
     }
+  }
+
+  async function deleteChat() {
+    if (!existing || saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await api("delete_team_chat", { conversationId: existing.id });
+      onDeleted();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
+  if (confirmDelete && existing) {
+    const back = () => { setError(""); setConfirmDelete(false); };
+    return <Modal key="delete-team-chat" title="Delete team chat?" onClose={back} dismissible={!busy}>
+      <div className="form-body">
+        <p className="confirm-description">This permanently deletes {existing.title || "this team chat"}, including its messages, attachments, and delegated threads.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </div>
+      <footer className="form-footer">
+        <button type="button" className="button button-quiet" data-dialog-initial-focus disabled={busy} onClick={back}>Cancel</button>
+        <button type="button" className="button button-secondary danger-text" disabled={busy} onClick={() => void deleteChat()}>
+          {busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Trash2 size={15} aria-hidden="true" />}
+          Delete chat
+        </button>
+      </footer>
+    </Modal>;
   }
 
   return <Modal title={existing ? "Team settings" : "New team"} onClose={onClose} dismissible={!busy}>
@@ -96,6 +131,8 @@ export function TeamForm({ data, existing, onClose, onSaved }: {
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <footer className="form-footer">
+        {existing && <button type="button" className="button button-quiet danger-text team-delete" disabled={busy}
+          onClick={() => { setError(""); setConfirmDelete(true); }}><Trash2 size={15} aria-hidden="true" />Delete team chat</button>}
         <button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="submit" className="button button-primary" disabled={busy || members.length < 2 || !title.trim() || (needsObjective && !objective.trim())}>
           {busy && <LoaderCircle size={15} className="spin" aria-hidden="true" />}
