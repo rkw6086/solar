@@ -10,6 +10,7 @@ fn signed_envelope_is_readable_only_by_its_destination() {
     let message = Payload::Chat {
         text: "private text".into(),
         conversation_id: None,
+        recipient_sprite_id: None,
         attachments: vec![Attachment {
             name: "private.png".into(),
             data: URL_SAFE_NO_PAD.encode(b"private image"),
@@ -234,10 +235,27 @@ fn payload_wire_uses_camel_case_and_defaults_for_optional_inputs() {
         Payload::Chat {
             text: "Hello".into(),
             conversation_id: None,
+            recipient_sprite_id: None,
             attachments: Vec::new(),
             attachment_transfers: Vec::new(),
         }
     );
+    assert_eq!(
+        serde_json::to_value(chat).unwrap(),
+        serde_json::json!({"type": "chat", "text": "Hello"})
+    );
+    let addressed = Payload::Chat {
+        text: "Please reply".into(),
+        conversation_id: Some("team-id".into()),
+        recipient_sprite_id: Some("sprite-id".into()),
+        attachments: Vec::new(),
+        attachment_transfers: Vec::new(),
+    };
+    let raw = serde_json::json!({
+        "type": "chat", "text": "Please reply", "conversationId": "team-id", "recipientSpriteId": "sprite-id"
+    });
+    assert_eq!(serde_json::to_value(&addressed).unwrap(), raw);
+    assert_eq!(serde_json::from_value::<Payload>(raw).unwrap(), addressed);
     let result = Payload::ChatResult {
         request_id: "request".into(),
         conversation_id: None,

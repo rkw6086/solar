@@ -1,5 +1,5 @@
 use crate::{
-    engine::{Engine, background_runtime, validate_text},
+    engine::{Engine, background_runtime, validate_id, validate_text},
     model::*,
 };
 use futures::{StreamExt, future::BoxFuture};
@@ -659,7 +659,7 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
     ) -> Result<Task, String> {
-        self.submit(conversation_id, content, attachment_ids, true, None)
+        self.submit(conversation_id, content, attachment_ids, true, None, None)
             .map(|(task, _)| task)
     }
 
@@ -669,7 +669,24 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
     ) -> Result<ChatSubmission, String> {
-        let (task, delivery) = self.submit(conversation_id, content, attachment_ids, true, None)?;
+        self.submit_chat_message_to(conversation_id, content, attachment_ids, None)
+    }
+
+    pub fn submit_chat_message_to(
+        self: &Arc<Self>,
+        conversation_id: &str,
+        content: String,
+        attachment_ids: Vec<String>,
+        recipient_sprite_id: Option<String>,
+    ) -> Result<ChatSubmission, String> {
+        let (task, delivery) = self.submit(
+            conversation_id,
+            content,
+            attachment_ids,
+            true,
+            recipient_sprite_id.as_deref(),
+            None,
+        )?;
         Ok(ChatSubmission {
             task_id: task.id,
             delivery,
@@ -682,6 +699,7 @@ impl Engine {
         conversation_id: &str,
         content: String,
         attachment_ids: Vec<String>,
+        recipient_sprite_id: Option<String>,
         authorize: &dyn Fn(&Conversation) -> Result<(), String>,
     ) -> Result<ChatSubmission, String> {
         let (task, delivery) = self.submit(
@@ -689,6 +707,7 @@ impl Engine {
             content,
             attachment_ids,
             true,
+            recipient_sprite_id.as_deref(),
             Some(authorize),
         )?;
         Ok(ChatSubmission {
@@ -709,6 +728,7 @@ impl Engine {
             Vec::new(),
             allow_completion_routines,
             None,
+            None,
         )
         .map(|(task, _)| task)
     }
@@ -719,6 +739,7 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
         interactive: bool,
+        recipient_sprite_id: Option<&str>,
         authorize: Option<&dyn Fn(&Conversation) -> Result<(), String>>,
     ) -> Result<(Task, ChatDelivery), String> {
         // Resolve scheduling before saving the user message/task, so a missing
@@ -749,20 +770,12 @@ impl Engine {
         if let Some(authorize) = authorize {
             authorize(&conversation)?;
         }
-        let orbit = self.orbit(&conversation.lead_sprite_id)?;
-        if self
-            .resetting_orbits
-            .lock()
-            .map_err(|_| "Sprite reset state unavailable")?
-            .contains(&orbit.id)
-        {
-            return Err(
-                "This Sprite is clearing its conversations and memory. Try again in a moment."
-                    .into(),
-            );
-        }
-        if !orbit.enabled {
-            return Err("This Sprite is disabled".into());
+        let team = conversation.is_team();
+        if let Some(sprite_id) = recipient_sprite_id {
+            validate_id(sprite_id)?;
+            if !team || !conversation.sprite_ids.iter().any(|id| id == sprite_id) {
+                return Err("Choose a Sprite from this Team.".into());
+            }
         }
         let attachment_guard = self
             .attachment_write
@@ -785,8 +798,13 @@ impl Engine {
             .chat_schedule
             .lock()
             .map_err(|_| "Chat scheduling is unavailable")?;
+        let steer_to = if team {
+            recipient_sprite_id
+        } else {
+            Some(conversation.lead_sprite_id.as_str())
+        };
         if steering
-            && let Some(recipient) = schedule.recipient(conversation_id, &orbit.id)
+            && let Some(recipient) = schedule.recipient(conversation_id, steer_to)
             && active
                 .get(&recipient.task_id)
                 .is_some_and(|token| !token.is_cancelled())
@@ -801,13 +819,44 @@ impl Engine {
             self.changed();
             return Ok((task, ChatDelivery::Steered));
         }
-        let busy = schedule.busy(&orbit.id);
+        let (orbit, busy) = if team {
+            let responders = self.team_responders(&conversation, recipient_sprite_id)?;
+            let ready = if schedule.team_busy(conversation_id) {
+                None
+            } else {
+                self.available_team_responder(&schedule, &responders)?
+            };
+            let busy = ready.is_none();
+            (ready.unwrap_or(&responders[0]).clone(), busy)
+        } else {
+            let orbit = self.orbit(&conversation.lead_sprite_id)?;
+            if self
+                .resetting_orbits
+                .lock()
+                .map_err(|_| "Sprite reset state unavailable")?
+                .contains(&orbit.id)
+            {
+                return Err(
+                    "This Sprite is clearing its conversations and memory. Try again in a moment."
+                        .into(),
+                );
+            }
+            if !orbit.enabled {
+                return Err("This Sprite is disabled".into());
+            }
+            let busy = schedule.busy(&orbit.id);
+            (orbit, busy)
+        };
         let task = Task {
             id: id(),
             conversation_id: conversation.id.clone(),
             sprite_id: orbit.id.clone(),
             status: "queued".into(),
-            summary: format!("{} is preparing to help", orbit.name),
+            summary: if team && busy && recipient_sprite_id.is_none() {
+                "Waiting for a Team Sprite".into()
+            } else {
+                format!("{} is preparing to help", orbit.name)
+            },
             error: None,
             created_at: now(),
             user_message_id: Some(user_message.id.clone()),
@@ -828,7 +877,11 @@ impl Engine {
         self.publish_task(&task);
         let token = CancellationToken::new();
         active.insert(task.id.clone(), token.clone());
-        schedule.enqueue(&task, !busy);
+        if team {
+            schedule.enqueue_team(&task, recipient_sprite_id.is_some(), !busy);
+        } else {
+            schedule.enqueue(&task, !busy);
+        }
         drop(schedule);
         drop(active);
         self.spawn_chat_task(runtime, task.clone(), conversation, token, interactive);
@@ -870,14 +923,160 @@ impl Engine {
         };
         let engine = self.clone();
         runtime.spawn(async move {
-            let sprite_id = context.task.sprite_id.clone();
+            let task_id = context.task.id.clone();
             let result = engine.clone().run_agent(context).await;
-            if result.is_ok() && allow_completion_routines {
-                engine.trigger_completion_routines(&sprite_id);
+            if result.is_ok()
+                && allow_completion_routines
+                && let Ok(Some(task)) = engine.task(&task_id)
+            {
+                engine.trigger_completion_routines(&task.sprite_id);
             }
             engine.changed();
         });
         self.changed();
+    }
+
+    pub(crate) fn sprite_has_model(&self, sprite: &Orbit) -> bool {
+        sprite.enabled
+            && !sprite.model.trim().is_empty()
+            && self
+                .provider(&sprite.provider_id)
+                .is_ok_and(|profile| match profile.kind {
+                    ProviderKind::OpenAi | ProviderKind::LiteLlm => true,
+                    ProviderKind::Claude
+                        if !self
+                            .settings()
+                            .is_ok_and(|settings| settings.experimental_claude) =>
+                    {
+                        false
+                    }
+                    _ => self.providers.status(&profile).unwrap_or(false),
+                })
+    }
+
+    pub(crate) fn team_responders(
+        &self,
+        conversation: &Conversation,
+        directed: Option<&str>,
+    ) -> Result<Vec<Orbit>, String> {
+        let lead = &conversation.lead_sprite_id;
+        let project = conversation
+            .project_id
+            .as_deref()
+            .map(|id| self.project(id))
+            .transpose()?;
+        let denials = if let Some(project) = &project {
+            self.current_project_denials(std::slice::from_ref(project))?
+        } else {
+            Vec::new()
+        };
+        let mut responders = Vec::new();
+        for id in conversation
+            .sprite_ids
+            .iter()
+            .filter(|id| *id == lead)
+            .chain(conversation.sprite_ids.iter().filter(|id| *id != lead))
+        {
+            if directed.is_some_and(|target| target != id) {
+                continue;
+            }
+            let Some(orbit) = self.store.get::<Orbit>("orbits", id)? else {
+                continue;
+            };
+            if project.as_ref().is_some_and(|project| {
+                !orbit.project_ids.contains(&project.id)
+                    || denials.iter().any(|denial| denial.sprite_id == orbit.id)
+            }) {
+                if directed.is_some() {
+                    return Err("This Sprite cannot access the Team’s project.".into());
+                }
+                continue;
+            }
+            if self.sprite_has_model(&orbit) {
+                responders.push(orbit);
+            }
+        }
+        if responders.is_empty() {
+            return Err(if directed.is_some() {
+                "This Sprite needs an enabled model before it can respond."
+            } else {
+                "Connect a model for an enabled Sprite in this Team."
+            }
+            .into());
+        }
+        Ok(responders)
+    }
+
+    fn available_team_responder<'a>(
+        &self,
+        schedule: &ChatSchedule,
+        responders: &'a [Orbit],
+    ) -> Result<Option<&'a Orbit>, String> {
+        let resetting = self
+            .resetting_orbits
+            .lock()
+            .map_err(|_| "Sprite reset state unavailable")?;
+        let locks = self
+            .orbit_locks
+            .lock()
+            .map_err(|_| "Sprite lock unavailable")?;
+        Ok(responders.iter().find(|sprite| {
+            !resetting.contains(&sprite.id)
+                && !schedule.busy(&sprite.id)
+                && locks
+                    .get(&sprite.id)
+                    .is_none_or(|lock| lock.try_lock().is_ok())
+        }))
+    }
+
+    async fn admit_team_turn(
+        &self,
+        ctx: &mut RunContext,
+        cleanup: &mut TaskGuard,
+    ) -> Result<(), String> {
+        let mut availability = self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?
+            .availability();
+        loop {
+            {
+                let mut schedule = self
+                    .chat_schedule
+                    .lock()
+                    .map_err(|_| "Chat scheduling is unavailable")?;
+                if ctx.token.is_cancelled() {
+                    return Err("Cancelled".into());
+                }
+                if schedule.assigned(&ctx.task) {
+                    return Ok(());
+                }
+                if let Some(pinned) = schedule.next_team_turn(&ctx.task) {
+                    let directed = pinned.then_some(ctx.task.sprite_id.as_str());
+                    let responders = self.team_responders(&ctx.conversation, directed)?;
+                    if let Some(sprite) = self.available_team_responder(&schedule, &responders)? {
+                        let mut task = ctx.task.clone();
+                        task.sprite_id.clone_from(&sprite.id);
+                        task.summary = format!("{} is preparing to help", sprite.name);
+                        self.store.put("tasks", &task.id, &task)?;
+                        let _ = self.events.send(AppEvent::Task(task.clone()));
+                        schedule.enqueue(&task, true);
+                        cleanup.task = task.clone();
+                        ctx.origin.clone_from(&task.sprite_id);
+                        ctx.ancestry = vec![task.sprite_id.clone()];
+                        ctx.task = task;
+                        return Ok(());
+                    }
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                changed = availability.changed() => changed.map_err(|_| "Chat scheduling is unavailable")?,
+                // Connection and reset state can change without a chat task finishing.
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
+        }
     }
 
     pub(crate) fn resumable_chat(conversation: &Conversation) -> bool {
@@ -905,7 +1104,7 @@ impl Engine {
             .store
             .get::<Conversation>("conversations", conversation_id)?;
         if !conversation
-            .is_some_and(|chat| chat.lead_sprite_id == sprite_id && Self::resumable_chat(&chat))
+            .is_some_and(|chat| chat.permits_responder(sprite_id) && Self::resumable_chat(&chat))
         {
             return Ok(tasks);
         }
@@ -953,7 +1152,7 @@ impl Engine {
             .store
             .get::<Conversation>("conversations", &task.conversation_id)?;
         task.can_resume = chat.is_some_and(|chat| {
-            chat.lead_sprite_id == task.sprite_id && Self::resumable_chat(&chat)
+            chat.permits_responder(&task.sprite_id) && Self::resumable_chat(&chat)
         });
         Ok(task.can_resume.then_some(task))
     }
@@ -974,7 +1173,7 @@ impl Engine {
             .ok_or("Conversation not found")?;
         if !Self::resumable_chat(&conversation)
             || previous.user_message_id.is_none()
-            || conversation.lead_sprite_id != previous.sprite_id
+            || !conversation.permits_responder(&previous.sprite_id)
         {
             return Err("This run cannot be resumed from chat.".into());
         }
@@ -1033,6 +1232,16 @@ impl Engine {
             .chat_schedule
             .lock()
             .map_err(|_| "Chat scheduling is unavailable")?;
+        let team = conversation.is_team();
+        let ready = if team {
+            let responders = self.team_responders(&conversation, Some(&task.sprite_id))?;
+            !schedule.team_busy(&conversation.id)
+                && self
+                    .available_team_responder(&schedule, &responders)?
+                    .is_some()
+        } else {
+            !schedule.busy(&task.sprite_id)
+        };
         self.store.put("tasks", &task.id, &task)?;
         if let Err(error) = self.store.save_resume_input(&message) {
             self.store.remove("tasks", &task.id)?;
@@ -1040,9 +1249,12 @@ impl Engine {
         }
         self.publish_task(&task);
         let token = CancellationToken::new();
-        let ready = !schedule.busy(&task.sprite_id);
         active.insert(task.id.clone(), token.clone());
-        schedule.enqueue(&task, ready);
+        if team {
+            schedule.enqueue_team(&task, true, ready);
+        } else {
+            schedule.enqueue(&task, ready);
+        }
         drop(schedule);
         drop(active);
         task_event(
@@ -1230,12 +1442,15 @@ impl Engine {
     ) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(async move {
             let started = Instant::now();
-            let cleanup = TaskGuard {
+            let mut cleanup = TaskGuard {
                 engine: self.clone(),
                 task: ctx.task.clone(),
                 token: ctx.token.clone(),
             };
             let result = async {
+                if ctx.conversation.is_team() && ctx.user_message_id.is_some() {
+                    self.admit_team_turn(&mut ctx, &mut cleanup).await?;
+                }
                 let admission = self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.admission(&ctx.task);
                 if let Some(mut ready) = admission {
                     tokio::select! {
@@ -1252,7 +1467,7 @@ impl Engine {
                     SpriteRunLock::HeldByParent => None,
                 };
                 self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.activate(&ctx.task,
-                    ctx.user_message_id.is_some() && ctx.task.sprite_id == ctx.conversation.lead_sprite_id);
+                    ctx.user_message_id.is_some() && ctx.conversation.permits_responder(&ctx.task.sprite_id));
                 if self.resetting_orbits.lock().map_err(|_| "Sprite reset state unavailable")?.contains(&ctx.task.sprite_id) {
                     return Err("This Sprite is clearing its conversations and memory. Try again in a moment.".into());
                 }
@@ -4515,6 +4730,122 @@ mod tests {
             assert!(Instant::now() < deadline, "task remained {}", saved.status);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[tokio::test]
+    async fn team_dispatch_uses_the_first_free_sprite_and_preserves_directed_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        engine
+            .save_provider(crate::engine::ProviderDraft {
+                profile: solar_providers::ProviderProfile {
+                    id: "team-fixture".into(),
+                    name: "Team fixture".into(),
+                    kind: ProviderKind::OpenAi,
+                    base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    models: vec!["fixture-model".into()],
+                    experimental: false,
+                },
+                api_key: Some("fixture-key".into()),
+            })
+            .unwrap();
+        let mut sprite = engine.orbit("assistant").unwrap();
+        sprite.provider_id = "team-fixture".into();
+        sprite.model = "fixture-model".into();
+        engine.save_orbit(sprite.clone()).unwrap();
+        sprite.id = "reviewer".into();
+        sprite.name = "Review".into();
+        engine.save_orbit(sprite).unwrap();
+        let team = engine
+            .create_team(
+                vec!["assistant".into(), "reviewer".into()],
+                "assistant".into(),
+                "Test Team",
+                "Review changes and confirm the rollout.",
+                None,
+            )
+            .unwrap();
+        assert!(
+            engine
+                .submit_chat_message_to(
+                    &team.id,
+                    "Invalid mention".into(),
+                    vec![],
+                    Some("stranger".into())
+                )
+                .is_err()
+        );
+
+        let lead = Arc::new(tokio::sync::Mutex::new(()));
+        let reviewer = Arc::new(tokio::sync::Mutex::new(()));
+        let lead_busy = lead.clone().lock_owned().await;
+        let reviewer_busy = reviewer.clone().lock_owned().await;
+        engine
+            .orbit_locks
+            .lock()
+            .unwrap()
+            .extend([("assistant".into(), lead), ("reviewer".into(), reviewer)]);
+
+        let first = engine
+            .submit_chat_message(&team.id, "Review the changes".into(), vec![])
+            .unwrap();
+        assert_eq!(first.delivery, ChatDelivery::Queued);
+        let directed = engine
+            .submit_chat_message_to(
+                &team.id,
+                "@Sol Check the rollout".into(),
+                vec![],
+                Some("assistant".into()),
+            )
+            .unwrap();
+        assert_eq!(directed.delivery, ChatDelivery::Queued);
+        drop(reviewer_busy);
+        let (_review_connection, _) =
+            tokio::time::timeout(Duration::from_secs(6), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        let response = engine.task(&first.task_id).unwrap().unwrap();
+        assert_eq!(response.sprite_id, "reviewer");
+        assert_eq!(response.status, "running");
+        assert_eq!(
+            engine.task(&directed.task_id).unwrap().unwrap().status,
+            "queued"
+        );
+
+        let mut settings = engine.settings().unwrap();
+        settings.busy_message_mode = BusyMessageMode::Steer;
+        engine.save_settings(settings).unwrap();
+        let followup = engine
+            .submit_chat_message(&team.id, "Also check tests".into(), vec![])
+            .unwrap();
+        assert_eq!(followup.delivery, ChatDelivery::Steered);
+        assert_eq!(followup.task_id, first.task_id);
+        engine.stop_task(&first.task_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while engine.active.lock().unwrap().contains_key(&first.task_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            engine.task(&directed.task_id).unwrap().unwrap().status,
+            "queued"
+        );
+        drop(lead_busy);
+        let (_lead_connection, _) = tokio::time::timeout(Duration::from_secs(6), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let directed_response = engine.task(&directed.task_id).unwrap().unwrap();
+        assert_eq!(directed_response.sprite_id, "assistant");
+        assert_eq!(directed_response.status, "running");
+        let tasks = engine.store.list::<Task>("tasks").unwrap();
+        assert_eq!(tasks.len(), 2);
+        engine.stop_task(&directed.task_id).unwrap();
     }
 
     #[tokio::test]

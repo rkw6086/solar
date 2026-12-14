@@ -1,0 +1,23 @@
+.team-mention-picker {
+  list-style: none;
+  max-height: 140px;
+  overflow: auto;
+  margin: 4px 0 8px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #191f23;
+}
+.team-mention-picker li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.team-mention-picker li[aria-selected="true"], .team-mention-picker li:hover { background: #303b3d; }
+.team-mention-recipient { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.mobile-companion .team-mention-picker li { min-height: 44px; }

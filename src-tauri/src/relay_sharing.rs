@@ -30,7 +30,11 @@ impl RelayShareScope {
         team.is_team()
             && self.grants.teams.contains(&team.id)
             && team.sprite_ids.iter().any(|id| id == &team.lead_sprite_id)
-            && team.sprite_ids.iter().all(|id| self.permits_sprite(id))
+            && team
+                .sprite_ids
+                .iter()
+                .all(|id| self.grants.sprites.contains(id))
+            && team.sprite_ids.iter().any(|id| self.enabled.contains(id))
     }
 
     fn missing(&self, team: &Conversation) -> BTreeSet<String> {
@@ -339,6 +343,12 @@ mod tests {
                 .unwrap()
                 .permits_team(&team)
         );
+        let mut lead = engine.orbit("nova").unwrap();
+        lead.enabled = false;
+        engine.save_orbit(lead).unwrap();
+        let scope = sharing_scope(&engine, "work", false).unwrap();
+        assert!(scope.permits_team(&team));
+        assert!(!scope.permits_sprite("nova"));
         set_sprite_sharing(&engine, "work", false, "halo", false).unwrap();
         assert!(
             !sharing_scope(&engine, "work", false)

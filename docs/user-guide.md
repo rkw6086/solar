@@ -110,7 +110,9 @@ The left sidebar has **Direct messages** above **Teams**. Its main list scrolls 
 - Open **Team settings** in the chat header to edit the name, objective, and members. The team’s Sprites can update its objective as work progresses, and new members see it when they start work.
 - Use **Team Relay sharing** in the chat header to share the team with a paired Relay. Solar asks before sharing any private Sprites the team needs on that Relay.
 
-The lead coordinates the team and can delegate work to its members. Sprites keep their tool-approval settings when working in a team. Project memories follow the conversation’s project.
+Solar gives the lead the first chance to reply, then checks the other Team Sprites in order. A Team handles one turn at a time so each reply can use the preceding work. Separate chats can run on different available Sprites in parallel.
+
+Type `@` in a Team message and keep typing to filter its Sprites. Choose a name to direct the message to that Sprite. Directed messages wait for that Sprite when a separate reply is needed. Sprites keep their tool-approval settings, and project memories follow the conversation’s project.
 
 Give requests enough context to be useful: the goal, relevant project or files, expected output, and any actions you want it to ask about first. You can watch its tool cards as it works and answer approval requests in the conversation.
 

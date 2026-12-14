@@ -1,6 +1,6 @@
 use super::*;
 use crate::engine::ProviderDraft;
-use solar_providers::ProviderProfile;
+use solar_providers::{ProviderKind, ProviderProfile};
 use solar_relay_client::{Trust, active_device, journal::Receipt};
 use solar_relay_protocol::Identity;
 use std::{path::Path, time::Duration};
@@ -315,6 +315,7 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
         let chat = Payload::Chat {
             text: "Please review the attachment and write the fixture.".into(),
             conversation_id: None,
+            recipient_sprite_id: None,
             attachments: vec![],
             attachment_transfers: vec![upload],
         };

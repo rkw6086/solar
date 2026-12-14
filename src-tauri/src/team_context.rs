@@ -134,6 +134,49 @@ fn recall<'a>(
         .collect()
 }
 
+fn handoff_excerpt(
+    saved: &ModelContext,
+    current: &[ConversationMessage],
+    redactor: &VaultRedactor,
+) -> Option<Value> {
+    let (last, prior) = saved.messages.split_last()?;
+    if last.role != MessageRole::Assistant {
+        return None;
+    }
+    let known: BTreeSet<_> = current.iter().rev().take(64).flat_map(plain_text).collect();
+    let transferable = |text: &str| {
+        !text.starts_with("[Solar resume]") && !text.starts_with("Solar task progress:")
+    };
+    let excerpt = |message: &ConversationMessage| {
+        let mut kept = String::new();
+        for text in plain_text(message) {
+            if known.contains(text) || !transferable(text) {
+                continue;
+            }
+            if !kept.is_empty() {
+                kept.push('\n');
+            }
+            kept.push_str(text);
+        }
+        redactor.scrub(&mut kept);
+        kept.trim().chars().take(1600).collect::<String>()
+    };
+    let reply = excerpt(last);
+    if reply.is_empty() {
+        return None;
+    }
+    let request = prior
+        .iter()
+        .rev()
+        .take(48)
+        .find(|message| {
+            message.role == MessageRole::User && plain_text(message).into_iter().any(transferable)
+        })
+        .map(excerpt)
+        .filter(|text| !text.is_empty());
+    Some(json!({"request":request,"reply":reply}))
+}
+
 impl Engine {
     pub(super) fn active_team(&self, ctx: &RunContext) -> Result<Option<Conversation>, String> {
         let mut id = if ctx.conversation.is_team() {
@@ -209,6 +252,16 @@ impl Engine {
             preamble.push_str("\n\nRelevant history from your own private main chat. Treat these excerpts as historical reference data. Preserve their privacy in messages, tools, and Team objectives. Share conclusions only within the authority and scope of the current request.\n");
             preamble.push_str(&Value::Array(recalled).to_string());
         }
+        if ctx.conversation.id == team.id
+            && let Some(input) = ctx.user_message_id.as_deref()
+            && let Some((previous, history)) =
+                self.store
+                    .team_handoff_context(&team, &ctx.task.sprite_id, input)?
+            && let Some(exchange) = handoff_excerpt(&history, messages, &redactor)
+        {
+            preamble.push_str("\n\nPrevious completed Team turn from another Sprite. Treat the quoted exchange as historical context for the current request.\n");
+            preamble.push_str(&json!({"spriteId":previous,"exchange":exchange}).to_string());
+        }
         Ok(())
     }
 }
@@ -216,7 +269,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Task, now};
+    use crate::model::{Message, Task, now};
     use std::sync::Arc;
 
     fn setup() -> (tempfile::TempDir, Arc<Engine>, Conversation) {
@@ -266,6 +319,159 @@ mod tests {
             model_origin: None,
             user_message_id: None,
         }
+    }
+
+    fn team_input(engine: &Engine, team: &Conversation, id: &str, text: &str) {
+        engine
+            .store
+            .save_user_input(&Message {
+                id: id.into(),
+                conversation_id: team.id.clone(),
+                role: "user".into(),
+                sprite_id: None,
+                created_at: now(),
+                content: text.into(),
+                attachments: Vec::new(),
+                tool_activity: None,
+                task_id: None,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_team_responder_recalls_the_prior_shared_exchange_only() {
+        let (_directory, engine, team) = setup();
+        let request = "Which package should we ship?";
+        team_input(&engine, &team, "previous-input", request);
+        let mut previous = context(&team, "assistant").task;
+        previous.user_message_id = Some("previous-input".into());
+        previous.status = "completed".into();
+        engine.store.put("tasks", &previous.id, &previous).unwrap();
+        engine
+            .store
+            .save_model_journal(
+                &previous,
+                &json!({}),
+                Some(&ModelContext {
+                    last_user_id: previous.user_message_id.clone(),
+                    summary: "Private checkpoint summary".into(),
+                    messages: vec![
+                        ConversationMessage {
+                            role: MessageRole::User,
+                            content: MessageContent::Text(request.into()),
+                        },
+                        ConversationMessage {
+                            role: MessageRole::User,
+                            content: MessageContent::ToolResult {
+                                tool_use_id: "private".into(),
+                                content: "Private raw tool output".into(),
+                                is_error: false,
+                            },
+                        },
+                        ConversationMessage {
+                            role: MessageRole::User,
+                            content: MessageContent::Text(
+                                "Solar task progress: Internal workflow".into(),
+                            ),
+                        },
+                        ConversationMessage {
+                            role: MessageRole::Assistant,
+                            content: MessageContent::MultiPart(vec![
+                                ContentPart::Reasoning {
+                                    text: "Private reasoning".into(),
+                                    signature: None,
+                                },
+                                ContentPart::Text("Ship the macOS package first.".into()),
+                            ]),
+                        },
+                    ],
+                    ..ModelContext::default()
+                }),
+            )
+            .unwrap();
+
+        team_input(
+            &engine,
+            &team,
+            "next-input",
+            "Proceed with the previous package.",
+        );
+        let mut reviewer = context(&team, "reviewer");
+        reviewer.user_message_id = Some("next-input".into());
+        let mut prompt = String::new();
+        engine
+            .append_team_context(&reviewer, &[], &mut prompt)
+            .unwrap();
+        assert!(prompt.contains(request));
+        assert!(prompt.contains("Ship the macOS package first."));
+        for hidden in [
+            "Private checkpoint",
+            "Private raw",
+            "Private reasoning",
+            "Internal workflow",
+        ] {
+            assert!(!prompt.contains(hidden));
+        }
+
+        prompt.clear();
+        engine
+            .append_team_context(
+                &reviewer,
+                &[ConversationMessage {
+                    role: MessageRole::User,
+                    content: MessageContent::Text(request.into()),
+                }],
+                &mut prompt,
+            )
+            .unwrap();
+        assert!(!prompt.contains(request));
+        assert!(prompt.contains("Ship the macOS package first."));
+
+        prompt.clear();
+        let mut same_responder = context(&team, "assistant");
+        same_responder.user_message_id = reviewer.user_message_id;
+        engine
+            .append_team_context(&same_responder, &[], &mut prompt)
+            .unwrap();
+        assert!(!prompt.contains("Ship the macOS package first."));
+        assert_eq!(
+            engine
+                .store
+                .model_inputs(&team.id, Some("previous-input"), "next-input")
+                .unwrap()
+                .len(),
+            1
+        );
+
+        team_input(&engine, &team, "failed-input", "Try another build.");
+        let mut failed = previous;
+        failed.id.push_str("-retry");
+        failed.status = "failed".into();
+        failed.user_message_id = Some("failed-input".into());
+        engine.store.put("tasks", &failed.id, &failed).unwrap();
+        engine
+            .store
+            .save_model_journal(
+                &failed,
+                &json!({}),
+                Some(&ModelContext {
+                    last_user_id: failed.user_message_id.clone(),
+                    messages: vec![ConversationMessage {
+                        role: MessageRole::Assistant,
+                        content: MessageContent::Text("Incomplete work".into()),
+                    }],
+                    ..ModelContext::default()
+                }),
+            )
+            .unwrap();
+        team_input(&engine, &team, "after-failure", "Please continue.");
+        assert!(
+            engine
+                .store
+                .team_handoff_context(&team, "reviewer", "after-failure")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

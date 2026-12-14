@@ -351,6 +351,7 @@ async fn perform(
                         Payload::Chat {
                             text,
                             conversation_id: conversation,
+                            recipient_sprite_id: None,
                             attachments: Vec::new(),
                             attachment_transfers,
                         },

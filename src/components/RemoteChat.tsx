@@ -13,6 +13,7 @@ import { useRemoteChatPresence } from "./remoteNotifications";
 import { remoteUpdateEvent, type RemoteHistory, type RemoteSprite, type RemoteUpdate } from "./remoteSprites";
 import { useChatScroll } from "./useChatScroll";
 import { TeamObjective } from "./TeamObjective";
+import { useTeamMentions } from "./TeamMentions";
 import { ThreadPicker } from "./ThreadBrowser";
 import { ThreadTasksPopover } from "./ThreadTasks";
 import { useMobileDialogHistory } from "./mobileNavigation";
@@ -184,9 +185,16 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     [sprite.spriteId, sprite.name, sprite.color, sprite.avatarSeed]);
   const authors = useMemo(() => [author, ...hostSprites.filter(item => item.spriteId !== author.id)
     .map(item => ({ id: item.spriteId, name: item.name, color: item.color, avatarSeed: item.avatarSeed }))], [author, hostSprites]);
+  const isTeam = sprite.kind === "team";
+  const members = isTeam ? sprite.spriteIds ?? [] : [sprite.spriteId];
+  const mentions = useTeamMentions(input, isTeam && sprite.online ? authors.filter(member => members.includes(member.id)) : [], value => {
+    setDraftPresent(Boolean(value.trim()));
+    setSendFailed(false);
+  });
+  const ownerName = (id: string) => isTeam ? authors.find(member => member.id === id)?.name ?? "Sprite" : sprite.name;
   const currentId = snapshot?.conversationId || requestedThread;
   useRemoteChatPresence(sprite.hostId, currentId);
-  const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && task.spriteId === sprite.spriteId) || [];
+  const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.spriteId)) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
   const activeRuns = tasks.filter(activeTask);
   const queuedCount = activeRuns.filter(task => task.status === "queued").length;
@@ -312,8 +320,10 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }
 
   async function send() {
-    const text = input.current?.value.trim() || "";
+    const draft = input.current?.value ?? "";
+    const text = draft.trim();
     if (command.current || !sprite.online || !currentId || (!text && !queuedFiles.length)) return;
+    const recipient = mentions.targetFor(draft);
     command.current = true;
     const previousRecoveries = knownRecoveryIds(tasks, currentId, noRecoveryIds);
     setSending(true);
@@ -322,13 +332,20 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     setError("");
     try {
       const attachments = await Promise.all(queuedFiles.map(readAttachmentFile));
-      const receipt = await api<{ submission?: SendMessageReceipt }>("relay_remote_send", { ...target, conversationId: currentId, text, files: attachments });
+      const receipt = await api<{ submission?: SendMessageReceipt }>("relay_remote_send", {
+        ...target, conversationId: currentId, text, files: attachments, ...(recipient && { recipientSpriteId: recipient.id }),
+      });
       if (receipt?.submission?.taskId) previousRecoveries.delete(receipt.submission.taskId);
       if (previousRecoveries.size) setRetiredResumes(items => new Set([...items, ...previousRecoveries]));
-      if (receipt?.submission?.delivery === "steered") setDeliveryNotice("Accepted for the current run. The Sprite can use your message at its next model turn.");
-      else if (receipt?.submission?.delivery === "queued") setDeliveryNotice("Queued for a separate run when the Sprite is available.");
+      if (receipt?.submission?.delivery === "steered") setDeliveryNotice(isTeam ? "The current responder will get your guidance at its next model turn."
+        : "Accepted for the current run. The Sprite can use your message at its next model turn.");
+      else if (receipt?.submission?.delivery === "queued") setDeliveryNotice(recipient
+        ? `Queued for ${recipient.name}’s reply when they’re available.` : isTeam ? "Queued for a separate run when the Team can reply."
+        : "Queued for a separate run when the Sprite is available.");
+      else if (receipt?.submission?.delivery === "started" && isTeam) setDeliveryNotice(recipient
+        ? `${recipient.name} is starting a reply.` : "A Team Sprite is starting a reply.");
       else if (receipt?.submission?.delivery === "started" && activeRuns.length) setDeliveryNotice("Started a new run for your message.");
-      if (input.current?.value.trim() === text) { input.current.value = ""; setDraftPresent(false); }
+      if (input.current?.value.trim() === text) { input.current.value = ""; setDraftPresent(false); mentions.reset(); }
       setQueuedFiles([]);
       scheduleRefresh();
       input.current?.focus();
@@ -405,12 +422,14 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
             <Planet color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} size={128} />
           </div>
           <h3>Say hello to {sprite.name}</h3>
-          <p>Start with a question, a task, or something you’re thinking about.</p>
+          <p>{isTeam ? "Share the goal and an available Sprite will reply. Use @ to choose who replies."
+            : "Start with a question, a task, or something you’re thinking about."}</p>
           <div className="suggestion-chips">
             {["What can you help me with?", "Help me plan my next steps"].map(suggestion => <button
               key={suggestion} type="button" onClick={() => {
                 if (!input.current) return;
                 input.current.value = suggestion;
+            mentions.reset();
                 setDraftPresent(true);
                 setSendFailed(false);
                 input.current.focus();
@@ -430,12 +449,13 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         {activeRuns.length > 0 && <div className="thinking-indicator">
           <LoaderCircle size={14} className="spin" />
           <span>
-            {running && `${sprite.name} ${approvals.length ? "waiting for your approval" : "working"}`}
+            {running && `${[...new Set(activeRuns.filter(task => task.status !== "queued")
+              .map(task => ownerName(task.spriteId)))].join(", ")} ${approvals.length ? "waiting for your approval" : "working"}`}
             {queuedCount > 0 && `${running ? " · " : ""}${queuedCount} ${queuedCount === 1 ? "run" : "runs"} queued`}
           </span>
         </div>}
         {approvals.map(approval => <div className="approval-card" key={approval.id}>
-          <div className="approval-title"><ShieldCheck size={17} /><strong>{sprite.name} would like permission</strong></div>
+          <div className="approval-title"><ShieldCheck size={17} /><strong>{ownerName(approval.spriteId)} would like permission</strong></div>
           <ToolApprovalDetails name={approval.tool} args={approval.arguments} />
           <div className="button-row">
             <button type="button" className="button button-quiet" disabled={working || !sprite.online}
@@ -454,9 +474,10 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       {(error || readError) && <div className="inline-error" role="alert">
         {error || readError}<button type="button" aria-label="Dismiss error" onClick={() => { setError(""); setReadError(""); }}>×</button>
       </div>}
-      {!sprite.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message." : "This Sprite’s computer is offline."}</div>}
+      {!sprite.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message."
+        : isTeam ? "The Team’s computer is offline." : "This Sprite’s computer is offline."}</div>}
       {snapshot?.providerConnected === false && sprite.online && <div className="connection-hint" role="status">
-        This Sprite needs a model connection on its computer.
+        {isTeam ? "Connect a model for an enabled Sprite on the Team’s computer." : "This Sprite needs a model connection on its computer."}
       </div>}
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <input ref={files} className="chat-attachment-input" type="file" multiple aria-label="Choose files to attach"
@@ -482,12 +503,17 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
           </div>)}
         </div>}
         <textarea ref={input} rows={3} enterKeyHint={enterToSend ? "send" : "enter"} placeholder={`Message ${sprite.name}…`} aria-label={`Message ${sprite.name}`}
+          {...mentions.inputProps}
           onChange={event => {
             setDraftPresent(Boolean(event.target.value.trim()));
             setSendFailed(false);
+            mentions.update(event.currentTarget);
           }} disabled={!sprite.online} onKeyDown={event => {
+            if (mentions.onKeyDown(event)) return;
             if (enterToSend && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
-          }} />
+          }} onSelect={event => mentions.update(event.currentTarget)} onBlur={mentions.dismiss} />
+        {mentions.picker}
+        {mentions.recipient && <span className="team-mention-recipient">Reply requested from {mentions.recipient.name}</span>}
         <div className="composer-actions">
           <div className="button-row">
             <button type="button" className="composer-tool" disabled={!sprite.online || sending} aria-label="Attach images or files"
@@ -509,7 +535,8 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         </div>
       </form>
       <p className={deliveryNotice ? "composer-delivery-hint" : "composer-caption"} role="status">
-        {deliveryNotice || "Tools run on the Sprite’s computer. Its approval preferences still apply."}
+        {deliveryNotice || (isTeam ? "An available Sprite replies. Type @ to choose a teammate."
+          : "Tools run on the Sprite’s computer. Its approval preferences still apply.")}
       </p>
     </div>
   </>;

@@ -511,12 +511,17 @@ fn send_message(
     conversation_id: String,
     content: String,
     attachment_ids: Option<Vec<String>>,
+    recipient_sprite_id: Option<String>,
 ) -> Result<ChatSubmission, String> {
     crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
-    engine.inner().submit_chat_message(
+    if let Some(id) = recipient_sprite_id.as_deref() {
+        crate::validation::validate_id(id)?;
+    }
+    engine.inner().submit_chat_message_to(
         &conversation_id,
         content,
         attachment_ids.unwrap_or_default(),
+        recipient_sprite_id,
     )
 }
 #[tauri::command]

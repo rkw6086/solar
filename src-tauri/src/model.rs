@@ -100,6 +100,15 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn permits_responder(&self, sprite_id: &str) -> bool {
+        if self.is_team() {
+            self.sprite_ids.iter().any(|id| id == sprite_id)
+        } else {
+            self.lead_sprite_id == sprite_id
+        }
+    }
+
     pub fn is_team(&self) -> bool {
         self.sprite_ids.len() > 1
             && !self.main_thread

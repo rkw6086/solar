@@ -10,7 +10,6 @@ use base64::{
     prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
 };
 use serde_json::{Value, json};
-use solar_providers::ProviderKind;
 use solar_relay_client::{
     Relay,
     journal::{CHUNK_MAX, FILE_MAX, Journal, Part, TOTAL_MAX},
@@ -513,14 +512,23 @@ impl RelayHost {
             Payload::Chat {
                 text,
                 conversation_id,
+                recipient_sprite_id,
                 attachments,
                 attachment_transfers,
             } => {
+                if let Some(id) = recipient_sprite_id.as_deref() {
+                    validate_id(id)?;
+                    if target.team.is_none() || !target.contains(id) {
+                        return Err("Choose a Sprite from this Team.".into());
+                    }
+                }
                 let transcript = self.conversation(target, conversation_id.as_deref())?;
                 // Bind a pending upload to the peer which sent it and the
                 // local Sprite which received it.
                 let uploads = chat_uploads(journal, &uploader, attachments, &attachment_transfers)?;
-                let submission = self.submit(target, &transcript.id, text, uploads).await?;
+                let submission = self
+                    .submit(target, &transcript.id, text, uploads, recipient_sprite_id)
+                    .await?;
                 if !attachment_transfers.is_empty() {
                     let _ = journal.delete_files(&uploader, &attachment_transfers);
                 }
@@ -757,14 +765,10 @@ impl RelayHost {
         } else {
             json!([])
         };
-        let provider_connected = !sprite.model.trim().is_empty()
-            && self
-                .engine
-                .provider(&sprite.provider_id)
-                .is_ok_and(|provider| {
-                    matches!(provider.kind, ProviderKind::OpenAi | ProviderKind::LiteLlm)
-                        || self.engine.providers.status(&provider).unwrap_or(false)
-                });
+        let provider_connected = target.team.map_or_else(
+            || self.engine.sprite_has_model(sprite),
+            |team| self.engine.team_responders(team, None).is_ok(),
+        );
         Ok(state(
             target,
             request_id,
@@ -791,6 +795,7 @@ impl RelayHost {
         conversation_id: &str,
         text: String,
         uploads: Vec<AttachmentUpload>,
+        recipient_sprite_id: Option<String>,
     ) -> Result<crate::model::ChatSubmission, String> {
         if uploads.is_empty() || !text.trim().is_empty() {
             validate_text(&text, "Message", 64_000)?;
@@ -809,17 +814,23 @@ impl RelayHost {
                 .map(|item| item.id)
                 .collect()
         };
-        let result = self.engine.submit_relay_chat_message(conversation_id, text, attachment_ids.clone(), &|conversation| {
-            let (relay_id, legacy) = self.connection.as_ref().ok_or("Relay sharing is unavailable.")?;
-            let scope = read_locked(&self.engine, relay_id, *legacy)?;
-            let authorized = if let Some(previous) = target.team {
-                scope.permits_team(conversation) && previous.sprite_ids == conversation.sprite_ids
-                    && previous.lead_sprite_id == conversation.lead_sprite_id
-            } else {
-                scope.permits_sprite(target.id()) && self.direct_conversation(conversation, target.id())?
-            };
-            if authorized { Ok(()) } else { Err("Relay sharing changed while this message was being prepared. Reopen the chat and try again.".into()) }
-        });
+        let result = self.engine.submit_relay_chat_message(
+            conversation_id,
+            text,
+            attachment_ids.clone(),
+            recipient_sprite_id,
+            &|conversation| {
+                let (relay_id, legacy) = self.connection.as_ref().ok_or("Relay sharing is unavailable.")?;
+                let scope = read_locked(&self.engine, relay_id, *legacy)?;
+                let authorized = if let Some(previous) = target.team {
+                    scope.permits_team(conversation) && previous.sprite_ids == conversation.sprite_ids
+                        && previous.lead_sprite_id == conversation.lead_sprite_id
+                } else {
+                    scope.permits_sprite(target.id()) && self.direct_conversation(conversation, target.id())?
+                };
+                if authorized { Ok(()) } else { Err("Relay sharing changed while this message was being prepared. Reopen the chat and try again.".into()) }
+            },
+        );
         if result.is_err() {
             for attachment in attachment_ids {
                 let _ = self.engine.discard_chat_file(conversation_id, &attachment);
@@ -1226,6 +1237,30 @@ mod tests {
         assert!(
             matches!(reply, Some(Payload::State { details, .. }) if details["conversationId"] == team.id)
         );
+        let addressed_chat = |recipient: &str| Payload::Chat {
+            text: "A targeted request".into(),
+            conversation_id: None,
+            recipient_sprite_id: Some(recipient.into()),
+            attachments: vec![],
+            attachment_transfers: vec![],
+        };
+        for request in [
+            Payload::for_sprite("nova".into(), addressed_chat("nova")).unwrap(),
+            Payload::for_team(team.id.clone(), addressed_chat("outside")).unwrap(),
+        ] {
+            assert_eq!(
+                host.handle(
+                    &relay,
+                    peer.public(),
+                    "forged-address",
+                    request,
+                    &mut journal
+                )
+                .await
+                .unwrap_err(),
+                "Choose a Sprite from this Team."
+            );
+        }
         let other = Relay::new(
             Identity::generate(Role::Owner),
             "https://other.example".into(),
@@ -1259,6 +1294,7 @@ mod tests {
                     name: "fixture.txt".into(),
                     data_base64: BASE64_STANDARD.encode(b"Keep this private"),
                 }],
+                Some("halo".into()),
             )
             .await;
         assert!(rejected.unwrap_err().contains("Relay sharing changed"));

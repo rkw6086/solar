@@ -440,6 +440,49 @@ impl Store {
         )
     }
 
+    /// Read the checkpoint for the latest completed Team turn before this input.
+    /// Private checkpoints are projected by the caller. This read never consumes input.
+    pub(crate) fn team_handoff_context(
+        &self,
+        conversation: &crate::model::Conversation,
+        recipient: &str,
+        through: &str,
+    ) -> Result<Option<(String, ModelContext)>, String> {
+        if !conversation.is_team() || !conversation.sprite_ids.iter().any(|id| id == recipient) {
+            return Ok(None);
+        }
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        if !is_member(&state, &conversation.id, recipient)? {
+            return Ok(None);
+        }
+        let previous: Option<(String, String)> = state.main.query_row(
+            "SELECT sprite.id, input.message_id FROM documents t
+             JOIN model_inputs input ON input.conversation_id=?1
+               AND input.message_id=json_extract(t.data,'$.userMessageId')
+             JOIN documents team ON team.kind='conversations' AND team.id=?1
+             JOIN json_each(team.data,'$.spriteIds') member ON member.value=json_extract(t.data,'$.spriteId')
+             JOIN documents sprite ON sprite.kind='orbits' AND sprite.id=member.value
+             WHERE t.kind='tasks' AND json_extract(t.data,'$.conversationId')=?1
+               AND json_extract(t.data,'$.status')='completed'
+               AND input.sequence < (SELECT sequence FROM model_inputs WHERE conversation_id=?1 AND message_id=?2)
+             ORDER BY input.sequence DESC, t.updated_at DESC, t.id DESC LIMIT 1",
+            params![conversation.id, through],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(|error| error.to_string())?;
+        let Some((sprite_id, input_id)) = previous.filter(|(id, _)| id != recipient) else {
+            return Ok(None);
+        };
+        let owner = context_owner(&state, &conversation.id, &sprite_id)?;
+        let context = load_context(
+            state.connection(owner.as_deref())?,
+            &conversation.id,
+            &sprite_id,
+            false,
+        )?;
+        // A later failed run may have overwritten that Sprite's checkpoint.
+        Ok((context.last_user_id.as_deref() == Some(&input_id)).then_some((sprite_id, context)))
+    }
+
     pub(crate) fn input_order(
         &self,
         conversation_id: &str,

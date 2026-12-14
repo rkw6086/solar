@@ -33,6 +33,7 @@ import { DiffLineCounts } from "./DiffLineCounts";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
 import { isTeamConversation } from "./conversationSidebar";
 import { TeamObjective } from "./TeamObjective";
+import { useTeamMentions } from "./TeamMentions";
 import "./chatDiffStats.css";
 
 let presenceRevision = Date.now() * 1_000;
@@ -124,17 +125,21 @@ export function Chat({
     conversation.spriteIds.includes(item.id),
   );
   const teamChat = isTeamConversation(conversation);
+  const mentions = useTeamMentions(textarea, teamChat ? team.filter(member => member.enabled) : [], setDraft);
   const running = data.tasks.filter(
     (task) => task.conversationId === conversation.id && activeTask(task),
   );
   const working = running.filter(task => task.status !== "queued");
   const queuedCount = running.length - working.length;
   const preferSteer = data.settings.busyMessageMode === "steer";
-  const steering = preferSteer && working.some(task => task.spriteId === conversation.leadSpriteId);
+  const steerTarget = teamChat ? mentions.recipient?.id : conversation.leadSpriteId;
+  const steering = preferSteer && working.some(task => steerTarget ? task.spriteId === steerTarget : conversation.spriteIds.includes(task.spriteId));
   // The native worker can accept steering before its public status changes
   // from queued. Don't promise to queue a message when the route is uncertain.
-  const busyAction = steering ? "Steer" : preferSteer ? "Send" : "Queue";
-  const sendLabel = running.length ? (steering ? "Steer current run" : preferSteer ? "Send follow-up" : "Queue message") : "Send message";
+  const queueReply = !preferSteer || (teamChat && mentions.recipient && working.length > 0 && !steering);
+  const busyAction = steering ? "Steer" : queueReply ? "Queue" : "Send";
+  const sendLabel = running.length ? (steering ? (teamChat ? "Steer current Team reply" : "Steer current run")
+    : queueReply ? "Queue message" : "Send follow-up") : "Send message";
   const approvals = data.approvals.filter((approval) =>
     running.some((task) => task.id === approval.taskId),
   );
@@ -143,7 +148,8 @@ export function Chat({
   );
   const connected = data.providers.some(
     (provider) =>
-      provider.id === orbit?.providerId && isProviderConfigured(provider),
+      isProviderConfigured(provider) && (teamChat ? team.some(member => member.enabled && member.model?.trim()
+        && member.providerId === provider.id) : provider.id === orbit?.providerId),
   );
 
   useEffect(() => {
@@ -201,22 +207,25 @@ export function Chat({
     setDismissedRecoveryIds(new Set());
     setDeliveryNotice(null);
     setDraft("");
+    mentions.reset();
     setError("");
   }, [conversation.id]);
   // Let the textarea handle keystrokes locally. React only needs to know
   // whether the send button can be enabled.
   function setDraft(value: string) {
-    if (textarea.current) textarea.current.value = value;
+    if (textarea.current && textarea.current.value !== value) textarea.current.value = value;
     setHasDraft(Boolean(value.trim()));
     setSendFailed(false);
   }
 
   async function send() {
-    const content = textarea.current?.value.trim() ?? "";
+    const draft = textarea.current?.value ?? "";
+    const content = draft.trim();
     if ((!content && !attachments.length) || sendingRequest.current === conversation.id || attachmentBusy.current || removingAttachment) return;
     const conversationId = conversation.id;
     const attachmentIds = attachments.map(attachment => attachment.id);
     const request = ++sendRevision.current;
+    const recipient = mentions.targetFor(draft);
     sendingRequest.current = conversationId;
     const previousRecoveries = knownRecoveryIds(data.tasks, conversationId, noticeTaskIds);
     setSending(true);
@@ -224,14 +233,20 @@ export function Chat({
     setDeliveryNotice(null);
     setError("");
     try {
-      const receipt = await api<SendMessageReceipt>("send_message", { conversationId, content, attachmentIds });
+      const receipt = await api<SendMessageReceipt>("send_message", {
+        conversationId, content, attachmentIds, ...(recipient && { recipientSpriteId: recipient.id }),
+      });
       if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
       previousRecoveries.delete(receipt.taskId);
       if (previousRecoveries.size) setDismissedRecoveryIds(dismissed => new Set([...dismissed, ...previousRecoveries]));
-      if (receipt.delivery === "steered") setDeliveryNotice({ text: "Accepted for the current run. The Sprite can use your message at its next model turn." });
-      else if (receipt.delivery === "queued") setDeliveryNotice({ text: "Queued for a separate run when the Sprite is available." });
+      if (receipt.delivery === "steered") setDeliveryNotice({ text: teamChat ? "The current responder will get your guidance at its next model turn."
+        : "Accepted for the current run. The Sprite can use your message at its next model turn." });
+      else if (receipt.delivery === "queued") setDeliveryNotice({ text: recipient
+        ? `Queued for ${recipient.name}’s reply when they’re available.` : teamChat ? "Queued for a separate run when the Team can reply."
+        : "Queued for a separate run when the Sprite is available." });
+      else if (teamChat) setDeliveryNotice({ text: recipient ? `${recipient.name} is starting a reply.` : "A Team Sprite is starting a reply." });
       else if (running.length) setDeliveryNotice({ text: "Started a new run for your message." });
-      if (textarea.current?.value.trim() === content) setDraft("");
+      if (textarea.current?.value.trim() === content) { setDraft(""); mentions.reset(); }
       stagedAttachments.current = { conversationId, items: [] };
       setAttachments([]);
       textarea.current?.focus();
@@ -408,8 +423,8 @@ export function Chat({
         <div className="chat-heading">
           <h2>{conversation.title}</h2>
           <p>
-            {team.length > 1
-              ? `${team.map((item) => item.name).join(", ")} · ${orbit?.name ?? "Sprite"} leads`
+            {teamChat
+              ? `${team.map((item) => item.name).join(", ")}${orbit ? ` · ${orbit.name} first when available` : ""}`
               : (orbit?.role ?? "Sprite conversation")}
           </p>
         </div>
@@ -472,7 +487,7 @@ export function Chat({
             </h3>
             <p>
               {team.length > 1
-                ? "Share the goal. Your lead Sprite will bring in the right specialists."
+                ? "Share the goal and an available Sprite will reply. Use @ to choose who replies."
                 : orbit?.personality ||
                   "Start with a question, a task, or something you’re thinking about."}
             </p>
@@ -489,6 +504,7 @@ export function Chat({
                   key={suggestion}
                   onClick={() => {
                     setDraft(suggestion);
+                    mentions.reset();
                     textarea.current?.focus();
                   }}
                 >
@@ -565,8 +581,8 @@ export function Chat({
         {!connected && onConnections && (
           <div className="connection-hint">
             <span>
-              Connect a model and assign it to {orbit?.name ?? "this Sprite"} to
-              begin.
+              {teamChat ? "Connect a model and assign it to an enabled Team Sprite to begin."
+                : `Connect a model and assign it to ${orbit?.name ?? "this Sprite"} to begin.`}
             </span>
             <button onClick={onConnections}>
               Set up connection <ArrowUp size={12} />
@@ -598,7 +614,8 @@ export function Chat({
           <textarea
             ref={textarea}
             rows={compact ? 2 : 3}
-            aria-label="Message your Sprite"
+            aria-label={teamChat ? "Message your Team" : "Message your Sprite"}
+            {...mentions.inputProps}
             placeholder={
               team.length > 1
                 ? "Tell your team what you have in mind…"
@@ -608,13 +625,17 @@ export function Chat({
               const filled = Boolean(event.target.value.trim());
               if (filled !== hasDraft) setHasDraft(filled);
               if (sendFailed) setSendFailed(false);
+              mentions.update(event.currentTarget);
             }}
+            onSelect={event => mentions.update(event.currentTarget)}
+            onBlur={mentions.dismiss}
             onPaste={event => {
               const files = [...event.clipboardData.items].filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => !!file);
               if (!files.length) return;
               event.preventDefault(); void addFiles(files);
             }}
             onKeyDown={(event) => {
+              if (mentions.onKeyDown(event)) return;
               if (
                 event.key === "Enter" &&
                 !event.shiftKey &&
@@ -625,6 +646,8 @@ export function Chat({
               }
             }}
           />
+          {mentions.picker}
+          {mentions.recipient && <span className="team-mention-recipient">Reply requested from {mentions.recipient.name}</span>}
           <div className="composer-actions">
             <div className="button-row">
               <button type="button" className="composer-tool" disabled={sending || addingAttachments || !!removingAttachment}
@@ -688,8 +711,11 @@ export function Chat({
         <p className={deliveryNotice || running.length ? "composer-delivery-hint" : "composer-caption"} role="status">
           {deliveryNotice?.text ?? (running.length ? (steering
             ? "Steer adds guidance at the next model turn. Tools already running continue."
+            : teamChat ? (queueReply ? "Queue saves your message for a separate Team reply." : "The current responder can receive guidance at its next model turn.")
             : preferSteer ? "Solar will steer this thread’s active run if it can accept the message, or start a separate run."
-            : "Queue sends your message as a separate run after the current work.") : compact
+            : "Queue sends your message as a separate run after the current work.") : teamChat
+            ? "An available Sprite replies. Type @ to choose a teammate."
+            : compact
             ? "Enter to send · Shift + Enter for a new line"
             : "Tools use your account access. Your approval preferences still apply. Verify important work.")}
         </p>

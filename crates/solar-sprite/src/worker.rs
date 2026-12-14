@@ -564,6 +564,7 @@ impl Worker {
             Payload::Chat {
                 text,
                 conversation_id,
+                recipient_sprite_id,
                 attachments,
                 attachment_transfers,
             } => {
@@ -585,7 +586,7 @@ impl Worker {
                 };
                 let submission = self
                     .engine
-                    .submit_chat_message(&conversation_id, text, ids)
+                    .submit_chat_message_to(&conversation_id, text, ids, recipient_sprite_id)
                     .map_err(as_error)?;
                 if !attachment_transfers.is_empty() {
                     let _ = self

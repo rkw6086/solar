@@ -345,7 +345,7 @@ impl Engine {
             {
                 task.can_resume = conversations.iter().any(|chat| {
                     chat.id == task.conversation_id
-                        && chat.lead_sprite_id == task.sprite_id
+                        && chat.permits_responder(&task.sprite_id)
                         && Self::resumable_chat(chat)
                 }) && !self.store.resume_superseded(task)?;
             }
@@ -617,9 +617,25 @@ impl Engine {
 
     fn cancel_orbit_tasks(&self, sprite_id: &str) -> Result<(), String> {
         self.invalidate_workspace_sessions();
-        for task in self.store.list::<Task>("tasks")? {
-            if task.sprite_id == sprite_id {
-                self.stop_task(&task.id)?;
+        let active: Vec<_> = self
+            .active
+            .lock()
+            .map_err(|_| "Task state unavailable")?
+            .keys()
+            .cloned()
+            .collect();
+        for id in active {
+            let should_stop = {
+                let schedule = self
+                    .chat_schedule
+                    .lock()
+                    .map_err(|_| "Chat scheduling is unavailable")?;
+                self.task(&id)?.is_some_and(|task| {
+                    task.sprite_id == sprite_id && !schedule.awaiting_unaddressed_team_turn(&task)
+                })
+            };
+            if should_stop {
+                self.stop_task(&id)?;
             }
         }
         Ok(())

@@ -638,9 +638,11 @@ pub(crate) async fn relay_remote_send(
     conversation_id: Option<String>,
     text: String,
     files: Option<Vec<AttachmentUpload>>,
+    recipient_sprite_id: Option<String>,
 ) -> Result<RemoteChat, String> {
     require_main(&window)?;
     check_id(conversation_id.as_deref())?;
+    check_id(recipient_sprite_id.as_deref())?;
     let files = prepare_uploads(files.unwrap_or_default())?;
     if files.is_empty() || !text.trim().is_empty() {
         validate_text(&text, "Message", 64_000)?;
@@ -648,6 +650,9 @@ pub(crate) async fn relay_remote_send(
         return Err("Message must contain at most 64000 bytes.".into());
     }
     let (session, peer) = remote.target(&host_id, &sprite_id).await?;
+    if recipient_sprite_id.is_some() && !session.is_team(&peer.id, &sprite_id) {
+        return Err("Choose a recipient in a Team chat.".into());
+    }
     let mut attachment_transfers = Vec::with_capacity(files.len());
     for (name, bytes) in files {
         let transfer_id = uuid::Uuid::new_v4().to_string();
@@ -674,6 +679,7 @@ pub(crate) async fn relay_remote_send(
         Payload::Chat {
             text,
             conversation_id: conversation_id.clone(),
+            recipient_sprite_id,
             attachments: Vec::new(),
             attachment_transfers,
         },

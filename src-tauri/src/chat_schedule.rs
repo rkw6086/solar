@@ -4,11 +4,24 @@ use crate::model::{Message, Task};
 use std::collections::{HashMap, VecDeque};
 use tokio::sync::watch;
 
-#[derive(Default)]
 pub(crate) struct ChatSchedule {
     queues: HashMap<String, VecDeque<(String, watch::Sender<bool>)>>,
+    teams: HashMap<String, VecDeque<(String, bool)>>,
     workers: HashMap<String, String>,
     recipients: HashMap<String, Recipient>,
+    availability: watch::Sender<()>,
+}
+
+impl Default for ChatSchedule {
+    fn default() -> Self {
+        Self {
+            queues: HashMap::new(),
+            teams: HashMap::new(),
+            workers: HashMap::new(),
+            recipients: HashMap::new(),
+            availability: watch::channel(()).0,
+        }
+    }
 }
 
 pub(super) struct Recipient {
@@ -39,6 +52,42 @@ impl ChatSchedule {
         }
     }
 
+    pub(super) fn team_busy(&self, conversation: &str) -> bool {
+        self.teams.contains_key(conversation)
+    }
+
+    pub(super) fn enqueue_team(&mut self, task: &Task, pinned: bool, ready: bool) {
+        self.teams
+            .entry(task.conversation_id.clone())
+            .or_default()
+            .push_back((task.id.clone(), pinned));
+        if ready {
+            self.enqueue(task, true);
+        }
+    }
+
+    pub(super) fn assigned(&self, task: &Task) -> bool {
+        self.workers.contains_key(&task.id)
+    }
+
+    /// Waiting Team messages reserve their transcript position before reserving a Sprite.
+    pub(super) fn next_team_turn(&self, task: &Task) -> Option<bool> {
+        let (id, pinned) = self.teams.get(&task.conversation_id)?.front()?;
+        (id == &task.id).then_some(*pinned)
+    }
+
+    pub(crate) fn awaiting_unaddressed_team_turn(&self, task: &Task) -> bool {
+        !self.assigned(task)
+            && self
+                .teams
+                .get(&task.conversation_id)
+                .is_some_and(|queue| queue.iter().any(|(id, pinned)| id == &task.id && !pinned))
+    }
+
+    pub(super) fn availability(&self) -> watch::Receiver<()> {
+        self.availability.subscribe()
+    }
+
     pub(super) fn admission(&self, task: &Task) -> Option<watch::Receiver<bool>> {
         self.queues
             .get(&task.sprite_id)?
@@ -61,10 +110,14 @@ impl ChatSchedule {
         }
     }
 
-    pub(super) fn recipient(&mut self, conversation: &str, sprite: &str) -> Option<&mut Recipient> {
+    pub(super) fn recipient(
+        &mut self,
+        conversation: &str,
+        sprite: Option<&str>,
+    ) -> Option<&mut Recipient> {
         self.recipients
             .get_mut(conversation)
-            .filter(|r| r.sprite_id == sprite)
+            .filter(|r| sprite.is_none_or(|id| r.sprite_id == id))
     }
 
     fn for_task(&self, task: &Task) -> Option<&Recipient> {
@@ -109,6 +162,13 @@ impl ChatSchedule {
                 self.queues.remove(&task.sprite_id);
             }
         }
+        if let Some(queue) = self.teams.get_mut(&task.conversation_id) {
+            queue.retain(|(id, _)| id != &task.id);
+            if queue.is_empty() {
+                self.teams.remove(&task.conversation_id);
+            }
+        }
+        self.availability.send_replace(());
     }
 
     pub(super) fn close(&mut self, task: &Task) {
@@ -162,9 +222,12 @@ mod tests {
         schedule.enqueue(&first, true);
         schedule.enqueue(&next, false);
         schedule.activate(&other, false);
-        assert!(schedule.recipient("a", "specialist").is_none());
-        schedule.recipient("a", "sprite").unwrap().push(steer("1"));
-        schedule.recipient("a", "sprite").unwrap().push(steer("2"));
+        assert!(schedule.recipient("a", Some("specialist")).is_none());
+        schedule
+            .recipient("a", Some("sprite"))
+            .unwrap()
+            .push(steer("1"));
+        schedule.recipient("a", None).unwrap().push(steer("2"));
         assert!(schedule.take(&other, true).is_empty());
         let drained = schedule.take(&first, true);
         assert_eq!(
@@ -173,14 +236,20 @@ mod tests {
         );
         assert!(!schedule.pending(&first));
         // A send between two checks remains owned by the same run.
-        schedule.recipient("a", "sprite").unwrap().push(steer("3"));
+        schedule
+            .recipient("a", Some("sprite"))
+            .unwrap()
+            .push(steer("3"));
         assert_eq!(schedule.take(&first, true)[0].id, "3");
         assert!(schedule.take(&first, true).is_empty());
-        assert!(schedule.recipient("a", "sprite").is_none());
+        assert!(schedule.recipient("a", Some("sprite")).is_none());
         schedule.finish(&first);
         assert!(*schedule.admission(&next).unwrap().borrow());
         schedule.activate(&next, true);
-        assert_eq!(schedule.recipient("a", "sprite").unwrap().task_id, "next");
+        assert_eq!(
+            schedule.recipient("a", Some("sprite")).unwrap().task_id,
+            "next"
+        );
     }
 
     #[test]
