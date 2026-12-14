@@ -34,9 +34,7 @@ use solar_relay_client::{
     RelayStatus,
     journal::{CHUNK_MAX, FILE_MAX, TOTAL_MAX},
 };
-#[cfg(feature = "desktop")]
-use solar_relay_protocol::ResourceKind;
-use solar_relay_protocol::{Payload, PublicDevice, Role, TaskAction};
+use solar_relay_protocol::{Payload, PublicDevice, ResourceKind, Role, TaskAction};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -465,16 +463,23 @@ pub(crate) async fn relay_remote_threads(
     sprite_id: String,
     before: Option<String>,
     limit: Option<u16>,
+    routine_id: Option<String>,
 ) -> Result<RemoteThreads, String> {
     require_main(&window)?;
     check_id(before.as_deref())?;
-    let reply = remote
-        .request(&host_id, &sprite_id, Payload::Threads { before, limit })
-        .await?;
+    check_id(routine_id.as_deref())?;
+    let payload = match routine_id {
+        Some(routine_id) => Payload::RoutineThreads {
+            routine_id,
+            before,
+            limit,
+        },
+        None => Payload::Threads { before, limit },
+    };
+    let reply = remote.request(&host_id, &sprite_id, payload).await?;
     state_details(reply, "threads")
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteResources {
@@ -483,7 +488,6 @@ pub(crate) struct RemoteResources {
     next_cursor: Option<String>,
 }
 
-#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn relay_remote_resources(
     window: WebviewWindow,
@@ -512,6 +516,8 @@ pub(crate) struct RemoteHistory {
     messages: Vec<Message>,
     tasks: Vec<Task>,
     approvals: Vec<Approval>,
+    #[serde(default)]
+    checklist_items: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<String>,
     #[serde(default = "default_provider_connected")]

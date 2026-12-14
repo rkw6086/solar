@@ -206,6 +206,13 @@ export interface Routine {
   observedSignature?: string;
 }
 
+export interface RemoteSecretReference {
+  id: string;
+  name: string;
+  kind: "text" | "file";
+  spriteId: string;
+}
+
 export interface Settings {
   busyMessageMode?: BusyMessageMode;
   autoResumeCancelled?: boolean;

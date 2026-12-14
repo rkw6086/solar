@@ -3,27 +3,39 @@ import { RefreshCw } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, native } from "../api";
-import { errorText, type Memory, type Skill } from "../types";
+import { errorText, type Memory, type RemoteSecretReference, type Routine, type Skill } from "../types";
 import { memorySpriteIds } from "./memoryScope";
 import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
 import "./remoteSprites.css";
 import "./remoteResources.css";
 
-interface ResourceKinds { memories: Memory; skills: Skill }
+interface ResourceKinds { memories: Memory; skills: Skill; routines: Routine; secrets: RemoteSecretReference }
 type ResourceKind = keyof ResourceKinds;
 type ResourceTarget = Pick<RemoteSprite, "hostId" | "spriteId">;
 interface ResourcePage<T> { items: T[]; nextCursor?: string }
 interface ResourcePages<T> {
+  kind: ResourceKind;
   targetKey: string;
   pages: Map<string, ResourcePage<T>>;
   errors: Map<string, string>;
   loading: boolean;
 }
 
-export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: readonly RemoteSprite[]) {
+function resourceSpriteIds(kind: ResourceKind, item: ResourceKinds[ResourceKind]) {
+  if (kind === "routines" && "trigger" in item) return [item.spriteId];
+  if (kind === "skills" && "instructions" in item && item.scope === "sprite") return item.spriteIds;
+  if (kind === "memories" && "content" in item) return memorySpriteIds(item);
+  if (kind === "secrets" && "kind" in item && "spriteId" in item) return [item.spriteId];
+  return [];
+}
+
+export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: readonly RemoteSprite[], targetSprite?: RemoteSprite) {
   const available = new Map(sprites.filter(sprite => sprite.online && sprite.kind !== "team")
     .map(sprite => [remoteSpriteKey(sprite), sprite]));
-  const targetKey = JSON.stringify([...available.keys()].sort());
+  const selectedKey = targetSprite && remoteSpriteKey(targetSprite);
+  const targets = [...available.keys()].filter(key => !selectedKey || key === selectedKey).sort();
+  const targetKey = JSON.stringify(targets);
+  const active = native && targets.length > 0;
   const [state, setState] = useState<ResourcePages<ResourceKinds[K]>>();
   const read = useRef<(more?: boolean) => void>(() => {});
 
@@ -42,7 +54,7 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
     const pages = new Map<string, ResourcePage<ResourceKinds[K]>>();
     const errors = new Map<string, string>();
     const publish = () => {
-      if (active) setState({ targetKey, pages: new Map(pages), errors: new Map(errors), loading });
+      if (active) setState({ kind, targetKey, pages: new Map(pages), errors: new Map(errors), loading });
     };
 
     async function load(more = false) {
@@ -85,25 +97,25 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
 
   // Invalidate old content synchronously when a host or participant stops
   // being available. A request started before that change cannot restore it.
-  const current = state?.targetKey === targetKey ? state : undefined;
+  const current = state?.kind === kind && state.targetKey === targetKey ? state : undefined;
   const items = new Map<string, { key: string; item: ResourceKinds[K]; sprites: RemoteSprite[] }>();
   for (const [target, result] of current?.pages ?? []) {
     const sprite = available.get(target);
     if (!sprite) continue;
     for (const item of result.items) {
-      const ids = "instructions" in item ? item.scope === "sprite" ? item.spriteIds : [] : memorySpriteIds(item);
+      const ids = resourceSpriteIds(kind, item);
       if (!ids.includes(sprite.spriteId)) continue;
       const keys = ids.map(spriteId => remoteSpriteKey({ hostId: sprite.hostId, spriteId }));
       if (keys.some(key => !available.has(key) || current?.errors.has(key))) continue;
-      const key = JSON.stringify([sprite.hostId, item.id]);
+      const key = JSON.stringify(kind === "secrets" ? [sprite.hostId, sprite.spriteId, item.id] : [sprite.hostId, item.id]);
       items.set(key, { key, item, sprites: keys.map(key => available.get(key)!) });
     }
   }
 
   return {
     items: [...items.values()],
-    active: native && available.size > 0,
-    loading: native && available.size > 0 && (!current || current.loading),
+    active,
+    loading: active && (!current || current.loading),
     error: current ? [...current.errors.values()][0] : undefined,
     hasMore: current ? [...current.pages.values()].some(page => !!page.nextCursor) : false,
     refresh: () => read.current(),
@@ -126,14 +138,15 @@ export function RemoteResourceControls({ kind, feed }: { kind: ResourceKind; fee
   active: boolean; loading: boolean; hasMore: boolean; error?: string; refresh: () => void; more: () => void;
 } }) {
   if (!feed.active) return null;
+  const label = kind === "secrets" ? "secret references" : kind;
   return <div className="remote-resource-controls">
-    {feed.loading && <span className="muted" role="status">Loading remote {kind}…</span>}
-    {feed.error && <span className="form-error" role="alert">Couldn’t load some remote {kind}. {feed.error}</span>}
+    {feed.loading && <span className="muted" role="status">Loading remote {label}…</span>}
+    {feed.error && <span className="form-error" role="alert">Couldn’t load some remote {label}. {feed.error}</span>}
     {feed.hasMore && <button type="button" className="button button-secondary button-small" onClick={feed.more} disabled={feed.loading}>
-      Load more remote {kind}
+      Load more remote {label}
     </button>}
     <button type="button" className="button button-quiet button-small" onClick={feed.refresh} disabled={feed.loading}>
-      <RefreshCw size={14} aria-hidden="true" /> Refresh remote {kind}
+      <RefreshCw size={14} aria-hidden="true" /> Refresh remote {label}
     </button>
   </div>;
 }

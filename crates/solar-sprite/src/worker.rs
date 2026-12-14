@@ -385,6 +385,9 @@ impl Worker {
         state
             .routines
             .retain(|routine| routine.sprite_id == self.sprite.id);
+        for routine in &mut state.routines {
+            routine.strip_host_metadata();
+        }
         Ok(state)
     }
 
@@ -416,6 +419,44 @@ impl Worker {
         }
     }
 
+    fn thread_page(
+        &self,
+        request_id: &str,
+        routine_id: Option<&str>,
+        before: Option<&str>,
+        limit: Option<u16>,
+    ) -> Result<Payload> {
+        let mut threads = ordered_threads(self.bootstrap()?.conversations);
+        if let Some(routine_id) = routine_id {
+            self.engine
+                .require_relay_routine(&self.sprite.id, routine_id)
+                .map_err(as_error)?;
+            threads.retain(|thread| thread.routine_id.as_deref() == Some(routine_id));
+            for thread in &mut threads {
+                thread.project_id = None;
+            }
+        }
+        let start = if let Some(cursor) = before {
+            threads
+                .iter()
+                .position(|thread| thread.id == cursor)
+                .context("That thread cursor expired. Request the first page again.")?
+                + 1
+        } else {
+            0
+        };
+        let last = (start + usize::from(limit.unwrap_or(64).clamp(1, 100))).min(threads.len());
+        let next_cursor = (last < threads.len()).then(|| &threads[last - 1].id);
+        Ok(self.state(
+            Some(request_id.to_owned()),
+            json!({
+                "kind": "threads",
+                "conversations": &threads[start..last],
+                "nextCursor": next_cursor,
+            }),
+        ))
+    }
+
     fn handle(&mut self, envelope: &Envelope, payload: Payload) -> Result<Option<Payload>> {
         let id = &envelope.id;
         let reply = match payload {
@@ -443,6 +484,17 @@ impl Worker {
                     }
                 }
                 let mut conversations = ordered_threads(state.conversations);
+                let checklist = if before.is_none() {
+                    self.engine
+                        .relay_checklist(
+                            &conversation_id,
+                            |sprite_id| sprite_id == self.sprite.id,
+                            |thread_id| conversations.iter().any(|thread| thread.id == thread_id),
+                        )
+                        .map_err(as_error)?
+                } else {
+                    json!([])
+                };
                 conversations.truncate(64);
                 let messages = self
                     .engine
@@ -460,34 +512,20 @@ impl Worker {
                     "conversations": conversations,
                     "messages": messages,
                     "tasks": state.tasks,
+                    "checklistItems": checklist,
                     "approvals": state.approvals,
                     "routines": state.routines,
                     "attentionItems": state.attention_items,
                 }))
             }
             Payload::Threads { before, limit } => {
-                let threads = ordered_threads(self.bootstrap()?.conversations);
-                let start = if let Some(cursor) = before {
-                    threads
-                        .iter()
-                        .position(|thread| thread.id == cursor)
-                        .context("That thread cursor expired. Request the first page again.")?
-                        + 1
-                } else {
-                    0
-                };
-                let last =
-                    (start + usize::from(limit.unwrap_or(64).clamp(1, 100))).min(threads.len());
-                let next_cursor = (last < threads.len()).then(|| &threads[last - 1].id);
-                self.state(
-                    Some(id.clone()),
-                    json!({
-                        "kind": "threads",
-                        "conversations": &threads[start..last],
-                        "nextCursor": next_cursor,
-                    }),
-                )
+                self.thread_page(id, None, before.as_deref(), limit)?
             }
+            Payload::RoutineThreads {
+                routine_id,
+                before,
+                limit,
+            } => self.thread_page(id, Some(&routine_id), before.as_deref(), limit)?,
             Payload::SpriteResources { kind, before } => {
                 let sprite_id = &self.sprite.id;
                 let shared = |id: &str| id == sprite_id;
@@ -499,6 +537,12 @@ impl Worker {
                     ResourceKind::Skills => {
                         self.engine
                             .relay_skills_page(sprite_id, before.as_deref(), shared)
+                    }
+                    ResourceKind::Routines => self
+                        .engine
+                        .relay_routines_page(sprite_id, before.as_deref()),
+                    ResourceKind::Secrets => {
+                        self.engine.relay_secrets_page(sprite_id, before.as_deref())
                     }
                 }
                 .map_err(as_error)?;

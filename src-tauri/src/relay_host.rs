@@ -163,8 +163,11 @@ impl RelayHost {
                 .await
             }
             Payload::ForTeam { team_id, payload } if payload.is_sprite_request() => {
-                if matches!(*payload, Payload::SpriteResources { .. }) {
-                    return Err("Open the shared Sprite to view its memories or skills.".into());
+                if matches!(
+                    *payload,
+                    Payload::SpriteResources { .. } | Payload::RoutineThreads { .. }
+                ) {
+                    return Err("Open the shared Sprite to view its resources.".into());
                 }
                 validate_id(&team_id)?;
                 let scope = self.scope()?;
@@ -215,6 +218,8 @@ impl RelayHost {
         let details = match kind {
             ResourceKind::Memories => self.engine.relay_memories_page(sprite_id, before, shared)?,
             ResourceKind::Skills => self.engine.relay_skills_page(sprite_id, before, shared)?,
+            ResourceKind::Routines => self.engine.relay_routines_page(sprite_id, before)?,
+            ResourceKind::Secrets => self.engine.relay_secrets_page(sprite_id, before)?,
         };
         let sprite = self.engine.orbit(sprite_id)?;
         Ok(state(
@@ -462,8 +467,19 @@ impl RelayHost {
                 limit,
             )?,
             Payload::Threads { before, limit } => {
-                self.thread_page(target, request_id, before.as_deref(), limit)?
+                self.thread_page(target, request_id, before.as_deref(), limit, None)?
             }
+            Payload::RoutineThreads {
+                routine_id,
+                before,
+                limit,
+            } => self.thread_page(
+                target,
+                request_id,
+                before.as_deref(),
+                limit,
+                Some(&routine_id),
+            )?,
             Payload::Chat {
                 text,
                 conversation_id,
@@ -628,12 +644,22 @@ impl RelayHost {
         request_id: &str,
         before: Option<&str>,
         limit: Option<u16>,
+        routine_id: Option<&str>,
     ) -> Result<Payload, String> {
-        let threads = if target.team.is_some() {
+        if let Some(routine_id) = routine_id {
+            self.engine.require_relay_routine(target.id(), routine_id)?;
+        }
+        let mut threads = if target.team.is_some() {
             Vec::new()
         } else {
             self.threads(target.id())?
         };
+        if let Some(routine_id) = routine_id {
+            threads.retain(|thread| thread.routine_id.as_deref() == Some(routine_id));
+            for thread in &mut threads {
+                thread.project_id = None;
+            }
+        }
         let start = if let Some(cursor) = before {
             threads
                 .iter()
@@ -692,6 +718,15 @@ impl RelayHost {
             before,
             limit.unwrap_or(DEFAULT_HISTORY_PAGE),
         )?;
+        let checklist = if before.is_none() {
+            self.engine.relay_checklist(
+                &conversation.id,
+                |id| target.contains(id),
+                |id| self.conversation(target, Some(id)).is_ok(),
+            )?
+        } else {
+            json!([])
+        };
         let provider_connected = !sprite.model.trim().is_empty()
             && self
                 .engine
@@ -714,6 +749,7 @@ impl RelayHost {
                 "objective": target.team.map(|team| &team.objective),
                 "messages": messages,
                 "tasks": tasks,
+                "checklistItems": checklist,
                 "approvals": approvals,
             }),
         ))

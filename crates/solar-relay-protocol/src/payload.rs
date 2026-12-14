@@ -27,6 +27,8 @@ pub enum TaskAction {
 pub enum ResourceKind {
     Memories,
     Skills,
+    Routines,
+    Secrets,
 }
 
 /// Display information published only inside a host's encrypted discovery response.
@@ -151,6 +153,13 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u16>,
     },
+    RoutineThreads {
+        routine_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+    },
     SpriteResources {
         kind: ResourceKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +222,7 @@ impl Payload {
                 | Self::Chat { .. }
                 | Self::Status { .. }
                 | Self::Threads { .. }
+                | Self::RoutineThreads { .. }
                 | Self::SpriteResources { .. }
                 | Self::AttachmentRequest { .. }
                 | Self::FilePart { .. }
@@ -234,7 +244,10 @@ impl Payload {
     pub fn for_team(team_id: String, payload: Self) -> Result<Self, Error> {
         if !valid_sprite_target(&team_id)
             || !payload.is_sprite_request()
-            || matches!(payload, Self::SpriteResources { .. })
+            || matches!(
+                payload,
+                Self::SpriteResources { .. } | Self::RoutineThreads { .. }
+            )
         {
             return Err(Error::InvalidPayload);
         }

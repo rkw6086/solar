@@ -73,6 +73,8 @@ import { remoteSpriteKey, useRemoteSprites, type RemoteSprite } from "./componen
 import { useRemoteNotifications } from "./components/remoteNotifications";
 import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
+import { RemoteResourceControls, useRemoteResources } from "./components/remoteResources";
+import { RemoteRoutineCard, RemoteRoutineHistory, remoteRoutineTitle } from "./components/RemoteRoutines";
 import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
 import { ModelTurnSetting } from "./components/ModelTurnSetting";
 import { BusyMessageSetting } from "./components/BusyMessageSetting";
@@ -110,6 +112,7 @@ type Dialog =
   | { kind: "provider"; value?: Provider }
   | { kind: "project"; value?: Project }
   | { kind: "routine"; value?: Routine }
+  | { kind: "remote-routine-history"; spriteKey: string; routineId: string; title: string }
   | { kind: "threads"; scope: ThreadScope; title: string }
   | { kind: "mcp"; value?: McpServer }
   | { kind: "team"; value?: Conversation }
@@ -184,6 +187,7 @@ export function App() {
   const remoteEntries = useRemoteSprites();
   const remoteSprites = remoteEntries.filter(entry => entry.kind !== "team");
   const remoteTeams = remoteEntries.filter(entry => entry.kind === "team");
+  const remoteRoutines = useRemoteResources("routines", page === "routines" ? remoteSprites : []);
   const remoteNotices = useRemoteNotifications();
   const remote = selectedRemote && (remoteEntries.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
     ?? { ...selectedRemote, online: false });
@@ -413,9 +417,10 @@ export function App() {
     setProjectView("diffs");
     go("projects");
   }
-  function openRemote(sprite: RemoteSprite) {
+  function openRemote(sprite: RemoteSprite, threadId?: string) {
+    setDialog(null);
     setSelectedRemote(sprite);
-    setSelectedRemoteThread(undefined);
+    setSelectedRemoteThread(threadId);
     go("remoteChat");
   }
   const closeDialog = useCallback(() => setDialog(null), []);
@@ -1127,7 +1132,7 @@ export function App() {
             )}
             {page === "secrets" && <div className="page-content">
               <PageHeading title="Secrets" description="Store sensitive text and files locally. Give trusted Sprites a reference they can use in code." />
-              <SecretsVault sprites={data.orbits} />
+              <SecretsVault sprites={data.orbits} remoteSprites={remoteSprites} />
             </div>}
             {page === "connections" && (
               <div className="page-content connections-page">
@@ -1335,9 +1340,9 @@ export function App() {
             )}
             {page === "routines" && (
               <div className="page-content">
-                <PageHeading title="Routines" description="Ask a Sprite in chat to set up a routine. Manage its schedule here." />
-                <div className="notice page-notice"><Clock3 size={18} /><p>Routines run while Solar is open and your computer is awake, within the Sprite’s existing permissions. Schedules use this computer’s local time.</p></div>
-                {data.routines.length ? <div className="routine-list">{data.routines.map(routine => <article className="surface-card routine-card" key={routine.id}>
+                <PageHeading title="Routines" description="Ask a Sprite in chat to set up a routine, then review its schedule and run history here." />
+                <div className="notice page-notice"><Clock3 size={18} /><p>Local routines run while Solar is open and your computer is awake, within the Sprite’s existing permissions. Each routine uses the local time of the device it runs on.</p></div>
+                {(data.routines.length > 0 || remoteRoutines.items.length > 0) && <div className="routine-list">{data.routines.map(routine => <article className="surface-card routine-card" key={routine.id}>
                   <Planet identity={data.orbits.find(orbit => orbit.id === routine.spriteId)?.avatarSeed || routine.spriteId} color={data.orbits.find(orbit => orbit.id === routine.spriteId)?.color} size={52} />
                   <details className="routine-details"><summary><strong>{routine.title || routine.prompt.split("\n")[0]}</strong><span className="subtle-label">{orbitName(routine.spriteId)} · {routine.trigger === "cron" ? "Scheduled" : routine.trigger === "folder" ? "When project files change" : routine.trigger === "completion" ? "After task completion" : `Every ${routine.intervalMinutes} minutes`}</span></summary>
                     <div className="routine-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{routine.prompt}</ReactMarkdown></div>
@@ -1353,7 +1358,13 @@ export function App() {
                   })}><History size={15} /> Run history</button>
                   <button className={`switch ${routine.enabled ? "on" : ""}`} role="switch" aria-checked={routine.enabled} aria-label={`Enable ${routine.title || "routine"}`} onClick={() => void action("save_routine", { routine: { ...routine, enabled: !routine.enabled } })}><span /></button>
                   <button className="icon-button" aria-label="Edit routine schedule" onClick={() => setDialog({ kind: "routine", value: routine })}><Settings2 size={16} /></button>
-                </article>)}</div> : <Empty icon={<Clock3 size={29} />} title="Helpful habits start with a conversation">Ask a Sprite something like “Check my project every weekday at 9 AM.” It will create the routine and choose a clear title and instructions.</Empty>}
+                </article>)}
+                  {remoteRoutines.items.map(({ key, item, sprites: [sprite] }) => <RemoteRoutineCard key={key} routine={item} sprite={sprite}
+                    onBrowse={() => setDialog({ kind: "remote-routine-history", spriteKey: remoteSpriteKey(sprite), routineId: item.id, title: remoteRoutineTitle(item) })} />)}
+                </div>}
+                <RemoteResourceControls kind="routines" feed={remoteRoutines} />
+                {!data.routines.length && !remoteRoutines.items.length && !remoteRoutines.loading && !remoteRoutines.error &&
+                  <Empty icon={<Clock3 size={29} />} title="Helpful habits start with a conversation">Ask a Sprite something like “Check my project every weekday at 9 AM.” It will create the routine and choose a clear title and instructions.</Empty>}
               </div>
             )}
             {page === "settings" && (
@@ -1681,6 +1692,10 @@ export function App() {
       {dialog?.kind === "threads" && <ThreadBrowser
         data={data} scope={dialog.scope} title={dialog.title} selectedId={conversationId}
         onOpen={openThread} onClose={closeDialog} onChanged={refresh}
+      />}
+      {dialog?.kind === "remote-routine-history" && <RemoteRoutineHistory
+        sprite={remoteSprites.find(sprite => remoteSpriteKey(sprite) === dialog.spriteKey)}
+        routineId={dialog.routineId} title={dialog.title} onOpen={openRemote} onClose={closeDialog}
       />}
       {dialog?.kind === "mcp" && (
         <McpForm

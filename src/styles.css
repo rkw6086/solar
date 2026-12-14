@@ -2635,6 +2635,11 @@ legend {
 .routine-details summary strong { overflow-wrap: anywhere; font-size: 15px; }
 .routine-markdown { font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; margin: 18px 0; }
 .routine-markdown pre, .memory-content pre { white-space: pre-wrap; overflow: auto; }
+@media (max-width: 600px) {
+  .remote-routine-card { flex-wrap: wrap; }
+  .remote-routine-card .routine-details { flex-basis: calc(100% - 64px); }
+  .remote-routine-history { margin-inline-start: 50px; }
+}
 .solar-cron-editor { border: 1px solid var(--border, #373840); padding: 16px; border-radius: 12px; }
 .solar-cron-editor .react-js-cron { gap: 4px; }
 .solar-cron-editor .field { margin-top: 16px; }

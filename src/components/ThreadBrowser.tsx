@@ -28,12 +28,13 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
     }} />;
 }
 
-export function ThreadPicker({ threads, projects, routineHistory = false, title, selectedId, onOpen, onClose, onRename,
+export function ThreadPicker({ threads, projects, routineHistory = false, title, subtitle, selectedId, onOpen, onClose, onRename,
   loading, loadError, onMore, onRetry }: {
   threads: Conversation[];
   projects?: Project[];
   routineHistory?: boolean;
   title: string;
+  subtitle?: string;
   selectedId?: string | null;
   onOpen: (thread: Conversation) => void;
   onClose: () => void;
@@ -71,7 +72,7 @@ export function ThreadPicker({ threads, projects, routineHistory = false, title,
     }
   }
 
-  return <Modal title={title} subtitle={routineHistory ? "Each run opens its own thread." : undefined} onClose={onClose} dismissible={!saving}>
+  return <Modal title={title} subtitle={subtitle ?? (routineHistory ? "Each run opens its own thread." : undefined)} onClose={onClose} dismissible={!saving}>
     <div className="thread-browser">
       {!routineHistory && (threads.length > 1 || onMore) && <label className="field"><span>Find a thread</span>
         <input type="search" placeholder="Search by title" disabled={saving} value={query} onChange={event => { setEditingId(null); setError(""); setQuery(event.target.value); setPage(0); }} />

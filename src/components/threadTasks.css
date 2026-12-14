@@ -1,5 +1,6 @@
 .chat-header { position: relative; }
 .chat-tasks-button { flex-shrink: 0; }
+.thread-tasks-backdrop { position: fixed; inset: 0; z-index: 4; }
 .thread-tasks-popover {
   position: absolute; z-index: 5; top: calc(100% - 3px); right: 8px;
   width: min(320px, calc(100% - 16px)); max-height: min(55vh, 405px); overflow: auto;
@@ -8,6 +9,7 @@
 }
 .thread-tasks-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .thread-tasks-heading h3 { margin: 0; font-size: 14px; }
+.thread-tasks-heading .remote-sprite-badge { margin-inline-end: auto; }
 .thread-tasks-popover p { font-size: 12px; margin: 10px 0; }
 .thread-tasks-list { list-style: none; margin: 0; padding: 0; }
 .thread-tasks-list li { padding: 9px 0; border-top: 1px solid #343e44; }
@@ -20,3 +22,6 @@
 .thread-task-meta .task-blocked, .thread-task-meta .task-high { color: #f5bf91; }
 .thread-task-meta .task-completed { color: #9bc7aa; }
 .chat-compact .chat-tasks-button { gap: 4px; padding-inline: 6px; }
+.mobile-companion .chat-tasks-button { min-width: 44px; min-height: 44px; }
+.mobile-companion .chat-tasks-button span { display: none; }
+.mobile-companion .thread-tasks-heading .remote-sprite-badge { display: inline-block; }

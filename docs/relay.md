@@ -51,6 +51,10 @@ Install a Solar build with remote Sprite sharing on both computers and pair them
 
 Open **Relay sharing** from a Sprite card’s actions menu to change its access on each Relay. On a paired desktop, **Memory** and **Skills** show records from online Sprite hosts with a **Remote** badge. An item assigned to several Sprites appears only when all of them are shared on that Relay. Edit or delete those items on their host.
 
+Paired desktops show shared routines under **Routines**. On phones, tap the Sprite name at the top of a chat to open its routines, memories, skills, and secret references. **Run history** opens retained routine chats, and **Tasks** shows the current conversation’s checklist. Solar labels this data **Remote**. Manage the schedule on the Sprite’s host.
+
+**Secrets** shows references granted to shared Sprites. Values and files stay in the host vault. The host checks the Sprite’s grant when it uses a reference in an approved shell command, including from a remote chat.
+
 Use **Team Relay sharing** in a Team’s chat header to pick its Relays. Solar asks before granting access to a private member’s direct chats. The Team’s name, objective, and history are then available to paired devices on that Relay. A Team becomes unavailable through the Relay if any of its members loses access there.
 
 Use **Delete team chat** in Team settings on the host to remove a Team and its conversation history. The host also removes the Team from shared Relay inventories.

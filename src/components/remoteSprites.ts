@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, native } from "../api";
-import { errorText, type Approval, type Message, type Task } from "../types";
+import { errorText, type Approval, type Message, type Task, type ThreadTask } from "../types";
 
 export interface RemoteSprite {
   hostId: string;
@@ -31,6 +31,7 @@ export interface RemoteHistory {
   messages: Message[];
   tasks: Task[];
   approvals: Approval[];
+  checklistItems?: ThreadTask[];
   nextBefore?: string;
   providerConnected?: boolean;
 }

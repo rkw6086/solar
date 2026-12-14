@@ -6,11 +6,11 @@ use super::{
 };
 use crate::{
     engine::Engine,
-    model::{Approval, AttentionItem, Task, now},
+    model::{Approval, AttentionItem, Routine, Task, now},
     test_support::add_assistant,
 };
 use solar_relay_client::{Relay, Trust};
-use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedSprite, Payload};
+use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedSprite, Payload, ResourceKind};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -42,6 +42,39 @@ pub(crate) async fn verify_pairing_mailboxes(
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
     add_assistant(&viewer_engine);
     let viewer_thread = viewer_engine.open_main_thread("assistant").unwrap();
+    viewer_engine
+        .save_routine(Routine {
+            id: "test-routine".into(),
+            title: "Recap".into(),
+            cron: "0 9 * * *".into(),
+            sprite_id: "assistant".into(),
+            prompt: "Prepare a recap".into(),
+            interval_minutes: 0,
+            enabled: false,
+            project_id: None,
+            trigger: "cron".into(),
+            last_run_at: None,
+            observed_signature: None,
+        })
+        .unwrap();
+    let routine_thread = viewer_engine
+        .create_conversation_with_routine(
+            vec!["assistant".into()],
+            "assistant".into(),
+            "Recap run".into(),
+            None,
+            Some("test-routine".into()),
+        )
+        .unwrap();
+    viewer_engine
+        .execute_checklist(
+            &routine_thread.id,
+            "assistant",
+            &serde_json::json!({
+                "steps": [{"title": "Review the recap"}],
+            }),
+        )
+        .unwrap();
     let viewer_host = LocalHost::Desktop(Arc::new(
         RelayHost::new(viewer_engine.clone()).session_host(&client.audience, true),
     ));
@@ -133,6 +166,51 @@ pub(crate) async fn verify_pairing_mailboxes(
             let announced = announced.lock().unwrap();
             announced.contains(&owner_id) && announced.contains(&viewer_id)
         });
+
+        stage.set("shared routine, retained run, and checklist");
+        let (resources, runs) = tokio::try_join!(
+            sprite_call(
+                &owner,
+                &viewer_peer,
+                "assistant",
+                Payload::SpriteResources {
+                    kind: ResourceKind::Routines,
+                    before: None,
+                }
+            ),
+            sprite_call(
+                &owner,
+                &viewer_peer,
+                "assistant",
+                Payload::RoutineThreads {
+                    routine_id: "test-routine".into(),
+                    before: None,
+                    limit: Some(1),
+                }
+            ),
+        )
+        .unwrap();
+        assert!(matches!(resources, Payload::State { details, .. }
+            if details["items"][0]["id"] == "test-routine"
+                && details["items"][0]["title"] == "Recap"));
+        assert!(matches!(runs, Payload::State { details, .. }
+            if details["conversations"].as_array().unwrap().len() == 1
+                && details["conversations"][0]["id"] == routine_thread.id
+                && details["nextCursor"].is_null()));
+        let run = sprite_call(
+            &owner,
+            &viewer_peer,
+            "assistant",
+            Payload::Status {
+                conversation_id: Some(routine_thread.id.clone()),
+                before: None,
+                limit: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(run, Payload::State { details, .. }
+            if details["checklistItems"][0]["title"] == "Review the recap"));
 
         stage.set("approval notification after local dismissal");
         let approval = Approval {

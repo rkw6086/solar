@@ -1,9 +1,27 @@
 //! Pages of Sprite-scoped data for an authenticated Relay request.
-use crate::{engine::Engine, skills::Skill, validation::validate_id};
+use crate::{
+    engine::Engine, model::Routine, secret_vault::VaultKind, skills::Skill, validation::validate_id,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 const PAGE_SIZE: usize = 20;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SecretReference<'a> {
+    id: String,
+    name: String,
+    kind: VaultKind,
+    sprite_id: &'a str,
+}
+
+impl Routine {
+    pub fn strip_host_metadata(&mut self) {
+        self.project_id = None;
+        self.observed_signature = None;
+    }
+}
 
 impl Engine {
     pub fn relay_memories_page(
@@ -41,6 +59,76 @@ impl Engine {
             });
         resource_page(skills, before, Skill::id)
     }
+
+    pub fn relay_routines_page(
+        &self,
+        sprite_id: &str,
+        before: Option<&str>,
+    ) -> Result<Value, String> {
+        self.ensure_running()?;
+        let routines = self
+            .store
+            .list::<Routine>("routines")?
+            .into_iter()
+            .filter(|routine| routine.sprite_id == sprite_id)
+            .map(|mut routine| {
+                routine.strip_host_metadata();
+                routine
+            });
+        resource_page(routines, before, |routine| &routine.id)
+    }
+
+    pub fn relay_secrets_page(
+        &self,
+        sprite_id: &str,
+        before: Option<&str>,
+    ) -> Result<Value, String> {
+        self.ensure_running()?;
+        let references = self
+            .vault
+            .available_for(&[sprite_id.to_owned()])?
+            .into_iter()
+            .map(|entry| SecretReference {
+                id: entry.id,
+                name: entry.name,
+                kind: entry.kind,
+                sprite_id,
+            });
+        resource_page(references, before, |entry| &entry.id)
+    }
+
+    pub fn require_relay_routine(&self, sprite_id: &str, routine_id: &str) -> Result<(), String> {
+        validate_id(routine_id)?;
+        self.store
+            .get::<Routine>("routines", routine_id)?
+            .filter(|routine| routine.sprite_id == sprite_id)
+            .map(|_| ())
+            .ok_or_else(|| "That routine does not belong to this Sprite.".into())
+    }
+
+    pub fn relay_checklist(
+        &self,
+        conversation_id: &str,
+        permits_sprite: impl Fn(&str) -> bool,
+        permits_thread: impl Fn(&str) -> bool,
+    ) -> Result<Value, String> {
+        let items: Vec<_> = self
+            .get_thread_tasks(conversation_id)?
+            .into_iter()
+            .filter(|item| permits_sprite(&item.sprite_id))
+            .map(|mut item| {
+                if item
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|id| !permits_thread(id))
+                {
+                    item.thread_id = None;
+                }
+                item
+            })
+            .collect();
+        serde_json::to_value(items).map_err(|error| error.to_string())
+    }
 }
 
 fn shared_audience(audience: &[String], sprite_id: &str, shared: &impl Fn(&str) -> bool) -> bool {
@@ -69,6 +157,42 @@ fn resource_page<T: Serialize>(
 mod tests {
     use super::*;
     use crate::{model::Memory, test_support::add_assistant};
+
+    #[test]
+    fn relay_routine_pages_require_the_owner_and_strip_host_metadata() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(data.path().into()).unwrap();
+        add_assistant(&engine);
+        engine
+            .store
+            .put(
+                "routines",
+                "report",
+                &Routine {
+                    id: "report".into(),
+                    title: "Weekly report".into(),
+                    cron: "0 9 * * MON".into(),
+                    sprite_id: "assistant".into(),
+                    prompt: "Summarize the week".into(),
+                    interval_minutes: 1,
+                    enabled: true,
+                    project_id: Some("private-project".into()),
+                    trigger: "cron".into(),
+                    last_run_at: None,
+                    observed_signature: Some("private-signature".into()),
+                },
+            )
+            .unwrap();
+
+        let own = engine.relay_routines_page("assistant", None).unwrap();
+        assert_eq!(own["items"][0]["id"], "report");
+        assert!(own["items"][0]["projectId"].is_null());
+        assert!(own["items"][0]["observedSignature"].is_null());
+        let other = engine.relay_routines_page("unrelated", None).unwrap();
+        assert_eq!(other["items"], json!([]));
+        assert!(engine.require_relay_routine("unrelated", "report").is_err());
+        engine.require_relay_routine("assistant", "report").unwrap();
+    }
 
     #[test]
     fn relay_resources_exclude_system_project_and_partially_shared_audiences() {

@@ -72,6 +72,7 @@ pub fn run() {
             crate::relay_remote::synchronization::relay_sync,
             crate::relay_remote::relay_remote_sprites,
             crate::relay_remote::relay_remote_threads,
+            crate::relay_remote::relay_remote_resources,
             crate::relay_remote::relay_remote_history,
             crate::relay_remote::relay_remote_send,
             crate::relay_remote::relay_remote_action,

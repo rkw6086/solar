@@ -4,12 +4,13 @@ import { api, native } from "../api";
 import { errorText } from "../types";
 import { Planet } from "./Planet";
 import { MobileNotificationSettings } from "./MobileNotificationSettings";
+import { MobileSpriteResources } from "./MobileSpriteResources";
 import { RelayPairingPanel, type PairingStatus } from "./RelayPairingPanel";
 import { RemoteChat } from "./RemoteChat";
 import { useRemoteNotifications } from "./remoteNotifications";
 import { remoteSpriteKey, useRemoteSpriteDirectory, type RemoteSprite } from "./remoteSprites";
 import { useRelayProfiles } from "./relayProfiles";
-import { backToMobile, openMobile, readMobileChatSettings, readMobileRoute, writeMobileChatSettings, type MobileChatSettings, type MobileRoute } from "./mobileNavigation";
+import { backToMobile, openMobile, readMobileChatSettings, readMobileRoute, useMobileDialogHistory, writeMobileChatSettings, type MobileChatSettings, type MobileRoute } from "./mobileNavigation";
 import "./mobileApp.css";
 
 const inbox = { page: "inbox" } as const;
@@ -125,6 +126,11 @@ function Directory({ route, preferences, connection }: {
   const syncBusy = useRef(false);
   const { sprites } = directory;
   const selected = route.page === "chat" && paired ? sprites.find(sprite => sprite.hostId === route.hostId && sprite.spriteId === route.spriteId) : undefined;
+  const selectedKey = selected && remoteSpriteKey(selected);
+  const chatSprite = selected && (connected ? selected : { ...selected, online: false });
+  const [detailsKey, setDetailsKey] = useState<string>();
+  const detailsOpen = !!selectedKey && detailsKey === selectedKey;
+  const closeDetails = useMobileDialogHistory(detailsOpen, () => setDetailsKey(undefined));
   const hasSprites = paired && sprites.length > 0;
   const hosts = useMemo(() => {
     const groups = new Map<string, typeof sprites>();
@@ -159,6 +165,11 @@ function Directory({ route, preferences, connection }: {
   const waiting = status?.state === "awaitingApproval" || status?.state === "confirmRequired";
   const mainChat = selected && { page: "chat", hostId: selected.hostId, spriteId: selected.spriteId } as const;
   const backToInbox = window.history.state?.solarMobilePrevious === "#relay-mobile";
+  const openThread = (threadId?: string) => {
+    if (!mainChat || route.page !== "chat") return;
+    if (!threadId) backToMobile(mainChat);
+    else openMobile({ ...mainChat, threadId }, !!route.threadId);
+  };
   return <div className={`mobile-directory${hasSprites ? " has-sprites" : ""}${selected ? " has-chat" : ""}`}>
     <section className="mobile-inbox" aria-label="Sprite inbox">
       <TopBar onBack={route.page === "chat" && !selected ? () => backToMobile(inbox) : undefined} />
@@ -194,12 +205,14 @@ function Directory({ route, preferences, connection }: {
       </div>
     </section>
     {hasSprites && <div className="mobile-conversation">
-      {selected && mainChat && route.page === "chat" ?
-        <RemoteChat key={remoteSpriteKey(selected)} sprite={connected ? selected : { ...selected, online: false }} hostSprites={hostSprites}
-          mobile={{ threadId: route.threadId, relayOnline: connected, backToInbox, enterToSend: preferences.enterToSend, onThread: threadId => {
-            if (!threadId) backToMobile(mainChat);
-            else openMobile({ ...mainChat, threadId }, !!route.threadId);
-          } }} onBack={() => backToMobile(route.threadId && !backToInbox ? mainChat : inbox)} />
+      {chatSprite && mainChat && route.page === "chat" ? <>
+        <RemoteChat key={selectedKey} sprite={chatSprite} hostSprites={hostSprites}
+          mobile={{ threadId: route.threadId, relayOnline: connected, backToInbox, enterToSend: preferences.enterToSend,
+            onThread: openThread, onDetails: chatSprite.kind !== "team" ? () => setDetailsKey(selectedKey) : undefined }}
+          onBack={() => backToMobile(route.threadId && !backToInbox ? mainChat : inbox)} />
+        {detailsOpen && <MobileSpriteResources sprite={chatSprite} hostSprites={hostSprites} onClose={() => closeDetails()}
+          onOpenThread={threadId => closeDetails(() => openThread(threadId))} />}
+      </>
         : <div className="mobile-conversation-empty">
           <Empty icon={<MessageCircle />} title="Choose a Sprite">Select a Sprite in your inbox to open its chat.</Empty>
         </div>}

@@ -120,8 +120,24 @@
 .mobile-companion .chat-header { min-height: 60px; padding: 6px max(8px, calc(var(--mobile-gutter) - 8px)); gap: 7px; }
 .mobile-companion .chat-heading h2 { font-size: 17px; }
 .mobile-companion .chat-heading p { font-size: 12px; margin-top: 2px; }
+.mobile-companion .chat-heading:has(.mobile-chat-details) { display: grid; align-items: center; }
+.mobile-companion .chat-heading:has(.mobile-chat-details) :is(h2, p) { grid-area: 1 / 1; }
+.mobile-companion .chat-heading:has(.mobile-chat-details) p { margin-top: 20px; pointer-events: none; }
+.mobile-chat-details {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 2px 14px 0;
+  color: inherit;
+  background: transparent;
+}
+.mobile-chat-details span { overflow: hidden; text-overflow: ellipsis; }
+.mobile-chat-details svg { flex-shrink: 0; color: var(--muted); }
+.mobile-chat-details:active { color: var(--accent); }
 .mobile-companion .chat-header .icon-button, .mobile-companion .chat-threads-button, .mobile-companion .send-button, .mobile-companion .stop-button, .mobile-companion .composer-tool { min-width: 44px; min-height: 44px; }
-.mobile-companion .remote-sprite-badge, .mobile-companion .chat-threads-button span { display: none; }
+.mobile-companion .chat-header > .remote-sprite-badge, .mobile-companion .chat-threads-button span { display: none; }
 .mobile-companion .remote-history-control { padding: 5px var(--mobile-gutter); }
 .mobile-companion .thread-browser input[type="search"] { min-height: 44px; font-size: 16px; }
 .mobile-companion .chat-messages { padding: 15px var(--mobile-gutter) 9px; overscroll-behavior: contain; }
@@ -157,5 +173,22 @@
 .mobile-file a { min-height: 44px; text-decoration: none; }
 .mobile-companion .modal { max-height: var(--mobile-modal-height, 80dvh); min-width: 0; }
 .mobile-companion .modal-header h2 { overflow-wrap: anywhere; }
+.mobile-sprite-resources { container: sprite-resources / inline-size; padding: 14px 16px 18px; }
+.mobile-resource-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-bottom: 16px; }
+@container sprite-resources (min-width: 300px) {
+  .mobile-resource-sections { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.mobile-resource-sections .button { min-height: 44px; justify-content: center; padding-inline: 4px; }
+.mobile-resource-sections [aria-pressed="true"] { border-color: var(--border); background: var(--surface-hover); color: var(--accent); }
+.mobile-resource-feed { display: grid; gap: 10px; min-width: 0; }
+.mobile-resource-feed .remote-resource-controls { margin-top: 2px; }
+.mobile-resource-feed .button { min-height: 44px; }
+.mobile-resource-feed .remote-routine-card { display: grid; gap: 8px; padding: 12px; }
+.mobile-resource-feed .remote-routine-card > svg { display: none; }
+.mobile-resource-feed .remote-routine-history { justify-self: start; margin-inline-start: 0; }
+.mobile-resource-feed .remote-secret-card { padding: 12px; }
+.mobile-resource-card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.mobile-resource-card summary { align-content: center; min-height: 44px; overflow-wrap: anywhere; cursor: pointer; }
+.mobile-resource-card .routine-markdown { overflow-wrap: anywhere; }
 
 .mobile-attention h2 { display: flex; align-items: center; gap: 7px; color: var(--accent); }

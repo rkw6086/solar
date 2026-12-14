@@ -2,6 +2,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { Bootstrap, Orbit, Project } from "../../src/types";
 import type { VaultSecret } from "../../src/components/SecretsVault";
+import type { RemoteSprite } from "../../src/components/remoteSprites";
 
 function expect(value: unknown, message: string) { if (!value) throw new Error(message); }
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 10));
@@ -23,6 +24,12 @@ async function check() {
   let saved: Project | undefined, grant: Record<string, unknown> | undefined, fileSaved = false, textSaved = false, metadataOnly = false;
   let entries: VaultSecret[] = [];
   const fakeValue = "synthetic-vault-fixture-value";
+  const remoteValue = "synthetic-remote-vault-value";
+  const remoteFile = "synthetic-remote-file-name.pem";
+  const work: RemoteSprite = { hostId: "work/host", spriteId: "atlas", name: "Atlas", role: "Assistant", color: "#6688bb", online: true, relayName: "Work Relay" };
+  const teammate = { ...work, spriteId: "beacon", name: "Beacon" };
+  const home = { ...work, hostId: "home/host", relayName: "Home Relay" };
+  const inactive = { ...work, hostId: "inactive/host", online: false };
   Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
     async invoke(command: string, args: Record<string, unknown>) {
       if (command === "get_project_diff") {
@@ -38,6 +45,12 @@ async function check() {
       if (command === "resolve_project_directory") return { directory: "/projects/example", name: "example", isGitRoot: true };
       if (command === "save_project") { saved = args.project as Project; return saved; }
       if (command === "list_vault_secrets") return entries;
+      if (command === "relay_remote_resources") {
+        expect(args.kind === "secrets" && args.hostId !== inactive.hostId, "Vault requested the wrong resource or contacted an offline host");
+        return { items: [{ id: "same-id", name: args.hostId === work.hostId ? "WORK_DEPLOY" : "HOME_DEPLOY",
+          kind: "file", spriteId: args.spriteId, value: remoteValue, fileName: remoteFile },
+        { id: "ungranted", name: "UNGRANTED", kind: "text", spriteId: "another-sprite" }] };
+      }
       if (command === "save_vault_secret") {
         const draft = args.draft as Partial<VaultSecret> & { value?: string; dataBase64?: string };
         if (draft.kind === "text" && !draft.id) {
@@ -87,7 +100,16 @@ async function check() {
   expect(!document.querySelector('pre') && document.body.textContent?.includes("Halo’s checkout") && document.body.textContent?.includes("No uncommitted changes"), "Diff rows or clean checkout state are wrong");
   click(document.querySelector("summary")); await wait(() => document.querySelector('pre')?.textContent?.includes("+new"), "Expansion did not show Git changes");
 
-  render(<SecretsVault sprites={[sprite]} />); await wait(() => button("Add secret"), "Vault didn't open");
+  const vault = (remoteSprites: RemoteSprite[]) => render(<SecretsVault sprites={[sprite]} remoteSprites={remoteSprites} />);
+  const remoteCards = () => [...document.querySelectorAll<HTMLElement>(".remote-secret-card")];
+  vault([work, teammate, home, inactive]); await wait(() => button("Add secret"), "Vault didn't open");
+  await wait(() => remoteCards().length === 3, "Grants for same-ID references collided across Sprites or Relays");
+  expect(remoteCards().every(card => card.querySelector(".remote-sprite-badge")?.textContent === "Remote" && !card.querySelector("button"))
+    && remoteCards().some(card => card.textContent?.includes("Beacon · Work Relay") && card.textContent.includes("SOLAR_SECRET_WORK_DEPLOY"))
+    && remoteCards().some(card => card.textContent?.includes("Atlas · Home Relay") && card.textContent.includes("SOLAR_SECRET_HOME_DEPLOY")),
+  "Remote cards lost a Sprite or Relay source, exposed editing controls, or did not show usable references");
+  expect(![remoteValue, remoteFile, "UNGRANTED"].some(value => document.body.innerHTML.includes(value) || JSON.stringify(localStorage).includes(value)),
+    "An unexpected secret value, filename, or ungranted reference appeared on the client");
   click(button("Add secret")); text(document.querySelector("input[data-dialog-initial-focus]")!, "deploy");
   text(document.querySelector("textarea")!, fakeValue); click(button("Save secret"));
   await wait(() => textSaved && button("Edit DEPLOY"), "No text reference saved");
@@ -102,6 +124,9 @@ async function check() {
   await wait(() => fileSaved && button("Delete DEPLOY_FILE"), "File reference was not saved");
   click(button("Delete DEPLOY_FILE")); expect(entries.length === 2, "Delete bypassed confirmation");
   click(button("Delete secret")); await wait(() => !button("Delete DEPLOY_FILE") && entries.length === 1, "Delete didn't remove the selected reference");
+  vault([home]);
+  expect(!remoteCards().some(card => card.textContent?.includes("Work Relay")), "Revoked references were kept while refreshing");
+  await wait(() => remoteCards().length === 1 && remoteCards()[0].textContent?.includes("Atlas · Home Relay"), "The still-shared Relay did not reload");
   root.unmount();
 }
 void check().then(() => { document.body.dataset.testResult = "passed"; }, reason => { document.body.dataset.testResult = String(reason); });

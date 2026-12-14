@@ -9,7 +9,7 @@ async function wait<T>(read: () => T | null | false | undefined, why: string) {
   throw new Error(why);
 }
 const find = (selector: string) => document.querySelector<HTMLElement>(selector);
-const visible = (el: HTMLElement | null) => !!el?.getClientRects().length;
+const visible = (el: HTMLElement | null) => !!el?.getClientRects().length && !el.closest("[inert]");
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")]
   .find(el => visible(el) && (el.getAttribute("aria-label") || el.textContent.trim()) === label);
 const click = (el: HTMLElement | undefined | null) => { if (!el) throw new Error("Missing button"); flushSync(()=>el.click()); };
@@ -44,10 +44,23 @@ async function run() {
       }
       if (command === "relay_remote_sprites") return [
         {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",online},
+        {spriteId:"zephyr",hostId:"office",name:"Zephyr",role:"Analyst",color:"#00aa99",hostName:"Office",online},
         {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",online:true},
         {spriteId:"survey",hostId:"work",name:"Survey",role:"Team",color:"#114488",hostName:"Work",relayName:"team.example",kind:"team",objective:"Review the survey results.",online:true}];
+      if (command === "relay_remote_resources") {
+        if (args.hostId !== "office" || args.spriteId !== "same/id") throw new Error("Wrong mobile resource route");
+        if (args.kind === "routines") return {items:[{id:"report",spriteId:"same/id",title:"Overnight report",prompt:"Publish the **report**.",trigger:"cron",cron:"0 9 * * 1-5",enabled:true,intervalMinutes:0}]};
+        if (args.kind === "memories") return {items:[{id:"memory",spriteIds:["same/id","zephyr"],content:"Research preferences\n\nUse the **project brief**.",createdAt:at},
+          {id:"private",spriteIds:["same/id","unshared"],content:"Private note content",createdAt:at}]};
+        if (args.kind === "skills") return {items:[{id:"skill",title:"Summarize updates",description:"Weekly reporting",instructions:"Summarize **new findings**.",scope:"sprite",spriteIds:["same/id"],projectIds:[],updatedAt:at}]};
+        if (args.kind === "secrets") return {items:[
+          {id:"publish",name:"PUBLISH_TOKEN",kind:"text",spriteId:"same/id",value:"test-secret-value"},
+          {id:"signing",name:"SIGNING_FILE",kind:"file",spriteId:"same/id",fileName:"private-file.fixture",dataBase64:"dGVzdC1maWxl"},
+          {id:"private",name:"OTHER_TOKEN",kind:"text",spriteId:"zephyr"}]};
+      }
       if (command === "relay_remote_threads") {
         const thread = {spriteIds:["same/id"],leadSpriteId:"same/id",createdAt:at};
+        if (args.routineId === "report") return {conversations:[{...thread,id:"night",title:"Latest report run",routineId:"report",routineRun:true}]};
         return args.before === "day" ? {conversations:[{...thread,id:"night",title:"Nightly report",routineRun:true}]}
           : {conversations:[{...thread,id:"main-thread",title:"Nova",mainThread:true},{...thread,id:"day",title:"Daily review"}],nextCursor:"day"};
       }
@@ -133,6 +146,37 @@ async function run() {
   click(button("Browse threads"));
   click(await wait(()=>threadChoice("Nova"),"The pinned main thread could not be selected"));
   await wait(()=>!dialog() && location.hash===chatHash && words().includes("Hi from Office"),"Selecting the pinned main thread did not return to the main chat");
+  const detailsButton=await wait(()=>button("View shared Sprite details"),"Shared Sprite details were not accessible in the chat header");
+  const detailsDraft=document.querySelector("textarea")!;
+  setInput(detailsDraft,"Keep this draft");
+  detailsButton.focus(); click(detailsButton);
+  await wait(()=>find(".remote-routine-card .remote-sprite-badge")?.textContent==="Remote","Remote routine did not load with its source label");
+  click(button("Run history for Overnight report"));
+  await wait(()=>threadChoice("Latest report run"),"Mobile routine history did not load");
+  expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.routineId==="report" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Routine history lost its Sprite, host, or routine scope");
+  history.back();
+  await wait(()=>!threadChoice("Latest report run") && button("Memories"),"Back from run history did not return to Sprite details");
+  click(button("Memories"));
+  const note=await wait(()=>find(".mobile-resource-card summary"),"A memory shared by two Sprites was unavailable");
+  expect(words().includes("Nova, Zephyr") && !words().includes("Private note content"),"Mobile resource audience was lost or exposed a private Sprite");
+  click(note);
+  await wait(()=>find(".mobile-resource-card .routine-markdown strong")?.textContent==="project brief","Mobile did not format the remote memory");
+  click(button("Skills"));
+  await wait(()=>find(".mobile-resource-card summary")?.textContent==="Summarize updates","Mobile did not load the shared skill");
+  click(button("Secrets"));
+  await wait(()=>words().includes("SOLAR_SECRET_PUBLISH_TOKEN") && words().includes("SOLAR_SECRET_SIGNING_FILE"),"Mobile did not show granted secret references");
+  expect(calls.some(call=>call.command==="relay_remote_resources" && call.args.kind==="secrets" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Secrets did not use the selected Sprite and host");
+  expect(document.querySelectorAll(".remote-secret-card .remote-sprite-badge").length===2 &&
+    !["test-secret-value","private-file.fixture","dGVzdC1maWxl","OTHER_TOKEN"].some(text=>words().includes(text)),"Mobile revealed secret contents or an ungranted reference");
+  history.back();
+  await wait(()=>!dialog() && document.activeElement===detailsButton,"Closing Sprite details did not restore chat focus");
+  expect(location.hash===chatHash && detailsDraft.value==="Keep this draft","Browsing Sprite details lost the active chat or draft");
+  click(button("View shared Sprite details"));
+  click(await wait(()=>button("Run history for Overnight report"),"The routine did not reload"));
+  click(await wait(()=>threadChoice("Latest report run"),"The run history did not reopen"));
+  await wait(()=>!dialog() && words().includes("Routine history"),"Selecting a routine run did not open its chat");
+  history.back();
+  await wait(()=>!dialog() && location.hash===chatHash && words().includes("Hi from Office"),"Back from the run did not return to the Sprite’s main chat");
   online=false;emit("solar://relay-remote-updated",{hostId:"office"});
   await wait(()=>document.querySelector<HTMLTextAreaElement>("textarea")?.disabled && words().includes("offline"),"Offline Sprite allowed sending");
   click(button("Back to Sprite inbox")); await wait(()=>button("Open mobile settings"),"Back to inbox failed");

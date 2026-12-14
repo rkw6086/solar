@@ -917,6 +917,51 @@ mod tests {
     }
 
     #[test]
+    fn relay_lists_only_granted_references_without_values_or_other_grants() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = crate::engine::Engine::open_headless(root.path().into()).unwrap();
+        let (shared, _) = engine
+            .vault
+            .save(VaultDraft {
+                id: None,
+                name: "DEPLOY_KEY".into(),
+                kind: VaultKind::File,
+                file_name: Some("private-file-name.key".into()),
+                sprite_ids: vec!["alpha".into(), "beta".into()],
+                value: None,
+                data_base64: Some(Zeroizing::new(
+                    general_purpose::STANDARD.encode(b"synthetic fixture"),
+                )),
+            })
+            .unwrap();
+        engine
+            .vault
+            .save(text_secret(
+                "unrelated",
+                "synthetic private value",
+                &["gamma"],
+            ))
+            .unwrap();
+
+        let expected = serde_json::json!([{
+            "id": shared.id, "name": "DEPLOY_KEY", "kind": "file", "spriteId": "alpha",
+        }]);
+        assert_eq!(
+            engine.relay_secrets_page("alpha", None).unwrap()["items"],
+            expected
+        );
+        assert_eq!(
+            engine.relay_secrets_page("ungranted", None).unwrap()["items"],
+            serde_json::json!([])
+        );
+        engine.vault.delete(&shared.id).unwrap();
+        assert_eq!(
+            engine.relay_secrets_page("alpha", None).unwrap()["items"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
     fn persisted_values_are_encrypted_and_grants_apply_to_every_participant() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(VAULT_DIRECTORY);

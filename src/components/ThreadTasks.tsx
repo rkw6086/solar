@@ -3,6 +3,7 @@ import { ChevronRight, ListChecks, X } from "lucide-react";
 import { api } from "../api";
 import { errorText } from "../types";
 import type { Bootstrap, Conversation, ThreadTask } from "../types";
+import { useMobileDialogHistory } from "./mobileNavigation";
 import "./threadTasks.css";
 
 const labels: Record<ThreadTask["status"], string> = {
@@ -16,10 +17,6 @@ export function ThreadTasks({ conversationId, data, onOpenThread }: {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<ThreadTask[] | null>(null);
   const [error, setError] = useState("");
-  const [page, setPage] = useState(0);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLElement>(null);
-  const panelId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -30,14 +27,47 @@ export function ThreadTasks({ conversationId, data, onOpenThread }: {
     return () => { current = false; };
   }, [conversationId, data, open]);
 
+  return <ThreadTasksPopover items={items} error={error} onOpenChange={next => {
+    if (next) { setItems(null); setError(""); }
+    setOpen(next);
+  }} ownerName={task => data.orbits.find(sprite => sprite.id === task.spriteId)?.name}
+    taskLink={task => {
+      const linked = task.threadId ? data.conversations.find(thread => thread.id === task.threadId) : undefined;
+      return linked ? () => onOpenThread(linked) : undefined;
+    }} />;
+}
+
+export function ThreadTasksPopover({ items, error, disabled = false, remote = false, mobile = false,
+  onOpenChange, ownerName, taskLink }: {
+  items: readonly ThreadTask[] | null;
+  error?: string;
+  disabled?: boolean;
+  remote?: boolean;
+  mobile?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  ownerName: (task: ThreadTask) => string | undefined;
+  taskLink: (task: ThreadTask) => (() => void) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const panelId = useId();
+  const close = useMobileDialogHistory(open && mobile, () => {
+    setOpen(false);
+    onOpenChange?.(false);
+  });
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
   useEffect(() => {
     if (!open) return;
     panel.current?.focus();
     const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) setOpen(false);
+      if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) closeRef.current();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); setOpen(false); trigger.current?.focus(); }
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current(() => trigger.current?.focus()); }
     };
     document.addEventListener("pointerdown", dismissOutside);
     document.addEventListener("keydown", escape);
@@ -52,32 +82,36 @@ export function ThreadTasks({ conversationId, data, onOpenThread }: {
   const start = currentPage * pageSize;
   return <>
     <button ref={trigger} type="button" className="button button-quiet chat-tasks-button" aria-label="Tasks" title="Tasks"
-      aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? panelId : undefined}
+      disabled={disabled} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? panelId : undefined}
       onClick={() => {
-        if (!open) { setItems(null); setError(""); setPage(0); }
-        setOpen(!open);
+        if (open) { close(); return; }
+        setPage(0);
+        setOpen(true);
+        onOpenChange?.(true);
       }}>
       <ListChecks size={16} /><span>Tasks</span>
     </button>
+    {open && mobile && <div className="thread-tasks-backdrop" aria-hidden="true" />}
     {open && <section ref={panel} id={panelId} tabIndex={-1} className="thread-tasks-popover" role="dialog" aria-label="Today’s tasks"
       onPointerDown={event => event.stopPropagation()}>
       <div className="thread-tasks-heading"><h3>Today’s tasks</h3>
-        <button type="button" className="icon-button" aria-label="Close tasks" onClick={() => { setOpen(false); trigger.current?.focus(); }}><X size={15} /></button>
+        {remote && <span className="remote-sprite-badge">Remote</span>}
+        <button type="button" className="icon-button" aria-label="Close tasks" onClick={() => close(() => trigger.current?.focus())}><X size={15} /></button>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       {!items && !error && <p className="muted" role="status">Loading tasks…</p>}
       {items?.length === 0 && <p className="muted">No tasks in this thread today.</p>}
       {Boolean(items?.length) && <ul className="thread-tasks-list">{items?.slice(start, start + pageSize).map(task => {
-        const linked = task.threadId ? data.conversations.find(thread => thread.id === task.threadId) : undefined;
-        const owner = data.orbits.find(sprite => sprite.id === task.spriteId);
+        const linked = taskLink(task);
+        const owner = ownerName(task);
         return <li key={task.id}>{linked ?
-          <button type="button" className="thread-task-title" onClick={() => { setOpen(false); onOpenThread(linked); }}>
+          <button type="button" className="thread-task-title" onClick={() => close(linked)}>
             {task.title}<ChevronRight aria-hidden="true" size={14} />
           </button> : <strong>{task.title}</strong>}
           <div className="thread-task-meta"><span className={`task-${task.status}`}>{labels[task.status]}</span>
             <span className={task.priority === "high" ? "task-high" : undefined}>{task.priority === "high" ? "High priority" : "Normal priority"}</span>
             {task.carryover && <span>Carried over</span>}
-            {owner && <span>{owner.name}</span>}
+            {owner && <span>{owner}</span>}
           </div>
         </li>;
       })}</ul>}

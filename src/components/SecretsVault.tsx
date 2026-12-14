@@ -6,6 +6,9 @@ import { errorText } from "../types";
 import type { Orbit } from "../types";
 import { Modal } from "./Modal";
 import { readAttachmentFile } from "./chatAttachmentFiles";
+import { RemoteResourceControls, useRemoteResources } from "./remoteResources";
+import { RemoteSecretCard, secretReference } from "./RemoteSecretCard";
+import type { RemoteSprite } from "./remoteSprites";
 import "./secretsVault.css";
 
 export interface VaultSecret {
@@ -17,7 +20,6 @@ export interface VaultSecret {
 }
 const maxFile = 2 * 1024 * 1024;
 const maxText = 64 * 1024;
-const reference = (name: string) => `SOLAR_SECRET_${name}`;
 
 function SecretForm({ secret, sprites, onClose, onSaved }: {
   secret?: VaultSecret; sprites: Orbit[]; onClose: () => void; onSaved: () => void;
@@ -94,7 +96,8 @@ function SecretForm({ secret, sprites, onClose, onSaved }: {
   </Modal>;
 }
 
-export function SecretsVault({ sprites }: { sprites: Orbit[] }) {
+export function SecretsVault({ sprites, remoteSprites }: { sprites: Orbit[]; remoteSprites: RemoteSprite[] }) {
+  const remote = useRemoteResources("secrets", remoteSprites);
   const [revision, setRevision] = useState(0);
   const [secrets, setSecrets] = useState<VaultSecret[]>([]);
   const [loading, setLoading] = useState(native);
@@ -124,7 +127,7 @@ export function SecretsVault({ sprites }: { sprites: Orbit[] }) {
       <button type="button" className="button button-primary" onClick={() => setEditing("new")}><Plus size={15} /> Add secret</button>
       {loading && <p className="resource-status" role="status"><LoaderCircle size={14} className="spin" /> Loading references…</p>}
       {error && <p className="form-error" role="alert">{error} <button className="button button-quiet" onClick={() => setRevision(value => value + 1)}>Try again</button></p>}
-      {!loading && !error && !secrets.length && <div className="surface-card vault-empty"><KeyRound size={21} /><h3>No secrets yet</h3>
+      {!loading && !error && !secrets.length && <div className="surface-card vault-empty"><KeyRound size={21} /><h3>No local secrets yet</h3>
         <p>Add a password, API key, or sensitive file. Sprites you select can use its name in code without seeing its value in chat.</p></div>}
       <div className="project-grid">{secrets.map(secret => {
         const names = sprites.filter(sprite => secret.spriteIds.includes(sprite.id)).map(sprite => sprite.name);
@@ -132,11 +135,20 @@ export function SecretsVault({ sprites }: { sprites: Orbit[] }) {
           <div className="surface-card-title"><span>{secret.kind === "file" ? <FileKey2 size={18} /> : <KeyRound size={18} />} {secret.kind === "file" ? "Secret file" : "Secret text"}</span>
             <div className="resource-actions"><button className="icon-button" aria-label={`Edit ${secret.name}`} onClick={() => setEditing(secret)}><Pencil size={15} /></button>
               <button className="icon-button" aria-label={`Delete ${secret.name}`} onClick={() => { setDeleteError(""); setRemoving(secret); }}><Trash2 size={15} /></button></div></div>
-          <h3>{secret.name}</h3><code>{reference(secret.name)}</code>
+          <h3>{secret.name}</h3><code>{secretReference(secret.name)}</code>
           {secret.kind === "file" && secret.fileName && <p>{secret.fileName}</p>}
           <p>{names.length ? `Shared with ${names.join(", ")}` : "No Sprites have access."}</p>
         </article>;
       })}</div>
+      {remote.active && <section className="remote-vault" aria-labelledby="remote-vault-title">
+        <h2 id="remote-vault-title">Remote secret references</h2>
+        <p className="muted">Shared Sprites use their granted references on the host where the credentials are stored.</p>
+        {remote.items.length > 0 && <div className="project-grid">
+          {remote.items.map(({ key, item, sprites: [sprite] }) => <RemoteSecretCard key={key} secret={item} sprite={sprite} />)}
+        </div>}
+        {!remote.loading && !remote.error && !remote.items.length && <p className="muted">No references from online Sprites.</p>}
+        <RemoteResourceControls kind="secrets" feed={remote} />
+      </section>}
       {editing && <SecretForm key={editing === "new" ? "new" : editing.id} secret={editing === "new" ? undefined : editing} sprites={sprites}
         onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setRevision(value => value + 1); }} />}
       {removing && <Modal title={`Delete ${removing.name}?`} subtitle="The saved value and all Sprite grants will be removed. Commands using this reference will no longer receive it."
