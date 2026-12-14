@@ -22,21 +22,8 @@
   margin-top: auto;
 }
 
-.remote-thread-picker,
 .remote-history-control {
   padding: .55rem clamp(16px, 3vw, 30px);
-}
-
-.remote-thread-picker,
-.remote-thread-picker label {
-  display: flex;
-  align-items: center;
-  gap: .6rem;
-  min-width: 0;
-}
-
-.remote-thread-picker select {
-  max-width: min(22rem, 38vw);
 }
 
 .remote-attachment {

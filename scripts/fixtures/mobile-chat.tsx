@@ -14,10 +14,13 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
   .find(el => visible(el) && (el.getAttribute("aria-label") || el.textContent.trim()) === label);
 const click = (el: HTMLElement | undefined | null) => { if (!el) throw new Error("Missing button"); flushSync(()=>el.click()); };
 const words = () => document.body.textContent ?? "";
-const setInput = (el: HTMLTextAreaElement, value: string) => {
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(el,value);
+const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  const prototype = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype,"value")!.set!.call(el,value);
   flushSync(()=>el.dispatchEvent(new Event("input",{bubbles:true})));
 };
+const threadChoice = (title: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .thread-choice')]
+  .find(el => el.querySelector("strong")?.textContent === title);
 
 async function run() {
   const calls: {command:string;args:Record<string,unknown>}[] = [];
@@ -43,7 +46,11 @@ async function run() {
         {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",online},
         {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",online:true},
         {spriteId:"survey",hostId:"work",name:"Survey",role:"Team",color:"#114488",hostName:"Work",relayName:"team.example",kind:"team",objective:"Review the survey results.",online:true}];
-      if (command === "relay_remote_threads") return {conversations:[{id:"night",title:"Nightly report",spriteIds:["same/id"]}]};
+      if (command === "relay_remote_threads") {
+        const thread = {spriteIds:["same/id"],leadSpriteId:"same/id",createdAt:at};
+        return args.before === "day" ? {conversations:[{...thread,id:"night",title:"Nightly report",routineRun:true}]}
+          : {conversations:[{...thread,id:"main-thread",title:"Nova",mainThread:true},{...thread,id:"day",title:"Daily review"}],nextCursor:"day"};
+      }
       if (command === "relay_remote_history") { const id = args.conversationId || "main-thread";
         return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
           attachments:[{id:"txt",name:"note.txt",kind:"text",size:20,mimeType:"text/plain"}]}],providerConnected:true,
@@ -82,8 +89,36 @@ async function run() {
   click(button("Download note.txt")); await wait(()=>find(".mobile-file pre")?.textContent===code,"Plain file was not previewed verbatim");
   expect(!find(".mobile-file pre b"),"File preview rendered untrusted markup");
   history.back(); await wait(()=>!find(".mobile-file") && button("Back to Sprite inbox"),"System Back left the chat instead of closing its attachment");
-  click(button("Browse remote threads")); const select=await wait(()=>document.querySelector<HTMLSelectElement>(".remote-thread-picker select option[value=night]")?.parentElement as HTMLSelectElement | undefined,"Thread not listed");
-  flushSync(()=>{select.value="night";select.dispatchEvent(new Event("change",{bubbles:true}));});
+  const threadsButton=await wait(()=>button("Browse threads"),"The remote chat did not expose the shared Threads control");
+  threadsButton.focus(); click(threadsButton);
+  const dialog=()=>find('[role="dialog"][aria-modal="true"]');
+  const opened=await wait(dialog,"The shared thread picker did not open");
+  expect(opened.contains(document.activeElement),"The thread picker did not receive focus");
+  expect(document.getElementById(opened.getAttribute("aria-labelledby") ?? "")?.textContent==="Nova’s threads","The thread picker did not have the Sprite’s accessible name");
+  const chatHash=location.hash;
+  flushSync(()=>document.activeElement?.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})));
+  await wait(()=>!dialog() && document.activeElement===threadsButton && location.hash===chatHash,"Escape did not close the picker and restore chat focus");
+  click(threadsButton);
+  await wait(dialog,"The thread picker did not reopen after Escape");
+  history.back();
+  await wait(()=>!dialog() && location.hash===chatHash,"System Back left the chat instead of closing its thread picker");
+  click(threadsButton);
+  const picker=await wait(dialog,"The thread picker did not reopen after Back");
+  const main=await wait(()=>threadChoice("Nova"),"The main thread was not listed");
+  expect(main.closest("li")?.matches(".thread-pinned") && main.getAttribute("aria-current")==="page","The main thread was not pinned and marked active");
+  expect(!button("Rename Daily review"),"The remote thread picker offered a local rename action");
+  click(await wait(()=>{
+    const more=button("More threads");
+    return more && !more.disabled && more;
+  },"The next Relay page was unavailable"));
+  const night=await wait(()=>threadChoice("Nightly report"),"The next Relay page did not show its thread");
+  expect(night.textContent.includes("Routine run"),"The remote routine lost its thread type");
+  expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.before==="day" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Pagination lost the Relay cursor or Sprite scope");
+  const search=picker.querySelector<HTMLInputElement>('input[type="search"]')!;
+  setInput(search,"NIGHT");
+  expect(threadChoice("Nightly report") && threadChoice("Nova") && !threadChoice("Daily review"),"The shared search did not filter remote threads and keep the main thread pinned");
+  click(threadChoice("Nightly report"));
+  await wait(()=>!dialog(),"Selecting a remote thread did not close the picker");
   await wait(()=>words().includes("Routine history"),"Remote thread history not loaded");
   const input=document.querySelector("textarea")!;
   setInput(input,"Hi from mobile");
@@ -94,6 +129,10 @@ async function run() {
   const sent=await wait(()=>calls.find(call=>call.command==="relay_remote_send"),"Saved Enter preference didn't send");
   expect(enter.defaultPrevented && sent.args.hostId==="office" && sent.args.spriteId==="same/id" && sent.args.conversationId==="night" && (sent.args.files as {name:string}[])[0]?.name==="upload.txt","Wrong chat target, attachment, or Enter behavior");
   history.back(); await wait(()=>words().includes("Hi from Office"),"System Back did not return to main chat");
+  history.forward(); await wait(()=>words().includes("Routine history"),"System Forward did not reopen the thread");
+  click(button("Browse threads"));
+  click(await wait(()=>threadChoice("Nova"),"The pinned main thread could not be selected"));
+  await wait(()=>!dialog() && location.hash===chatHash && words().includes("Hi from Office"),"Selecting the pinned main thread did not return to the main chat");
   online=false;emit("solar://relay-remote-updated",{hostId:"office"});
   await wait(()=>document.querySelector<HTMLTextAreaElement>("textarea")?.disabled && words().includes("offline"),"Offline Sprite allowed sending");
   click(button("Back to Sprite inbox")); await wait(()=>button("Open mobile settings"),"Back to inbox failed");

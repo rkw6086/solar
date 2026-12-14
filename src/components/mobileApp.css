@@ -122,10 +122,8 @@
 .mobile-companion .chat-heading p { font-size: 12px; margin-top: 2px; }
 .mobile-companion .chat-header .icon-button, .mobile-companion .chat-threads-button, .mobile-companion .send-button, .mobile-companion .stop-button, .mobile-companion .composer-tool { min-width: 44px; min-height: 44px; }
 .mobile-companion .remote-sprite-badge, .mobile-companion .chat-threads-button span { display: none; }
-.mobile-companion .remote-thread-picker { flex-wrap: wrap; border-bottom: 1px solid var(--border); }
-.mobile-companion .remote-thread-picker, .mobile-companion .remote-history-control { padding: 5px var(--mobile-gutter); }
-.mobile-companion .remote-thread-picker label { flex: 1 1 220px; font-size: .83rem; }
-.mobile-companion .remote-thread-picker select { min-width: 0; max-width: 100%; flex: 1; min-height: 44px; font-size: 16px; }
+.mobile-companion .remote-history-control { padding: 5px var(--mobile-gutter); }
+.mobile-companion .thread-browser input[type="search"] { min-height: 44px; font-size: 16px; }
 .mobile-companion .chat-messages { padding: 15px var(--mobile-gutter) 9px; overscroll-behavior: contain; }
 .mobile-companion .message { gap: 8px; margin-bottom: 19px; }
 .mobile-companion .message-avatar { width: 27px; }

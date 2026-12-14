@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, FileText, Share2 } from "lucide-react";
 import { MAX_CHAT_ATTACHMENT_BYTES, attachmentSize } from "./chatAttachmentFiles";
 import { Modal } from "./Modal";
+import { useMobileDialogHistory } from "./mobileNavigation";
 
 type RemoteFile = { name: string; mimeType?: string; dataBase64: string };
 export function decodeMobileAttachment({ name, mimeType, dataBase64 }: RemoteFile): File {
@@ -14,22 +15,7 @@ export function decodeMobileAttachment({ name, mimeType, dataBase64 }: RemoteFil
 }
 
 export function MobileAttachment({ file, close }: { file: File; close: () => void }) {
-  const onClose = useRef(close);
-  onClose.current = close;
-  const marker = useId();
-  useEffect(() => {
-    // The system Back gesture closes the local preview before it can leave
-    // the thread. No filename or attachment bytes enter navigation history.
-    const id = marker;
-    if (history.state?.solarFilePreview !== id) history.pushState({ ...history.state, solarFilePreview: id }, "");
-    const back = () => { if (history.state?.solarFilePreview !== id) onClose.current(); };
-    window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
-  }, [marker]);
-  const dismiss = useCallback(() => {
-    if (history.state?.solarFilePreview === marker) history.back();
-    else onClose.current();
-  }, [marker]);
+  const dismiss = useMobileDialogHistory(true, close);
   const [url, setUrl] = useState("");
   const [text, setText] = useState("");
   const [error, setError] = useState("");
@@ -55,7 +41,7 @@ export function MobileAttachment({ file, close }: { file: File; close: () => voi
     catch (reason) { if (!(reason instanceof DOMException && reason.name === "AbortError")) setError("Sharing did not finish. Try again or save a copy."); }
     finally { setSharing(false); }
   }
-  return <Modal title={file.name} subtitle={attachmentSize(file.size)} onClose={dismiss}>
+  return <Modal title={file.name} subtitle={attachmentSize(file.size)} onClose={() => dismiss()}>
     <div className="mobile-file">
       {image && url ? <img src={url} alt={file.name} onError={() => setError("This image could not be previewed.")} />
         : readable ? <>{file.size > 32 * 1024 && <small>Showing the first 32 KB.</small>}<pre>{text}</pre></>

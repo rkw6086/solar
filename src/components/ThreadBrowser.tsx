@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronRight, Clock3, Folder, ListChecks, MessageCircle, Pencil, Pin, Users, X } from "lucide-react";
+import { Check, ChevronRight, Clock3, Folder, ListChecks, LoaderCircle, MessageCircle, Pencil, Pin, Users, X } from "lucide-react";
 import { Modal } from "./Modal";
 import { associatedThreads, isRoutineRun, isTeamConversation, threadName } from "./conversationSidebar";
 import type { ThreadScope } from "./conversationSidebar";
-import type { Bootstrap, Conversation } from "../types";
+import type { Bootstrap, Conversation, Project } from "../types";
 import { errorText } from "../types";
 import { api } from "../api";
 import "./threadBrowser.css";
@@ -20,14 +20,35 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
+  const threads = useMemo(() => associatedThreads(data.conversations, scope), [data.conversations, scope]);
+  return <ThreadPicker threads={threads} projects={data.projects} routineHistory={"routineId" in scope}
+    title={title} selectedId={selectedId} onOpen={onOpen} onClose={onClose} onRename={async (threadId, name) => {
+      await api("rename_thread", { conversationId: threadId, title: name });
+      await onChanged();
+    }} />;
+}
+
+export function ThreadPicker({ threads, projects, routineHistory = false, title, selectedId, onOpen, onClose, onRename,
+  loading, loadError, onMore, onRetry }: {
+  threads: Conversation[];
+  projects?: Project[];
+  routineHistory?: boolean;
+  title: string;
+  selectedId?: string | null;
+  onOpen: (thread: Conversation) => void;
+  onClose: () => void;
+  onRename?: (threadId: string, name: string) => Promise<void>;
+  loading?: boolean;
+  loadError?: string;
+  onMore?: () => void;
+  onRetry?: () => void;
+}) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const threads = useMemo(() => associatedThreads(data.conversations, scope), [data.conversations, scope]);
-  const routineHistory = "routineId" in scope;
   const search = query.trim().toLocaleLowerCase();
   const main = routineHistory ? undefined : threads.find(thread => thread.mainThread);
   const matches = useMemo(() => threads.filter(thread => thread.id !== main?.id &&
@@ -36,14 +57,12 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
   const currentPage = Math.min(lastPage, page);
   const start = currentPage * pageSize;
   const visible = matches.slice(start, start + pageSize);
-  if (main) visible.unshift(main);
 
   async function rename(threadId: string) {
     setSaving(true);
     setError("");
     try {
-      await api("rename_thread", { conversationId: threadId, title: threadName(name) });
-      await onChanged();
+      await onRename?.(threadId, threadName(name));
       setEditingId(null);
     } catch (reason) {
       setError(errorText(reason));
@@ -54,14 +73,14 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
 
   return <Modal title={title} subtitle={routineHistory ? "Each run opens its own thread." : undefined} onClose={onClose} dismissible={!saving}>
     <div className="thread-browser">
-      {!routineHistory && threads.length > 1 && <label className="field"><span>Find a thread</span>
+      {!routineHistory && (threads.length > 1 || onMore) && <label className="field"><span>Find a thread</span>
         <input type="search" placeholder="Search by title" disabled={saving} value={query} onChange={event => { setEditingId(null); setError(""); setQuery(event.target.value); setPage(0); }} />
       </label>}
-      {visible.length === 0 && <p className="muted">{search ? "No threads match your search." : routineHistory ? "No linked runs yet." : "No threads yet."}</p>}
-      <ul className="thread-browser-list">{visible.map(thread => {
+      {!main && !visible.length && !loading && !loadError && <p className="muted">{search ? "No threads match your search." : routineHistory ? "No linked runs yet." : "No threads yet."}</p>}
+      <ul className="thread-browser-list">{(main ? [main, ...visible] : visible).map(thread => {
         const isRun = isRoutineRun(thread);
         const group = isTeamConversation(thread);
-        const project = data.projects.find(item => item.id === thread.projectId);
+        const project = projects?.find(item => item.id === thread.projectId);
         const Icon = thread.mainThread ? Pin : thread.parentConversationId ? ListChecks : isRun ? Clock3 : group ? Users : project ? Folder : MessageCircle;
         const created = Date.parse(thread.createdAt);
         const when = Number.isFinite(created) ? runDate.format(created) : "";
@@ -81,17 +100,24 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
             <small>{[kind, project?.name, thread.mainThread ? "" : when].filter(Boolean).join(" · ")}</small>
           </span>
           <ChevronRight size={16} aria-hidden="true" />
-        </button>{!thread.mainThread && <button type="button" className="icon-button" disabled={saving}
+        </button>{onRename && !thread.mainThread && <button type="button" className="icon-button" disabled={saving}
           aria-label={`Rename ${thread.title || "thread"}`} title="Rename thread"
           onClick={() => { setEditingId(thread.id); setName(thread.title); setError(""); }}><Pencil size={15} /></button>}</li>;
       })}</ul>
-      {main && search && !matches.length && <p className="muted">No other threads match your search.</p>}
+      {main && search && !matches.length && !loading && !loadError &&
+        <p className="muted">{onMore ? "No matches in the threads loaded so far." : "No other threads match your search."}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {lastPage > 0 && <nav className="thread-pages" aria-label="Thread pages">
         <button type="button" className="button button-quiet" disabled={saving || currentPage === 0} onClick={() => { setEditingId(null); setError(""); setPage(currentPage - 1); }}>Previous</button>
         <span>{start + 1}–{start + visible.length} of {matches.length}</span>
         <button type="button" className="button button-quiet" disabled={saving || currentPage === lastPage} onClick={() => { setEditingId(null); setError(""); setPage(currentPage + 1); }}>Next</button>
       </nav>}
+      {loading && <p className="thread-load-status" role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" />Loading threads…</p>}
+      {loadError && <div className="thread-load-status">
+        <p className="form-error" role="alert">{loadError}</p>
+        {onRetry && <button type="button" className="button button-quiet" onClick={onRetry}>Retry</button>}
+      </div>}
+      {onMore && !loadError && <button type="button" className="button button-quiet thread-more" disabled={loading} onClick={onMore}>More threads</button>}
     </div>
   </Modal>;
 }

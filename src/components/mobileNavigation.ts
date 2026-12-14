@@ -1,3 +1,5 @@
+import { useEffect, useId, useRef } from "react";
+
 export type MobileRoute = { page: "inbox" | "settings" } | { page: "chat"; hostId: string; spriteId: string; threadId?: string };
 
 const home = "#relay-mobile";
@@ -26,6 +28,45 @@ export function openMobile(route: MobileRoute, replace = false) {
 export function backToMobile(route: MobileRoute) {
   if (window.history.state?.solarMobilePrevious === mobileHash(route)) window.history.back();
   else openMobile(route, true);
+}
+
+/** Close a dialog with system Back before navigating away from its chat. */
+export function useMobileDialogHistory(open: boolean, onClose: () => void) {
+  const marker = useId();
+  const close = useRef(onClose);
+  close.current = onClose;
+  const pending = useRef<{ afterClose?: () => void }>(undefined);
+
+  useEffect(() => {
+    if (!open) return;
+    if (history.state?.solarMobileDialog !== marker) {
+      history.pushState({ ...history.state, solarMobileDialog: marker }, "");
+    }
+    const back = () => {
+      if (history.state?.solarMobileDialog === marker) return;
+      const action = pending.current;
+      pending.current = undefined;
+      close.current();
+      action?.afterClose?.();
+    };
+    window.addEventListener("popstate", back);
+    return () => {
+      pending.current = undefined;
+      window.removeEventListener("popstate", back);
+    };
+  }, [open, marker]);
+
+  return (afterClose?: () => void) => {
+    if (open && history.state?.solarMobileDialog === marker) {
+      if (!pending.current) {
+        pending.current = { afterClose };
+        history.back();
+      }
+    } else {
+      close.current();
+      afterClose?.();
+    }
+  };
 }
 
 export type MobileChatSettings = { largerText: boolean; enterToSend: boolean };

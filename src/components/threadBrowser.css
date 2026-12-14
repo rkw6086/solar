@@ -18,6 +18,9 @@
 .thread-choice small, .thread-pages span { font-size: 11px; color: #a6b4bc; }
 .thread-choice small { margin-top: 4px; }
 .thread-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.thread-load-status { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: #a6b4bc; font-size: 13px; }
+.thread-load-status .form-error { margin: 0; }
+.thread-more { margin-top: 8px; }
 .thread-card-actions { display: flex; }
 .thread-card-actions button { flex: 1; }
 .thread-card-actions button + button { border-left: 1px solid #2d3438; }

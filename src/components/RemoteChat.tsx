@@ -13,6 +13,8 @@ import { useRemoteChatPresence } from "./remoteNotifications";
 import { remoteUpdateEvent, type RemoteHistory, type RemoteSprite, type RemoteUpdate } from "./remoteSprites";
 import { useChatScroll } from "./useChatScroll";
 import { TeamObjective } from "./TeamObjective";
+import { ThreadPicker } from "./ThreadBrowser";
+import { useMobileDialogHistory } from "./mobileNavigation";
 import "./remoteSprites.css";
 
 const MobileAttachment = lazy(() => import("./MobileAttachment").then(module => ({ default: module.MobileAttachment })));
@@ -40,10 +42,17 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
   const [cursor, setCursor] = useState<string>();
   const [threadsBusy, setThreadsBusy] = useState(false);
   const [threadError, setThreadError] = useState("");
+  const closePicker = useMobileDialogHistory(browsing && !!mobile, () => setBrowsing(false));
   const threadReading = useRef(false);
   const host = useMemo(() => ({ hostId: sprite.hostId, spriteId: sprite.spriteId }), [sprite.hostId, sprite.spriteId]);
   const thread = threads.find(item => item.id === selectedThread);
   const isTeam = sprite.kind === "team";
+  // Older hosts and shared Teams do not always return a main thread row.
+  const pinned = threads.find(item => item.mainThread);
+  const defaultThread: Conversation = {
+    id: "", title: sprite.name, spriteIds: sprite.spriteIds ?? [sprite.spriteId],
+    leadSpriteId: sprite.spriteId, createdAt: "", mainThread: true,
+  };
   const teammates = (thread?.spriteIds ?? sprite.spriteIds ?? []).filter(id => id !== sprite.spriteId)
     .map(id => hostSprites.find(member => member.spriteId === id)).filter(member => member !== undefined);
   const team = isTeam && teammates.length ? teammates : [sprite, ...teammates];
@@ -66,11 +75,11 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
   }, [host]);
   const restoredThread = useRef<string>(undefined);
   useEffect(() => {
-    if (!mobile?.threadId || !sprite.online || threads.some(row => row.id === mobile.threadId)
-      || restoredThread.current === mobile.threadId) return;
-    restoredThread.current = mobile.threadId;
+    if (!selectedThread || !sprite.online || threads.some(row => row.id === selectedThread)
+      || restoredThread.current === selectedThread) return;
+    restoredThread.current = selectedThread;
     void loadThreads();
-  }, [mobile?.threadId, sprite.online, threads, loadThreads]);
+  }, [selectedThread, sprite.online, threads, loadThreads]);
 
   return <section className="chat-view remote-chat">
     <header className="chat-header">
@@ -87,29 +96,22 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, mobil
           {sprite.relayName && ` · ${sprite.relayName}`}{sprite.hostName && ` · ${sprite.hostName}`}</p>
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>Remote</span>
-      <button type="button" className="button button-quiet chat-threads-button" aria-expanded={browsing}
-        title="Browse remote threads" aria-label="Browse remote threads" disabled={!sprite.online && !browsing} onClick={() => {
-          setBrowsing(!browsing);
-          if (!browsing) void loadThreads();
+      <button type="button" className="button button-quiet chat-threads-button" aria-haspopup="dialog"
+        title="Browse threads" aria-label="Browse threads" disabled={!sprite.online} onClick={() => {
+          setBrowsing(true);
+          void loadThreads();
         }}><History size={16} /><span>Threads</span></button>
       <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
     {isTeam && <TeamObjective objective={sprite.objective} />}
-    {browsing && <div className="remote-thread-picker">
-      <label>Remote threads
-        <select value={selectedThread || ""} disabled={threadsBusy} onChange={event => {
-          const id = event.target.value || undefined;
-          if (mobile) mobile.onThread(id); else setSelectedThread(id);
-          setBrowsing(false);
-        }}>
-          <option value="">Main chat</option>
-          {threads.filter(thread => !thread.mainThread).map(thread => <option key={thread.id} value={thread.id}>{thread.title || "Untitled thread"}</option>)}
-        </select>
-      </label>
-      {threadsBusy && <LoaderCircle className="spin" size={16} aria-label="Loading threads" />}
-      {cursor && <button className="button button-quiet button-small" type="button" disabled={threadsBusy || !sprite.online} onClick={() => void loadThreads(cursor)}>More threads</button>}
-      {threadError && <p role="alert">{threadError}</p>}
-    </div>}
+    {browsing && <ThreadPicker title={`${sprite.name}’s threads`} threads={pinned ? threads : [defaultThread, ...threads]}
+      selectedId={selectedThread ?? pinned?.id ?? ""} loading={threadsBusy} loadError={threadError}
+      onMore={sprite.online && cursor ? () => void loadThreads(cursor) : undefined}
+      onRetry={sprite.online ? () => void loadThreads() : undefined} onClose={() => closePicker()}
+      onOpen={row => closePicker(() => {
+        const id = row.mainThread ? undefined : row.id;
+        if (mobile) mobile.onThread(id); else setSelectedThread(id);
+      })} />}
     <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread}
       enterToSend={mobile?.enterToSend ?? true} mobile={!!mobile} relayOffline={mobile?.relayOnline === false} />
   </section>;
