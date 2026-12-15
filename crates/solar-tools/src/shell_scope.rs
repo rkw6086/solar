@@ -978,6 +978,11 @@ fn macos_profile_with_files(
     let mut profile = String::from(
         "(version 1)\n(deny default)\n(allow process-fork)\n(allow process-info* (target same-sandbox))\n(allow signal (target same-sandbox))\n(allow sysctl-read (sysctl-name-prefix \"hw.\") (sysctl-name \"kern.osrelease\") (sysctl-name \"kern.ostype\") (sysctl-name \"kern.osversion\") (sysctl-name \"kern.osproductversion\") (sysctl-name \"kern.hostname\") (sysctl-name \"kern.maxfilesperproc\"))\n(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6) (socket-domain AF_UNIX))\n(allow network-outbound (remote ip \"*:*\"))\n(allow network-inbound (local ip \"*:*\"))\n(allow network-bind (local ip \"*:*\"))\n(allow mach-lookup (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.opendirectoryd.membership\") (global-name \"com.apple.bsd.dirhelper\") (global-name \"com.apple.trustd.agent\"))\n",
     );
+    // uname -a/-v reads the kernel version. xargs uses sysconf(_SC_ARG_MAX)
+    // to size its command lines before starting any child process.
+    profile.push_str(
+        "(allow sysctl-read (sysctl-name \"kern.version\") (sysctl-name \"kern.argmax\"))\n",
+    );
     // dyld reads the root directory vnode while initializing an executable.
     // Metadata-only access aborts before the shell can write even an error.
     // A literal rule permits that one vnode, never any descendant's contents.
@@ -1490,6 +1495,11 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
         };
         let profile = macos_profile(&scope).unwrap();
         assert!(profile.contains("(deny default)"));
+        assert!(profile.contains("(sysctl-name \"kern.version\")"));
+        assert!(profile.contains("(sysctl-name \"kern.argmax\")"));
+        assert!(!profile.contains("(sysctl-name-prefix \"kern.\")"));
+        assert!(!profile.contains("(allow sysctl-read)"));
+        assert!(!profile.contains("(allow sysctl-write"));
         assert!(profile.contains("(allow file-read* (literal \"/\"))"));
         assert!(!profile.contains("(allow file-read* (subpath \"/\"))"));
         assert!(!profile.contains("(allow file-read*)"));

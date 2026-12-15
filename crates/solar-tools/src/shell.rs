@@ -442,6 +442,45 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn guarded_account_supports_uname_and_xargs_with_a_blocked_project() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let blocked = root.path().join("blocked");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("private.txt"), "blocked project").unwrap();
+        let context = ToolContext {
+            local_access: crate::LocalAccess::GuardedAccount,
+            sprite_id: "guarded-shell".into(),
+            workspace,
+            data_directory: root.path().join("data"),
+            allowed_roots: Vec::new(),
+            mounts: Vec::new(),
+            denied_roots: vec![blocked],
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let command = r#"
+            /usr/bin/uname -a >/dev/null &&
+            test "$(/usr/bin/getconf ARG_MAX)" -gt 0 &&
+            ! /bin/cat ../blocked/private.txt >/dev/null 2>&1 &&
+            printf '%s\n' ready | /usr/bin/xargs /bin/echo
+        "#;
+        let result = execute(&json!({"command": command}), &context)
+            .await
+            .unwrap();
+        let output: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(output["success"], true, "{output}");
+        assert_eq!(output["stdout"].as_str().unwrap().trim(), "ready");
+        let stderr = output["stderr"].as_str().unwrap();
+        assert!(!stderr.contains("uname: sysctl"), "{stderr}");
+        assert!(!stderr.contains("sysconf(_SC_ARG_MAX)"), "{stderr}");
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn guarded_account_hides_blocked_projects_and_releases_only_bound_secret_files() {
