@@ -32,7 +32,9 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import net.solar.orbits.R
+import net.solar.orbits.widgets.SolarWidgets
 
 private const val NOTIFICATIONS = "notifications"
 private const val MAX_SPRITE_CHANNELS = 64
@@ -60,6 +62,8 @@ internal class NoticeArgs {
 ])
 class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
     private val context = activity.applicationContext
+    private val widgetTarget = AtomicReference(SolarWidgets.target(context, activity.intent))
+    private var mainView: WebView? = null
     private val notifications = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
 
@@ -80,8 +84,28 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
     fun status(invoke: Invoke) = invoke.resolve(settings())
 
     override fun load(webView: WebView) {
+        mainView = webView
         val current = activity as? AppCompatActivity ?: return
         if (current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onResume(current)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        widgetTarget.set(SolarWidgets.target(context, intent) ?: return)
+        // The event is only a wake-up. Never interpolate Relay data into JS.
+        mainView?.evaluateJavascript("window.dispatchEvent(new Event('solar-widget-open'))", null)
+    }
+
+    @Command
+    fun takeWidgetTarget(invoke: Invoke) = invoke.resolve(widgetTarget.getAndSet(null) ?: JSObject())
+
+    @Command
+    fun syncWidgets(invoke: Invoke) {
+        try {
+            SolarWidgets.sync(context, invoke.getArgs())
+            invoke.resolve()
+        } catch (_: Exception) {
+            invoke.reject("Android couldn’t refresh the Solar widgets.")
+        }
     }
 
     override fun onResume(activity: AppCompatActivity) {

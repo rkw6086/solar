@@ -28,6 +28,11 @@ const deliveryPermissions = [
   "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
 ];
 
+const widgets = [
+  { provider: "SunWidgetProvider", resource: "solar_widget_sun" },
+  { provider: "SpriteWidgetProvider", resource: "solar_widget_sprite" },
+];
+
 export function androidDeliveryManifest(source) {
   if (!source.includes("<application") || !source.includes("</application>")) {
     throw new Error("Cannot locate the generated Android application.");
@@ -55,6 +60,32 @@ export function androidDeliveryManifest(source) {
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/sprite_chimes" />
         </provider>
+    </application>`);
+  }
+  for (const { provider, resource } of widgets) {
+    if (source.includes(`android:name=".widgets.${provider}"`)) continue;
+    source = source.replace("</application>", `    <receiver
+            android:name=".widgets.${provider}"
+            android:label="@string/${resource}"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/${resource}" />
+        </receiver>
+    </application>`);
+  }
+  if (!source.includes('android:name=".widgets.SpriteWidgetConfiguration"')) {
+    source = source.replace("</application>", `    <activity
+            android:name=".widgets.SpriteWidgetConfiguration"
+            android:label="@string/solar_widget_configure"
+            android:theme="@style/SolarWidgetTheme"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
     </application>`);
   }
   return source;
@@ -166,6 +197,15 @@ export function verifyAndroidBeta(certs, badging, versionCode) {
   }
 }
 
+function verifyConstructor(analyzer, apk, className, purpose, inspect) {
+  const result = inspect(analyzer, [
+    "dex", "code", "--class", className, "--method", "<init>()V", apk,
+  ], { encoding: "utf8" });
+  if (result.status !== 0 || !/^\.method public constructor <init>\(\)V\s*$/m.test(result.stdout)) {
+    throw new Error(`Cannot verify the ${purpose} constructor for ${className} in the Android APK.`);
+  }
+}
+
 // ML Kit instantiates these classes by name. A release APK can have camera
 // permission and all three classes while R8 has removed their constructors.
 export function verifyAndroidScanner(analyzer, apk, inspect = spawnSync) {
@@ -174,13 +214,27 @@ export function verifyAndroidScanner(analyzer, apk, inspect = spawnSync) {
     "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
     "com.google.mlkit.vision.barcode.internal.BarcodeRegistrar",
   ]) {
-    const result = inspect(analyzer, [
-      "dex", "code", "--class", registrar, "--method", "<init>()V", apk,
-    ], { encoding: "utf8" });
-    if (result.status !== 0 || !/^\.method public constructor <init>\(\)V\s*$/m.test(result.stdout)) {
-      throw new Error(`Cannot verify the QR scanner constructor for ${registrar} in the Android APK.`);
-    }
+    verifyConstructor(analyzer, apk, registrar, "QR scanner", inspect);
   }
+}
+
+export function verifyAndroidWidgets(analyzer, apk, manifest, resources, inspect = spawnSync) {
+  // Check the merged manifest and actual DEX. A declaration alone doesn't
+  // guarantee the launcher can instantiate the widget from a release build.
+  for (const { provider, resource } of widgets) {
+    const name = `net.solar.orbits.widgets.${provider}`;
+    const receiver = manifest.split("</receiver>").find(block => block.includes(`android:name="${name}"`));
+    if (!receiver?.includes('android:name="android.appwidget.action.APPWIDGET_UPDATE"') ||
+        !receiver.includes('android:name="android.appwidget.provider"') || !resources.includes(`xml/${resource}`)) {
+      throw new Error(`The Android APK is missing widget metadata for ${provider}.`);
+    }
+    verifyConstructor(analyzer, apk, name, "widget", inspect);
+  }
+  const picker = "net.solar.orbits.widgets.SpriteWidgetConfiguration";
+  if (!manifest.includes(`android:name="${picker}"`) || !manifest.includes('android:name="android.appwidget.action.APPWIDGET_CONFIGURE"')) {
+    throw new Error("The Android APK is missing the Sprite widget picker.");
+  }
+  verifyConstructor(analyzer, apk, picker, "widget", inspect);
 }
 
 function signAndroidBeta(signer, unsigned, apk) {
@@ -253,8 +307,8 @@ export function main(mode = process.argv[2]) {
       copyFileSync(candidates[0], apk);
       run(signer, ["verify", apk]);
     }
-    const manifest = spawnSync(analyzer, ["manifest", "permissions", apk], { encoding: "utf8" });
-    if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA", ...deliveryPermissions].every(permission => manifest.stdout.includes(permission))) {
+    const manifest = spawnSync(analyzer, ["manifest", "print", apk], { encoding: "utf8" });
+    if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA", ...deliveryPermissions].every(permission => manifest.stdout.includes(`android:name="${permission}"`))) {
       throw new Error("The beta APK is missing Internet, camera, or notification permissions.");
     }
     const resources = spawnSync(join(tools, "aapt2"), ["dump", "resources", "--no-values", apk], {
@@ -264,6 +318,7 @@ export function main(mode = process.argv[2]) {
     if (resources.status !== 0 || !["mipmap/ic_launcher_foreground", "drawable/ic_sprite_alert"].every(icon => resources.stdout.includes(icon))) {
       throw new Error("The beta APK is missing the launcher or Sprite alert icon.");
     }
+    verifyAndroidWidgets(analyzer, apk, manifest.stdout, resources.stdout);
     recordArtifact(apk, artifact.info);
     console.log(`Installable Android beta: ${apk}`);
   } else {

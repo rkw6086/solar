@@ -109,6 +109,8 @@ pub(super) struct Session {
     supports_wait: AtomicBool,
     roster: RwLock<Option<VerifiedRoster>>,
     inventory: Mutex<HashMap<String, Inventory>>,
+    #[cfg(target_os = "android")]
+    widget_hosts: Mutex<HashSet<String>>,
     probes: Mutex<HashMap<String, Instant>>,
     pending: Mutex<HashMap<String, Pending>>,
     wake: Wake,
@@ -135,6 +137,8 @@ impl Session {
             .map_err(|_| "Solar could not open the private Relay inbox.")?;
         Ok((
             Arc::new(Self {
+                #[cfg(target_os = "android")]
+                widget_hosts: Mutex::new(super::widgets::cached_hosts(&connection)),
                 connection,
                 _inbox_lock: lock,
                 reachable: AtomicBool::new(false),
@@ -202,6 +206,29 @@ impl Session {
                 .then_with(|| left.sprite_id.cmp(&right.sprite_id))
         });
         result
+    }
+
+    /// A host that replied with no Sprites must drop its cached widgets. A
+    /// paired host we haven't heard from yet can still show an offline face.
+    #[cfg(target_os = "android")]
+    pub(super) fn widget_availability(&self) -> (Vec<String>, Option<Instant>) {
+        if !self.connection.is_current() {
+            return (Vec::new(), None);
+        }
+        let (Ok(hosts), Ok(inventory)) = (self.widget_hosts.lock(), self.inventory.lock()) else {
+            return (Vec::new(), None);
+        };
+        let pending = hosts
+            .iter()
+            .filter(|id| !inventory.contains_key(*id))
+            .cloned()
+            .collect();
+        let expiry = inventory
+            .values()
+            .filter(|entry| !entry.sprites.is_empty() && entry.checked_at.elapsed() < ACTIVE_FOR)
+            .map(|entry| entry.checked_at + ACTIVE_FOR)
+            .min();
+        (pending, expiry)
     }
 
     pub(super) fn peer_for_route(&self, host_id: &str) -> Option<String> {
@@ -340,6 +367,10 @@ impl Session {
 
     pub(super) async fn clear_cached_peers(&self, notify: &Notify) {
         *self.roster.write().await = None;
+        #[cfg(target_os = "android")]
+        if let Ok(mut hosts) = self.widget_hosts.lock() {
+            hosts.clear();
+        }
         if let Ok(mut inventory) = self.inventory.lock() {
             inventory.clear();
         }
@@ -600,6 +631,16 @@ impl Session {
             roster: roster.clone(),
             checked_at: Instant::now(),
         });
+        #[cfg(target_os = "android")]
+        if let Ok(mut hosts) = self.widget_hosts.lock() {
+            let authorized = peers(roster, &self.connection.relay.identity.public().id)
+                .map(|peer| peer.id.clone())
+                .collect();
+            if *hosts != authorized {
+                *hosts = authorized;
+                notify("", None);
+            }
+        }
         if let Ok(mut initial) = self.initial_discovery.lock() {
             if initial.started {
                 initial

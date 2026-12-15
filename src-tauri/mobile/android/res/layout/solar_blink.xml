@@ -1,0 +1,8 @@
+<!-- Two copies of the same open face. The brief delay before each reveal
+     exposes the closed eyes underneath without waking Solar or using a timer. -->
+<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/solar_motion" style="@style/SolarWidgetMotion"
+    android:inAnimation="@anim/solar_blink" android:flipInterval="5600">
+    <ImageView android:id="@+id/solar_face_a" style="@style/SolarWidgetLayer" />
+    <ImageView android:id="@+id/solar_face_b" style="@style/SolarWidgetLayer" />
+</ViewFlipper>

@@ -1,0 +1,38 @@
+<!-- The host advances both tracks together. Quiet frames separate visits,
+     keeping the Sun smiling and blinking for most of the cycle. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/SolarWidgetLayer">
+    <ViewFlipper style="@style/SolarWidgetMotion" android:flipInterval="3150">
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <ImageView style="@style/SolarWidgetLayer" android:id="@+id/solar_reaction_meteor" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <ImageView style="@style/SolarWidgetLayer" android:id="@+id/solar_reaction_alien" />
+    </ViewFlipper>
+    <ViewFlipper style="@style/SolarWidgetMotion" android:flipInterval="3150"
+        android:inAnimation="@anim/solar_crossing">
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <ImageView style="@style/SolarWidgetLayer" android:src="@drawable/solar_meteor" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <FrameLayout style="@style/SolarWidgetLayer" />
+        <ImageView style="@style/SolarWidgetLayer" android:src="@drawable/solar_alien" />
+    </ViewFlipper>
+</FrameLayout>

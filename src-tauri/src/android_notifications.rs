@@ -33,6 +33,25 @@ pub(crate) async fn android_delivery_settings(
 }
 
 #[tauri::command]
+pub(crate) async fn take_android_widget_target(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "main" {
+        return Err("Open Solar to view this widget.".into());
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::call(&app, "takeWidgetTarget", ()).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(serde_json::json!({}))
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn configure_android_delivery(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -63,7 +82,7 @@ pub(crate) async fn configure_android_delivery(
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use android::{init, post};
+pub(crate) use android::{call, init, post};
 
 #[cfg(target_os = "android")]
 mod android {
@@ -88,7 +107,7 @@ mod android {
             .build()
     }
 
-    pub(super) async fn call<T: DeserializeOwned>(
+    pub(crate) async fn call<T: DeserializeOwned>(
         app: &AppHandle,
         command: &str,
         payload: impl Serialize,

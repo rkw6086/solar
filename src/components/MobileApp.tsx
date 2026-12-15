@@ -245,6 +245,29 @@ export function MobileApp({ routeHash }: { routeHash: string }) {
   const route = readMobileRoute(routeHash);
   const surface = useRef<HTMLElement>(null);
   useEffect(() => {
+    if (!native || !/Android/i.test(navigator.userAgent)) return;
+    let active = true;
+    const openWidget = async () => {
+      if (!active) return;
+      try {
+        const target = await api<Partial<MobileRoute>>("take_android_widget_target");
+        if (!active) return;
+        if (target.page === "inbox") openMobile(inbox, true);
+        if (target.page === "chat" && target.hostId && target.spriteId) {
+          openMobile(inbox, true);
+          openMobile({ page: "chat", hostId: target.hostId, spriteId: target.spriteId, threadId: target.threadId });
+        }
+      } catch { /* Leave the current screen intact if the launcher is unavailable. */ }
+    };
+    window.addEventListener("solar-widget-open", openWidget);
+    // Wait for the router to mount before consuming the cold-start tap.
+    queueMicrotask(openWidget);
+    return () => {
+      active = false;
+      window.removeEventListener("solar-widget-open", openWidget);
+    };
+  }, []);
+  useEffect(() => {
     const viewport = window.visualViewport;
     const element = surface.current;
     if (!viewport || !element) return;

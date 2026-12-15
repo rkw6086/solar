@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta, verifyAndroidScanner } from "./mobile-build.mjs";
+import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta, verifyAndroidScanner, verifyAndroidWidgets } from "./mobile-build.mjs";
 
 test("the signed APK must retain each QR scanner registrar's public no-argument constructor", () => {
   const found = { status: 0, stdout: ".method public constructor <init>()V\n    .registers 1\n.end method\n" };
@@ -70,6 +70,52 @@ test("Android delivery adds opt-in notification components exactly once", () => 
   assert.match(configured, /android:authorities="\$\{applicationId\}\.sprite-sounds"/);
   assert.match(configured, /<activity \/>/);
   assert.throws(() => androidDeliveryManifest("<manifest/>"), /generated Android application/);
+});
+
+test("the Sun and Sprite register separately and only the Sprite picker is exported", () => {
+  const manifest = androidDeliveryManifest("<manifest><application></application></manifest>");
+  const receivers = manifest.match(/<receiver\b[\s\S]*?<\/receiver>/g);
+  assert.equal(receivers.length, 2);
+  for (const type of ["Sun", "Sprite"]) {
+    const receiver = receivers.find(block => block.includes(`android:name=".widgets.${type}WidgetProvider"`));
+    const resource = "solar_widget_" + type.toLowerCase();
+    assert.ok(receiver.includes(`android:label="@string/${resource}"`));
+    assert.ok(receiver.includes('android:enabled="true"'));
+    assert.ok(receiver.includes('android:exported="false"'));
+    assert.ok(receiver.includes('android:name="android.appwidget.action.APPWIDGET_UPDATE"'));
+    assert.ok(receiver.includes(`android:name="android.appwidget.provider" android:resource="@xml/${resource}"`));
+    const restored = androidDeliveryManifest(manifest.replace(receiver, ""));
+    assert.equal(restored.match(/<receiver\b/g).length, 2);
+    assert.ok(restored.includes(receiver));
+  }
+  const [picker] = manifest.match(/<activity\b[\s\S]*?<\/activity>/g);
+  assert.ok(picker.includes('android:name=".widgets.SpriteWidgetConfiguration"'));
+  assert.ok(picker.includes('android:label="@string/solar_widget_configure"'));
+  assert.ok(picker.includes('android:exported="true"'));
+  assert.ok(picker.includes('android:theme="@style/SolarWidgetTheme"'));
+  assert.ok(picker.includes('android:name="android.appwidget.action.APPWIDGET_CONFIGURE"'));
+});
+
+test("Android packaging requires both providers, their XML resources and the configuration activity", () => {
+  const manifest = androidDeliveryManifest("<manifest><application></application></manifest>")
+    .replaceAll('android:name=".widgets.', 'android:name="net.solar.orbits.widgets.');
+  const resources = "xml/solar_widget_sun\nxml/solar_widget_sprite";
+  const classes = ["SunWidgetProvider", "SpriteWidgetProvider", "SpriteWidgetConfiguration"];
+  function verify(xml, table, missingClass) {
+    verifyAndroidWidgets("apkanalyzer", "signed.apk", xml, table, (_, args) =>
+      args[3] === `net.solar.orbits.widgets.${missingClass}` ? { status: 1 } :
+        { status: 0, stdout: ".method public constructor <init>()V\n" });
+  }
+  verify(manifest, resources);
+  for (const name of classes) {
+    assert.throws(() => verify(manifest.replace(name, ""), resources), /widget/);
+    assert.throws(() => verify(manifest, resources, name), /widget constructor/);
+  }
+  for (const resource of resources.split("\n")) {
+    assert.throws(() => verify(manifest, resource), /widget metadata/);
+  }
+  assert.throws(() => verify(manifest.replace("APPWIDGET_UPDATE", "OTHER"), resources), /widget metadata/);
+  assert.throws(() => verify(manifest.replace("APPWIDGET_CONFIGURE", "OTHER"), resources), /widget picker/);
 });
 
 test("release mobile archives identify the same source and target as desktop packages", () => {

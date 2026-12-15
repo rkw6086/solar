@@ -26,6 +26,8 @@ const threadChoice = (title: string) => [...document.querySelectorAll<HTMLButton
 
 async function run() {
   const calls: {command:string;args:Record<string,unknown>}[] = [];
+  Object.defineProperty(navigator, "userAgent", { value: "Android Solar WebView" });
+  let widgetTarget: Record<string, string> = {};
   let paired = false, online = true, approvals = true, serial = 0, threadWorking = true;
   const at = "2026-12-10T11:00:00.000Z";
   const code = "<b>Plain & safe</b>";
@@ -39,6 +41,11 @@ async function run() {
     transformCallback(cb: unknown) { callbacks.set(++serial,cb); return serial; },
     async invoke(command: string, args: Record<string,unknown> = {}) {
       calls.push({command,args});
+      if (command === "take_android_widget_target") {
+        const target = widgetTarget;
+        widgetTarget = {};
+        return target;
+      }
       if (command === "plugin:event|listen") { listeners.set(args.handler,args.event); return args.handler; }
       if (command === "plugin:event|unlisten") { listeners.delete(args.eventId); return; }
       if (command === "relay_pair" || command === "relay_pairing_status") {
@@ -270,6 +277,19 @@ async function run() {
   await wait(() => visible(find(".remote-chat")) && words().includes("Review the survey results."), "The shared Team did not show its objective");
   expect(find(".remote-chat .chat-heading")?.textContent?.includes("team.example"), "The shared Team did not identify its Relay");
   await wait(() => calls.some(call => call.command === "relay_remote_history" && call.args.hostId === "work" && call.args.spriteId === "survey"), "The shared Team opened against the wrong Relay host");
+  widgetTarget = {page:"chat",hostId:"office",spriteId:"same/id",threadId:"night"};
+  window.dispatchEvent(new Event("solar-widget-open"));
+  await wait(()=>location.hash.endsWith("office/same%2Fid/night") && words().includes("Routine history"),
+    "An attention widget failed to open the specific host and thread");
+  widgetTarget = {page:"inbox"};
+  window.dispatchEvent(new Event("solar-widget-open"));
+  await wait(()=>location.hash==="#relay-mobile" && visible(find(".mobile-inbox")), "The Sun failed to reopen the inbox");
+  flushSync(()=>root.render(null));
+  widgetTarget = {page:"chat",hostId:"studio",spriteId:"same/id"};
+  flushSync(()=>root.render(<Surface/>));
+  await wait(()=>location.hash==="#relay-mobile/chat/studio/same%2Fid" &&
+    calls.some(call=>call.command==="relay_remote_history" && call.args.hostId==="studio" && call.args.spriteId==="same/id"),
+    "A cold widget launch lost the host of a Sprite with the same local ID");
   root.unmount();
 }
 void run().then(()=>document.body.dataset.testResult="passed",err=>document.body.dataset.testResult=err.stack ?? String(err));

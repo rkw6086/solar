@@ -1,0 +1,6 @@
+<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/solar_motion" style="@style/SolarWidgetMotion"
+    android:inAnimation="@anim/solar_attention" android:flipInterval="2800">
+    <ImageView android:id="@id/solar_face_a" style="@style/SolarWidgetLayer" />
+    <ImageView android:id="@id/solar_face_b" style="@style/SolarWidgetLayer" />
+</ViewFlipper>

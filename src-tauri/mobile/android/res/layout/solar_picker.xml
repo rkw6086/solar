@@ -1,0 +1,23 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingVertical="16dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="24dp" android:text="@string/solar_widget_configure"
+        android:textSize="22sp" android:textStyle="bold" android:textColor="#F8F3EA" />
+    <TextView android:id="@+id/solar_hint"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="24dp" android:layout_marginTop="6dp" android:layout_marginBottom="12dp"
+        android:text="@string/solar_widget_change" android:textColor="#B1BEC3" android:textSize="14sp" />
+    <ListView android:id="@+id/solar_list"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_weight="1"
+        android:divider="#2C3438" android:dividerHeight="1dp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="end" android:paddingHorizontal="16dp">
+        <Button android:id="@+id/solar_cancel" style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="@android:string/cancel" android:textAllCaps="false" android:textColor="#B1BEC3" />
+        <Button android:id="@+id/solar_open" style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content" android:layout_height="wrap_content" android:visibility="gone"
+            android:text="@string/solar_widget_open" android:textAllCaps="false" android:textColor="#F5C178" />
+    </LinearLayout>
+</LinearLayout>

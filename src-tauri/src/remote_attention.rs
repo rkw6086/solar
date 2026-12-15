@@ -251,6 +251,8 @@ impl RemoteAttention {
 
     fn refresh(&self, app: &AppHandle) {
         let _ = app.emit_to("main", "solar://relay-attention", self.unseen(app));
+        #[cfg(target_os = "android")]
+        crate::relay_remote::widgets::refresh(app);
         #[cfg(feature = "desktop")]
         crate::desktop_attention::refresh(app);
     }

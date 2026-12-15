@@ -8,6 +8,9 @@ pub(crate) mod synchronization;
 #[cfg(all(test, feature = "desktop"))]
 #[path = "relay_mailbox_tests.rs"]
 mod tests;
+#[cfg(any(target_os = "android", test))]
+#[path = "android_widgets.rs"]
+pub(crate) mod widgets;
 #[cfg(all(test, feature = "desktop"))]
 pub(crate) use tests::verify_pairing_mailboxes;
 
@@ -57,6 +60,8 @@ pub(crate) struct RelayRemote(Arc<RemoteInner>);
 struct RemoteInner {
     started: AtomicBool,
     sessions: RwLock<BTreeMap<String, Arc<RunningRelay>>>,
+    #[cfg(target_os = "android")]
+    widgets: widgets::Feed,
 }
 
 impl RelayRemote {
@@ -82,6 +87,8 @@ impl RelayRemote {
         let remote = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut previous_failure = None;
+            #[cfg(target_os = "android")]
+            let mut widgets_started = false;
             loop {
                 let active = remote.0.sessions.read().await.keys().cloned().collect();
                 let mut failure = None;
@@ -103,16 +110,28 @@ impl RelayRemote {
                                         .write()
                                         .await
                                         .insert(relay_id.clone(), running.clone());
+                                    #[cfg(target_os = "android")]
+                                    widgets::refresh(&app);
                                     let remote = remote.clone();
                                     let app = app.clone();
                                     tauri::async_runtime::spawn(async move {
                                         run_session(&app, &relay_id, &running, relay_host, journal)
                                             .await;
                                         remote.0.sessions.write().await.remove(&relay_id);
+                                        #[cfg(target_os = "android")]
+                                        widgets::refresh(&app);
                                     });
                                 }
                                 Err(_) => failure = Some("open_mailbox"),
                             }
+                        }
+                        // Don't publish an empty directory before opening the saved Relays.
+                        #[cfg(target_os = "android")]
+                        if !widgets_started
+                            && (failure.is_none() || !remote.0.sessions.read().await.is_empty())
+                        {
+                            widgets_started = true;
+                            widgets::start(app.clone(), remote.clone());
                         }
                     }
                     Err(_) => failure = Some("load_connection"),
@@ -362,6 +381,10 @@ struct RemoteUpdate<'a> {
 }
 
 fn announce(app: &AppHandle, host_id: &str, sprite_id: Option<&str>) {
+    #[cfg(target_os = "android")]
+    if sprite_id.is_none() {
+        widgets::refresh(app);
+    }
     let _ = app.emit_to(
         "main",
         "solar://relay-remote-updated",
@@ -620,6 +643,13 @@ pub(crate) async fn relay_remote_history(
     }
     history.next_before =
         (history.messages.len() == usize::from(page_size)).then(|| history.messages[0].id.clone());
+    #[cfg(target_os = "android")]
+    if before.is_none() {
+        remote
+            .0
+            .widgets
+            .observe_tasks(&host_id, &sprite_id, &history);
+    }
     Ok(history)
 }
 

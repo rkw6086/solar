@@ -6,6 +6,17 @@ The phone app connects to Solar Relay, pairs with your Solar devices, and opens 
 
 Open **Chats** to see **Direct messages** for individual Sprites and **Teams** for group conversations. Each section combines chats from all paired Relays, with online chats first. Check the Relay and computer listed under a name to tell similar chats apart. Search both sections by name, role, Relay or computer.
 
+## Put Solar on your Android home screen
+
+1. Open Solar once and let your shared Sprites appear in **Chats**.
+2. Touch and hold an empty area of your home screen. Open **Widgets** and find **Solar**.
+3. Add **Sun** to open your inbox, or add **Sprite** and choose a character. Check the computer and Relay under each name. Repeat for as many separate widgets as you like.
+4. Touch and hold a widget to move it or drag its resize handles. Each character stays centered and round, from a single cell to the largest space your launcher allows. To switch Sprites, use **Edit widget** if your launcher offers it, or remove that widget and add another.
+
+Each Sprite blinks at its own pace. A focused face means Solar recently saw it working. Sleepy eyes indicate an offline host. A bouncing speech bubble means a message or approval needs attention. Tap the Sprite to jump to that thread, or to its main chat when there’s nothing pending. The Sun smiles, watches meteors and grins at passing aliens.
+
+Widget status follows the phone’s Relay connection. For updates while the app is in the background, enable background delivery in Android notification settings inside Solar. The launcher controls available sizes and animation playback. Widgets never show message text.
+
 ## Download a beta
 
 Download the APK or Simulator archive from [Solar Beta → Assets](https://github.com/rkw6086/solar/releases/tag/beta). The release's `SHA256SUMS` covers both files.

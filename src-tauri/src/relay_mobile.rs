@@ -59,6 +59,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             crate::android_notifications::android_delivery_settings,
             crate::android_notifications::configure_android_delivery,
+            crate::android_notifications::take_android_widget_target,
             crate::relay_connections::relay_connections,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,
