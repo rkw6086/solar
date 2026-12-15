@@ -2,6 +2,10 @@
 
 The phone app connects to Solar Relay, pairs with your Solar devices, and opens remote Sprite conversations. Sprites and their tools run on their host computer or server. The phone app does not include the local engine, shell, desktop widgets, or model credentials.
 
+## Find a chat
+
+Open **Chats** to see **Direct messages** for individual Sprites and **Teams** for group conversations. Each section combines chats from all paired Relays, with online chats first. Check the Relay and computer listed under a name to tell similar chats apart. Search both sections by name, role, Relay or computer.
+
 ## Download a beta
 
 Download the APK or Simulator archive directly from **Assets**. The release's `SHA256SUMS` covers both files. [Solar Beta release](https://github.com/rkw6086/solar/releases/tag/beta)

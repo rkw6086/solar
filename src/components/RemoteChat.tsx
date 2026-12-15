@@ -230,17 +230,20 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     }
   }, [onChecklist, requestedThread, target]);
 
-  const scheduleRefresh = useCallback(() => {
+  const scheduleRefresh = useCallback((delay = 250) => {
     if (!readingEnabled.current) return;
     if (read.current || olderReading.current) {
       refreshNeeded.current = true;
       return;
     }
-    if (refreshTimer.current) return;
+    // Coalesce activity bursts, but don't make an explicit user action wait
+    // behind the background refresh timer.
+    if (refreshTimer.current && delay) return;
+    clearTimeout(refreshTimer.current);
     refreshTimer.current = setTimeout(() => {
       refreshTimer.current = undefined;
       void refresh();
-    }, 250);
+    }, delay);
   }, [refresh]);
 
   useEffect(() => {
@@ -257,7 +260,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     const visible = () => { if (document.visibilityState === "visible") scheduleRefresh(); };
     const interval = setInterval(visible, 8000);
     document.addEventListener("visibilitychange", visible);
-    scheduleRefresh();
+    scheduleRefresh(0);
     return () => {
       disposed = true;
       readingEnabled.current = false;
@@ -328,7 +331,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       else if (receipt?.submission?.delivery === "started" && activeRuns.length) setDeliveryNotice("Started a new run for your message.");
       if (input.current?.value.trim() === text) { input.current.value = ""; setDraftPresent(false); mentions.reset(); }
       setQueuedFiles([]);
-      scheduleRefresh();
+      scheduleRefresh(0);
       input.current?.focus();
     } catch (failure) {
       setSendFailed(true);
@@ -356,7 +359,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     finally {
       acting.current = false;
       setWorking(false);
-      scheduleRefresh();
+      scheduleRefresh(0);
     }
   }
 

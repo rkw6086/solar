@@ -445,20 +445,31 @@ pub(crate) async fn verify_pairing_mailboxes(
                 && sprite.name != "Published Sprite"
         }));
     };
-    let pump = async {
+    // Each device has an independent mailbox. Waiting for the slower device
+    // between polls would artificially serialize a long poll with its reply.
+    let owner_pump = async {
         loop {
-            tokio::try_join!(
-                owner.sync(&notify, &host, &mut owner_journal),
-                viewer.sync(&notify, &viewer_host, &mut viewer_journal),
-            )
-            .expect("owner and viewer mailbox pump sync");
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            owner
+                .sync(&notify, &host, &mut owner_journal)
+                .await
+                .expect("owner sync");
+            owner.wait_for_work(super::POLL_INTERVAL).await;
+        }
+    };
+    let viewer_pump = async {
+        loop {
+            viewer
+                .sync(&notify, &viewer_host, &mut viewer_journal)
+                .await
+                .expect("viewer sync");
+            viewer.wait_for_work(super::POLL_INTERVAL).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(30), async {
         tokio::select! {
             () = verify => (),
-            _ = pump => unreachable!(),
+            _ = owner_pump => unreachable!(),
+            _ = viewer_pump => unreachable!(),
         }
     })
     .await

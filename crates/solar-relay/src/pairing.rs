@@ -266,6 +266,7 @@ async fn approve(
             Ok(())
         })
         .await?;
+    state.signals.membership_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 

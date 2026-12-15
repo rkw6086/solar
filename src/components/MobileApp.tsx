@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Bell, ChevronRight, Link2, LoaderCircle, MessageCircle, Radio, RefreshCw, Search, Settings2, Sun, WifiOff } from "lucide-react";
+import { ArrowLeft, Bell, ChevronRight, Link2, LoaderCircle, MessageCircle, Radio, RefreshCw, Search, Settings2, Sun, Users, WifiOff } from "lucide-react";
 import { api, native } from "../api";
 import { errorText } from "../types";
 import { Planet } from "./Planet";
@@ -103,11 +103,40 @@ function MobileAttention({ sprites }: { sprites: RemoteSprite[] }) {
     return [{ key, item, sprite }];
   });
   if (!actionable.length) return null;
-  return <section className="mobile-host mobile-attention"><h2><Bell size={14} aria-hidden="true" /> Needs attention</h2>
+  return <section className="mobile-chat-list mobile-attention"><h2><Bell size={14} aria-hidden="true" /> Needs attention</h2>
     <ul>{actionable.map(({ key, item, sprite }) => <li key={key}><button type="button" className="mobile-sprite"
       onClick={() => openMobile({ page: "chat", hostId: sprite.hostId, spriteId: sprite.spriteId, threadId: item.conversationId })}>
       <span className="mobile-sprite-info"><strong>{sprite.name}</strong><small>{item.title || (item.kind === "approval" ? "Review an approval" : "Open this thread")}</small></span>
       <ChevronRight size={16} aria-hidden="true" /></button></li>)}</ul>
+  </section>;
+}
+
+function ChatList({ title, entries, selected, connected }: {
+  title: string; entries: RemoteSprite[]; selected?: RemoteSprite; connected: boolean;
+}) {
+  if (!entries.length) return null;
+  return <section className="mobile-chat-list" aria-label={title}>
+    <h2>{title}<span className="mobile-chat-count">{entries.length}</span></h2>
+    <ul>{entries.map(sprite => {
+      const team = sprite.kind === "team";
+      const source = [sprite.relayName, sprite.hostName].filter(Boolean).join(" · ");
+      const online = connected && sprite.online;
+      return <li key={remoteSpriteKey(sprite)}>
+        <button type="button" className="mobile-sprite" aria-current={sprite === selected ? true : undefined}
+          onClick={() => openMobile({ page: "chat", hostId: sprite.hostId, spriteId: sprite.spriteId })}>
+          {team ? <span className="mobile-team-avatar" aria-hidden="true"><Users size={21} /></span>
+            : <Planet size={44} color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} />}
+          <span className="mobile-sprite-info">
+            <strong>{sprite.name}</strong>
+            {!team && sprite.role && <small>{sprite.role}</small>}
+            {source && <small className="mobile-chat-source">{source}</small>}
+          </span>
+          <span className="mobile-online" title={online ? "Online" : "Offline"}><span className={'mobile-light' + (online ? ' on' : '')} />
+            <span className="mobile-online-text">{online ? "Online" : "Offline"}</span></span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
+      </li>;
+    })}</ul>
   </section>;
 }
 
@@ -132,16 +161,12 @@ function Directory({ route, preferences, connection }: {
   const detailsOpen = !!selectedKey && detailsKey === selectedKey;
   const closeDetails = useMobileDialogHistory(detailsOpen, () => setDetailsKey(undefined));
   const hasSprites = paired && sprites.length > 0;
-  const hosts = useMemo(() => {
-    const groups = new Map<string, typeof sprites>();
+  const { direct, teams } = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
-    for (const sprite of sprites) {
-      if (search && ![sprite.name, sprite.role, sprite.hostName, sprite.relayName].some(value => value?.toLocaleLowerCase().includes(search))) continue;
-      const group = groups.get(sprite.hostId) ?? [];
-      group.push(sprite); groups.set(sprite.hostId, group);
-    }
-    return [...groups.values()].map(group => group.sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)))
-      .sort((a,b) => (a[0].hostName || "").localeCompare(b[0].hostName || ""));
+    const matches = sprites.filter(sprite => !search || [sprite.name, sprite.role, sprite.hostName, sprite.relayName]
+      .some(value => value?.toLocaleLowerCase().includes(search)))
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+    return { direct: matches.filter(sprite => sprite.kind !== "team"), teams: matches.filter(sprite => sprite.kind === "team") };
   }, [sprites, query]);
   const hostSprites = useMemo(() => sprites.filter(item => item.hostId === selected?.hostId), [sprites, selected?.hostId]);
   const refresh = async () => {
@@ -174,33 +199,29 @@ function Directory({ route, preferences, connection }: {
     <section className="mobile-inbox" aria-label="Sprite inbox">
       <TopBar onBack={route.page === "chat" && !selected ? () => backToMobile(inbox) : undefined} />
       <div className="mobile-body">
-        <div className="mobile-title"><div className="mobile-eyebrow"><MessageCircle size={14} aria-hidden="true" /> Inbox</div><h1>Your Sprites</h1>
-          <p>Open a Sprite or shared Team to chat.</p></div>
+        <div className="mobile-title mobile-chat-title"><h1>Chats</h1>
+          {paired && <div className="mobile-connection">
+            <span role="status"><span className={'mobile-light' + (connected ? ' on' : '')} />{connected ? "Connected" : "Offline"}</span>
+            <button type="button" className="mobile-icon" onClick={refresh} disabled={connection.working || directory.loading || syncing} aria-label="Refresh chats">
+              <RefreshCw size={17} className={connection.working || directory.loading || syncing ? "spin" : undefined} /></button>
+          </div>}
+        </div>
         {!native ? <Empty icon={<Sun />} title="Open Solar on your phone">Install the mobile app to pair with a Solar Relay.</Empty>
           : checking ? <div className="mobile-status" role="status"><LoaderCircle className="spin" size={16} /> Checking your Relay connection…</div>
           : !paired && unavailable ? <Empty icon={<WifiOff />} title="Can’t connect to the Relay" action={<div className="button-row">{retry}{pair}</div>}>{connection.offline ? "This device is offline. Reconnect and try again." : statusError || status?.error || "Check the connection and pairing for this device."}</Empty>
           : !paired ? <Empty icon={<Link2 />} title={waiting ? "Finish pairing this device" : "Connect to your Sprites"} action={pair}>
             {waiting ? "Return to Relay settings to finish approval." : "Pair this device with the Relay used by the computer running your Sprites. You can scan a QR code or paste a pairing link."}</Empty>
           : <>
-            <div className="mobile-connection" role="status"><span className={'mobile-light' + (connected ? ' on' : '')} />{connected ? "Relay connected" : "Relay offline"}
-              <button type="button" className="mobile-icon" onClick={refresh} disabled={connection.working || directory.loading || syncing} aria-label="Refresh Sprite list">
-                <RefreshCw size={17} className={connection.working || directory.loading || syncing ? "spin" : undefined} /></button></div>
             {unavailable && <p className="mobile-alert" role="status">Check your connection. You can send messages when the Relay reconnects.</p>}
             {(directory.error || syncError) && <p className="mobile-alert" role="alert">{directory.error || syncError}</p>}
-            {route.page === "chat" && directory.loaded && !selected && <p className="mobile-alert" role="status">This Sprite is no longer available on this device.</p>}
-            {sprites.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Sprites and Teams" placeholder="Search Sprites and Teams" value={query} onChange={event => setQuery(event.target.value)} /></div>}
-            {!hosts.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared Sprites…</div>
-              : <Empty icon={connected ? <Radio /> : <WifiOff />} title={query.trim() ? "No matching Sprites" : connected ? "No shared Sprites yet" : "No Sprites available offline"}>
-                {query.trim() ? "Try another Sprite or host name." : connected ? "Open Solar on your paired computer, then check that your Sprite is enabled and shared with this Relay." : "Reconnect to see which Sprites are available."}</Empty>)}
-            {connected && !query && <MobileAttention sprites={sprites} />}
-            {hosts.map(group => <section className="mobile-host" key={group[0].hostId}><h2>{[group[0].relayName, group[0].hostName].filter(Boolean).join(" · ") || "Paired computer"}</h2>
-              <ul>{group.map(sprite => <li key={remoteSpriteKey(sprite)}><button type="button" className="mobile-sprite" aria-current={sprite === selected ? true : undefined} onClick={() => openMobile({ page: "chat", hostId: sprite.hostId, spriteId: sprite.spriteId })}>
-                <Planet size={48} color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} />
-                <span className="mobile-sprite-info"><strong>{sprite.name}</strong><small>{sprite.role || "Sprite"}</small></span>
-                <span className="mobile-online" title={connected && sprite.online ? "Online" : "Offline"}><span className={'mobile-light' + (connected && sprite.online ? ' on' : '')} />
-                  <span className="mobile-online-text">{connected && sprite.online ? "Online" : "Offline"}</span></span>
-                <ChevronRight size={16} aria-hidden="true" />
-              </button></li>)}</ul></section>)}
+            {route.page === "chat" && directory.loaded && !selected && <p className="mobile-alert" role="status">This chat is no longer available on this device.</p>}
+            {sprites.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Sprites and Teams" placeholder="Search chats" value={query} onChange={event => setQuery(event.target.value)} /></div>}
+            {!direct.length && !teams.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared chats…</div>
+              : <Empty icon={connected ? <Radio /> : <WifiOff />} title={query.trim() ? "No matching chats" : connected ? "No shared chats yet" : "No chats available offline"}>
+                {query.trim() ? "Try another Sprite, Team, Relay or computer name." : connected ? "Share a Sprite or Team with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
+            {connected && !query.trim() && <MobileAttention sprites={sprites} />}
+            <ChatList title="Direct messages" entries={direct} selected={selected} connected={connected} />
+            <ChatList title="Teams" entries={teams} selected={selected} connected={connected} />
           </>}
       </div>
     </section>
@@ -214,7 +235,7 @@ function Directory({ route, preferences, connection }: {
           onOpenThread={threadId => closeDetails(() => openThread(threadId))} />}
       </>
         : <div className="mobile-conversation-empty">
-          <Empty icon={<MessageCircle />} title="Choose a Sprite">Select a Sprite in your inbox to open its chat.</Empty>
+          <Empty icon={<MessageCircle />} title="Choose a chat">Select a Sprite or Team in your inbox.</Empty>
         </div>}
     </div>}
   </div>;

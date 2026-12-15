@@ -714,6 +714,18 @@ pub struct Inbox {
     pub messages: Vec<Envelope>,
 }
 
+/// The v2 inbox supplies membership certificates from the same transaction as
+/// the mail. Empty polls omit them. Callers must verify them against their pin.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InboxBatch {
+    pub messages: Vec<Envelope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster: Option<Roster>,
+}
+
+pub const MAX_INBOX_WAIT_MS: u64 = 5_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Ack {
@@ -755,7 +767,7 @@ fn valid_ciphertext(input: &str) -> bool {
         return false;
     };
     let mut decoded = [0; 24];
-    let suffix = input.chunks_exact(4).remainder();
+    let (_, suffix) = input.as_chunks::<4>();
     URL_SAFE_NO_PAD.decode_slice(prefix, &mut decoded).is_ok()
         && decoded.starts_with(b"age-encryption.org/v1\n")
         && URL_SAFE_NO_PAD.decode_slice(suffix, &mut [0; 3]).is_ok()

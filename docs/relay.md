@@ -67,6 +67,14 @@ Paired desktops receive a Sprite’s notifications through Relay. Open a notific
 
 Use **Sync** under **Settings → Solar Relay** to check for updates right away. The status shows each stage, how many devices are being checked, and how many responded. **Force Resync** can send this computer’s entire shared Sprite list through Relay, rebuild the incoming list from paired devices, or do both. Open remote chats refresh from their hosts. Conversation history and files stay on the Sprite’s host and load as you need them.
 
+### How messages arrive
+
+Devices initiate outbound HTTPS connections. Solar uses signed long polling on `/v2/inbox`. If the inbox is empty, Relay briefly holds the request open and answers when it commits a message for that device. The app then asks again. The phone and computer can both stay behind a firewall. No inbound port or WebSocket configuration is needed on either device.
+
+Upgrade Relay and the participating apps to enable this on both legs of a conversation. Update the Solar Sprite image too if you use a headless host. Older Relays and apps can continue using scheduled inbox checks. Apps recheck support within a minute of normal polling. Allow both `/v1/` and `/v2/` through the reverse proxy, preserve query strings, disable caching and allow more than five seconds for the upstream response.
+
+Each delivery can carry up to 16 encrypted messages within the existing byte limit. A nonempty delivery includes the membership certificates read alongside that mail. The recipient checks the pinned owner, signed grants and previously observed revisions before opening messages. With an older Relay the recipient fetches those certificates separately. A disconnected client can collect unacknowledged messages on its next request.
+
 ### Build the phone app
 
 The lightweight phone app pairs with Relay and chats with remote Sprites. See the [Android beta and iOS Simulator build guide](mobile.md) for SDK setup, installable APKs, and the unsigned Simulator validation workflow. The pairing QR contains an HTTPS Relay address with the owner’s fingerprint or the first-owner setup token.
@@ -157,3 +165,5 @@ Pin the numbered tag or digest for repeatable deployments. Back up Relay's PVC a
 ## Security model
 
 Payloads use age hybrid X25519 and ML-KEM-768 encryption. Device identity, membership, and requests use Ed25519 signatures. Relay stores ciphertext with routing metadata and can see message size, timing, device identifiers, and network connections. Recipients verify sender signatures and a signed membership chain rooted at the pinned owner. Paired user devices sign approvals for specific pairing requests, and each approval remains valid while its issuer grant remains active. TLS protects pairing and transport. The model provider receives the inputs needed for inference from the Sprite. Back up and protect endpoint keys and workspaces as you would the original conversation data.
+
+The post-quantum component protects payload key exchange. Ed25519 remains a classical signature scheme. Devices reject attempts to roll back a membership revision they have already seen. They rely on Relay to deliver new revocations. Removing a device cannot erase information it already received. Solar uses long-lived device keys, so keep endpoint backups private. Use separate Relays for groups that should have different access to shared chats.

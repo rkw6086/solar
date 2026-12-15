@@ -14,6 +14,10 @@ const AUDIENCE: &str = "https://solar.example.test";
 const TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 async fn test_relay(path: &Path) -> Router {
+    test_relay_with_signals(path, Default::default()).await
+}
+
+async fn test_relay_with_signals(path: &Path, signals: delivery::InboxSignals) -> Router {
     let store = Store::open(path).unwrap();
     let claimed = store
         .transaction(|connection| Ok(store::owner(connection)?.is_some()))
@@ -31,7 +35,151 @@ async fn test_relay(path: &Path) -> Router {
         store,
         claim_digest: (!claimed).then(|| Sha256::digest(TOKEN.as_bytes()).into()),
         upload_slots: Arc::new(Semaphore::new(2)),
+        signals,
     })
+}
+
+#[tokio::test]
+async fn waiting_inbox_delivers_on_commit_and_rechecks_membership_on_wake() {
+    use solar_relay_protocol::InboxBatch;
+    let directory = tempfile::tempdir().unwrap();
+    let signals = delivery::InboxSignals::default();
+    let relay = test_relay_with_signals(directory.path(), signals.clone()).await;
+    let owner = Identity::generate(Role::Owner);
+    let client = Identity::generate(Role::Client);
+    let claim = json(&owner.claim(TOKEN.into(), AUDIENCE).unwrap());
+    assert_eq!(
+        call(&relay, "POST", "/v1/claim", claim, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let path = "/v2/inbox?limit=16&waitMs=5000";
+    assert_eq!(
+        signed_call(&relay, &client, "GET", path, vec![])
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let grant = |active, revision| {
+        json(
+            &owner
+                .membership(client.public().clone(), active, revision, AUDIENCE)
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        signed_call(&relay, &owner, "POST", "/v1/members", grant(true, 1))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let empty: InboxBatch = read(
+        signed_call(
+            &relay,
+            &client,
+            "GET",
+            "/v2/inbox?limit=16&waitMs=5",
+            vec![],
+        )
+        .await,
+    )
+    .await;
+    assert!(empty.messages.is_empty() && empty.roster.is_none());
+    assert_eq!(signals.waiting(&client.public().id), 0);
+    assert_eq!(
+        signed_call(
+            &relay,
+            &client,
+            "GET",
+            "/v2/inbox?limit=16&waitMs=5001",
+            vec![]
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let listen = || {
+        let auth = sign(&client, "GET", path, &[]);
+        let router = relay.clone();
+        tokio::spawn(async move { call(&router, "GET", path, vec![], Some(&auth)).await })
+    };
+    let waiters = |count| {
+        let signals = &signals;
+        let recipient = &client.public().id;
+        tokio::time::timeout(Duration::from_secs(2), async move {
+            while signals.waiting(recipient) != count {
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    let pending = listen();
+    waiters(1).await.unwrap();
+    let envelope = owner
+        .seal(client.public(), AUDIENCE, &Payload::Ping)
+        .unwrap();
+    let post = signed_call(&relay, &owner, "POST", "/v1/messages", json(&envelope));
+    let (sent, response) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(post, pending)
+    })
+    .await
+    .unwrap();
+    assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+    let response = response.unwrap();
+    assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+    let mail: InboxBatch = read(response).await;
+    assert_eq!(mail.messages, vec![envelope.clone()]);
+    let roster = mail.roster.unwrap();
+    roster.verify(owner.public(), AUDIENCE).unwrap();
+    assert_eq!(
+        roster.active_device(&client.public().id),
+        Some(client.public())
+    );
+    // The same signed GET cannot be replayed. A fresh GET still sees the
+    // queued envelope, even after cancellation, until the recipient ACKs it.
+    let auth = sign(&client, "GET", path, &[]);
+    let again: InboxBatch = read(call(&relay, "GET", path, vec![], Some(&auth)).await).await;
+    assert_eq!(again.messages, mail.messages);
+    assert_eq!(
+        call(&relay, "GET", path, vec![], Some(&auth))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let ack = json(&Ack {
+        ids: vec![envelope.id],
+    });
+    assert_eq!(
+        signed_call(&relay, &client, "POST", "/v1/ack", ack)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let cancelled = listen();
+    waiters(1).await.unwrap();
+    let pending = listen();
+    waiters(2).await.unwrap();
+    assert_eq!(
+        signed_call(&relay, &client, "GET", path, vec![])
+            .await
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    cancelled.abort();
+    assert!(cancelled.await.is_err());
+    // Cancellation during the blocking transaction releases its subscription
+    // as soon as the transaction returns.
+    waiters(1).await.unwrap();
+    let revoke = signed_call(&relay, &owner, "POST", "/v1/members", grant(false, 2));
+    let (revoked, response) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(revoke, pending)
+    })
+    .await
+    .unwrap();
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
 fn json(value: &impl Serialize) -> Vec<u8> {

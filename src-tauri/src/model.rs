@@ -359,6 +359,7 @@ impl Default for Settings {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Settings {
     pub(crate) fn model_turn_limit(&self, delegated: bool) -> Option<usize> {
         (!self.unlimited_model_turns).then_some(if delegated { 16 } else { 32 })

@@ -5,14 +5,15 @@ use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use solar_relay_protocol::{
     Ack, Envelope, HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME, Identity, Inbox,
-    MAX_ENVELOPE_BYTES, Membership, PairingDiscovery, PairingRequest, PairingRequests,
-    PairingResult, PublicDevice, Role, Roster,
+    InboxBatch, MAX_ENVELOPE_BYTES, MAX_INBOX_WAIT_MS, Membership, PairingDiscovery,
+    PairingRequest, PairingRequests, PairingResult, PublicDevice, Role, Roster,
 };
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -280,7 +281,17 @@ pub struct Relay {
     pub audience: String,
     transport: String,
     client: reqwest::Client,
+    missing_inbox: Mutex<Option<Instant>>,
+    missing_members: Mutex<Option<Instant>>,
 }
+
+pub struct VerifiedInbox {
+    pub messages: Vec<Envelope>,
+    pub roster: Option<Roster>,
+    pub supports_wait: bool,
+}
+
+pub const INBOX_PAGE_SIZE: usize = 16;
 
 impl Relay {
     pub fn new(
@@ -300,6 +311,8 @@ impl Relay {
             audience,
             transport,
             client,
+            missing_inbox: Mutex::new(None),
+            missing_members: Mutex::new(None),
         })
     }
 
@@ -341,6 +354,32 @@ impl Relay {
             limit,
         )
         .await
+    }
+
+    // Older Relays lack one or both of these routes. Avoid an extra 404 for
+    // every poll while still discovering an upgrade without restarting Solar.
+    async fn optional_get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        limit: usize,
+        missing_since: &Mutex<Option<Instant>>,
+    ) -> Result<Option<T>> {
+        if missing_since
+            .lock()
+            .is_ok_and(|since| since.is_some_and(|time| time.elapsed() < Duration::from_secs(60)))
+        {
+            return Ok(None);
+        }
+        match self.get(path, limit).await {
+            Ok(reply) => Ok(Some(reply)),
+            Err(error) if unsupported_route(&error) => {
+                if let Ok(mut since) = missing_since.lock() {
+                    *since = Some(Instant::now());
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn post<T: Serialize>(&self, path: &str, value: &T) -> Result<()> {
@@ -418,14 +457,28 @@ impl Relay {
             self.audience == trust.audience,
             "Relay URL differs from the pinned owner record"
         );
-        let (roster, delegated): (Roster, bool) =
-            match self.get("/v2/members", ROSTER_LIMIT as usize).await {
-                Ok(roster) => (roster, true),
-                Err(error) if unsupported_route(&error) => {
-                    (self.get("/v1/members", ROSTER_LIMIT as usize).await?, false)
-                }
-                Err(error) => return Err(error),
-            };
+        let (roster, delegated): (Roster, bool) = match self
+            .optional_get("/v2/members", ROSTER_LIMIT as usize, &self.missing_members)
+            .await?
+        {
+            Some(roster) => (roster, true),
+            None => (self.get("/v1/members", ROSTER_LIMIT as usize).await?, false),
+        };
+        self.verify_roster(data, trust, &roster, delegated)?;
+        Ok((roster, delegated))
+    }
+
+    fn verify_roster(
+        &self,
+        data: &Path,
+        trust: &Trust,
+        roster: &Roster,
+        delegated: bool,
+    ) -> Result<()> {
+        ensure!(
+            self.audience == trust.audience,
+            "Relay URL differs from the pinned owner record"
+        );
         roster.verify(&trust.owner, &trust.audience)?;
         let legacy = data.join("roster.json");
         let versioned = data.join("roster-v2.json");
@@ -444,6 +497,14 @@ impl Relay {
             }
             let cached: Roster =
                 read_limited_record(open_local_record(previous_path)?, ROSTER_LIMIT)?;
+            // The full incoming roster was just verified. Compare *both* caches
+            // even when one matches, so upgrading never bypasses rollback checks.
+            if &cached == roster {
+                if previous_path == path {
+                    changed = false;
+                }
+                continue;
+            }
             cached.verify(&trust.owner, &trust.audience)?;
             let current_by_device: std::collections::HashMap<_, _> = roster
                 .members
@@ -460,27 +521,83 @@ impl Relay {
                     "Relay returned an older or conflicting membership record"
                 );
             }
-            if previous_path == path {
-                changed = cached != roster;
-            }
         }
         if changed {
-            save_record(path, &roster, true)?;
+            save_record(path, roster, true)?;
         }
         ensure!(
-            active_device(&roster, &self.identity.public().id) == Some(self.identity.public()),
+            active_device(roster, &self.identity.public().id) == Some(self.identity.public()),
             "The Relay owner has not enrolled this device, or has revoked it"
         );
-        Ok((roster, delegated))
+        Ok(())
+    }
+
+    /// A nonempty batch must include fresh, verified membership before a
+    /// caller can process any of its messages. Only a missing route may fall
+    /// back to fetching membership separately, never an authentication error.
+    pub async fn receive_inbox(
+        &self,
+        data: &Path,
+        trust: &Trust,
+        wait: Duration,
+    ) -> Result<VerifiedInbox> {
+        ensure!(
+            self.audience == trust.audience,
+            "Relay URL differs from the pinned owner record"
+        );
+        let ms = wait.as_millis().min(u128::from(MAX_INBOX_WAIT_MS));
+        let path = format!("/v2/inbox?limit={INBOX_PAGE_SIZE}&waitMs={ms}");
+        let max = MAX_ENVELOPE_BYTES.saturating_add(ROSTER_LIMIT as usize + RECORD_LIMIT as usize);
+        if let Some(batch) = self.optional_get(&path, max, &self.missing_inbox).await? {
+            return self.verify_batch(data, trust, batch);
+        }
+        let messages = self.inbox_page(INBOX_PAGE_SIZE).await?;
+        let roster = if messages.is_empty() {
+            None
+        } else {
+            Some(self.roster(data, trust).await?)
+        };
+        Ok(VerifiedInbox {
+            messages,
+            roster,
+            supports_wait: false,
+        })
+    }
+
+    fn verify_batch(&self, data: &Path, trust: &Trust, batch: InboxBatch) -> Result<VerifiedInbox> {
+        ensure!(
+            batch.messages.len() <= INBOX_PAGE_SIZE,
+            "Relay returned too many messages"
+        );
+        ensure!(
+            batch.messages.is_empty() || batch.roster.is_some(),
+            "Relay omitted membership for queued mail"
+        );
+        if let Some(roster) = &batch.roster {
+            self.verify_roster(data, trust, roster, true)?;
+        }
+        Ok(VerifiedInbox {
+            messages: batch.messages,
+            roster: batch.roster,
+            supports_wait: true,
+        })
     }
 
     pub async fn inbox(&self) -> Result<Vec<Envelope>> {
+        self.inbox_page(4).await
+    }
+
+    async fn inbox_page(&self, limit: usize) -> Result<Vec<Envelope>> {
         let inbox: Inbox = self
             .get(
-                "/v1/inbox?limit=4",
+                &format!("/v1/inbox?limit={limit}"),
                 MAX_ENVELOPE_BYTES.saturating_add(RECORD_LIMIT as usize),
             )
             .await?;
+        ensure!(
+            inbox.messages.len() <= limit,
+            "Relay returned too many messages"
+        );
         Ok(inbox.messages)
     }
 
@@ -566,6 +683,75 @@ pub fn next_revision(roster: &Roster, device: &PublicDevice) -> Result<u64> {
         .revision
         .checked_add(1)
         .context("Membership revision exhausted")
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+
+    #[test]
+    fn queued_mail_requires_fresh_membership_even_when_one_cache_matches() {
+        let data = tempfile::tempdir().unwrap();
+        let owner = Identity::generate(Role::Owner);
+        let trust = Trust {
+            audience: "https://relay.example.test".into(),
+            owner: owner.public().clone(),
+        };
+        let relay = Relay::new(owner, trust.audience.clone(), None, false).unwrap();
+        let peer = Identity::generate(Role::Client);
+        let grant = |active, revision| Roster {
+            owner: trust.owner.clone(),
+            members: vec![
+                relay
+                    .identity
+                    .membership(peer.public().clone(), active, revision, &trust.audience)
+                    .unwrap(),
+            ],
+        };
+        let mail = peer
+            .seal(
+                &trust.owner,
+                &trust.audience,
+                &solar_relay_protocol::Payload::Ping,
+            )
+            .unwrap();
+        let receive = |roster| {
+            relay.verify_batch(
+                data.path(),
+                &trust,
+                InboxBatch {
+                    messages: vec![mail.clone()],
+                    roster,
+                },
+            )
+        };
+        let original = grant(true, 1);
+        assert!(receive(None).is_err());
+        let mut invalid = original.clone();
+        invalid.members[0].revision += 1;
+        assert!(receive(Some(invalid)).is_err());
+        assert!(receive(Some(original.clone())).is_ok());
+        assert!(receive(Some(original.clone())).is_ok());
+        let revoked = grant(false, 2);
+        save_record(&data.path().join("roster.json"), &revoked, true).unwrap();
+        assert!(receive(Some(original.clone())).is_err());
+        let fresh = receive(Some(revoked.clone())).unwrap();
+        assert!(
+            fresh
+                .roster
+                .unwrap()
+                .active_device(&peer.public().id)
+                .is_none()
+        );
+        assert!(receive(Some(original)).is_err());
+        assert!(
+            receive(Some(Roster {
+                owner: trust.owner.clone(),
+                members: vec![]
+            }))
+            .is_err()
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

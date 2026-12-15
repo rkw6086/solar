@@ -278,8 +278,9 @@ fn code(audience: &str, id: &str, owner_id: &str, client_id: &str) -> String {
         audience,
         &[id.as_bytes(), owner_id.as_bytes(), client_id.as_bytes()],
     ));
-    digest[..8]
-        .chunks_exact(2)
+    let (pairs, _) = digest[..8].as_chunks::<2>();
+    pairs
+        .iter()
         .map(|pair| format!("{:02X}{:02X}", pair[0], pair[1]))
         .collect::<Vec<_>>()
         .join("-")

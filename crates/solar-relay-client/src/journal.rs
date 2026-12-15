@@ -91,6 +91,14 @@ impl Journal {
         Ok(())
     }
 
+    pub fn has_pending(&self) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row("SELECT EXISTS(SELECT 1 FROM relay_outbox)", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     pub fn pending_after(&self, after: i64) -> Result<Option<(i64, Envelope)>> {
         let pending: Option<(i64, Vec<u8>)> = self
             .0

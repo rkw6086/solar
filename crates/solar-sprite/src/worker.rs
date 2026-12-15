@@ -12,7 +12,9 @@ use solar_lib::{
 use solar_providers::{ProviderKind, ProviderProfile};
 use solar_relay_client::journal::{CHUNK_MAX, FILE_MAX, Journal, Part, Receipt, TOTAL_MAX};
 use solar_relay_client::{Relay, RelayStatus, Trust, active_device, identity, learn_trust};
-use solar_relay_protocol::{Attachment, Envelope, Payload, ResourceKind, Role, Roster, TaskAction};
+use solar_relay_protocol::{
+    Ack, Attachment, Envelope, Payload, ResourceKind, Role, Roster, TaskAction,
+};
 use std::{collections::HashMap, env, fs::File, io::Read, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time};
 
@@ -224,8 +226,13 @@ impl Worker {
         let mut connected = false;
         let mut failure = false;
         loop {
-            match self.sync(relay, data, trust).await {
-                Ok(()) => {
+            let wait = if connected && !failure {
+                POLL_INTERVAL
+            } else {
+                Duration::ZERO
+            };
+            match self.sync(relay, data, trust, wait).await {
+                Ok(poll_again) => {
                     if !connected {
                         eprintln!("Solar Sprite connected to its Relay");
                         connected = true;
@@ -234,6 +241,9 @@ impl Worker {
                     }
                     failure = false;
                     delay = POLL_INTERVAL;
+                    if poll_again {
+                        continue;
+                    }
                 }
                 Err(error) => {
                     if !failure {
@@ -247,29 +257,49 @@ impl Worker {
         }
     }
 
-    async fn sync(&mut self, relay: &Relay, data: &Path, trust: &Trust) -> Result<()> {
-        let roster = relay.roster(data, trust).await?;
+    async fn sync(
+        &mut self,
+        relay: &Relay,
+        data: &Path,
+        trust: &Trust,
+        wait: Duration,
+    ) -> Result<bool> {
+        let inbox = relay.receive_inbox(data, trust, wait).await?;
         self.journal
             .remove_expired(chrono::Utc::now().timestamp())?;
-        self.flush(relay, &roster).await?;
-        for envelope in relay.inbox().await? {
+        let pending = self.journal.has_pending()?;
+        if !wait.is_zero()
+            && inbox.messages.is_empty()
+            && !pending
+            && !self.dirty
+            && self.events.is_empty()
+        {
+            // An idle wait needs no second round trip to fetch the same roster.
+            return Ok(inbox.supports_wait);
+        }
+        let roster = match inbox.roster {
+            Some(roster) => roster,
+            None => relay.roster(data, trust).await?,
+        };
+        if pending {
+            self.flush(relay, &roster).await?;
+        }
+        let mut ids = Vec::with_capacity(inbox.messages.len());
+        let mut queued_bytes = 0;
+        for envelope in inbox.messages {
+            ids.push(envelope.id.clone());
             let Some(sender) =
                 active_device(&roster, &envelope.from).filter(|peer| is_client(peer.role))
             else {
                 // Queue delivery must not make an untrusted or revoked identity
                 // a source of executable commands.
-                relay.ack(&envelope.id).await?;
                 continue;
             };
             let Ok(payload) = relay.identity.open(&envelope, sender, &relay.audience) else {
-                relay.ack(&envelope.id).await?;
                 continue;
             };
             let response = match self.journal.receive(&envelope)? {
-                Receipt::Complete => {
-                    relay.ack(&envelope.id).await?;
-                    continue;
-                }
+                Receipt::Complete => continue,
                 Receipt::Uncertain => Some(error_response(
                     &envelope.id,
                     "The Sprite received this request but could not confirm its result. Check the current conversation or task state before retrying.",
@@ -287,10 +317,30 @@ impl Worker {
                 None
             };
             self.journal.complete(&envelope.id, response.as_ref())?;
-            relay.ack(&envelope.id).await?;
+            // Several small attachment requests can each generate a large reply.
+            // Drain those before the full batch can fill the durable outbox.
+            if let Some(reply) = response {
+                queued_bytes += reply.ciphertext.len();
+                if queued_bytes >= 8 * 1024 * 1024 {
+                    // ACK only this prefix. Recheck membership before the
+                    // next large reply and let pending chat receipts out.
+                    break;
+                }
+            }
         }
-        self.flush(relay, &roster).await?;
-        self.publish_updates(relay, &roster).await
+        if queued_bytes > 0 {
+            self.flush(relay, &roster).await?;
+        }
+        // Only acknowledge after the entire batch is durable. If delivery or
+        // ACK fails, receipts prevent retries from running a command twice.
+        let received = !ids.is_empty();
+        if received {
+            relay.post("/v1/ack", &Ack { ids }).await?;
+        }
+        self.publish_updates(relay, &roster).await?;
+        // A waiting Relay paces empty polls. Older Relays need the original
+        // sleep when idle, but can drain a backlog after a successful ACK.
+        Ok(inbox.supports_wait || received)
     }
 
     async fn flush(&self, relay: &Relay, roster: &Roster) -> Result<()> {

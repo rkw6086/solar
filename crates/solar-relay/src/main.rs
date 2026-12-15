@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod delivery;
 mod pairing;
 mod store;
 #[cfg(test)]
@@ -53,6 +54,7 @@ struct AppState {
     store: Store,
     claim_digest: Option<[u8; 32]>,
     upload_slots: Arc<Semaphore>,
+    signals: delivery::InboxSignals,
 }
 
 #[derive(Debug)]
@@ -159,6 +161,7 @@ async fn main() -> anyhow::Result<()> {
         store,
         claim_digest,
         upload_slots: Arc::new(Semaphore::new(2)),
+        signals: Default::default(),
     });
     eprintln!("Solar Relay listening on {}", listener.local_addr()?);
     axum::serve(listener, app)
@@ -192,6 +195,7 @@ fn router(state: AppState) -> Router {
         .route("/v1/members", get(list_members).post(set_member))
         .route("/v2/members", get(list_delegated_members))
         .route("/v1/inbox", get(inbox))
+        .route("/v2/inbox", get(delivery::receive))
         .route("/v1/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(MAX_CONTROL_BODY))
         .merge(message_upload)
@@ -325,6 +329,7 @@ async fn set_member(
             store::update_member(connection, &certificate, config.devices)
         })
         .await?;
+    state.signals.membership_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -364,7 +369,7 @@ async fn send_message(
     .await
     .map_err(|_| RelayError::UploadTimeout)??;
     let config = state.config;
-    state
+    let recipient = state
         .store
         .transaction(move |connection| {
             let sender = signed.authorize(connection, &config.public_url, &body)?;
@@ -372,9 +377,11 @@ async fn send_message(
             envelope
                 .verify(&sender, &config.public_url)
                 .map_err(|_| RelayError::Invalid("Message envelope or signature is invalid."))?;
-            store::insert_message(connection, &envelope, &config)
+            store::insert_message(connection, &envelope, &config)?;
+            Ok(envelope.to)
         })
         .await?;
+    state.signals.notify(&recipient);
     Ok(StatusCode::NO_CONTENT)
 }
 

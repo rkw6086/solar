@@ -106,6 +106,7 @@ pub(super) struct Session {
     pub(super) connection: ConnectedRelay,
     _inbox_lock: File,
     reachable: AtomicBool,
+    supports_wait: AtomicBool,
     roster: RwLock<Option<VerifiedRoster>>,
     inventory: Mutex<HashMap<String, Inventory>>,
     probes: Mutex<HashMap<String, Instant>>,
@@ -137,6 +138,7 @@ impl Session {
                 connection,
                 _inbox_lock: lock,
                 reachable: AtomicBool::new(false),
+                supports_wait: AtomicBool::new(false),
                 roster: RwLock::new(None),
                 inventory: Mutex::new(HashMap::new()),
                 probes: Mutex::new(HashMap::new()),
@@ -261,6 +263,11 @@ impl Session {
     }
 
     pub(super) async fn wait_for_work(&self, delay: Duration) {
+        // A current Relay paces the next authenticated GET itself. Keep the
+        // timer for legacy servers and exponential backoff after failures.
+        if self.reachable.load(Ordering::Acquire) && self.supports_wait.load(Ordering::Acquire) {
+            return;
+        }
         let interactive = self.manual_running.load(Ordering::Acquire)
             || self
                 .pending
@@ -394,7 +401,9 @@ impl Session {
         };
         let reply = tokio::time::timeout(wait, async {
             self.post(&envelope).await?;
-            self.wake.notify_one();
+            if !self.supports_wait.load(Ordering::Acquire) {
+                self.wake.notify_one();
+            }
             receiver.await.map_err(|_| "The Relay request ended before the Sprite replied.".to_owned())
         }).await.map_err(|_| "The remote Sprite did not respond. Refresh its history before retrying a message or action.")??;
         self.require_current()?;
@@ -477,17 +486,38 @@ impl Session {
         force: bool,
     ) -> anyhow::Result<(Arc<Roster>, bool)> {
         let relay = &self.connection.relay;
-        let received = relay.inbox().await?;
         let reconnected = !self.reachable.load(Ordering::Acquire);
-        // Idle polls can reuse the verified roster. Before opening any queued
-        // envelope, re-check membership and revocations, as in the original pump.
-        let roster = self
-            .verified_roster(notify, force || reconnected || !received.is_empty())
-            .await?;
+        let receive =
+            |wait| relay.receive_inbox(&self.connection.data, &self.connection.trust, wait);
+        let batch = if force || reconnected || !self.supports_wait.load(Ordering::Acquire) {
+            receive(Duration::ZERO).await?
+        } else {
+            // Manual sync and locally queued replies can interrupt an idle
+            // wait. No message is consumed until the explicit ACK below.
+            tokio::select! {
+                biased;
+                _ = self.wake.notified() => receive(Duration::ZERO).await?,
+                batch = receive(super::POLL_INTERVAL) => batch?,
+            }
+        };
+        self.supports_wait
+            .store(batch.supports_wait, Ordering::Release);
+        self.require_current().map_err(anyhow::Error::msg)?;
+        let received = batch.messages;
+        let roster = if let Some(roster) = batch.roster {
+            let roster = Arc::new(roster);
+            self.update_roster(notify, &roster).await;
+            roster
+        } else {
+            // Only empty polls may reuse the last verified membership.
+            anyhow::ensure!(received.is_empty(), "Missing Relay membership");
+            self.verified_roster(notify, force || reconnected).await?
+        };
         self.set_reachable(notify, true);
         journal.remove_expired(chrono::Utc::now().timestamp())?;
         let mut ack_ids = Vec::with_capacity(received.len());
         let mut read_replies = Vec::new();
+        let mut reply_bytes = 0;
         for envelope in received {
             self.require_current().map_err(anyhow::Error::msg)?;
             let sender = active_device(&roster, &envelope.from)
@@ -498,21 +528,19 @@ impl Session {
                     .receive(notify, host, journal, &envelope, sender, payload)
                     .await?
             {
+                reply_bytes += reply.ciphertext.len();
                 read_replies.push(reply);
             }
             ack_ids.push(envelope.id);
+            // A small request can produce a large attachment. Flush the
+            // processed prefix alongside chat replies before taking more.
+            // Unprocessed requests remain queued for a fresh membership check.
+            if reply_bytes >= 8 * 1024 * 1024 {
+                break;
+            }
         }
 
-        let send_reads = async {
-            let deliveries = stream::iter(read_replies)
-                .map(|reply: Envelope| async move { self.deliver(&reply).await })
-                .buffer_unordered(4);
-            tokio::pin!(deliveries);
-            while let Some(result) = deliveries.next().await {
-                result?;
-            }
-            Ok::<_, anyhow::Error>(())
-        };
+        let send_reads = self.send_reads(read_replies);
         let durable = self.flush(journal, &roster);
         tokio::try_join!(send_reads, durable)?;
         if !ack_ids.is_empty() {
@@ -520,9 +548,34 @@ impl Session {
                 .post("/v1/ack", &solar_relay_protocol::Ack { ids: ack_ids })
                 .await?;
             // Drain a backlog without waiting a full idle poll between batches.
-            self.wake.notify_one();
+            if !batch.supports_wait {
+                self.wake.notify_one();
+            }
         }
         Ok((roster, reconnected))
+    }
+
+    async fn send_reads(&self, replies: Vec<Envelope>) -> anyhow::Result<()> {
+        let deliveries = stream::iter(replies)
+            .map(|reply| async move {
+                if !self.deliver(&reply).await? {
+                    // Reuse the envelope ID after a transient delivery failure.
+                    // Read requests expire at the caller, so cap the retry and
+                    // avoid adding private history responses to the outbox.
+                    if let Ok(retry) =
+                        tokio::time::timeout(DELIVERY_TIMEOUT, self.deliver(&reply)).await
+                    {
+                        retry?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .buffer_unordered(4);
+        tokio::pin!(deliveries);
+        while let Some(result) = deliveries.next().await {
+            result?;
+        }
+        Ok(())
     }
 
     async fn verified_roster(&self, notify: &Notify, refresh: bool) -> anyhow::Result<Arc<Roster>> {
@@ -1113,6 +1166,15 @@ impl Session {
     }
 
     async fn read_teams(&self, notify: &Notify, peer: &PublicDevice) {
+        // A Team requires at least two shared members. Companions never host
+        // any, and record_inventory has already removed ineligible Teams.
+        if !self.inventory.lock().is_ok_and(|inventory| {
+            inventory
+                .get(&peer.id)
+                .is_some_and(|host| host.sprites.len() >= 2)
+        }) {
+            return;
+        }
         let request = Payload::DiscoverTeams {
             expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
         };

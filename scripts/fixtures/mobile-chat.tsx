@@ -13,6 +13,8 @@ const visible = (el: HTMLElement | null) => !!el?.getClientRects().length && !el
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")]
   .find(el => visible(el) && (el.getAttribute("aria-label") || el.textContent.trim()) === label);
 const click = (el: HTMLElement | undefined | null) => { if (!el) throw new Error("Missing button"); flushSync(()=>el.click()); };
+const inboxRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".mobile-chat-list:not(.mobile-attention) button")]
+  .find(row => row.querySelector("strong")?.textContent === name);
 const words = () => document.body.textContent ?? "";
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const prototype = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
@@ -44,9 +46,10 @@ async function run() {
         return paired ? {state:"connected",paired:true,url:"https://fixture.invalid",deviceId:"mobile",role:"client"} : {state:"unpaired"};
       }
       if (command === "relay_remote_sprites") return [
-        {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",online},
-        {spriteId:"zephyr",hostId:"office",name:"Zephyr",role:"Analyst",color:"#00aa99",hostName:"Office",online},
-        {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",online:true},
+        {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",relayName:"lab.example",online},
+        {spriteId:"zephyr",hostId:"office",name:"Zephyr",role:"Analyst",color:"#00aa99",hostName:"Office",relayName:"lab.example",online},
+        {spriteId:"survey",hostId:"office",name:"Planning",role:"Team",color:"#114488",hostName:"Office",relayName:"lab.example",kind:"team",online},
+        {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",relayName:"team.example",online:true},
         {spriteId:"survey",hostId:"work",name:"Survey",role:"Team",color:"#114488",hostName:"Work",relayName:"team.example",kind:"team",objective:"Review the survey results.",online:true}];
       if (command === "relay_remote_resources") {
         if (args.hostId !== "office" || args.spriteId !== "same/id") throw new Error("Wrong mobile resource route");
@@ -102,10 +105,24 @@ async function run() {
   expect(switches.length===2 && switches.every(input=>!input.checked), "Unexpected chat preferences");
   click(switches[0]); click(switches[1]);
   click(button("Back to Sprite inbox")); await wait(()=>find(".mobile-sprite"),"Paired directory failed");
-  expect(words().includes("Office") && words().includes("Studio"),"Hosts not separated");
-  await wait(()=>!button("Refresh Sprite list")?.disabled,"Refresh never enabled");
-  click(button("Refresh Sprite list")); await wait(()=>calls.some(call=>call.command==="relay_sync" && call.args.direction==="receive"),"Refresh did not request fresh host inventories");
-  click(find(".mobile-sprite")); await wait(()=>words().includes("Hi from Office") && button("Allow once"),"Main chat, transcript, or approvals missing");
+  const categories = () => [...document.querySelectorAll(".mobile-chat-list[aria-label]")].map(section =>
+    [section.getAttribute("aria-label"), ...[...section.querySelectorAll("strong")].map(row => row.textContent)].join("/")).join(",");
+  expect(categories()==="Direct messages/Indigo/Nova/Zephyr,Teams/Planning/Survey","Chats should be separated by type across all Relays");
+  expect(inboxRow("Nova")?.textContent?.includes("lab.example · Office") && inboxRow("Indigo")?.textContent?.includes("team.example · Studio"),
+    "Removing host headings lost the source for a Sprite with the same ID on another host");
+  expect(inboxRow("Planning")?.querySelector(".mobile-team-avatar") && inboxRow("Nova")?.querySelector(".planet-art"),
+    "Team rows should be visually distinct from Sprite chats");
+  const filter=document.querySelector<HTMLInputElement>(".mobile-search input")!;
+  setInput(filter,"LAB.EXAMPLE");
+  expect(categories()==="Direct messages/Nova/Zephyr,Teams/Planning","Relay search should keep both categories");
+  setInput(filter,"survey");
+  expect(categories()==="Teams/Survey","A Team-only search showed an empty Sprite section");
+  setInput(filter,"unknown");
+  expect(!categories() && words().includes("No matching chats"),"Missing empty chat search state");
+  setInput(filter,"");
+  await wait(()=>!button("Refresh chats")?.disabled,"Refresh never enabled");
+  click(button("Refresh chats")); await wait(()=>calls.some(call=>call.command==="relay_sync" && call.args.direction==="receive"),"Refresh did not request fresh host inventories");
+  click(inboxRow("Nova")); await wait(()=>words().includes("Hi from Office") && button("Allow once"),"Main chat, transcript, or approvals missing");
   expect(location.hash.includes("office/same%2Fid") && find(".large-chat-text"),"Host selection or saved chat size lost");
   click(button("Allow once")); await wait(()=>!button("Allow once"),"Approval did not refresh");
   click(button("Download note.txt")); await wait(()=>find(".mobile-file pre")?.textContent===code,"Plain file was not previewed verbatim");
@@ -214,7 +231,7 @@ async function run() {
   click(button("Back to Sprite inbox")); await wait(()=>button("Open mobile settings"),"Back to inbox failed");
   click(button("Open mobile settings")); await wait(()=>document.querySelector<HTMLInputElement>('input[role=switch]')?.checked,"Preferences were not saved");
   click(document.querySelectorAll<HTMLInputElement>('input[role=switch]')[1]);
-  click(button("Back to Sprite inbox")); online=true;click(await wait(()=>find(".mobile-sprite"),"Back to inbox failed"));
+  click(button("Back to Sprite inbox")); online=true;click(await wait(()=>inboxRow("Nova"),"Back to inbox failed"));
   await wait(()=>words().includes("Hi from Office"),"Chat did not reopen");
   const multiline=document.querySelector("textarea")!;setInput(multiline,"draft");
   const newline=new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});flushSync(()=>multiline.dispatchEvent(newline));
@@ -233,6 +250,8 @@ async function run() {
   expect(roster.width > 0 && roster.right <= conversation.left + 1 && conversation.right <= viewport.getBoundingClientRect().right,
     "The inbox and chat must fit side by side on the inner screen");
   expect(find('.mobile-sprite[aria-current="true"]')?.textContent?.includes("Nova"), "The active Sprite was not marked in the unfolded inbox");
+  const sidebar = find(".mobile-inbox .mobile-body")!;
+  expect(sidebar.scrollWidth <= sidebar.clientWidth && !!inboxRow("Survey"),"Unfolded chat lists do not fit the sidebar");
   expect(document.activeElement === multiline && multiline.value === "draft" && multiline.selectionStart === 2,
     "Unfolding lost the chat draft or caret");
   viewport.style.width = "320px";
@@ -247,7 +266,7 @@ async function run() {
   click(await wait(()=>find(".mobile-attention button"),"A pending approval did not link to its thread"));
   await wait(()=>words().includes("Routine history"),"Attention opened the wrong thread");
   click(button("Back to Sprite inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
-  click([...document.querySelectorAll<HTMLButtonElement>(".mobile-sprite")].find(entry => entry.textContent.includes("Survey")));
+  click(inboxRow("Survey"));
   await wait(() => visible(find(".remote-chat")) && words().includes("Review the survey results."), "The shared Team did not show its objective");
   expect(find(".remote-chat .chat-heading")?.textContent?.includes("team.example"), "The shared Team did not identify its Relay");
   await wait(() => calls.some(call => call.command === "relay_remote_history" && call.args.hostId === "work" && call.args.spriteId === "survey"), "The shared Team opened against the wrong Relay host");
