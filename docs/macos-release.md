@@ -16,7 +16,7 @@ Stable and beta publication share one queue. A new push leaves an active publica
 
 The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Releases also include the signed-and-stapled Mac app in `Solar_IDENTITY_aarch64.app.tar.gz` for in-app updates, plus `Solar_Update_IDENTITY.json` and its `.sig` signature. A combined `SHA256SUMS` covers all installers, the Mac update archive, and both metadata files. The publisher checks platform build metadata, signatures, and every checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
 
-Solar Beta includes an Android ARM64 beta APK and an Apple Silicon iOS Simulator archive under **Assets**. The release's `SHA256SUMS` includes both files. The Android APK uses a debug signature. The iOS archive runs in Simulator, and physical devices require a signed build. Installation and build instructions are in the [mobile guide](mobile.md).
+Solar Beta includes a signed Android ARM64 APK and an Apple Silicon iOS Simulator archive under **Assets**. The release's `SHA256SUMS` includes both files. Android betas use a persistent signing key so updates preserve app data. If you have an older debug build, [check Relay access before reinstalling](mobile.md#switching-from-an-android-debug-build). The iOS archive runs in Simulator, and physical devices require a signed build.
 
 ## In-app updates
 

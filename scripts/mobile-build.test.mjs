@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidDeliveryManifest, androidSdkConfiguration, mobileArtifact } from "./mobile-build.mjs";
+import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta } from "./mobile-build.mjs";
+
+test("Android release codes increase across beta runs without changing the desktop version", () => {
+  const code = androidVersionCode("71");
+  assert.ok(code > 1_000_009);
+  assert.equal(androidVersionCode("71"), code);
+  assert.equal(androidVersionCode("72"), code + 1);
+  for (const invalid of [undefined, "", "0", "-1", "1.1", "2e3", "2100000000"]) {
+    assert.throws(() => androidVersionCode(invalid), /run number/);
+  }
+});
+
+test("published Android betas require one known signer, the installed app ID and release mode", () => {
+  const cert = "Signer #1 certificate SHA-256 digest: 98a639ba7d89b9dad53ec9cf8d29f9142ca965300214450a1ed6b2d4ee2a5642\n";
+  const code = androidVersionCode("72");
+  const info = `package: name='net.solar.orbits' versionCode='${code}' versionName='1.0.9'\n`;
+  verifyAndroidBeta(cert, info, code);
+  for (const wrong of ["", cert.replace("98a6", "1234"), cert + cert.replace("#1", "#2")]) {
+    assert.throws(() => verifyAndroidBeta(wrong, info, code), /certificate/);
+  }
+  assert.throws(() => verifyAndroidBeta(cert, info.replace("orbits", "orbits.beta"), code), /package ID/);
+  assert.throws(() => verifyAndroidBeta(cert, info, code + 1), /version code/);
+  assert.throws(() => verifyAndroidBeta(cert, info + "application-debuggable\n", code), /release mode/);
+});
 
 test("Android initialization pins only SDK fields and preserves generated project settings", () => {
   const source = "android {\n    compileSdk = 37\n    defaultConfig {\n        targetSdk = 37\n        minSdk = 24\n        applicationId = \"net.solar.orbits\"\n    }\n}\n";

@@ -284,6 +284,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(url, 'https://github.com/rkw6086/solar/releases/tag/0.1.3')
         self.assertFalse(self.client.release['draft'])
         self.assertIn('- Signed macOS release.', self.client.release['body'])
+        self.assertNotIn('docs/mobile.md#switching-from-an-android-debug-build', self.client.release['body'])
         self.assertEqual(set(a['name'] for a in self.client.stored), {path.name for path in self.packages} | {'SHA256SUMS', *MODULE.update_names(self.config.version)})
         self.assertEqual([call[0] for call in self.mutations()], ['POST'] * 9 + ['PATCH'])
         publication = self.client.events.index(('PATCH', '/releases/10'))
@@ -481,6 +482,8 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn(old['id'], self.client.releases)
         self.assertEqual(set(r['tag_name'] for r in self.client.releases.values()), {'0.1.3', 'beta'})
         self.assertIn(MODULE.MOBILE_MARKER, beta['body'].splitlines())
+        self.assertIn(f'/blob/{self.config.commit}/docs/mobile.md#switching-from-an-android-debug-build', beta['body'])
+        self.assertIn('**Owner connected**', beta['body'])
         self.assertIn('install the desktop package from Assets once to resume automatic updates', beta['body'])
         assets = {asset['name']: asset for asset in self.client.stored}
         self.assertEqual(set(assets), {path.name for path in self.packages}

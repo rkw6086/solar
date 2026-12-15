@@ -122,6 +122,9 @@ jobs:
     uses: ./.github/workflows/mobile-builds.yml
     with:
       source-sha: ${{ needs.prepare.outputs.sha }}
+    secrets:
+      SOLAR_ANDROID_BETA_KEYSTORE: ${{ secrets.SOLAR_ANDROID_BETA_KEYSTORE }}
+      SOLAR_ANDROID_BETA_PASSWORD: ${{ secrets.SOLAR_ANDROID_BETA_PASSWORD }}
     permissions:
       contents: read
 

@@ -8,12 +8,21 @@ Open **Chats** to see **Direct messages** for individual Sprites and **Teams** f
 
 ## Download a beta
 
-Download the APK or Simulator archive directly from **Assets**. The release's `SHA256SUMS` covers both files. [Solar Beta release](https://github.com/rkw6086/solar/releases/tag/beta)
+Download the APK or Simulator archive from [Solar Beta → Assets](https://github.com/rkw6086/solar/releases/tag/beta). The release's `SHA256SUMS` covers both files.
 
-- **Android ARM64 beta APK** installs on compatible Android devices and uses an Android debug signature.
+- **Android ARM64 APK**. Open the downloaded APK and tap **Install** or **Update**. Published betas now use the same signing key and app ID, so later updates keep your pairings and settings. If you have an older debug build, read the steps below first.
 - **iOS Simulator archive** contains an unsigned `.app` for the iOS Simulator on an Apple Silicon Mac. Installing on a physical iPhone or iPad requires a signed device build.
 
-The rolling beta keeps the mobile downloads available until a verified replacement is published. For a local build or a manual CI build, use the instructions below.
+## Switching from an Android debug build
+
+Earlier betas used temporary signing keys. Android requires a one-time reinstall to switch from those builds to the signed beta. Uninstalling removes the phone's pairing keys and preferences. Shared chats and files stay on the computers hosting your Sprites.
+
+1. **Before uninstalling**, check each **Relay connection** in **Settings → Solar Relay**. If any says **Owner connected**, **keep Solar installed**. Re-pairing cannot restore the owner's private key or transfer ownership.
+2. For each Relay, open **Solar Relay → Add a device** under **Connections** on a paired desktop or **Settings** on another paired phone. Stop if no other device can approve requests.
+3. Once those checks pass, uninstall the old debug build and install the APK from **Solar Beta → Assets**. Open **Settings → Solar Relay → Scan pairing QR**. Scan the other device's QR code, compare the full codes and approve. Repeat with **Add another Relay** as needed.
+4. Re-enable notifications and chat preferences. Open **Chats** with the Sprite hosts online to see shared conversations.
+
+For subsequent updates, install the newer release APK over the existing app. If an update fails, keep the installed app and check that the APK came from **Solar Beta → Assets**.
 
 ## Build locally
 
@@ -23,7 +32,7 @@ Install the repository's pinned frontend dependencies:
 corepack pnpm install --frozen-lockfile
 ```
 
-### Android beta APK
+### Android development APK
 
 Install Java 17, Android SDK platform/build tools 36, NDK `28.2.13676358`, and Rust's `aarch64-linux-android` target. Set `JAVA_HOME`, `ANDROID_HOME`, and `NDK_HOME` to those installations. The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#android) describe the platform setup.
 
@@ -32,7 +41,7 @@ rustup target add aarch64-linux-android
 corepack pnpm mobile:android
 ```
 
-The command creates the ignored Android project when needed, applies the pinned SDK settings, and builds one ARM64 APK. The APK and `SHA256SUMS` are placed under `artifacts/mobile/android/`. This is an installable beta signed with the development machine's Android debug key, not a Google Play release. Builds from a different machine use a different debug key; uninstall an earlier beta before switching signing keys.
+The command creates the ignored Android project when needed, applies the pinned SDK settings, and writes one ARM64 APK and `SHA256SUMS` under `artifacts/mobile/android/`. Local builds use the development machine's debug key. Use a separate test device or emulator to avoid a signing conflict with the published beta.
 
 To install with an already authorized Android device connected, run `adb install -r` with the APK path printed by the build:
 
@@ -76,7 +85,9 @@ The wrapper always enables only `relay-mobile` with default Cargo features disab
 
 ## CI builds
 
-Every validated push to `main` starts the mobile build jobs for Solar Beta. The **Build Solar Relay mobile** GitHub workflow can also be run manually. It builds the Android beta APK and archives the unsigned iOS Simulator app as Actions artifacts with seven-day retention.
+Every validated push to `main` starts the mobile build jobs for Solar Beta. Running **Build Solar Relay mobile** directly produces a debug-signed Android development APK and an unsigned iOS Simulator archive. These Actions artifacts expire after seven days. Use the APK from **Solar Beta → Assets** to update your phone.
+
+Only **Build Solar** on `main` publishes signed betas. The Android job builds a release APK with application ID `net.solar.orbits` and version code `10000000 + GITHUB_RUN_NUMBER`. Preserve the workflow's run sequence or raise the offset if the workflow is replaced. A separate signing step uses the repository secrets `SOLAR_ANDROID_BETA_KEYSTORE` (base64 PKCS#12, alias `solar-beta`) and `SOLAR_ANDROID_BETA_PASSWORD` (same password for the store and key). Back up both securely. The job verifies the certificate fingerprint, application ID, release mode and version code before uploading.
 
 In GitHub, open **Actions**, select the **Build Solar** run for your commit (or the manually triggered mobile run), and find **Artifacts** on the run summary. Download `solar-relay-android-beta` for the APK or `solar-relay-ios-simulator` for the Simulator archive, then unzip the download. A newer push supersedes the previous mobile beta build; manually started builds are not cancelled by that policy.
 

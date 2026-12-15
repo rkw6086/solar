@@ -618,7 +618,11 @@ def remote_healthy(client, release, allow_legacy=True, require_mobile=False):
 def release_body(config, notes):
     marker = (f"<!-- solar-beta:v1 commit={config.commit} -->" if config.channel == "beta"
               else f"<!-- solar-release:v1 tag={config.tag} commit={config.commit} -->")
-    mobile = ("\n\nThe debug-signed Android ARM64 APK installs directly on compatible Android devices. "
+    mobile = ("\n\n**Android ARM64** — Install the APK from Assets. Future APKs from this channel update in place. "
+              "Older debug builds require a one-time reinstall and re-pairing. "
+              "[Check Relay access before uninstalling]"
+              f"(https://github.com/rkw6086/solar/blob/{config.commit}/docs/mobile.md#switching-from-an-android-debug-build). "
+              "If Solar shows **Owner connected**, keep the app installed.\n\n"
               "The iOS ZIP runs in the iOS Simulator on an Apple Silicon Mac. "
               "If you run an older desktop beta, install the desktop package from Assets once to resume automatic updates."
               if config.channel == "beta" else "")

@@ -141,12 +141,59 @@ function recordArtifact(path, info) {
   if (info) writeFileSync(join(dirname(path), "BUILD-INFO.json"), `${JSON.stringify(info)}\n`);
 }
 
+// The certificate is public. A different signer would force every user to
+// uninstall, so never publish a debug build or silently rotate this identity.
+const betaSigner = "98a639ba7d89b9dad53ec9cf8d29f9142ca965300214450a1ed6b2d4ee2a5642";
+
+export function androidVersionCode(runNumber) {
+  // The caller is always Build Solar. Retries reuse its run number, while
+  // each new beta advances even when the desktop version stays the same.
+  const code = 10_000_000 + Number(runNumber);
+  if (!/^[1-9]\d*$/.test(runNumber ?? "") || !Number.isSafeInteger(code) || code > 2_100_000_000) {
+    throw new Error("Android beta builds require a valid GitHub run number.");
+  }
+  return code;
+}
+
+export function verifyAndroidBeta(certs, badging, versionCode) {
+  const signers = [...certs.matchAll(/^Signer #\d+ certificate SHA-256 digest: (\S+)$/gm)];
+  if (signers.length !== 1 || signers[0][1] !== betaSigner) {
+    throw new Error("The Android beta signing certificate changed.");
+  }
+  if (!badging.startsWith(`package: name='net.solar.orbits' versionCode='${versionCode}' `) ||
+      /^application-debuggable/m.test(badging)) {
+    throw new Error("The Android beta package ID, version code or release mode is incorrect.");
+  }
+}
+
+function signAndroidBeta(signer, unsigned, apk) {
+  const keystore = process.env.SOLAR_ANDROID_BETA_KEYSTORE;
+  const password = process.env.SOLAR_ANDROID_BETA_PASSWORD;
+  delete process.env.SOLAR_ANDROID_BETA_KEYSTORE;
+  delete process.env.SOLAR_ANDROID_BETA_PASSWORD;
+  if (!keystore || !password) throw new Error("Missing Android beta signing credentials.");
+  const temporary = mkdtempSync(join(tmpdir(), "solar-sign-"));
+  try {
+    const path = join(temporary, "beta.p12");
+    writeFileSync(path, Buffer.from(keystore, "base64"), { mode: 0o600, flag: "wx" });
+    const result = spawnSync(signer, [
+      "sign", "--ks", path, "--ks-key-alias", "solar-beta", "--ks-pass", "stdin",
+      "--v4-signing-enabled", "false", "--out", apk, unsigned,
+    ], { input: password + "\n" });
+    if (result.status !== 0) throw new Error("Android beta signing failed.");
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 export function main(mode = process.argv[2]) {
-  if (!["init-android", "android", "init-ios", "ios-simulator", "ios-device"].includes(mode)) {
-    throw new Error("Usage: node scripts/mobile-build.mjs <init-android|android|init-ios|ios-simulator|ios-device>");
+  if (!["init-android", "android", "sign-android", "init-ios", "ios-simulator", "ios-device"].includes(mode)) {
+    throw new Error("Usage: node scripts/mobile-build.mjs <init-android|android|sign-android|init-ios|ios-simulator|ios-device>");
   }
   const platform = mode.includes("android") ? "android" : "ios";
-  initialize(platform);
+  const signing = mode === "sign-android";
+  if (signing && process.env.SOLAR_BUILD_CHANNEL !== "beta") throw new Error("Only beta APKs can be signed.");
+  if (!signing) initialize(platform);
   if (mode.startsWith("init-")) return;
   if (mode === "ios-device") {
     tauri(["ios", "dev", "--open", "--host", "--features", "relay-mobile", "--", "--no-default-features"]);
@@ -161,21 +208,37 @@ export function main(mode = process.argv[2]) {
   const output = join(root, "artifacts/mobile", platform);
   mkdirSync(output, { recursive: true });
   if (platform === "android") {
-    // Debug APKs carry a local testing signature and are directly installable.
-    // Release/store signing is a separate, explicit publishing step.
-    tauri(["android", "build", "--ci", "--debug", "--apk", "--target", "aarch64", "--features", "relay-mobile", "--", "--no-default-features"]);
-    const candidates = products(join(android, "app/build/outputs/apk"), ".apk").filter(path => path.includes("debug") && !path.includes("androidTest"));
-    if (candidates.length !== 1) throw new Error(`Expected one Android beta APK, found ${candidates.length}.`);
+    const beta = process.env.SOLAR_BUILD_CHANNEL === "beta";
+    const versionCode = beta ? androidVersionCode(process.env.GITHUB_RUN_NUMBER) : undefined;
+    if (!signing) {
+      const variant = beta ? ["--config", JSON.stringify({ bundle: { android: { versionCode } } })] : ["--debug"];
+      tauri(["android", "build", "--ci", ...variant, "--apk", "--target", "aarch64", "--features", "relay-mobile", "--", "--no-default-features"]);
+      // Only the dedicated signing step has access to the keystore.
+      if (beta) return;
+    }
+    const candidates = products(join(android, "app/build/outputs/apk"), beta ? "-unsigned.apk" : ".apk")
+      .filter(path => basename(dirname(path)) === (beta ? "release" : "debug") && !path.includes("androidTest"));
+    if (candidates.length !== 1) throw new Error(`Expected one Android APK, found ${candidates.length}.`);
     const apk = join(output, artifact.name);
-    copyFileSync(candidates[0], apk);
     const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
     if (!sdk) throw new Error("Set ANDROID_HOME before verifying the beta APK.");
-    run(join(sdk, "build-tools/36.0.0/apksigner"), ["verify", apk]);
+    const tools = join(sdk, "build-tools/36.0.0");
+    const signer = join(tools, "apksigner");
+    if (beta) {
+      signAndroidBeta(signer, candidates[0], apk);
+      const certs = spawnSync(signer, ["verify", "--print-certs", apk], { encoding: "utf8" });
+      const badging = spawnSync(join(tools, "aapt2"), ["dump", "badging", apk], { encoding: "utf8" });
+      if (certs.status !== 0 || badging.status !== 0) throw new Error("Cannot verify signed Android beta.");
+      verifyAndroidBeta(certs.stdout, badging.stdout, versionCode);
+    } else {
+      copyFileSync(candidates[0], apk);
+      run(signer, ["verify", apk]);
+    }
     const manifest = spawnSync(join(sdk, "cmdline-tools/latest/bin/apkanalyzer"), ["manifest", "permissions", apk], { encoding: "utf8" });
     if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA", ...deliveryPermissions].every(permission => manifest.stdout.includes(permission))) {
       throw new Error("The beta APK is missing Internet, camera, or notification permissions.");
     }
-    const resources = spawnSync(join(sdk, "build-tools/36.0.0/aapt2"), ["dump", "resources", "--no-values", apk], {
+    const resources = spawnSync(join(tools, "aapt2"), ["dump", "resources", "--no-values", apk], {
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
     });
