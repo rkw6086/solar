@@ -166,6 +166,23 @@ export function verifyAndroidBeta(certs, badging, versionCode) {
   }
 }
 
+// ML Kit instantiates these classes by name. A release APK can have camera
+// permission and all three classes while R8 has removed their constructors.
+export function verifyAndroidScanner(analyzer, apk, inspect = spawnSync) {
+  for (const registrar of [
+    "com.google.mlkit.common.internal.CommonComponentRegistrar",
+    "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
+    "com.google.mlkit.vision.barcode.internal.BarcodeRegistrar",
+  ]) {
+    const result = inspect(analyzer, [
+      "dex", "code", "--class", registrar, "--method", "<init>()V", apk,
+    ], { encoding: "utf8" });
+    if (result.status !== 0 || !/^\.method public constructor <init>\(\)V\s*$/m.test(result.stdout)) {
+      throw new Error(`Cannot verify the QR scanner constructor for ${registrar} in the Android APK.`);
+    }
+  }
+}
+
 function signAndroidBeta(signer, unsigned, apk) {
   const keystore = process.env.SOLAR_ANDROID_BETA_KEYSTORE;
   const password = process.env.SOLAR_ANDROID_BETA_PASSWORD;
@@ -224,17 +241,19 @@ export function main(mode = process.argv[2]) {
     if (!sdk) throw new Error("Set ANDROID_HOME before verifying the beta APK.");
     const tools = join(sdk, "build-tools/36.0.0");
     const signer = join(tools, "apksigner");
+    const analyzer = join(sdk, "cmdline-tools/latest/bin/apkanalyzer");
     if (beta) {
       signAndroidBeta(signer, candidates[0], apk);
       const certs = spawnSync(signer, ["verify", "--print-certs", apk], { encoding: "utf8" });
       const badging = spawnSync(join(tools, "aapt2"), ["dump", "badging", apk], { encoding: "utf8" });
       if (certs.status !== 0 || badging.status !== 0) throw new Error("Cannot verify signed Android beta.");
       verifyAndroidBeta(certs.stdout, badging.stdout, versionCode);
+      verifyAndroidScanner(analyzer, apk);
     } else {
       copyFileSync(candidates[0], apk);
       run(signer, ["verify", apk]);
     }
-    const manifest = spawnSync(join(sdk, "cmdline-tools/latest/bin/apkanalyzer"), ["manifest", "permissions", apk], { encoding: "utf8" });
+    const manifest = spawnSync(analyzer, ["manifest", "permissions", apk], { encoding: "utf8" });
     if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA", ...deliveryPermissions].every(permission => manifest.stdout.includes(permission))) {
       throw new Error("The beta APK is missing Internet, camera, or notification permissions.");
     }

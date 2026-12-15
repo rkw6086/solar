@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta } from "./mobile-build.mjs";
+import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta, verifyAndroidScanner } from "./mobile-build.mjs";
+
+test("the signed APK must retain each QR scanner registrar's public no-argument constructor", () => {
+  const found = { status: 0, stdout: ".method public constructor <init>()V\n    .registers 1\n.end method\n" };
+  const classes = [];
+  verifyAndroidScanner("apkanalyzer", "signed.apk", (command, args) => {
+    assert.equal(command, "apkanalyzer");
+    assert.deepEqual(args, ["dex", "code", "--class", args[3], "--method", "<init>()V", "signed.apk"]);
+    classes.push(args[3]);
+    return found;
+  });
+  assert.deepEqual(classes, [
+    "com.google.mlkit.common.internal.CommonComponentRegistrar",
+    "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
+    "com.google.mlkit.vision.barcode.internal.BarcodeRegistrar",
+  ]);
+  for (const missing of classes) {
+    assert.throws(() => verifyAndroidScanner("apkanalyzer", "signed.apk", (_, args) =>
+      args[3] === missing ? { status: 1, stdout: "" } : found), /QR scanner constructor/);
+  }
+  assert.throws(() => verifyAndroidScanner("apkanalyzer", "signed.apk", () =>
+    ({ status: 0, stdout: ".method private constructor <init>()V" })), /QR scanner constructor/);
+});
 
 test("Android release codes increase across beta runs without changing the desktop version", () => {
   const code = androidVersionCode("71");
