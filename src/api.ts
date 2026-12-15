@@ -468,9 +468,8 @@ async function previewCommand(
       if (!content.trim() && !attachmentIds.length) throw new Error("Write a message or attach a file.");
       const active = preview.tasks.filter(task => task.conversationId === conversationId && activeTask(task));
       const current = active.find(task => task.spriteId === conversation.leadSpriteId && task.status !== "queued");
-      const busy = active.length > 0 || preview.tasks.some(task => task.spriteId === conversation.leadSpriteId && activeTask(task));
       const recipient = preview.settings.busyMessageMode === "steer" ? current : undefined;
-      const delivery = recipient ? "steered" : busy ? "queued" : "started";
+      const delivery = recipient ? "steered" : active.length ? "queued" : "started";
       const taskId = recipient?.id ?? crypto.randomUUID();
       const userMessageId = crypto.randomUUID();
       const attachments = previewAttachments.commit(conversationId, attachmentIds);

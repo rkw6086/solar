@@ -10,11 +10,13 @@ const step = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 async function check() {
   const conversation = (id: string, spriteIds: string[]) => ({ id, title: id, spriteIds, leadSpriteId: spriteIds[0], createdAt: "2026-01-01" });
   const main = conversation("main", ["halo"]);
+  const child = { ...conversation("child", ["halo"]), parentConversationId: main.id, delegationAncestry: ["halo"] };
   const group = conversation("team", ["halo", "gary"]);
   localStorage.setItem(previewKey, JSON.stringify({
-    schemaVersion: previewSchemaVersion, settings: { maxConcurrent: 3 }, conversations: [main, group],
+    schemaVersion: previewSchemaVersion, settings: { maxConcurrent: 3 }, conversations: [main, child, group],
     orbits: [{ id: "halo", name: "Halo", color: "#e3b473" }, { id: "gary", name: "Gary", color: "#8dc2bd" }],
     tasks: [{ id: "original", conversationId: "main", spriteId: "halo", status: "waiting", summary: "Waiting" },
+      { id: "child-task", conversationId: "child", spriteId: "halo", status: "running", summary: "Working" },
       { id: "unrelated", conversationId: "gary-main", spriteId: "gary", status: "waiting", summary: "Waiting" }],
     approvals: ["original", "unrelated"].map((taskId, index) => ({ id: "approval-" + taskId, taskId,
       spriteId: index ? "gary" : "halo", tool: "shell_run", arguments: { command: "pwd" } })),
@@ -82,15 +84,15 @@ async function check() {
   expect(!stop() && sendButton().getAttribute("aria-label") === "Send message", "Other thread inherited active work");
   draft("A separate team question");
   flushSync(() => sendButton().click()); await step();
-  expect(notice().includes("Queued for a separate run"), "Optimistic steer incorrectly reported across threads");
+  expect(notice().includes("starting a reply"), "Another thread incorrectly queued the Team reply");
   await render("main", false);
   flushSync(() => stop()!.click()); await step();
   const stopped = await bootstrap();
   expect(stopped.tasks.filter(task => task.conversationId === "main").every(task => task.status === "cancelled"), "Stop missed active or queued work");
-  expect(stopped.tasks.some(task => task.conversationId === "team" && task.status === "queued"), "Stop cancelled another thread");
+  expect(stopped.tasks.some(task => task.conversationId === "child" && task.status === "running"), "Stop cancelled the working child thread");
   expect(stopped.settings.busyMessageMode === "steer" && stopped.settings.maxConcurrent === 3, "Settings were not preserved");
-  const receipt = await api<SendMessageReceipt>("send_message", { conversationId: "team", content: "One more team question" });
-  expect(receipt.delivery === "queued" && !!receipt.taskId, "Queue-only work was misreported as steering");
+  const receipt = await api<SendMessageReceipt>("send_message", { conversationId: "main", content: "One more main question" });
+  expect(receipt.delivery === "started" && !!receipt.taskId, "A working child blocked the main thread");
 }
 
 void check().then(

@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { History } from "lucide-react";
-import { api } from "../api";
-import { errorText, type Conversation, type Routine } from "../types";
-import { associatedThreads } from "./conversationSidebar";
+import type { Routine } from "../types";
 import { Modal } from "./Modal";
 import { Planet } from "./Planet";
 import { RemoteResourceMarkdown, RemoteResourceSource, remoteResourceSource } from "./remoteResources";
 import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
+import { useRemoteThreads } from "./remoteThreads";
 import { ThreadPicker } from "./ThreadBrowser";
 
 export function remoteRoutineTitle(routine: Routine) {
@@ -67,38 +66,15 @@ export function RemoteRoutineHistory({ sprite, routineId, title, onOpen, onClose
 }
 
 function RemoteRoutineThreads({ sprite, routineId, title, onOpen, onClose }: HistoryProps & { sprite: RemoteSprite }) {
-  const { hostId, spriteId } = sprite;
   const [request, setRequest] = useState<{ before?: string }>({});
-  const [threads, setThreads] = useState<Conversation[]>([]);
-  const [cursor, setCursor] = useState<string>();
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string>();
+  const { threads, workingThreadIds, cursor, loading, failure, load } = useRemoteThreads(sprite, true, routineId);
 
   useEffect(() => {
-    let active = true;
-    const { before } = request;
-    setLoading(true);
-    setFailure(undefined);
-    void api<{ conversations: Conversation[]; nextCursor?: string }>("relay_remote_threads", {
-      hostId, spriteId, routineId, before, limit: 50,
-    }).then(result => {
-      if (!active) return;
-      const owned = result.conversations.filter(thread => thread.spriteIds.includes(spriteId));
-      setThreads(previous => {
-        const joined = before ? [...previous, ...owned] : owned;
-        return associatedThreads([...new Map(joined.map(thread => [thread.id, thread])).values()], { routineId });
-      });
-      setCursor(result.nextCursor === before ? undefined : result.nextCursor);
-    }).catch(reason => {
-      if (active) setFailure(errorText(reason));
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => { active = false; };
-  }, [hostId, request, routineId, spriteId]);
+    void load(request.before);
+  }, [load, request]);
 
   return <ThreadPicker title={title} subtitle={`Remote · ${sprite.name} · ${remoteResourceSource(sprite)}`} routineHistory
-    threads={threads} loading={loading} loadError={failure} onClose={onClose}
+    threads={threads} workingThreadIds={workingThreadIds} loading={loading} loadError={failure} onClose={onClose}
     onMore={cursor ? () => setRequest({ before: cursor }) : undefined}
     onRetry={() => setRequest({ before: request.before })}
     onOpen={thread => onOpen(sprite, thread.id)} />;

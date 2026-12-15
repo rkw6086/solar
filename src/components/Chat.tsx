@@ -143,9 +143,10 @@ export function Chat({
   const approvals = data.approvals.filter((approval) =>
     running.some((task) => task.id === approval.taskId),
   );
-  const sharing = (data.sharingSpriteIds ?? []).includes(
-    conversation.leadSpriteId,
-  );
+  const sharing = data.sharingConversationId === conversation.id;
+  const sharingSpriteId = sharing
+    ? data.sharingSpriteIds?.[0] ?? conversation.leadSpriteId
+    : conversation.leadSpriteId;
   const connected = data.providers.some(
     (provider) =>
       isProviderConfigured(provider) && (teamChat ? team.some(member => member.enabled && member.model?.trim()
@@ -357,7 +358,8 @@ export function Chat({
     setSharingBusy(true);
     try {
       await action(sharing ? "stop_screen_share" : "start_screen_share", {
-        spriteId: conversation.leadSpriteId,
+        spriteId: sharingSpriteId,
+        conversationId: conversation.id,
       });
     } finally {
       setSharingBusy(false);
@@ -592,7 +594,7 @@ export function Chat({
         {sharing && (
           <div className="sharing-banner">
             <Monitor size={14} />
-            <span>Screen sharing is active for {orbit?.name}</span>
+            <span>Screen sharing is active in this thread</span>
             <button disabled={sharingBusy} onClick={() => void toggleSharing()}>
               Stop sharing
             </button>

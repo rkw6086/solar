@@ -436,6 +436,14 @@ impl Worker {
                 thread.project_id = None;
             }
         }
+        let working = self
+            .engine
+            .working_thread_ids(std::slice::from_ref(&self.sprite.id))
+            .map_err(as_error)?;
+        let active_conversations: Vec<_> = threads
+            .iter()
+            .filter(|thread| working.contains(&thread.id))
+            .collect();
         let start = if let Some(cursor) = before {
             threads
                 .iter()
@@ -453,6 +461,7 @@ impl Worker {
                 "kind": "threads",
                 "conversations": &threads[start..last],
                 "nextCursor": next_cursor,
+                "activeConversations": active_conversations,
             }),
         ))
     }

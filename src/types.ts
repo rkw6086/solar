@@ -269,6 +269,7 @@ export interface Bootstrap {
   settings: Settings;
   mcpServers?: McpServer[];
   sharingSpriteIds?: string[];
+  sharingConversationId?: string;
   desktopExpanded?: boolean;
   attentionItems?: AttentionItem[];
 }

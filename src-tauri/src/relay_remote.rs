@@ -451,6 +451,8 @@ fn sprite_directory(sessions: &BTreeMap<String, Arc<RunningRelay>>) -> Vec<Remot
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteThreads {
     conversations: Vec<Conversation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_conversations: Option<Vec<Conversation>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<String>,
 }

@@ -4,12 +4,13 @@ import { Modal } from "./Modal";
 import { associatedThreads, isRoutineRun, isTeamConversation, threadName } from "./conversationSidebar";
 import type { ThreadScope } from "./conversationSidebar";
 import type { Bootstrap, Conversation, Project } from "../types";
-import { errorText } from "../types";
+import { activeTask, errorText } from "../types";
 import { api } from "../api";
 import "./threadBrowser.css";
 
 const pageSize = 12;
 const runDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+const noWorkingThreads = new Set<string>();
 
 export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose, onChanged }: {
   data: Bootstrap;
@@ -21,17 +22,21 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
   onChanged: () => Promise<void>;
 }) {
   const threads = useMemo(() => associatedThreads(data.conversations, scope), [data.conversations, scope]);
+  const workingThreadIds = useMemo(() => new Set(data.tasks
+    .filter(task => activeTask(task) && task.status !== "queued")
+    .map(task => task.conversationId)), [data.tasks]);
   return <ThreadPicker threads={threads} projects={data.projects} routineHistory={"routineId" in scope}
-    title={title} selectedId={selectedId} onOpen={onOpen} onClose={onClose} onRename={async (threadId, name) => {
+    workingThreadIds={workingThreadIds} title={title} selectedId={selectedId} onOpen={onOpen} onClose={onClose} onRename={async (threadId, name) => {
       await api("rename_thread", { conversationId: threadId, title: name });
       await onChanged();
     }} />;
 }
 
-export function ThreadPicker({ threads, projects, routineHistory = false, title, subtitle, selectedId, onOpen, onClose, onRename,
+export function ThreadPicker({ threads, projects, workingThreadIds = noWorkingThreads, routineHistory = false, title, subtitle, selectedId, onOpen, onClose, onRename,
   loading, loadError, onMore, onRetry }: {
   threads: Conversation[];
   projects?: Project[];
+  workingThreadIds?: ReadonlySet<string>;
   routineHistory?: boolean;
   title: string;
   subtitle?: string;
@@ -53,11 +58,15 @@ export function ThreadPicker({ threads, projects, routineHistory = false, title,
   const search = query.trim().toLocaleLowerCase();
   const main = routineHistory ? undefined : threads.find(thread => thread.mainThread);
   const matches = useMemo(() => threads.filter(thread => thread.id !== main?.id &&
-    (!search || thread.title.toLocaleLowerCase().includes(search))), [main?.id, search, threads]);
+    (!search || thread.title.toLocaleLowerCase().includes(search))).sort((left, right) =>
+    Number(workingThreadIds.has(right.id)) - Number(workingThreadIds.has(left.id))), [main?.id, search, threads, workingThreadIds]);
   const lastPage = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
   const currentPage = Math.min(lastPage, page);
   const start = currentPage * pageSize;
   const visible = matches.slice(start, start + pageSize);
+  const firstIdle = visible.findIndex(thread => !workingThreadIds.has(thread.id));
+  const mainIndex = main && workingThreadIds.has(main.id) ? 0 : firstIdle < 0 ? visible.length : firstIdle;
+  const rows = main ? [...visible.slice(0, mainIndex), main, ...visible.slice(mainIndex)] : visible;
 
   async function rename(threadId: string) {
     setSaving(true);
@@ -78,7 +87,8 @@ export function ThreadPicker({ threads, projects, routineHistory = false, title,
         <input type="search" placeholder="Search by title" disabled={saving} value={query} onChange={event => { setEditingId(null); setError(""); setQuery(event.target.value); setPage(0); }} />
       </label>}
       {!main && !visible.length && !loading && !loadError && <p className="muted">{search ? "No threads match your search." : routineHistory ? "No linked runs yet." : "No threads yet."}</p>}
-      <ul className="thread-browser-list">{(main ? [main, ...visible] : visible).map(thread => {
+      <ul className="thread-browser-list">{rows.map(thread => {
+        const working = workingThreadIds.has(thread.id);
         const isRun = isRoutineRun(thread);
         const group = isTeamConversation(thread);
         const project = projects?.find(item => item.id === thread.projectId);
@@ -96,9 +106,9 @@ export function ThreadPicker({ threads, projects, routineHistory = false, title,
             onClick={() => { setEditingId(null); setError(""); }}><X size={16} /></button>
         </form></li>;
         return <li key={thread.id} className={thread.mainThread ? "thread-pinned" : undefined}><button type="button" className="thread-choice" disabled={saving} aria-current={selectedId === thread.id ? "page" : undefined} onClick={() => onOpen(thread)}>
-          <Icon size={17} aria-hidden="true" />
+          {working ? <LoaderCircle className="thread-working-icon spin" size={17} aria-hidden="true" /> : <Icon size={17} aria-hidden="true" />}
           <span><strong>{thread.title || "Untitled thread"}</strong>
-            <small>{[kind, project?.name, thread.mainThread ? "" : when].filter(Boolean).join(" · ")}</small>
+            <small>{[working ? "Working" : "", kind, project?.name, thread.mainThread ? "" : when].filter(Boolean).join(" · ")}</small>
           </span>
           <ChevronRight size={16} aria-hidden="true" />
         </button>{onRename && !thread.mainThread && <button type="button" className="icon-button" disabled={saving}

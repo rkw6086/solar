@@ -1,5 +1,7 @@
 use crate::{engine::Engine, model::Task};
-use std::{sync::Arc, time::Duration};
+#[cfg(feature = "desktop")]
+use std::sync::Arc;
+use std::time::Duration;
 
 struct ResetGuard<'a> {
     engine: &'a Engine,
@@ -60,18 +62,13 @@ impl Engine {
         })
         .await
         .map_err(|_| "The Sprite is still stopping. Try again in a moment.")??;
-        let lock = self
-            .orbit_locks
-            .lock()
-            .map_err(|_| "Sprite lock unavailable")?
-            .entry(sprite_id.into())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
-        let _orbit = tokio::time::timeout(Duration::from_secs(10), lock.lock_owned())
+        let lock = self.sprite_lifecycle(sprite_id)?;
+        let _orbit = tokio::time::timeout(Duration::from_secs(10), lock.write_owned())
             .await
             .map_err(|_| "The Sprite is busy. Stop its work and try again.")?;
         self.ensure_running()?;
         self.orbit(sprite_id)?;
+        self.stop_sprite_screen_share(sprite_id).await?;
         let private_chats: Vec<String> = self
             .store
             .list::<crate::model::Conversation>("conversations")?

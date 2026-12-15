@@ -39,12 +39,16 @@ impl Recipient {
 }
 
 impl ChatSchedule {
-    pub(super) fn busy(&self, sprite_id: &str) -> bool {
-        self.queues.contains_key(sprite_id) || self.workers.values().any(|id| id == sprite_id)
+    pub(super) fn sprite_working(&self, sprite_id: &str) -> bool {
+        self.workers.values().any(|id| id == sprite_id)
+    }
+
+    pub(super) fn thread_busy(&self, conversation_id: &str) -> bool {
+        self.queues.contains_key(conversation_id)
     }
 
     pub(super) fn enqueue(&mut self, task: &Task, ready: bool) {
-        let queue = self.queues.entry(task.sprite_id.clone()).or_default();
+        let queue = self.queues.entry(task.conversation_id.clone()).or_default();
         let (tx, _) = watch::channel(queue.is_empty());
         queue.push_back((task.id.clone(), tx));
         if ready {
@@ -90,7 +94,7 @@ impl ChatSchedule {
 
     pub(super) fn admission(&self, task: &Task) -> Option<watch::Receiver<bool>> {
         self.queues
-            .get(&task.sprite_id)?
+            .get(&task.conversation_id)?
             .iter()
             .find(|(id, _)| id == &task.id)
             .map(|(_, ready)| ready.subscribe())
@@ -154,12 +158,12 @@ impl ChatSchedule {
     pub(super) fn finish(&mut self, task: &Task) {
         self.close(task);
         self.workers.remove(&task.id);
-        if let Some(queue) = self.queues.get_mut(&task.sprite_id) {
+        if let Some(queue) = self.queues.get_mut(&task.conversation_id) {
             queue.retain(|(id, _)| id != &task.id);
             if let Some((_, head)) = queue.front() {
                 head.send_replace(true);
             } else {
-                self.queues.remove(&task.sprite_id);
+                self.queues.remove(&task.conversation_id);
             }
         }
         if let Some(queue) = self.teams.get_mut(&task.conversation_id) {
@@ -256,17 +260,24 @@ mod tests {
     fn busy_chat_cancelled_middle_ticket_does_not_release_the_tail_early() {
         let mut schedule = ChatSchedule::default();
         let a = task("first", "a");
-        let b = task("second", "b");
-        let c = task("third", "c");
+        let b = task("second", "a");
+        let c = task("third", "a");
+        let other = task("separate", "child");
         schedule.enqueue(&a, true);
         schedule.enqueue(&b, false);
         schedule.enqueue(&c, false);
+        schedule.enqueue(&other, true);
+        assert!(*schedule.admission(&other).unwrap().borrow());
+        assert!(schedule.sprite_working("sprite"));
         assert!(!*schedule.admission(&c).unwrap().borrow());
         schedule.finish(&b);
         assert!(!*schedule.admission(&c).unwrap().borrow());
         schedule.finish(&a);
         assert!(*schedule.admission(&c).unwrap().borrow());
         schedule.finish(&c);
-        assert!(!schedule.busy("sprite"));
+        assert!(!schedule.thread_busy("a"));
+        assert!(schedule.thread_busy("child"));
+        schedule.finish(&other);
+        assert!(!schedule.sprite_working("sprite"));
     }
 }

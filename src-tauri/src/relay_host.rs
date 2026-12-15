@@ -698,6 +698,25 @@ impl RelayHost {
                 thread.project_id = None;
             }
         }
+        let sprite_ids = match target.team {
+            Some(team) => team.sprite_ids.as_slice(),
+            None => std::slice::from_ref(&target.sprite.id),
+        };
+        let working = self.engine.working_thread_ids(sprite_ids)?;
+        // Keep the history cursor stable as work starts and finishes. Include
+        // working rows even if their history pages have not been requested.
+        let mut active_team = target
+            .team
+            .filter(|team| working.contains(&team.id))
+            .cloned();
+        if let Some(team) = &mut active_team {
+            team.project_id = None;
+        }
+        let active_conversations: Vec<_> = threads
+            .iter()
+            .filter(|thread| working.contains(&thread.id))
+            .chain(active_team.as_ref())
+            .collect();
         let start = if let Some(cursor) = before {
             threads
                 .iter()
@@ -717,6 +736,7 @@ impl RelayHost {
             json!({
                 "kind": "threads", "spriteId": target.id(),
                 "conversations": &threads[start..last], "nextCursor": next_cursor,
+                "activeConversations": active_conversations,
             }),
         ))
     }
@@ -993,6 +1013,138 @@ mod tests {
             y: None,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn relay_thread_pages_project_working_rows_within_scope_and_keep_history_cursors() {
+        use crate::model::Routine;
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().to_owned()).unwrap();
+        let alpha = engine.save_orbit(sprite("alpha")).unwrap();
+        let beta = engine.save_orbit(sprite("beta")).unwrap();
+        let alpha_main = engine.open_main_thread(&alpha.id).unwrap();
+        let beta_main = engine.open_main_thread(&beta.id).unwrap();
+        engine
+            .store
+            .put(
+                "routines",
+                "report",
+                &Routine {
+                    id: "report".into(),
+                    title: "Report".into(),
+                    cron: "0 9 * * *".into(),
+                    sprite_id: alpha.id.clone(),
+                    prompt: "Prepare the report".into(),
+                    interval_minutes: 1,
+                    enabled: true,
+                    project_id: None,
+                    trigger: "cron".into(),
+                    last_run_at: None,
+                    observed_signature: None,
+                },
+            )
+            .unwrap();
+        let mut report = engine
+            .create_conversation_with_routine(
+                vec![alpha.id.clone()],
+                alpha.id.clone(),
+                "Report run".into(),
+                None,
+                Some("report".into()),
+            )
+            .unwrap();
+        report.project_id = Some("host-only-project".into());
+        engine
+            .store
+            .put("conversations", &report.id, &report)
+            .unwrap();
+        let mut private_child = report.clone();
+        private_child.id = "private-child".into();
+        private_child.parent_conversation_id = Some(beta_main.id.clone());
+        engine
+            .store
+            .put("conversations", &private_child.id, &private_child)
+            .unwrap();
+        let team = engine
+            .create_team(
+                vec![alpha.id.clone(), beta.id.clone()],
+                alpha.id.clone(),
+                "Team",
+                "Prepare reports",
+                None,
+            )
+            .unwrap();
+        for (id, thread, sprite_id, status) in [
+            ("queued", &alpha_main, &alpha.id, "queued"),
+            ("routine", &report, &alpha.id, "running"),
+            ("private-child", &private_child, &alpha.id, "running"),
+            ("unshared", &beta_main, &beta.id, "running"),
+            ("team", &team, &beta.id, "waiting"),
+        ] {
+            engine
+                .store
+                .put(
+                    "tasks",
+                    id,
+                    &Task {
+                        id: id.into(),
+                        conversation_id: thread.id.clone(),
+                        sprite_id: sprite_id.clone(),
+                        status: status.into(),
+                        summary: String::new(),
+                        error: None,
+                        created_at: now(),
+                        user_message_id: None,
+                        can_resume: false,
+                        resumed_from_task_id: None,
+                        automatic_resume: false,
+                    },
+                )
+                .unwrap();
+        }
+        let host = RelayHost::new(engine.clone());
+        let target = Target {
+            sprite: &alpha,
+            team: None,
+        };
+        let page = |target, before, routine| {
+            let Payload::State { details, .. } = host
+                .thread_page(target, "threads", before, Some(1), routine)
+                .unwrap()
+            else {
+                panic!("expected thread state");
+            };
+            details
+        };
+        let first = page(target, None, None);
+        assert_eq!(first["conversations"][0]["id"], alpha_main.id);
+        assert_eq!(first["nextCursor"], alpha_main.id);
+        assert_eq!(first["activeConversations"], json!([report]));
+        let routine = page(target, None, Some("report"));
+        assert_eq!(routine["activeConversations"].as_array().unwrap().len(), 1);
+        assert_eq!(routine["activeConversations"][0]["id"], report.id);
+        assert!(routine["activeConversations"][0]["projectId"].is_null());
+        let team_page = page(
+            Target {
+                sprite: &alpha,
+                team: Some(&team),
+            },
+            None,
+            None,
+        );
+        assert_eq!(team_page["conversations"], json!([]));
+        assert_eq!(team_page["activeConversations"], json!([team]));
+        let mut finished = engine.task("routine").unwrap().unwrap();
+        finished.status = "completed".into();
+        engine.store.put("tasks", &finished.id, &finished).unwrap();
+        let recent = engine.store.recent_tasks(1).unwrap();
+        assert_eq!(recent.len(), 4);
+        assert!(recent.iter().any(|task| task.id == "team"));
+        let second = page(target, Some(&alpha_main.id), None);
+        assert_eq!(second["conversations"], json!([report]));
+        assert_eq!(second["activeConversations"], json!([]));
+        assert!(second["nextCursor"].is_null());
     }
 
     #[test]

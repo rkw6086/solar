@@ -24,7 +24,7 @@ const threadChoice = (title: string) => [...document.querySelectorAll<HTMLButton
 
 async function run() {
   const calls: {command:string;args:Record<string,unknown>}[] = [];
-  let paired = false, online = true, approvals = true, serial = 0;
+  let paired = false, online = true, approvals = true, serial = 0, threadWorking = true;
   const at = "2026-12-10T11:00:00.000Z";
   const code = "<b>Plain & safe</b>";
   const projectPatch = `@@ -1 +1 @@\n-old line\n+<b data-untrusted>${"new line ".repeat(120)}</b>\n`;
@@ -69,8 +69,9 @@ async function run() {
       if (command === "relay_remote_threads") {
         const thread = {spriteIds:["same/id"],leadSpriteId:"same/id",createdAt:at};
         if (args.routineId === "report") return {conversations:[{...thread,id:"night",title:"Latest report run",routineId:"report",routineRun:true}]};
-        return args.before === "day" ? {conversations:[{...thread,id:"night",title:"Nightly report",routineRun:true}]}
-          : {conversations:[{...thread,id:"main-thread",title:"Nova",mainThread:true},{...thread,id:"day",title:"Daily review"}],nextCursor:"day"};
+        const activeConversations = threadWorking ? [{...thread,id:"active-task",title:"Older task thread",parentConversationId:"main-thread"}] : [];
+        return args.before === "day" ? {conversations:[{...thread,id:"night",title:"Nightly report",routineRun:true}],activeConversations}
+          : {conversations:[{...thread,id:"main-thread",title:"Nova",mainThread:true},{...thread,id:"day",title:"Daily review"}],nextCursor:"day",activeConversations};
       }
       if (command === "relay_remote_history") { const id = args.conversationId || "main-thread";
         return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
@@ -127,6 +128,9 @@ async function run() {
   const picker=await wait(dialog,"The thread picker did not reopen after Back");
   const main=await wait(()=>threadChoice("Nova"),"The main thread was not listed");
   expect(main.closest("li")?.matches(".thread-pinned") && main.getAttribute("aria-current")==="page","The main thread was not pinned and marked active");
+  const active=threadChoice("Older task thread");
+  expect(active===picker.querySelector(".thread-choice") && active?.querySelector(".thread-working-icon") && active.textContent.includes("Working"),
+    "A working task outside the history page did not appear above the idle main thread with a spinner");
   expect(!button("Rename Daily review"),"The remote thread picker offered a local rename action");
   click(await wait(()=>{
     const more=button("More threads");
@@ -135,6 +139,10 @@ async function run() {
   const night=await wait(()=>threadChoice("Nightly report"),"The next Relay page did not show its thread");
   expect(night.textContent.includes("Routine run"),"The remote routine lost its thread type");
   expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.before==="day" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Pagination lost the Relay cursor or Sprite scope");
+  threadWorking=false;
+  emit("solar://relay-remote-updated", {hostId:"office",spriteId:"same/id"});
+  await wait(()=>!threadChoice("Older task thread") && threadChoice("Nightly report") && picker.querySelector(".thread-choice")===main,
+    "Completing a working thread did not restore the main thread to the top while retaining loaded history");
   const search=picker.querySelector<HTMLInputElement>('input[type="search"]')!;
   setInput(search,"NIGHT");
   expect(threadChoice("Nightly report") && threadChoice("Nova") && !threadChoice("Daily review"),"The shared search did not filter remote threads and keep the main thread pinned");

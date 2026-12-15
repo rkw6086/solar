@@ -623,13 +623,23 @@ async fn start_screen_share(
     window: tauri::WebviewWindow,
     engine: AppState<'_>,
     sprite_id: String,
+    conversation_id: String,
 ) -> Result<(), String> {
+    crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
     let _popup = crate::desktop_popup::hold(&window);
-    engine.start_screen_share(&sprite_id).await
+    engine
+        .start_screen_share(&sprite_id, &conversation_id)
+        .await
 }
 #[tauri::command]
-async fn stop_screen_share(engine: AppState<'_>, sprite_id: String) -> Result<(), String> {
-    engine.stop_screen_share(&sprite_id).await
+async fn stop_screen_share(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    sprite_id: String,
+    conversation_id: String,
+) -> Result<(), String> {
+    crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
+    engine.stop_screen_share(&sprite_id, &conversation_id).await
 }
 #[tauri::command]
 async fn save_mcp_server(

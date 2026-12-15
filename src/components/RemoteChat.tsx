@@ -16,6 +16,7 @@ import { TeamObjective } from "./TeamObjective";
 import { useTeamMentions } from "./TeamMentions";
 import { ThreadPicker } from "./ThreadBrowser";
 import { ThreadTasksPopover } from "./ThreadTasks";
+import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import "./remoteSprites.css";
 
@@ -44,13 +45,8 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpe
   const selectedThread = mobile ? mobile.threadId : desktopThread;
   const [checklist, setChecklist] = useState<{ threadId?: string; items: ThreadTask[]; itemsJson: string }>();
   const [browsing, setBrowsing] = useState(false);
-  const [threads, setThreads] = useState<Conversation[]>([]);
-  const [cursor, setCursor] = useState<string>();
-  const [threadsBusy, setThreadsBusy] = useState(false);
-  const [threadError, setThreadError] = useState("");
+  const { threads, workingThreadIds, cursor, loading: threadsBusy, failure: threadError, load: loadThreads } = useRemoteThreads(sprite, browsing);
   const closePicker = useMobileDialogHistory(browsing && !!mobile, () => setBrowsing(false));
-  const threadReading = useRef(false);
-  const host = useMemo(() => ({ hostId: sprite.hostId, spriteId: sprite.spriteId }), [sprite.hostId, sprite.spriteId]);
   const thread = threads.find(item => item.id === selectedThread);
   const isTeam = sprite.kind === "team";
   const title = thread?.title || (selectedThread && mobile ? `${sprite.name} thread` : sprite.name);
@@ -66,29 +62,13 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpe
   // Older hosts and shared Teams do not always return a main thread row.
   const pinned = threads.find(item => item.mainThread);
   const defaultThread: Conversation = {
-    id: "", title: sprite.name, spriteIds: sprite.spriteIds ?? [sprite.spriteId],
+    id: isTeam ? sprite.spriteId : "", title: sprite.name, spriteIds: sprite.spriteIds ?? [sprite.spriteId],
     leadSpriteId: sprite.spriteId, createdAt: "", mainThread: true,
   };
   const teammates = (thread?.spriteIds ?? sprite.spriteIds ?? []).filter(id => id !== sprite.spriteId)
     .map(id => hostSprites.find(member => member.spriteId === id)).filter(member => member !== undefined);
   const team = isTeam && teammates.length ? teammates : [sprite, ...teammates];
 
-  const loadThreads = useCallback(async (before?: string) => {
-    if (threadReading.current) return;
-    threadReading.current = true;
-    setThreadsBusy(true);
-    setThreadError("");
-    try {
-      const result = await api<{ conversations: Conversation[]; nextCursor?: string }>("relay_remote_threads", { ...host, before, limit: 50 });
-      setThreads(items => before ? [...items, ...result.conversations.filter(thread => !items.some(item => item.id === thread.id))] : result.conversations);
-      setCursor(result.nextCursor);
-    } catch (failure) {
-      setThreadError(errorText(failure));
-    } finally {
-      threadReading.current = false;
-      setThreadsBusy(false);
-    }
-  }, [host]);
   const restoredThread = useRef<string>(undefined);
   useEffect(() => {
     if (!selectedThread || !sprite.online || threads.some(row => row.id === selectedThread)
@@ -131,8 +111,9 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpe
       <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
     {isTeam && <TeamObjective objective={sprite.objective} />}
-    {browsing && <ThreadPicker title={`${sprite.name}’s threads`} threads={pinned ? threads : [defaultThread, ...threads]}
-      selectedId={selectedThread ?? pinned?.id ?? ""} loading={threadsBusy} loadError={threadError}
+    {browsing && <ThreadPicker title={`${sprite.name}’s threads`}
+      threads={pinned ? threads : [defaultThread, ...threads.filter(row => row.id !== defaultThread.id)]}
+      workingThreadIds={workingThreadIds} selectedId={selectedThread ?? pinned?.id ?? defaultThread.id} loading={threadsBusy} loadError={threadError}
       onMore={sprite.online && cursor ? () => void loadThreads(cursor) : undefined}
       onRetry={sprite.online ? () => void loadThreads() : undefined} onClose={() => closePicker()}
       onOpen={row => closePicker(() => selectThread(row.mainThread ? undefined : row.id))} />}

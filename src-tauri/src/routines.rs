@@ -266,44 +266,7 @@ impl Engine {
                 if engine.ensure_running().is_err() {
                     continue;
                 }
-                let has_sharing = engine
-                    .sharing
-                    .lock()
-                    .map(|s| !s.is_empty())
-                    .unwrap_or(false);
-                if !has_sharing {
-                    continue;
-                }
-                let context = solar_tools::ToolContext {
-                    local_access: solar_tools::LocalAccess::UserAccount,
-                    sprite_id: String::new(),
-                    data_directory: engine.data_dir.clone(),
-                    workspace: engine.data_dir.clone(),
-                    allowed_roots: Vec::new(),
-                    mounts: Vec::new(),
-                    denied_roots: vec![],
-                    allow_host_execution: false,
-                    screen_share_allowed: false,
-                    cancellation: Default::default(),
-                    progress: None,
-                };
-                if let Ok(Ok(output)) = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    engine
-                        .tools
-                        .execute("native_permissions", serde_json::json!({}), &context),
-                )
-                .await
-                    && serde_json::from_str::<serde_json::Value>(&output.content)
-                        .ok()
-                        .and_then(|v| v["sharing"].as_bool())
-                        == Some(false)
-                {
-                    if let Ok(mut sharing) = engine.sharing.lock() {
-                        sharing.clear();
-                    }
-                    engine.changed();
-                }
+                engine.poll_screen_share().await;
             }
         });
         Ok(())

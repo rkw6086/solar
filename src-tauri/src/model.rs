@@ -411,6 +411,8 @@ pub struct Bootstrap {
     pub settings: Settings,
     pub mcp_servers: Vec<McpServer>,
     pub sharing_sprite_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sharing_conversation_id: Option<String>,
     pub desktop_expanded: bool,
     pub attention_items: Vec<AttentionItem>,
 }

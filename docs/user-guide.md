@@ -104,7 +104,7 @@ If setup discovers familiar configuration folders such as `.config` or `.kube`, 
 
 The left sidebar has **Direct messages** above **Teams**. Its main list scrolls while **Connections** and **Settings** stay available at the bottom.
 
-- Select a Sprite under Direct messages to open its main chat. It carries the Sprite’s name and stays first in **Threads**. Select the Sprite again to return there from another thread.
+- Select a Sprite under Direct messages to open its main chat. It carries the Sprite’s name and stays pinned among idle threads. Working threads appear first in **Threads** with a spinner. Select the Sprite again to return to its main chat.
 - Select a team to reopen its conversation.
 - Choose **New team** below the team list. Name it, describe the objective, and select at least two enabled Sprites, including a lead. You can also choose a shared project.
 - Open **Team settings** in the chat header to edit the name, objective, and members. The team’s Sprites can update its objective as work progresses, and new members see it when they start work.
@@ -132,7 +132,7 @@ You can reopen the full transcript of any retained thread, including routine run
 
 Choose **Settings → Work and connections → Messages sent while working**. The setting applies to messages you send from the main window and the desktop chat widget.
 
-- **Queue** (default) is useful for another job. For example, send “Draft the release notes” while the Sprite is testing. It will start a separate run when its earlier work finishes. Queued messages run in the order you send them.
+- **Queue** (default) starts a separate run after the current work in the same thread. Queued messages run in the order you send them. Messages in other threads can start independently, subject to Solar’s model concurrency limit.
 - **Steer** is useful for a correction. Send “Focus on the Windows tests first” in the same thread, and the Sprite will use it at its next safe step. A tool already running can finish. Steering keeps completed work, follows the usual approval rules, and uses the current run’s remaining turns.
 
 You can include attachments in either mode. Messages already queued keep their place if you switch modes. The chat confirms how Solar handled your message. **Stop** remains available separately.

@@ -12,6 +12,7 @@
 }
 .thread-choice:hover, .thread-choice[aria-current] { background: #313636; }
 .thread-choice > svg { color: #a7b5b6; flex-shrink: 0; }
+.thread-choice > .thread-working-icon { color: #f3bd73; }
 .thread-choice > span { flex: 1; min-width: 0; }
 .thread-choice strong, .thread-choice small { display: block; overflow-wrap: anywhere; }
 .thread-choice strong { font-size: 13px; font-weight: 550; }

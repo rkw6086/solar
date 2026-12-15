@@ -559,11 +559,21 @@ impl Store {
             .collect()
     }
 
+    /// Include long-running turns even when newer tasks fill the history window.
     pub fn recent_tasks(&self, limit: usize) -> Result<Vec<Task>, String> {
         let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let mut statement = state.main.prepare(
-            "SELECT data FROM documents WHERE kind='tasks' ORDER BY updated_at DESC,id LIMIT ?1",
-        ).map_err(|e| e.to_string())?;
+        let mut statement = state
+            .main
+            .prepare(
+                "WITH recent AS (
+               SELECT id FROM documents WHERE kind='tasks'
+               AND json_extract(data,'$.status') NOT IN ('running','waiting')
+               ORDER BY updated_at DESC,id LIMIT ?1
+             ) SELECT data FROM documents WHERE kind='tasks'
+             AND (json_extract(data,'$.status') IN ('running','waiting') OR id IN (SELECT id FROM recent))
+             ORDER BY updated_at DESC,id",
+            )
+            .map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([limit], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
@@ -571,6 +581,28 @@ impl Store {
             serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
         })
         .collect()
+    }
+
+    pub(crate) fn working_thread_ids(
+        &self,
+        sprite_ids: &[String],
+    ) -> Result<HashSet<String>, String> {
+        let sprite_ids = serde_json::to_string(sprite_ids).map_err(|error| error.to_string())?;
+        let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        let mut statement = state
+            .main
+            .prepare(
+                "SELECT DISTINCT json_extract(data,'$.conversationId') FROM documents
+             WHERE kind='tasks' AND json_extract(data,'$.status') IN ('running','waiting')
+             AND json_type(data,'$.conversationId')='text'
+             AND json_extract(data,'$.spriteId') IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([sprite_ids], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn recent_sprite_thread_tasks(

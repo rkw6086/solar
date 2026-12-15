@@ -32,11 +32,6 @@ mod team_context;
 #[path = "thread_tools.rs"]
 mod thread_tools;
 
-enum SpriteRunLock {
-    Queue,
-    TrySpecialist,
-    HeldByParent,
-}
 use crate::store::ModelContext;
 use run_context::{CompactionAttempt, ContextProgress};
 
@@ -830,21 +825,11 @@ impl Engine {
             (ready.unwrap_or(&responders[0]).clone(), busy)
         } else {
             let orbit = self.orbit(&conversation.lead_sprite_id)?;
-            if self
-                .resetting_orbits
-                .lock()
-                .map_err(|_| "Sprite reset state unavailable")?
-                .contains(&orbit.id)
-            {
-                return Err(
-                    "This Sprite is clearing its conversations and memory. Try again in a moment."
-                        .into(),
-                );
-            }
+            self.ensure_sprite_accepts_work(&orbit.id)?;
             if !orbit.enabled {
                 return Err("This Sprite is disabled".into());
             }
-            let busy = schedule.busy(&orbit.id);
+            let busy = schedule.thread_busy(conversation_id);
             (orbit, busy)
         };
         let task = Task {
@@ -1016,17 +1001,27 @@ impl Engine {
             .resetting_orbits
             .lock()
             .map_err(|_| "Sprite reset state unavailable")?;
-        let locks = self
-            .orbit_locks
+        // Prefer a Sprite that is idle across the roster. Activity in a different
+        // thread is a preference, not a reason to hold a ready Team turn.
+        Ok(responders
+            .iter()
+            .filter(|sprite| !resetting.contains(&sprite.id))
+            .min_by_key(|sprite| schedule.sprite_working(&sprite.id)))
+    }
+
+    fn ensure_sprite_accepts_work(&self, sprite_id: &str) -> Result<(), String> {
+        if self
+            .resetting_orbits
             .lock()
-            .map_err(|_| "Sprite lock unavailable")?;
-        Ok(responders.iter().find(|sprite| {
-            !resetting.contains(&sprite.id)
-                && !schedule.busy(&sprite.id)
-                && locks
-                    .get(&sprite.id)
-                    .is_none_or(|lock| lock.try_lock().is_ok())
-        }))
+            .map_err(|_| "Sprite reset state unavailable")?
+            .contains(sprite_id)
+        {
+            return Err(
+                "This Sprite is clearing its conversations and memory. Try again in a moment."
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     async fn admit_team_turn(
@@ -1041,6 +1036,8 @@ impl Engine {
             .availability();
         loop {
             {
+                // Resolve the recorded owner before a concurrent Sprite reset can snapshot its tasks.
+                let _active = self.active.lock().map_err(|_| "Task lock unavailable")?;
                 let mut schedule = self
                     .chat_schedule
                     .lock()
@@ -1240,7 +1237,7 @@ impl Engine {
                     .available_team_responder(&schedule, &responders)?
                     .is_some()
         } else {
-            !schedule.busy(&task.sprite_id)
+            !schedule.thread_busy(&conversation.id)
         };
         self.store.put("tasks", &task.id, &task)?;
         if let Err(error) = self.store.save_resume_input(&message) {
@@ -1431,14 +1428,9 @@ impl Engine {
         Ok((context, pending_prompt))
     }
 
-    fn run_agent(self: Arc<Self>, ctx: RunContext) -> BoxFuture<'static, Result<String, String>> {
-        self.run_agent_locked(ctx, SpriteRunLock::Queue)
-    }
-
-    fn run_agent_locked(
+    fn run_agent(
         self: Arc<Self>,
         mut ctx: RunContext,
-        mode: SpriteRunLock,
     ) -> BoxFuture<'static, Result<String, String>> {
         Box::pin(async move {
             let started = Instant::now();
@@ -1451,26 +1443,24 @@ impl Engine {
                 if ctx.conversation.is_team() && ctx.user_message_id.is_some() {
                     self.admit_team_turn(&mut ctx, &mut cleanup).await?;
                 }
-                let admission = self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.admission(&ctx.task);
-                if let Some(mut ready) = admission {
+                if ctx.user_message_id.is_some() {
+                    let mut ready = self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?
+                        .admission(&ctx.task).ok_or("The thread's chat queue is unavailable")?;
                     tokio::select! {
                         biased;
                         _ = ctx.token.cancelled() => return Err("Cancelled".into()),
                         open = ready.wait_for(|ready| *ready) => { open.map_err(|_| "Chat queue closed")?; },
                     }
                 }
-                let lock = self.orbit_locks.lock().map_err(|_| "Sprite lock unavailable")?.entry(ctx.task.sprite_id.clone())
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
-                let _guard = match mode {
-                    SpriteRunLock::Queue => Some(tokio::select! { _ = ctx.token.cancelled() => return Err("Cancelled".into()), guard = lock.lock_owned() => guard }),
-                    SpriteRunLock::TrySpecialist => Some(lock.try_lock_owned().map_err(|_| "That Sprite is busy. Try a different specialist or continue without it.".to_owned())?),
-                    SpriteRunLock::HeldByParent => None,
+                let lifecycle = self.sprite_lifecycle(&ctx.task.sprite_id)?;
+                let _guard = tokio::select! {
+                    biased;
+                    _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                    guard = lifecycle.read_owned() => guard,
                 };
                 self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.activate(&ctx.task,
                     ctx.user_message_id.is_some() && ctx.conversation.permits_responder(&ctx.task.sprite_id));
-                if self.resetting_orbits.lock().map_err(|_| "Sprite reset state unavailable")?.contains(&ctx.task.sprite_id) {
-                    return Err("This Sprite is clearing its conversations and memory. Try again in a moment.".into());
-                }
+                self.ensure_sprite_accepts_work(&ctx.task.sprite_id)?;
                 ctx.task.status = "running".into();
                 if let Some(user_id) = &ctx.user_message_id {
                     let (saved, pending_prompt) =
@@ -1503,10 +1493,9 @@ impl Engine {
                     "origin_sprite_id": ctx.origin,
                 }));
                 let result = self.clone().drive_run(&mut ctx).await;
-                // A cancelled queued send never owned the Sprite's screen session.
-                // Finish this run's sharing while still holding its execution lock.
-                if matches!(mode, SpriteRunLock::Queue) {
-                    let _ = self.stop_screen_share(&ctx.task.sprite_id).await;
+                // Inline Team helpers use the parent's turn and don't end its screen share.
+                if ctx.user_message_id.is_some() {
+                    let _ = self.finish_screen_share(&ctx.conversation.id).await;
                 }
                 result
             }.await;
@@ -3196,47 +3185,46 @@ impl Engine {
                     resumed_from_task_id: None,
                     automatic_resume: false,
                 };
-                self.update_task(&task)?;
-                self.message(
-                    &ctx.conversation.id,
-                    Some(ctx.task.sprite_id.clone()),
-                    "system",
-                    format!("Asked {} to help: {}", child.name, prompt),
-                )?;
                 let token = ctx.token.child_token();
-                self.active
-                    .lock()
-                    .map_err(|_| "Task lock unavailable")?
-                    .insert(task.id.clone(), token.clone());
+                {
+                    let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+                    self.ensure_sprite_accepts_work(target)?;
+                    if token.is_cancelled() {
+                        return Err("Cancelled".into());
+                    }
+                    self.store.put("tasks", &task.id, &task)?;
+                    if let Err(error) = self.message(
+                        &ctx.conversation.id,
+                        Some(ctx.task.sprite_id.clone()),
+                        "system",
+                        format!("Asked {} to help: {}", child.name, prompt),
+                    ) {
+                        self.store.remove("tasks", &task.id)?;
+                        return Err(error);
+                    }
+                    active.insert(task.id.clone(), token.clone());
+                    self.publish_task(&task);
+                }
                 let mut ancestry = ctx.ancestry.clone();
                 ancestry.push(target.into());
-                let task_id = task.id.clone();
                 let result = self
                     .clone()
-                    .run_agent_locked(
-                        RunContext {
-                            task,
-                            conversation: ctx.conversation.clone(),
-                            origin: ctx.origin.clone(),
-                            ancestry,
-                            history: vec![ConversationMessage {
-                                role: MessageRole::User,
-                                content: MessageContent::Text(prompt.into()),
-                            }],
-                            pending_prompt: None,
-                            token,
-                            user_message_id: None,
-                            progress: Default::default(),
-                            model_origin: None,
-                        },
-                        SpriteRunLock::TrySpecialist,
-                    )
+                    .run_agent(RunContext {
+                        task,
+                        conversation: ctx.conversation.clone(),
+                        origin: ctx.origin.clone(),
+                        ancestry,
+                        history: vec![ConversationMessage {
+                            role: MessageRole::User,
+                            content: MessageContent::Text(prompt.into()),
+                        }],
+                        pending_prompt: None,
+                        token,
+                        user_message_id: None,
+                        progress: Default::default(),
+                        model_origin: None,
+                    })
                     .await;
-                let _ = self.stop_screen_share(target).await;
-                self.active
-                    .lock()
-                    .map_err(|_| "Task lock unavailable")?
-                    .remove(&task_id);
                 output(result?)
             }
             "memory_search" => {
@@ -3300,11 +3288,16 @@ impl Engine {
                     })
                     .collect();
                 let roots = vec![workspace.clone()];
-                let sharing = self
-                    .sharing
-                    .lock()
-                    .map_err(|_| "Sharing lock unavailable")?
-                    .contains(&orbit.id);
+                let _screen_share_gate =
+                    if call.name == "screen_capture" || call.name.starts_with("computer_") {
+                        Some(tokio::select! {
+                            _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                            guard = self.screen_share_gate.lock() => guard,
+                        })
+                    } else {
+                        None
+                    };
+                let sharing = self.screen_share_active(&orbit.id, &ctx.conversation.id)?;
                 let denied = self.protected_tool_roots(ctx)?;
                 let context = ToolContext {
                     local_access: if self.headless {
@@ -4778,20 +4771,20 @@ mod tests {
                 .is_err()
         );
 
-        let lead = Arc::new(tokio::sync::Mutex::new(()));
-        let reviewer = Arc::new(tokio::sync::Mutex::new(()));
-        let lead_busy = lead.clone().lock_owned().await;
-        let reviewer_busy = reviewer.clone().lock_owned().await;
-        engine
-            .orbit_locks
-            .lock()
-            .unwrap()
-            .extend([("assistant".into(), lead), ("reviewer".into(), reviewer)]);
+        let lead_thread = engine.open_main_thread("assistant").unwrap();
+        let lead_work = engine
+            .submit_chat_message(&lead_thread.id, "Independent work".into(), vec![])
+            .unwrap();
+        let (_lead_chat_connection, _) =
+            tokio::time::timeout(Duration::from_secs(6), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
 
         let first = engine
             .submit_chat_message(&team.id, "Review the changes".into(), vec![])
             .unwrap();
-        assert_eq!(first.delivery, ChatDelivery::Queued);
+        assert_eq!(first.delivery, ChatDelivery::Started);
         let directed = engine
             .submit_chat_message_to(
                 &team.id,
@@ -4801,7 +4794,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(directed.delivery, ChatDelivery::Queued);
-        drop(reviewer_busy);
         let (_review_connection, _) =
             tokio::time::timeout(Duration::from_secs(6), listener.accept())
                 .await
@@ -4831,11 +4823,6 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(
-            engine.task(&directed.task_id).unwrap().unwrap().status,
-            "queued"
-        );
-        drop(lead_busy);
         let (_lead_connection, _) = tokio::time::timeout(Duration::from_secs(6), listener.accept())
             .await
             .unwrap()
@@ -4843,9 +4830,92 @@ mod tests {
         let directed_response = engine.task(&directed.task_id).unwrap().unwrap();
         assert_eq!(directed_response.sprite_id, "assistant");
         assert_eq!(directed_response.status, "running");
+        assert_eq!(
+            engine.task(&lead_work.task_id).unwrap().unwrap().status,
+            "running"
+        );
         let tasks = engine.store.list::<Task>("tasks").unwrap();
-        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks.len(), 3);
+        engine.stop_task(&lead_work.task_id).unwrap();
         engine.stop_task(&directed.task_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_working_child_thread_does_not_queue_or_receive_main_thread_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        engine
+            .save_provider(crate::engine::ProviderDraft {
+                profile: solar_providers::ProviderProfile {
+                    id: "thread-fixture".into(),
+                    name: "Thread fixture".into(),
+                    kind: ProviderKind::OpenAi,
+                    base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    models: vec!["fixture-model".into()],
+                    experimental: false,
+                },
+                api_key: Some("fixture-key".into()),
+            })
+            .unwrap();
+        let mut sprite = engine.orbit("assistant").unwrap();
+        sprite.provider_id = "thread-fixture".into();
+        sprite.model = "fixture-model".into();
+        engine.save_orbit(sprite).unwrap();
+        let main = engine.open_main_thread("assistant").unwrap();
+        let child = Conversation {
+            id: "test-child".into(),
+            title: "Child work".into(),
+            main_thread: false,
+            parent_conversation_id: Some(main.id.clone()),
+            delegation_ancestry: vec!["assistant".into()],
+            ..main.clone()
+        };
+        engine
+            .store
+            .put("conversations", &child.id, &child)
+            .unwrap();
+        let child_run = engine
+            .submit_chat_message(&child.id, "Continue child work".into(), vec![])
+            .unwrap();
+        let (_child_connection, _) =
+            tokio::time::timeout(Duration::from_secs(6), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        let waiting_child = engine
+            .submit_chat_message(&child.id, "A later child turn".into(), vec![])
+            .unwrap();
+        assert_eq!(waiting_child.delivery, ChatDelivery::Queued);
+
+        let main_run = engine
+            .submit_chat_message(&main.id, "A separate question".into(), vec![])
+            .unwrap();
+        assert_eq!(main_run.delivery, ChatDelivery::Started);
+        let (_main_connection, _) = tokio::time::timeout(Duration::from_secs(6), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            engine.task(&child_run.task_id).unwrap().unwrap().status,
+            "running"
+        );
+        assert_eq!(
+            engine.task(&main_run.task_id).unwrap().unwrap().status,
+            "running"
+        );
+        let mut settings = engine.settings().unwrap();
+        settings.busy_message_mode = BusyMessageMode::Steer;
+        engine.save_settings(settings).unwrap();
+        let steer = engine
+            .submit_chat_message(&main.id, "Clarify only the main question".into(), vec![])
+            .unwrap();
+        assert_eq!(steer.delivery, ChatDelivery::Steered);
+        assert_eq!(steer.task_id, main_run.task_id);
+        for id in [waiting_child.task_id, child_run.task_id, main_run.task_id] {
+            engine.stop_task(&id).unwrap();
+        }
     }
 
     #[tokio::test]

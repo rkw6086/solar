@@ -1,4 +1,4 @@
-use super::{RunContext, SpriteRunLock};
+use super::RunContext;
 use crate::{
     engine::{Engine, validate_text},
     model::{AppEvent, Conversation, Message, Task, now},
@@ -186,6 +186,15 @@ impl Engine {
         let token = ctx.token.child_token();
         {
             let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
+            self.ensure_sprite_accepts_work(target).inspect_err(|_| {
+                let _ = self
+                    .store
+                    .recover_unclaimed_checklist_threads(Some((owner, &child_id)));
+            })?;
+            let mut schedule = self
+                .chat_schedule
+                .lock()
+                .map_err(|_| "Chat scheduling is unavailable")?;
             let claimed = self
                 .store
                 .claim_task_thread(&conversation, &task)
@@ -203,44 +212,34 @@ impl Engine {
                 self.store.save_delegated_brief(&message)
             };
             if let Err(error) = prepared {
+                drop(schedule);
                 drop(active);
                 let result = self.finish_task(&mut task, Err(error), false, Duration::ZERO);
                 return self.finished_delegation_receipt(&task.id, &child_id, result);
             }
             active.insert(task.id.clone(), token.clone());
+            let ready = !schedule.thread_busy(&conversation.id);
+            schedule.enqueue(&task, ready);
         }
         let _ = self.events.send(AppEvent::Message(message.clone()));
         let _ = self.events.send(AppEvent::Task(task.clone()));
         self.changed();
-        // The parent's run is suspended at this tool call and retains the Sprite lock.
-        // A teammate uses the ordinary nonblocking specialist lock to avoid cycles.
-        let mode = if target == owner {
-            SpriteRunLock::HeldByParent
-        } else {
-            SpriteRunLock::TrySpecialist
-        };
         let task_id = task.id.clone();
         let result = self
             .clone()
-            .run_agent_locked(
-                RunContext {
-                    task,
-                    conversation,
-                    origin: ctx.origin.clone(),
-                    ancestry,
-                    history: vec![],
-                    pending_prompt: None,
-                    progress: Default::default(),
-                    token,
-                    user_message_id: Some(message.id),
-                    model_origin: None,
-                },
-                mode,
-            )
+            .run_agent(RunContext {
+                task,
+                conversation,
+                origin: ctx.origin.clone(),
+                ancestry,
+                history: vec![],
+                pending_prompt: None,
+                progress: Default::default(),
+                token,
+                user_message_id: Some(message.id),
+                model_origin: None,
+            })
             .await;
-        if target != owner {
-            let _ = self.stop_screen_share(target).await;
-        }
         self.finished_delegation_receipt(&task_id, &child_id, result)
     }
 

@@ -29,8 +29,11 @@ pub struct Engine {
     pub(crate) resetting_orbits: Mutex<HashSet<String>>,
     pub(crate) approvals: Mutex<HashMap<String, (Approval, oneshot::Sender<bool>)>>,
     pub(crate) computer_action_gate: tokio::sync::Mutex<()>,
-    pub(crate) sharing: Mutex<HashSet<String>>,
-    pub(crate) orbit_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    sharing: Mutex<Option<ScreenShare>>,
+    // The native broker owns one physical share. Serialize grants and native
+    // calls so a request cannot use permission from a previous thread.
+    pub(crate) screen_share_gate: tokio::sync::Mutex<()>,
+    orbit_lifecycle: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     pub(crate) model_active: Mutex<usize>,
     pub(crate) model_notify: Notify,
     pub(crate) conversation_creation: Mutex<()>,
@@ -57,6 +60,19 @@ pub struct Engine {
     #[cfg_attr(not(any(feature = "desktop", test)), allow(dead_code))]
     pub(crate) maintenance: tokio::sync::Mutex<()>,
     pub(crate) reset_operations: tokio::sync::RwLock<()>,
+}
+
+#[derive(Clone)]
+struct ScreenShare {
+    sprite_id: String,
+    conversation_id: String,
+}
+
+impl ScreenShare {
+    fn matches(&self, sprite_id: Option<&str>, conversation_id: Option<&str>) -> bool {
+        sprite_id.is_none_or(|id| self.sprite_id == id)
+            && conversation_id.is_none_or(|id| self.conversation_id == id)
+    }
 }
 
 #[derive(Deserialize)]
@@ -176,8 +192,9 @@ impl Engine {
             resetting_orbits: Mutex::new(HashSet::new()),
             approvals: Mutex::new(HashMap::new()),
             computer_action_gate: tokio::sync::Mutex::new(()),
-            sharing: Mutex::new(HashSet::new()),
-            orbit_locks: Mutex::new(HashMap::new()),
+            sharing: Mutex::new(None),
+            screen_share_gate: tokio::sync::Mutex::new(()),
+            orbit_lifecycle: Mutex::new(HashMap::new()),
             model_active: Mutex::new(0),
             model_notify: Notify::new(),
             conversation_creation: Mutex::new(()),
@@ -352,6 +369,11 @@ impl Engine {
         }
         let projects = self.store.list("projects")?;
         let project_denials = self.current_project_denials(&projects)?;
+        let sharing = self
+            .sharing
+            .lock()
+            .map_err(|_| "Sharing lock unavailable")?
+            .clone();
         Ok(Bootstrap {
             orbits,
             providers,
@@ -403,13 +425,11 @@ impl Engine {
                     server
                 })
                 .collect(),
-            sharing_sprite_ids: self
-                .sharing
-                .lock()
-                .map_err(|_| "Sharing lock unavailable")?
+            sharing_sprite_ids: sharing
                 .iter()
-                .cloned()
+                .map(|share| share.sprite_id.clone())
                 .collect(),
+            sharing_conversation_id: sharing.map(|share| share.conversation_id),
             desktop_expanded: self
                 .desktop_expanded
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -654,6 +674,19 @@ impl Engine {
         self.store
             .get("orbits", sprite_id)?
             .ok_or_else(|| "Sprite no longer exists".into())
+    }
+
+    pub(crate) fn sprite_lifecycle(
+        &self,
+        sprite_id: &str,
+    ) -> Result<Arc<tokio::sync::RwLock<()>>, String> {
+        Ok(self
+            .orbit_lifecycle
+            .lock()
+            .map_err(|_| "Sprite lifecycle is unavailable")?
+            .entry(sprite_id.into())
+            .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(())))
+            .clone())
     }
     pub fn provider(&self, provider_id: &str) -> Result<ProviderProfile, String> {
         self.store
@@ -1081,6 +1114,11 @@ impl Engine {
         self.store.get("tasks", task_id)
     }
 
+    /// Threads with a running turn or a turn waiting on approval.
+    pub fn working_thread_ids(&self, sprite_ids: &[String]) -> Result<HashSet<String>, String> {
+        self.store.working_thread_ids(sprite_ids)
+    }
+
     pub(crate) fn message(
         &self,
         conversation_id: &str,
@@ -1363,27 +1401,156 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn start_screen_share(&self, sprite_id: &str) -> Result<(), String> {
+    pub async fn start_screen_share(
+        &self,
+        sprite_id: &str,
+        conversation_id: &str,
+    ) -> Result<(), String> {
         let _operation = self.reset_operations.read().await;
+        let _sharing = self.screen_share_gate.lock().await;
         self.ensure_running()?;
-        self.orbit(sprite_id)?;
-        self.tools.start_screen_share(sprite_id).await?;
-        self.sharing
+        validate_id(sprite_id)?;
+        validate_id(conversation_id)?;
+        let sprite = self.orbit(sprite_id)?;
+        let conversation = self
+            .store
+            .get::<Conversation>("conversations", conversation_id)?;
+        if !sprite.enabled || !conversation.is_some_and(|chat| chat.permits_responder(sprite_id)) {
+            return Err("Choose an enabled Sprite in this thread to share your screen.".into());
+        }
+        if self
+            .resetting_orbits
             .lock()
-            .map_err(|_| "Sharing lock unavailable")?
-            .insert(sprite_id.into());
+            .map_err(|_| "Sprite reset state unavailable")?
+            .contains(sprite_id)
+        {
+            return Err(
+                "Wait for this Sprite to finish clearing its data before sharing your screen."
+                    .into(),
+            );
+        }
+        self.tools.start_screen_share(sprite_id).await?;
+        *self
+            .sharing
+            .lock()
+            .map_err(|_| "Sharing lock unavailable")? = Some(ScreenShare {
+            sprite_id: sprite_id.into(),
+            conversation_id: conversation_id.into(),
+        });
         self.changed();
         Ok(())
     }
 
-    pub async fn stop_screen_share(&self, sprite_id: &str) -> Result<(), String> {
-        self.sharing
+    pub(crate) fn screen_share_active(
+        &self,
+        sprite_id: &str,
+        conversation_id: &str,
+    ) -> Result<bool, String> {
+        self.screen_share_matches(Some(sprite_id), Some(conversation_id))
+    }
+
+    fn screen_share_matches(
+        &self,
+        sprite_id: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> Result<bool, String> {
+        Ok(self
+            .sharing
             .lock()
             .map_err(|_| "Sharing lock unavailable")?
-            .remove(sprite_id);
-        self.tools.stop_screen_share(sprite_id).await?;
+            .as_ref()
+            .is_some_and(|share| share.matches(sprite_id, conversation_id)))
+    }
+
+    pub async fn stop_screen_share(
+        &self,
+        sprite_id: &str,
+        conversation_id: &str,
+    ) -> Result<(), String> {
+        self.stop_matching_screen_share(Some(sprite_id), Some(conversation_id))
+            .await
+    }
+
+    pub(crate) async fn finish_screen_share(&self, conversation_id: &str) -> Result<(), String> {
+        self.stop_matching_screen_share(None, Some(conversation_id))
+            .await
+    }
+
+    pub(crate) async fn stop_sprite_screen_share(&self, sprite_id: &str) -> Result<(), String> {
+        self.stop_matching_screen_share(Some(sprite_id), None).await
+    }
+
+    async fn stop_matching_screen_share(
+        &self,
+        sprite_id: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> Result<(), String> {
+        if !self.screen_share_matches(sprite_id, conversation_id)? {
+            return Ok(());
+        }
+        let _sharing = self.screen_share_gate.lock().await;
+        let stopped = {
+            let mut share = self
+                .sharing
+                .lock()
+                .map_err(|_| "Sharing lock unavailable")?;
+            if !share
+                .as_ref()
+                .is_some_and(|active| active.matches(sprite_id, conversation_id))
+            {
+                return Ok(());
+            }
+            share.take()
+        };
+        let Some(stopped) = stopped else {
+            return Ok(());
+        };
+        let result = self.tools.stop_screen_share(&stopped.sprite_id).await;
         self.changed();
-        Ok(())
+        result
+    }
+
+    pub(crate) async fn poll_screen_share(&self) {
+        let Ok(_sharing) = self.screen_share_gate.try_lock() else {
+            return;
+        };
+        let Some(share) = self.sharing.lock().ok().and_then(|active| active.clone()) else {
+            return;
+        };
+        let context = solar_tools::ToolContext {
+            local_access: solar_tools::LocalAccess::UserAccount,
+            sprite_id: share.sprite_id.clone(),
+            data_directory: self.data_dir.clone(),
+            workspace: self.data_dir.clone(),
+            allowed_roots: Vec::new(),
+            mounts: Vec::new(),
+            denied_roots: Vec::new(),
+            allow_host_execution: false,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        if let Ok(Ok(output)) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            self.tools
+                .execute("native_permissions", serde_json::json!({}), &context),
+        )
+        .await
+            && serde_json::from_str::<serde_json::Value>(&output.content)
+                .ok()
+                .and_then(|value| value["sharing"].as_bool())
+                == Some(false)
+        {
+            if let Ok(mut active) = self.sharing.lock() {
+                *active = None;
+            }
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                self.tools.stop_screen_share(&share.sprite_id),
+            )
+            .await;
+            self.changed();
+        }
     }
 
     pub async fn save_mcp_server(&self, draft: McpServerDraft) -> Result<McpServer, String> {
@@ -1568,6 +1735,65 @@ impl Engine {
                 token.cancel();
             }
         }
+        let _sharing = self.screen_share_gate.lock().await;
         self.tools.shutdown().await;
+        if let Ok(mut share) = self.sharing.lock() {
+            *share = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod screen_share_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn screen_share_cleanup_stays_with_its_thread_during_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        let share_gate = engine.screen_share_gate.lock().await;
+        *engine.sharing.lock().unwrap() = Some(ScreenShare {
+            sprite_id: "sprite".into(),
+            conversation_id: "first-thread".into(),
+        });
+
+        assert!(
+            engine
+                .screen_share_active("sprite", "first-thread")
+                .unwrap()
+        );
+        assert!(
+            !engine
+                .screen_share_active("sprite", "other-thread")
+                .unwrap()
+        );
+        assert!(!engine.screen_share_active("other", "first-thread").unwrap());
+
+        let mut unrelated = std::pin::pin!(engine.finish_screen_share("other-thread"));
+        assert!(matches!(
+            futures::poll!(&mut unrelated),
+            std::task::Poll::Ready(Ok(()))
+        ));
+
+        let mut old_run = std::pin::pin!(engine.finish_screen_share("first-thread"));
+        assert!(futures::poll!(&mut old_run).is_pending());
+        // A later user gesture replaces the grant before the old run can clean up.
+        *engine.sharing.lock().unwrap() = Some(ScreenShare {
+            sprite_id: "sprite".into(),
+            conversation_id: "other-thread".into(),
+        });
+        drop(share_gate);
+        old_run.await.unwrap();
+        assert!(
+            engine
+                .screen_share_active("sprite", "other-thread")
+                .unwrap()
+        );
+        engine.finish_screen_share("other-thread").await.unwrap();
+        assert!(
+            !engine
+                .screen_share_active("sprite", "other-thread")
+                .unwrap()
+        );
     }
 }
