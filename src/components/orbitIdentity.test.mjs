@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { eyeStyles, smileStyles, planetStyles, generateOrbitAvatarSeed, generateOrbitName, generateOrbitPersonality, orbitAppearance } from "./orbitIdentity.ts";
+import { eyeStyles, smileStyles, planetStyles, generateOrbitAvatarSeed, generateOrbitName, generateOrbitPersonality, orbitAppearance, widgetBlinkTiming } from "./orbitIdentity.ts";
+
+test("the Sun and Sprite widgets have stable, staggered blink phases and periods", () => {
+  const ids = ["sun", "orbit-remote:halo", ...Array.from({ length: 18 }, (_, i) => `orbit-${i}`)];
+  const clocks = ids.map(widgetBlinkTiming);
+  assert.deepEqual(ids.map(widgetBlinkTiming), clocks);
+  assert(new Set(clocks.map(clock => clock.interval)).size >= 18);
+  assert(new Set(clocks.map(clock => clock.delay)).size >= 18);
+  for (const { interval, delay } of clocks) {
+    assert(interval >= 4100 && interval <= 7602);
+    assert(delay <= 0 && delay > -interval);
+  }
+});
 
 test("name suggestions avoid current names regardless of case and whitespace", () => {
   assert.notEqual(generateOrbitName([" nova "], () => 0).toLowerCase(), "nova");

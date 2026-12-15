@@ -46,7 +46,7 @@ static REMOTE_WIDGETS: LazyLock<Mutex<BTreeMap<String, RemoteSprite>>> =
 
 const REMOTE_PLANET_PREFIX: &str = "remote:";
 
-fn remote_planet_id(host_id: &str, sprite_id: &str) -> String {
+pub(crate) fn remote_planet_id(host_id: &str, sprite_id: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(host_id.as_bytes());
     hash.update([0]);
@@ -116,12 +116,13 @@ fn refresh_remote_formation(app: &tauri::AppHandle) {
 struct DesktopWidgetView {
     planet_count: usize,
     remote: Option<RemoteSprite>,
+    needs_attention: bool,
 }
 
 #[tauri::command]
 fn get_desktop_widget_view(window: tauri::WebviewWindow) -> Result<DesktopWidgetView, String> {
     let label = window.label();
-    if !label.starts_with("orbit-") && !label.starts_with("chat-") {
+    if label != "sun" && !label.starts_with("orbit-") && !label.starts_with("chat-") {
         return Err("This window is not a Sprite companion.".into());
     }
     let planet_count = ORBIT_MOTION
@@ -136,6 +137,9 @@ fn get_desktop_widget_view(window: tauri::WebviewWindow) -> Result<DesktopWidget
     Ok(DesktopWidgetView {
         planet_count,
         remote,
+        needs_attention: window
+            .state::<crate::desktop_attention::WidgetAttention>()
+            .needs_attention(label),
     })
 }
 
@@ -157,6 +161,12 @@ fn open_remote_widget_chat(window: tauri::WebviewWindow) -> Result<(), String> {
             !sprite.is_team() && remote_planet_id(&sprite.host_id, &sprite.sprite_id) == expected
         })
         .ok_or("This remote Sprite is no longer shared with this device.")?;
+    if let Some(item) = crate::desktop_attention::widget_notice(app, expected)? {
+        open_remote_chat(app, &sprite, Some(&item.conversation_id))?;
+        app.state::<crate::remote_attention::RemoteAttention>()
+            .dismiss(app, &item.id);
+        return Ok(());
+    }
     open_remote_chat(app, &sprite, None)
 }
 
@@ -1045,7 +1055,24 @@ pub(crate) fn set_desktop_expanded(
 }
 
 #[tauri::command]
-pub(crate) fn open_orbit_chat(
+fn open_orbit_chat(
+    app: tauri::AppHandle,
+    engine: AppState<'_>,
+    sprite_id: String,
+) -> Result<(), String> {
+    crate::validation::validate_id(&sprite_id)?;
+    if let Some(item) = crate::desktop_attention::widget_notice(&app, &sprite_id)?
+        && crate::desktop_attention::needs_full_chat(&engine, &item)?
+    {
+        open_full_chat(app.clone(), item.conversation_id)?;
+        return crate::desktop_attention::dismiss_attention(app, engine, item.id);
+    }
+    // The popup's existing visibility tracking consumes main-thread alerts
+    // once the conversation is actually shown.
+    open_main_orbit_chat(app, engine, sprite_id)
+}
+
+pub(crate) fn open_main_orbit_chat(
     app: tauri::AppHandle,
     engine: AppState<'_>,
     sprite_id: String,
@@ -1561,6 +1588,7 @@ pub fn run() {
             app.manage(crate::desktop_intro::IntroWindowState::default());
             app.manage(crate::mcp_setup::ImportRegistry::default());
             app.manage(crate::desktop_chat::ChatPresence::default());
+            app.manage(crate::desktop_attention::WidgetAttention::default());
             app.manage(crate::desktop_popup::PopupDismissals::default());
             let home_dir = app.path().home_dir()?;
             let data_dir =

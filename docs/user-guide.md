@@ -159,9 +159,11 @@ The desktop sun and Sprite planets appear while the main Solar window is hidden.
 
 Expanded Sprites stay out until you gather them; idle time and background clicks do not retract them. They orbit while expanded, with movement paused during Sprite selection and open popup chats. Hovering over the sun itself does not stop the orbits. Reduced motion can also keep the scene still.
 
-The sun occasionally smiles, rolls, yawns, or receives a visit from a rocket, comet, or friendly flying saucer. These decorations are silent. The companions have no text labels or separate arrow launcher button.
+The sun and each Sprite blink at their own pace. The sun smiles as it rolls or stretches, goes starry-eyed for a passing comet, and flashes a toothy grin at the flying saucer. These decorations are silent.
 
 ### Notifications and sound
+
+When a local or remote Sprite needs you, it gives a little hop and shows a speech bubble with an exclamation mark. If the Sprites are gathered, the sun carries the alert until you expand them. Click the alerting Sprite to open the relevant chat. A local main thread opens in the usual popup. Other threads and remote chats open in the main window. Reduced motion keeps the bubble visible without the hop or blinking.
 
 A Sprite can peek down from the top of the display when it needs permission, finishes a task, or encounters a problem. Solar places its own overlay around the display's camera-housing safe area; it does not modify the system Dynamic Island.
 

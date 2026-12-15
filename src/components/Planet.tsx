@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import type { CSSProperties } from "react";
-import { orbitAppearance } from "./orbitIdentity";
+import { orbitAppearance, widgetBlinkTiming } from "./orbitIdentity";
 import type { EyeStyle, OrbitAppearance, SmileStyle } from "./orbitIdentity";
 import "./planet.css";
 
@@ -10,9 +10,11 @@ interface PlanetProps {
   size?: number;
   sun?: boolean;
   busy?: boolean;
+  attention?: boolean;
+  widgetId?: string;
   className?: string;
   identity?: string;
-  mood?: "smile" | "yawn" | "neutral";
+  mood?: "smile" | "awe" | "toothy";
 }
 
 function channels(hex: string) {
@@ -109,8 +111,15 @@ function Eyes({ style, ink, highlight }: { style: EyeStyle; ink: string; highlig
 
 function Mouth({ style, ink, highlight, mood }: { style: SmileStyle; ink: string; highlight: string; mood?: PlanetProps["mood"] }) {
   let drawing;
-  if (mood === "yawn") drawing = <ellipse cx="11.5" cy="15" rx="1.2" ry="1.7" fill={ink} />;
-  else if (mood === "neutral") drawing = <path d="M10 14.5h3" />;
+  if (mood === "awe") drawing = <g stroke="none">
+    <path d="M10.5 14h2v.5h.5V17h-.5v.5h-2V17H10v-2.5h.5z" fill={ink} />
+    <path d="M10.75 16.5h1.5v.5h-1.5z" fill="#e9a9a0" />
+  </g>;
+  else if (mood === "toothy") drawing = <>
+    <path d="M8 13.5h7V16h-1v1h-1v.5h-3V17H9v-1H8z" fill={ink} stroke="none" />
+    <path d="M8.75 14.25h5.5v1h-1V16h-3.5v-.75h-1z" fill={highlight} stroke="none" />
+    <path d="M10.5 14.25V15m2-.75V15" strokeWidth=".25" />
+  </>;
   else switch (style) {
     case "grin": drawing = <><path d="M9 14h5v1l-1 1h-3l-1-1z" fill={ink} /><path d="M10 14.5h3" stroke={highlight} strokeWidth=".6" /></>; break;
     case "cheeky": drawing = <path d="M10 14.5h2l2-1M14 13v1.5" />; break;
@@ -136,10 +145,12 @@ function Rings({ appearance, color, front = false }: { appearance: OrbitAppearan
   </g>;
 }
 
-export const Planet = memo(function Planet({ color = "#79bcb5", name = "Sprite", size = 88, sun = false, busy = false, className = "", identity, mood }: PlanetProps) {
+export const Planet = memo(function Planet({ color = "#79bcb5", name = "Sprite", size = 88, sun = false, busy = false, attention = false, widgetId, className = "", identity, mood }: PlanetProps) {
   const appearance = useMemo(() => orbitAppearance(identity ?? name, color), [identity, name, color]);
-  const eyeStyle: EyeStyle = sun ? "bright" : appearance.eyes;
-  const smileStyle: SmileStyle = sun ? "smile" : appearance.smile;
+  const blink = useMemo(() => widgetId ? widgetBlinkTiming(widgetId) : undefined, [widgetId]);
+  const eyeStyle: EyeStyle = mood === "awe" ? "star" : mood === "toothy" ? "happy"
+    : attention ? "wide" : sun ? "bright" : appearance.eyes;
+  const smileStyle: SmileStyle = sun ? "smile" : attention ? "delighted" : appearance.smile;
   const ink = channels(color).reduce((sum, value, index) => sum + value * [0.21, 0.72, 0.07][index], 0) < 95 ? "#fff0d3" : "#20252a";
   const highlight = ink === "#20252a" ? "#fff4da" : "#253037";
   const pixels = useMemo(() => {
@@ -165,8 +176,11 @@ export const Planet = memo(function Planet({ color = "#79bcb5", name = "Sprite",
   }, [appearance, color, sun]);
 
   return <svg width={size} height={size} viewBox="0 0 24 24"
-    className={`planet-art ${sun ? "sun-art" : ""} ${busy ? "is-busy" : ""} ${className}`}
-    style={{ "--planet-blink-delay": `${-appearance.variation * 0.81}s` } as CSSProperties}
+    className={`planet-art ${sun ? "sun-art" : ""} ${attention ? "is-alerting" : busy ? "is-busy" : ""} ${className}`}
+    style={{
+      "--planet-blink-delay": `${blink?.delay ?? -appearance.variation * 810}ms`,
+      "--planet-blink-duration": blink && `${blink.interval}ms`,
+    } as CSSProperties}
     role="img" aria-label={name} shapeRendering="crispEdges"
     data-planet-style={sun ? "sun" : appearance.surface} data-ring-style={sun ? "none" : appearance.rings}>
     {sun && <g className="sun-flares" aria-hidden="true"><g className="sun-flare-pixels">{pixels.flares.map(cell => <rect key={`${cell.x}-${cell.y}`} x={cell.x} y={cell.y} width="1" height="1" fill={cell.color} />)}</g></g>}
@@ -174,11 +188,15 @@ export const Planet = memo(function Planet({ color = "#79bcb5", name = "Sprite",
     <g className="planet-body">{pixels.body.map(cell => <rect key={`${cell.x}-${cell.y}`} x={cell.x} y={cell.y} width="1" height="1" fill={cell.color} />)}</g>
     {!sun && <g className="planet-shine" fill={shade(color, 48)} opacity=".55"><rect x="7" y="7" width="3" height="1" /><rect x="6" y="8" width="2" height="2" /></g>}
     {!sun && <Rings appearance={appearance} color={color} front />}
-    <g className="planet-face" data-eye-style={eyeStyle} data-smile-style={smileStyle}>
-      <Eyes style={mood === "yawn" ? "happy" : eyeStyle} ink={ink} highlight={highlight} />
+    <g className="planet-face" data-eye-style={eyeStyle} data-smile-style={mood ?? smileStyle}>
+      <Eyes style={eyeStyle} ink={ink} highlight={highlight} />
       <Mouth style={smileStyle} mood={mood} ink={ink} highlight={highlight} />
     </g>
     {!sun && appearance.freckles && <g className="planet-freckles" fill={ink} opacity=".45"><rect x="6" y="13" width=".5" height=".5" /><rect x="7" y="13.5" width=".5" height=".5" /><rect x="16" y="13" width=".5" height=".5" /><rect x="15" y="13.5" width=".5" height=".5" /></g>}
     {(sun || appearance.blush) && <g fill="#df8c81" opacity=".45"><rect x="6" y="13" width="2" height="1" /><rect x="15" y="13" width="2" height="1" /></g>}
+    {attention && <g className="planet-alert" aria-hidden="true">
+      <path d="M16 1H22V2H23V7.5H22V8.5H19L16.5 10V8.5H15V2H16Z" fill="#fff4d9" stroke="#28202a" strokeWidth=".65" />
+      <path d="M18 2h2l-.5 3.5h-1zM18.25 6.25h1.5v1.5h-1.5z" fill="#b92a43" />
+    </g>}
   </svg>;
 });

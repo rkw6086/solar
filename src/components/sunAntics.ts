@@ -1,6 +1,12 @@
 export const sunAntics = ["roll", "yawn", "rocket", "comet", "ufo"] as const;
 export type SunAntic = (typeof sunAntics)[number];
 
+export function sunMood(antic: SunAntic | null): "smile" | "awe" | "toothy" {
+  if (antic === "comet") return "awe";
+  if (antic === "ufo") return "toothy";
+  return "smile";
+}
+
 // Leave a little quiet time between visits, and never repeat the same greeting.
 export function nextSunAntic(previous: SunAntic | null, random = Math.random): SunAntic {
   const choices = sunAntics.filter(antic => antic !== previous);

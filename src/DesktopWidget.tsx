@@ -16,6 +16,7 @@ import type { RemoteSprite } from "./components/remoteSprites";
 interface DesktopWidgetView {
   planetCount: number;
   remote: RemoteSprite | null;
+  needsAttention: boolean;
 }
 
 function useCharacterDrag() {
@@ -90,7 +91,8 @@ export function DesktopWidget({
   const namedSprite = remote ?? orbit;
   const visibleCount = widgetView?.planetCount || data.orbits.filter(item => item.enabled).length;
   const planetSize = visibleCount > 36 ? 56 : visibleCount > 18 ? 72 : 88;
-  const sunAntic = useSunAntics(type === "sun" && !expanded, Boolean(data.settings.reducedMotion));
+  const sunAlert = type === "sun" && !expanded && Boolean(widgetView?.needsAttention);
+  const sunAntic = useSunAntics(type === "sun" && !expanded && !sunAlert, Boolean(data.settings.reducedMotion));
 
   function interaction(hovered?: boolean) {
     if (!native) return;
@@ -134,7 +136,7 @@ export function DesktopWidget({
   }, [data.settings.reducedMotion]);
 
   useEffect(() => {
-    if (!native || type === "sun") return;
+    if (!native) return;
     let active = true;
     let revision = 0;
     let unlisten: (() => void) | undefined;
@@ -288,7 +290,7 @@ export function DesktopWidget({
         <SunVisitors kind={sunAntic.visitor} />
         <button
           className="character-button sun-character"
-          aria-label={expanded ? "Gather Sprites" : "Expand Sprites"}
+          aria-label={expanded ? "Gather Sprites" : sunAlert ? "Expand Sprites, a Sprite needs your attention" : "Expand Sprites"}
           aria-expanded={expanded}
           onPointerDown={drag.onPointerDown}
           onPointerMove={drag.onPointerMove}
@@ -298,7 +300,7 @@ export function DesktopWidget({
             void api("open_launcher");
           }}
         >
-          <Planet sun color="#e8aa62" size={100} name="Solar sun" mood={sunAntic.mood} />
+          <Planet sun widgetId="sun" color="#e8aa62" size={100} name="Solar sun" mood={sunAntic.mood} attention={sunAlert} />
         </button>
         {failure && <span className="widget-error">{failure}</span>}
       </div>
@@ -317,11 +319,12 @@ export function DesktopWidget({
   const busy = data.tasks.some(
     (task) => task.spriteId === orbit?.id && activeTask(task),
   );
-  const needsAttention =
-    Boolean(data.attentionItems?.some((item) => item.spriteId === orbit?.id)) ||
-    data.approvals.some((approval) => approval.spriteId === orbit?.id);
+  // Native badges use the unseen alerts scoped to this window's host and Sprite.
+  const needsAttention = native ? Boolean(widgetView?.needsAttention) :
+    Boolean(data.attentionItems?.some(item => !item.remote && item.spriteId === spriteId)) ||
+    data.approvals.some(approval => approval.spriteId === spriteId);
   return (
-    <div className={`orbit-widget ${needsAttention ? "needs-attention" : ""}`} onPointerEnter={() => interaction(true)} onPointerLeave={() => interaction(false)} onPointerMove={() => interaction()}>
+    <div className="orbit-widget" onPointerEnter={() => interaction(true)} onPointerLeave={() => interaction(false)} onPointerMove={() => interaction()}>
       <button
         className="character-button"
         aria-label={`Chat with ${namedSprite.name}${remote ? ", remote Sprite" : ""}${needsAttention ? ", needs your attention" : ""}`}
@@ -336,7 +339,9 @@ export function DesktopWidget({
           if (orbit) void api("open_orbit_settings", { spriteId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
         }}
       >
-        <Planet color={namedSprite.color} size={planetSize} name={namedSprite.name} identity={namedSprite.avatarSeed || remote?.spriteId || orbit?.id} busy={busy} />
+        <Planet color={namedSprite.color} size={planetSize} name={namedSprite.name}
+          identity={namedSprite.avatarSeed || remote?.spriteId || orbit?.id}
+          widgetId={`orbit-${spriteId}`} busy={busy} attention={needsAttention} />
       </button>
       {failure && <span className="widget-error">{failure}</span>}
     </div>

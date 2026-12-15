@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { nextSunAntic, sunAntics, sunAnticDelay, sunAnticDuration } from "./sunAntics.ts";
+import { nextSunAntic, sunAntics, sunAnticDelay, sunAnticDuration, sunMood } from "./sunAntics.ts";
+
+test("the Sun smiles between visits and reacts to the comet and alien", () => {
+  for (const antic of [null, "roll", "yawn", "rocket"]) assert.equal(sunMood(antic), "smile");
+  assert.equal(sunMood("comet"), "awe");
+  assert.equal(sunMood("ufo"), "toothy");
+});
 
 test("quiet visits vary instead of repeating the last greeting", () => {
   for (const previous of [null, ...sunAntics]) {

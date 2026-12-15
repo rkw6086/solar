@@ -1,8 +1,33 @@
-.planet-art .planet-eyes { animation-delay: var(--planet-blink-delay, 0s); }
+.planet-art .planet-eyes {
+  animation-delay: var(--planet-blink-delay, 0s);
+  animation-duration: var(--planet-blink-duration, 7s);
+}
 .planet-rings, .planet-shine, .planet-freckles { pointer-events: none; }
 
+/* Move the artwork inside the widget, keeping the hover and click targets still. */
+.planet-art.is-alerting { animation: planet-hello 3.4s ease-in-out infinite; }
+.planet-alert {
+  pointer-events: none;
+  transform-origin: 15px 10px;
+  animation: alert-pop 3.4s ease-in-out infinite;
+}
+@keyframes planet-hello {
+  0%, 23%, 100% { transform: translateY(0) rotate(0); }
+  6% { transform: translateY(-5%) rotate(-4deg); }
+  12% { transform: translateY(0) rotate(2deg); }
+  17% { transform: translateY(-2%) rotate(-1deg); }
+}
+@keyframes alert-pop {
+  0%, 22%, 100% { transform: scale(.9); }
+  8% { transform: scale(1.04); }
+  14% { transform: scale(.94); }
+  18% { transform: scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .planet-art .planet-eyes, .planet-art.is-busy { animation: none; }
+  .planet-art .planet-eyes, .planet-art.is-busy, .planet-art.is-alerting, .planet-alert { animation: none; }
 }
 :root[data-motion="reduced"] .planet-art .planet-eyes,
+:root[data-motion="reduced"] .planet-art.is-alerting,
+:root[data-motion="reduced"] .planet-alert,
 :root[data-motion="reduced"] .planet-art.is-busy { animation: none; }

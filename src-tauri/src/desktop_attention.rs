@@ -1,10 +1,11 @@
 use crate::{
     attention_geometry::{self, AttentionPlacement},
     engine::Engine,
-    model::AttentionItem,
+    model::{AttentionItem, Conversation},
     remote_attention::{PresentedAttention, RemoteAttention},
 };
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -18,6 +19,76 @@ static PRESENTED: Mutex<Option<String>> = Mutex::new(None);
 static LAST_SOUND: Mutex<Option<Instant>> = Mutex::new(None);
 static PANEL_HEIGHT: AtomicU64 = AtomicU64::new(0);
 
+// Widgets see only the membership of the already-filtered attention queue.
+// Keep titles and thread IDs out of widget events and window snapshots.
+#[derive(Default)]
+pub(crate) struct WidgetAttention(Mutex<BTreeSet<String>>);
+
+fn widget_key(notice: &PresentedAttention) -> Option<String> {
+    if notice.item.id.starts_with("preview:") {
+        return None;
+    }
+    match &notice.remote {
+        Some(sprite) if sprite.is_team() => None,
+        Some(sprite) => Some(crate::desktop::remote_planet_id(
+            &sprite.host_id,
+            &sprite.sprite_id,
+        )),
+        None => Some(notice.item.sprite_id.clone()),
+    }
+}
+
+impl WidgetAttention {
+    fn update(&self, items: &[PresentedAttention]) -> bool {
+        let next = items.iter().filter_map(widget_key).collect();
+        let Ok(mut current) = self.0.lock() else {
+            return false;
+        };
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    }
+
+    pub(crate) fn needs_attention(&self, label: &str) -> bool {
+        self.0.lock().is_ok_and(|current| match label {
+            "sun" => !current.is_empty(),
+            _ => label
+                .strip_prefix("orbit-")
+                .or_else(|| label.strip_prefix("chat-"))
+                .is_some_and(|key| current.contains(key)),
+        })
+    }
+}
+
+fn widget_target(items: Vec<PresentedAttention>, key: &str) -> Option<AttentionItem> {
+    items
+        .into_iter()
+        .find(|notice| {
+            !notice.item.conversation_id.is_empty() && widget_key(notice).as_deref() == Some(key)
+        })
+        .map(|notice| notice.item)
+}
+
+pub(crate) fn widget_notice(
+    app: &tauri::AppHandle,
+    key: &str,
+) -> Result<Option<AttentionItem>, String> {
+    // A notice may have been seen or dismissed since the widget last rendered.
+    // Resolve the target from the live queue in the same priority order as the panel.
+    Ok(widget_target(pending_notices(app)?, key))
+}
+
+/// Read the alerted thread directly. Looking up the Sprite's main thread via
+/// open_main_thread can create one, even when opening a routine or Team.
+pub(crate) fn needs_full_chat(engine: &Engine, item: &AttentionItem) -> Result<bool, String> {
+    Ok(engine
+        .store
+        .get::<Conversation>("conversations", &item.conversation_id)?
+        .is_some_and(|thread| !thread.main_thread && thread.sprite_ids.contains(&item.sprite_id)))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AttentionState {
@@ -29,7 +100,7 @@ pub(crate) struct AttentionState {
     sound_enabled: bool,
 }
 
-fn state(app: &tauri::AppHandle) -> Result<AttentionState, String> {
+fn pending_notices(app: &tauri::AppHandle) -> Result<Vec<PresentedAttention>, String> {
     let engine = app.state::<Arc<Engine>>();
     let mut items: Vec<_> = unseen_items(engine.inner(), engine.attention_items()?, |item| {
         crate::desktop::attention_is_visible(app, item)
@@ -49,7 +120,12 @@ fn state(app: &tauri::AppHandle) -> Result<AttentionState, String> {
             2
         }
     });
-    let settings = engine.settings()?;
+    Ok(items)
+}
+
+fn state(app: &tauri::AppHandle) -> Result<AttentionState, String> {
+    let items = pending_notices(app)?;
+    let settings = app.state::<Arc<Engine>>().settings()?;
     Ok(AttentionState {
         current: items.first().cloned(),
         items,
@@ -178,7 +254,7 @@ pub(crate) fn open_attention(
         .find(|item| item.id == id)
         .ok_or("This update has already been dismissed")?;
     if item.conversation_id.is_empty() {
-        crate::desktop::open_orbit_chat(app.clone(), engine.clone(), item.sprite_id)?;
+        crate::desktop::open_main_orbit_chat(app.clone(), engine.clone(), item.sprite_id)?;
     } else {
         crate::desktop::open_full_chat(app.clone(), item.conversation_id)?;
     }
@@ -228,6 +304,9 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|_| "Attention state unavailable")?
         .clone();
     let snapshot = state(app)?;
+    if app.state::<WidgetAttention>().update(&snapshot.items) {
+        let _ = app.emit("solar://desktop-widget-view", ());
+    }
     let current_was_removed = previously_presented
         .as_ref()
         .is_some_and(|id| snapshot.items.iter().all(|notice| notice.item.id != *id));
@@ -391,6 +470,117 @@ mod tests {
         }
     }
 
+    fn remote_item(host: &str) -> PresentedAttention {
+        let sprite = crate::relay_remote::RemoteSprite::from_attention(
+            host,
+            solar_relay_protocol::HostedSprite {
+                id: "assistant".into(),
+                name: "Example".into(),
+                role: "Assistant".into(),
+                color: "#86a5d7".into(),
+                avatar_seed: "example".into(),
+            },
+        )
+        .unwrap();
+        PresentedAttention {
+            item: item(
+                &format!("relay:{host}:task:update"),
+                &format!("{host}-thread"),
+                "message",
+            ),
+            remote: Some(sprite),
+        }
+    }
+
+    #[test]
+    fn widgets_distinguish_local_and_relay_sprites_with_the_same_id() {
+        let badges = WidgetAttention::default();
+        let first = crate::desktop::remote_planet_id("host-one", "assistant");
+        let second = crate::desktop::remote_planet_id("host-two", "assistant");
+        let first_label = format!("orbit-{first}");
+        let second_label = format!("orbit-{second}");
+        let mut pending = vec![remote_item("host-one")];
+        assert!(badges.update(&pending));
+        assert!(badges.needs_attention("sun"));
+        assert!(badges.needs_attention(&first_label));
+        assert!(!badges.needs_attention(&second_label));
+        assert!(!badges.needs_attention("orbit-assistant"));
+        assert!(widget_target(pending.clone(), "assistant").is_none());
+
+        pending.push(remote_item("host-two"));
+        pending.push(item("task:update", "local-thread", "message").into());
+        assert!(badges.update(&pending));
+        assert!(badges.needs_attention(&second_label));
+        assert!(badges.needs_attention("orbit-assistant"));
+        for (key, thread) in [
+            (first.as_str(), "host-one-thread"),
+            (second.as_str(), "host-two-thread"),
+            ("assistant", "local-thread"),
+        ] {
+            assert_eq!(
+                widget_target(pending.clone(), key).unwrap().conversation_id,
+                thread
+            );
+        }
+        assert!(badges.update(&pending[1..]));
+        assert!(!badges.needs_attention(&first_label));
+        assert!(badges.needs_attention(&second_label));
+        assert!(badges.update(&[]));
+        assert!(!badges.needs_attention("sun"));
+    }
+
+    #[test]
+    fn widget_taps_follow_panel_order_while_badges_only_change_on_membership() {
+        let badges = WidgetAttention::default();
+        let pending = vec![
+            item("preview:sample", "", "message").into(),
+            item("approval:request", "approval-thread", "approval").into(),
+            item("task:update", "routine-thread", "message").into(),
+        ];
+        assert!(!badges.update(&pending[..1]));
+        assert!(!badges.needs_attention("sun"));
+        assert!(badges.update(&pending));
+        assert!(!badges.update(&pending));
+        assert_eq!(
+            widget_target(pending.clone(), "assistant")
+                .unwrap()
+                .conversation_id,
+            "approval-thread"
+        );
+        assert!(!badges.update(&pending[2..]));
+        assert_eq!(
+            widget_target(pending[2..].to_vec(), "assistant")
+                .unwrap()
+                .conversation_id,
+            "routine-thread"
+        );
+        assert!(badges.update(&pending[..1]));
+        assert!(widget_target(pending[..1].to_vec(), "assistant").is_none());
+        assert!(!badges.needs_attention("orbit-assistant"));
+    }
+
+    #[test]
+    fn local_widgets_keep_main_chat_in_the_popup_and_open_routines_in_full() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let main = engine.open_main_thread("assistant").unwrap();
+        let routine = engine
+            .create_conversation_with_routine(
+                vec!["assistant".into()],
+                "assistant".into(),
+                "Daily review".into(),
+                None,
+                Some("daily".into()),
+            )
+            .unwrap();
+        let full_chat =
+            |thread: &str| needs_full_chat(&engine, &item("task:done", thread, "message")).unwrap();
+        assert!(!full_chat(&main.id));
+        assert!(full_chat(&routine.id));
+        assert!(!full_chat("deleted-thread"));
+    }
+
     #[test]
     fn visible_chat_consumes_its_alert_without_answering_an_approval() {
         let directory = tempfile::tempdir().unwrap();
@@ -414,11 +604,19 @@ mod tests {
             .request_attention(item("approval:approval", "open-chat", "approval"))
             .unwrap();
 
-        assert!(
-            unseen_items(&engine, engine.attention_items().unwrap(), |_| true)
+        let badges = WidgetAttention::default();
+        let visible_notices = |visible| {
+            unseen_items(&engine, engine.attention_items().unwrap(), |_| visible)
                 .unwrap()
-                .is_empty()
-        );
+                .into_iter()
+                .map(PresentedAttention::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(badges.update(&visible_notices(false)));
+        assert!(badges.needs_attention("orbit-assistant"));
+        assert!(badges.update(&visible_notices(true)));
+        assert!(!badges.needs_attention("orbit-assistant"));
+        assert!(!badges.needs_attention("sun"));
         assert_eq!(engine.approvals.lock().unwrap().len(), 1);
         assert!(matches!(
             receiver.try_recv(),

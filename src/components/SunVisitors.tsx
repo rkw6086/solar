@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { native } from "../api";
-import { nextSunAntic, sunAnticDelay, sunAnticDuration } from "./sunAntics";
+import { nextSunAntic, sunAnticDelay, sunAnticDuration, sunMood } from "./sunAntics";
 import type { SunAntic } from "./sunAntics";
 import "./sunVisitors.css";
 
@@ -74,7 +74,7 @@ export function useSunAntics(active: boolean, reducedMotion: boolean) {
 
   return {
     className: antic === "roll" ? "sun-roll" : antic === "yawn" ? "sun-yawn" : "",
-    mood: antic === "yawn" ? "yawn" as const : antic ? "smile" as const : "neutral" as const,
+    mood: sunMood(antic),
     visitor: antic === "rocket" || antic === "comet" || antic === "ufo" ? antic : null,
   };
 }

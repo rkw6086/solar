@@ -96,10 +96,6 @@
 .attention-load-error { margin-top: 9px; font-size: 10px; color: #edb3a8; overflow-wrap: anywhere; }
 .attention-load-error { background: #181b20; padding: 12px; border-radius: 0 0 15px 15px; }
 .attention-capsule.is-leaving { animation: attention-retreat 180ms ease-in both; pointer-events: none; }
-.orbit-widget.needs-attention .character-button .planet-art {
-  animation: orbit-attention-hop 800ms ease-in-out 2;
-  filter: drop-shadow(0 0 7px #f5bf7959);
-}
 .attention-preview-control { display: flex; align-items: center; gap: 8px; }
 .attention-volume { display: flex; align-items: center; gap: 9px; min-width: 140px; }
 .attention-volume input { width: 110px; accent-color: #d7b480; }
@@ -123,17 +119,10 @@
   40% { opacity: .8; scale: 1; }
   100% { opacity: 0; scale: .4; }
 }
-@keyframes orbit-attention-hop {
-  0%, 100% { transform: translateY(0) rotate(0); }
-  24% { transform: translateY(-7px) rotate(-5deg); }
-  48% { transform: translateY(0) rotate(3deg); }
-  70% { transform: translateY(-3px) rotate(0); }
-}
 .attention-capsule.reduce-motion,
-.attention-capsule.reduce-motion *,
-[data-motion="reduced"] .orbit-widget.needs-attention .planet-art { animation: none !important; }
+.attention-capsule.reduce-motion * { animation: none !important; }
 .attention-capsule.reduce-motion .attention-spark { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  .attention-capsule, .attention-capsule *, .orbit-widget.needs-attention .planet-art { animation: none !important; }
+  .attention-capsule, .attention-capsule * { animation: none !important; }
   .attention-spark { display: none; }
 }

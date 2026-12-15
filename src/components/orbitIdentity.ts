@@ -77,6 +77,13 @@ function appearanceHash(value: string): number {
   return hash >>> 0;
 }
 
+/** A separate clock per widget, even for two Sprites with identical artwork. */
+export function widgetBlinkTiming(widgetId: string) {
+  const interval = 4100 + appearanceHash(`${widgetId}:blink-period`) % 3503;
+  const delay = -(appearanceHash(`${widgetId}:blink-phase`) % interval);
+  return { interval, delay };
+}
+
 /** Stable across rerenders, tabs, restarts, and the desktop companion. */
 export function orbitAppearance(identity: string, color = ""): OrbitAppearance {
   const key = `${identity}:${color}`;
