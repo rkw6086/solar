@@ -107,6 +107,8 @@ mod desktop;
 #[cfg(feature = "desktop")]
 mod desktop_attention;
 #[cfg(feature = "desktop")]
+mod desktop_browser;
+#[cfg(feature = "desktop")]
 mod desktop_chat;
 #[cfg(feature = "desktop")]
 mod desktop_intro;

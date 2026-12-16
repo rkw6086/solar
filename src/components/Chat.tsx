@@ -6,6 +6,7 @@ import {
   Compass,
   Check,
   Expand,
+  Globe,
   History,
   ListEnd,
   LoaderCircle,
@@ -28,6 +29,7 @@ import { knownRecoveryIds } from "./RunRecovery";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
+import { BrowserTakeover } from "./BrowserTakeover";
 import { ThreadTasks } from "./ThreadTasks";
 import { DiffLineCounts } from "./DiffLineCounts";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
@@ -104,6 +106,7 @@ export function Chat({
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [browser, setBrowser] = useState<{ spriteId: string; approvalId?: string }>();
   const { messages, keys, noticeTaskIds, latestUserMessageId, loaded } = useConversationMessages(conversation.id, setError);
   const { pane: messagePane, content: messageContent, following, paneProps } = useChatScroll(conversation.id);
   const headerDrag = useRef<{ x: number; y: number } | null>(null);
@@ -143,6 +146,8 @@ export function Chat({
   const approvals = data.approvals.filter((approval) =>
     running.some((task) => task.id === approval.taskId),
   );
+  const browserSprite = browser && data.orbits.find(item => item.id === browser.spriteId);
+  const handoff = (spriteId: string) => approvals.find(item => item.tool === "browser_handoff" && item.spriteId === spriteId);
   const sharing = data.sharingConversationId === conversation.id;
   const sharingSpriteId = sharing
     ? data.sharingSpriteIds?.[0] ?? conversation.leadSpriteId
@@ -386,6 +391,10 @@ export function Chat({
         void addFiles([...event.dataTransfer.files]);
       }}>
       {draggingFiles && <div className="chat-drop-overlay"><Paperclip size={30} /><strong>Drop files into this chat</strong><span>Images, PDFs, text, and code files</span></div>}
+      {browser && browserSprite && (!browser.approvalId || approvals.some(item => item.id === browser.approvalId)) &&
+        <BrowserTakeover key={browser.spriteId} spriteId={browser.spriteId} name={browserSprite.name}
+          onClose={() => setBrowser(undefined)}
+          onDone={browser.approvalId ? () => void action("resolve_approval", { id: browser.approvalId, allow: true }) : undefined} />}
       <header className={`chat-header ${compact ? "chat-drag-handle" : ""}`}
         onPointerDown={(event) => {
           if (!compact || !native || event.button !== 0 || (event.target as HTMLElement).closest("button,a,input,textarea,select")) return;
@@ -433,6 +442,11 @@ export function Chat({
         {diffStats && diffStats.files > 0 && onOpenDiffs && (
           <ChatDiffButton stats={diffStats} onClick={onOpenDiffs} />
         )}
+        {native && !compact && !teamChat && orbit && <button type="button" className="icon-button browser-view-button"
+          title={`Open ${orbit.name}’s browser`} aria-label={`Open ${orbit.name}’s browser`} aria-haspopup="dialog"
+          onClick={() => setBrowser({ spriteId: orbit.id, approvalId: handoff(orbit.id)?.id })}>
+          <Globe size={17} />
+        </button>}
         <ThreadTasks conversationId={conversation.id} data={data} onOpenThread={onOpenThread} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
           title="Browse threads" aria-label="Browse threads"><History size={16} /><span>Threads</span></button>}
@@ -539,10 +553,11 @@ export function Chat({
               <ShieldCheck size={17} />
               <strong>
                 {data.orbits.find((item) => item.id === approval.spriteId)?.name}{" "}
-                would like permission
+                {approval.tool === "browser_handoff" ? "needs your help in the browser" : "would like permission"}
               </strong>
             </div>
             <ToolApprovalDetails name={approval.tool} args={approval.arguments} servers={data.mcpServers} />
+            {approval.tool === "browser_handoff" && compact && <p className="browser-instruction">Open this chat in Solar’s main window to take over.</p>}
             <div className="button-row">
               <button
                 className="button button-quiet"
@@ -555,7 +570,15 @@ export function Chat({
               >
                 Decline
               </button>
-              <button
+              {approval.tool === "browser_handoff" && compact && onExpand &&
+                <button type="button" className="button button-primary" onClick={onExpand}>Open in Solar</button>}
+              {approval.tool === "browser_handoff" && !compact && (
+                <button type="button" className="button button-primary" aria-haspopup="dialog"
+                  onClick={() => setBrowser({ spriteId: approval.spriteId, approvalId: approval.id })}>
+                  <Globe size={15} /> Take over
+                </button>
+              )}
+              {approval.tool !== "browser_handoff" && <button
                 className="button button-primary"
                 onClick={() =>
                   void action("resolve_approval", {
@@ -565,7 +588,7 @@ export function Chat({
                 }
               >
                 <Check size={14} /> Allow once
-              </button>
+              </button>}
             </div>
           </div>
         ))}

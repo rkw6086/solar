@@ -441,15 +441,17 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
           </span>
         </div>}
         {approvals.map(approval => <div className="approval-card" key={approval.id}>
-          <div className="approval-title"><ShieldCheck size={17} /><strong>{ownerName(approval.spriteId)} would like permission</strong></div>
+          <div className="approval-title"><ShieldCheck size={17} /><strong>{ownerName(approval.spriteId)} {approval.tool === "browser_handoff" ?
+            "needs your help in the browser" : "would like permission"}</strong></div>
           <ToolApprovalDetails name={approval.tool} args={approval.arguments} />
+          {approval.tool === "browser_handoff" && <p className="connection-hint">Open this chat in Solar on the Sprite’s computer to take over.</p>}
           <div className="button-row">
             <button type="button" className="button button-quiet" disabled={working || !sprite.online}
               onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: false }))}>Decline</button>
-            <button type="button" className="button button-primary" disabled={working || !sprite.online}
+            {approval.tool !== "browser_handoff" && <button type="button" className="button button-primary" disabled={working || !sprite.online}
               onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: true }))}>
               <Check size={14} /> Allow once
-            </button>
+            </button>}
           </div>
         </div>)}
       </div>

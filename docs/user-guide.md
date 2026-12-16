@@ -241,11 +241,25 @@ Sprites can use tools for files, shell commands, web research, a dedicated brows
 | --- | --- |
 | **Ask** | Ask before each tool action. |
 | **Balanced** | Allow routine file tools and ask before shell, browser, and connected tools. |
-| **Trusted** | Allow tools automatically. Creating persistent home-folder shortcuts still requires approval. |
+| **Trusted** | Allow tools automatically. Browser handoffs and persistent home-folder shortcuts still require approval. |
 
 These settings choose when actions need approval; local file access uses your account permissions. Project assignments select context and memories, and screen sharing still needs separate permission.
 
 Tool cards explain what is happening. Shell cards show the command, working folder, live output, and exit status. Web cards summarize searches and sources. MCP cards identify the service and command. File diffs are available for supported changes in accessible Git projects.
+
+### Background browsing
+
+Ask a desktop Sprite to open a site or search the web. Solar uses the installed Chrome or Chromium with a separate profile for each Sprite. It can read static pages directly and browse interactive sites in the background. You can leave browser MCP servers disconnected. Solar does not use your personal Chrome tabs.
+
+1. To see the current page, choose the **globe** in the Sprite’s chat on its host desktop. For sign-in or another private step, the Sprite can pause and offer **Take over**. Stop screen sharing first.
+2. Check the site address above the live page. Click in the page to type, paste plain text, or scroll. Do not send passwords or verification codes in chat. While you have control Solar blocks the Sprite’s browser tools and pauses built-in desktop control and screen capture.
+3. Choose **Done and resume** to return the same tab to the waiting Sprite. If you opened it yourself, choose **Hand back**. Closing a requested handoff without confirming leaves the request pending. Choose **Decline** to refuse it.
+
+The page stays in Chrome. Manual keystrokes and the live preview stay out of the chat and Relay. The Sprite can read and interact with the signed-in page after you return it, so sign out of sensitive services when finished. Linux uses a private browser session that forgets cookies when the browser exits. On macOS, Solar's automation profile avoids Keychain prompts and should not be used for storing passwords.
+
+Use the main Solar window on the Sprite’s computer for takeover. A phone, another paired desktop or a widget can show the request. The Docker worker has no desktop browser. Sites that depend on native dialogs, new windows, or hardware security keys may still require a regular browser.
+
+If startup fails, check that Chrome is installed, up to date and allowed to use local debugging. For a nonstandard installation set `SOLAR_BROWSER_EXECUTABLE` to the absolute path to the executable in Solar's launch environment. If an operating-system policy blocks Chrome from running inside an additional workspace sandbox, ask the Sprite to read public pages with `web_fetch`. Keep Chrome’s sandbox enabled.
 
 ### Screen sharing and computer control
 

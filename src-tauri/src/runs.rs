@@ -392,6 +392,17 @@ impl ToolActivityRecord {
                     .to_string();
                 }
             }
+            Ok(output) if activity.name.starts_with("browser_") => {
+                // The chat card (also shared over Relay) only needs the site
+                // and page title. Keep page contents and form fields out of it.
+                if let Ok(value) = serde_json::from_str::<Value>(&output.content) {
+                    activity.output = json!({
+                        "url": browser_origin(&value),
+                        "title": value["title"].as_str().map(|s| bounded_activity_text(s, 512).0),
+                    })
+                    .to_string();
+                }
+            }
             Ok(output) => {
                 let (text, truncated) = bounded_activity_text(&output.content, 65_536);
                 activity.output = text;
@@ -558,7 +569,23 @@ fn memory_failure_kind(error: &str) -> &'static str {
     }
 }
 
+fn browser_origin(args: &Value) -> Option<String> {
+    let url = url::Url::parse(args.get("url")?.as_str()?).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
 fn activity_arguments(call: &ToolCall) -> Value {
+    if call.name == "browser_open" {
+        return json!({"url":browser_origin(&call.arguments)});
+    }
+    if call.name == "browser_handoff" {
+        let reason = call.arguments["reason"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("This page needs your input.");
+        return json!({"reason": reason.chars().take(300).collect::<String>()});
+    }
     if call.name == "memory_save" {
         return json!({"action":memory_action(&call.arguments)});
     }
@@ -569,11 +596,10 @@ fn activity_arguments(call: &ToolCall) -> Value {
     // opaque MCP credentials/parameters never become expandable UI payloads.
     let keys: &[&str] = match call.name.as_str() {
         "shell_run" => &["command", "workingDirectory"],
-        "web_fetch" | "browser_open" => &["url"],
+        "web_fetch" => &["url"],
         "browser_search" | "memory_search" => &["query"],
         "files_list" | "files_read" | "files_write" => &["path"],
         "files_search" => &["path", "query"],
-        "browser_click" | "browser_type" => &["selector"],
         "computer_key" => &["key"],
         "routine_create" | "routine_update" => &[
             "routineId",
@@ -610,6 +636,16 @@ fn activity_arguments(call: &ToolCall) -> Value {
         values.insert("secrets".into(), json!(names));
     }
     Value::Object(values)
+}
+
+fn approval_arguments(call: &ToolCall, review: Option<Value>) -> Value {
+    // Never copy typed text, selectors or unrecognized fields to the
+    // approval event. The browser receives its arguments separately.
+    if call.name.starts_with("browser_") {
+        activity_arguments(call)
+    } else {
+        review.unwrap_or_else(|| call.arguments.clone())
+    }
 }
 
 struct ModelLease {
@@ -1918,15 +1954,33 @@ impl Engine {
                             .as_ref()
                             .and_then(|result| result.as_ref().ok())
                             .map(solar_tools::HomeImportPlan::review);
-                        // Preparation errors become normal tool errors, without asking
-                        // approval for an invalid or unresolved import.
+                        // Reserve the existing tab before offering it to the user.
+                        // A competing thread must not navigate away while they decide.
+                        let reservation = if !already_steered && call.name == "browser_handoff" {
+                            let redirect = self.steering_signal(&ctx.task)?;
+                            tokio::select! {
+                                biased;
+                                _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                                _ = redirect => None,
+                                result = self.tools.reserve_browser(&ctx.task.sprite_id) => Some(result),
+                            }
+                        } else {
+                            None
+                        };
+                        // A preparation error is a recoverable tool result. The
+                        // tool still needs its start receipt, but never executes.
                         let allowed = if already_steered {
                             false
-                        } else if home_import.as_ref().is_some_and(Result::is_err) {
+                        } else if home_import.as_ref().is_some_and(Result::is_err)
+                            || reservation.as_ref().is_some_and(Result::is_err)
+                        {
                             true
                         } else {
                             self.authorize(ctx, call, review).await?
                         };
+                        // Release the reservation on every decision, including a
+                        // denial or steer. A live user lease remains independent.
+                        let handoff_error = reservation.and_then(Result::err);
                         if ctx.token.is_cancelled() {
                             return Err("Cancelled".into());
                         }
@@ -2018,15 +2072,19 @@ impl Engine {
                             // nested helpers and delegated runs. Let cancellation
                             // finish cleanup before restoring the original run.
                             let run_token = std::mem::replace(&mut ctx.token, tool_token);
-                            let result = self
-                                .execute_authorized_tool(
-                                    ctx,
-                                    call,
-                                    &mut activity,
-                                    vault_redactor.is_empty(),
-                                    home_import,
-                                )
-                                .await;
+                            let result = match handoff_error {
+                                Some(error) => Err(error),
+                                None => {
+                                    self.execute_authorized_tool(
+                                        ctx,
+                                        call,
+                                        &mut activity,
+                                        vault_redactor.is_empty(),
+                                        home_import,
+                                    )
+                                    .await
+                                }
+                            };
                             let tool_token = std::mem::replace(&mut ctx.token, run_token);
                             self.chat_schedule
                                 .lock()
@@ -2850,6 +2908,9 @@ impl Engine {
             preamble.push_str(&serde_json::Value::Array(outstanding).to_string());
         }
         if !self.headless {
+            preamble.push_str(
+                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing.",
+            );
             let (participants, projects) = self.skill_audience(ctx)?;
             let index = self.skill_index(&participants, &projects)?;
             if !index.is_empty() {
@@ -2923,10 +2984,12 @@ impl Engine {
         if call.name == "project_add" {
             return Ok(true);
         }
-        let prompt = call.name == "pull_from_user_home"
-            || participants.iter().any(|orbit| {
-                orbit.autonomy == "ask" || (needs_host(&call.name) && orbit.autonomy != "trusted")
-            });
+        let prompt = matches!(
+            call.name.as_str(),
+            "pull_from_user_home" | "browser_handoff"
+        ) || participants.iter().any(|orbit| {
+            orbit.autonomy == "ask" || (needs_host(&call.name) && orbit.autonomy != "trusted")
+        });
         if !prompt {
             return Ok(true);
         }
@@ -2939,7 +3002,7 @@ impl Engine {
             _ = &mut redirect => return Ok(false),
             guard = self.computer_action_gate.lock() => guard,
         };
-        let mut arguments = review.unwrap_or_else(|| call.arguments.clone());
+        let mut arguments = approval_arguments(call, review);
         scrub_tool_value(&self.vault.redactor()?, &mut arguments);
         let approval = Approval {
             id: id(),
@@ -2962,7 +3025,11 @@ impl Engine {
             task_id: ctx.task.id.clone(),
             conversation_id: ctx.task.conversation_id.clone(),
             kind: "approval".into(),
-            title: "Permission needed to continue".into(),
+            title: if call.name == "browser_handoff" {
+                "Your browser needs attention on the host desktop".into()
+            } else {
+                "Permission needed to continue".into()
+            },
             created_at: now(),
         });
         self.changed();
@@ -3144,23 +3211,33 @@ impl Engine {
             None
         };
         self.check_project_tool_scope(ctx, call)?;
-        let _computer_gate = if matches!(
+        let synthetic_input = matches!(
             call.name.as_str(),
             "computer_click" | "computer_type" | "computer_key"
-        ) {
+        );
+        let _computer_gate = if synthetic_input
+            || matches!(call.name.as_str(), "screen_capture" | "computer_inspect")
+        {
             let guard = tokio::select! {
                 _ = ctx.token.cancelled() => return Err("Cancelled".into()),
                 guard = self.computer_action_gate.lock() => guard,
             };
-            if !self
+            if self
                 .approvals
                 .lock()
                 .map_err(|_| "Approval state unavailable")?
-                .is_empty()
+                .values()
+                .any(|(approval, _)| synthetic_input || approval.tool == "browser_handoff")
             {
                 return Err(
                     "Computer control is paused while Solar awaits a human approval".into(),
                 );
+            }
+            // A manual takeover can also start without a tool approval.
+            // Serialize with its start so even a different Sprite cannot
+            // inspect the user's input or click through the handback UI.
+            if self.tools.browser_in_use().await {
+                return Err("Desktop tools are paused while you control a Sprite browser.".into());
             }
             Some(guard)
         } else {
@@ -3972,6 +4049,120 @@ mod tests {
             !links[0].path.exists(),
             "An unapproved request created a link"
         );
+    }
+
+    #[tokio::test]
+    async fn only_desktop_sprites_receive_browser_handoff_instructions_and_tools() {
+        for headless in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let engine = if headless {
+                Engine::open_headless(root.path().into())
+            } else {
+                Engine::open(root.path().into())
+            }
+            .unwrap();
+            crate::test_support::add_assistant(&engine);
+            let ctx = activity_test_context(&engine);
+            let tools = engine.available_tools(&ctx).await.unwrap();
+            let prompt = engine
+                .system_prompt(&engine.orbit("assistant").unwrap(), &ctx)
+                .unwrap();
+            for name in ["browser_open", "browser_handoff"] {
+                assert_eq!(tools.iter().any(|tool| tool.name == name), !headless);
+                assert_eq!(prompt.contains(name), !headless);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn trusted_sprites_must_wait_for_browser_handoff_and_allow_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.autonomy = "trusted".into();
+        engine.save_orbit(orbit).unwrap();
+        let mut events = engine.subscribe();
+        let call = ToolCall {
+            id: id(),
+            name: "browser_handoff".into(),
+            arguments: json!({"reason":" Please sign in. ", "extra":"private field"}),
+        };
+        for answer in [Some(true), Some(false), None] {
+            let mut ctx = activity_test_context(&engine);
+            let token = ctx.token.clone();
+            let decision = engine.authorize(&mut ctx, &call, None);
+            tokio::pin!(decision);
+            let approval = tokio::select! {
+                result = &mut decision => panic!("Handoff bypassed approval: {result:?}"),
+                approval = async {
+                    loop {
+                        if let AppEvent::Approval(approval) = events.recv().await.unwrap() {
+                            break approval;
+                        }
+                    }
+                } => approval,
+            };
+            assert_eq!(approval.arguments, json!({"reason":"Please sign in."}));
+            assert_eq!(approval.tool, "browser_handoff");
+            for name in ["computer_click", "computer_inspect", "screen_capture"] {
+                let attempt = ToolCall {
+                    id: id(),
+                    name: name.into(),
+                    arguments: json!({}),
+                };
+                let error = engine
+                    .execute_tool(&activity_test_context(&engine), &attempt, None)
+                    .await
+                    .unwrap_err();
+                assert!(error.contains("human approval"));
+            }
+            if let Some(allow) = answer {
+                engine.resolve_approval(&approval.id, allow).unwrap();
+            } else {
+                token.cancel();
+            }
+            assert_eq!(decision.await.unwrap(), answer == Some(true));
+            assert!(engine.approvals.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn browser_approvals_and_cards_omit_fields_and_session_data() {
+        let mut call = ToolCall {
+            id: id(),
+            name: "browser_type".into(),
+            arguments: json!({"text":"private", "selector":"input[value=private]"}),
+        };
+        assert_eq!(approval_arguments(&call, None), json!({}));
+        assert_eq!(activity_arguments(&call), json!({}));
+        call.name = "browser_handoff".into();
+        call.arguments = json!({"reason":"🌍".repeat(900),"text":"private"});
+        assert_eq!(
+            approval_arguments(&call, None),
+            json!({"reason":"🌍".repeat(300)})
+        );
+        assert_eq!(activity_arguments(&call), approval_arguments(&call, None));
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let ctx = activity_test_context(&engine);
+        call.name = "browser_open".into();
+        call.arguments = json!({"url":"https://site.test/private?key=private#private"});
+        let mut activity = ToolActivityRecord::new(engine, &ctx, &call).unwrap();
+        let result = Ok(ToolOutput::json(json!({
+            "url":"https://example.org/private?key=private",
+            "title":"Sign in", "text":"private", "elements":[{"value":"private"}]
+        })));
+        activity.finish(&result, true, false).unwrap();
+        let card = activity.activity();
+        assert_eq!(card.arguments, json!({"url":"https://site.test"}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&card.output).unwrap(),
+            json!({"url":"https://example.org","title":"Sign in"})
+        );
+        assert!(result.is_ok_and(|output| output.content.contains("private")));
     }
 
     #[tokio::test]

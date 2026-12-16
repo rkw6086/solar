@@ -1,0 +1,71 @@
+.browser-backdrop {
+  z-index: 115;
+  padding: clamp(10px, 2vw, 28px);
+}
+.modal.browser-panel {
+  width: min(1390px, 100%);
+  height: 100%;
+  max-height: 96vh;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+}
+.browser-toolbar h2 {
+  font-size: 14px;
+  font-weight: 550;
+  max-width: 36%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.browser-toolbar > svg { flex-shrink: 0; color: var(--accent); }
+.browser-origin {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  background: #12181d;
+  border: 1px solid #313b41;
+  border-radius: 7px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.browser-origin:empty { visibility: hidden; }
+.browser-view-button { flex-shrink: 0; }
+.browser-viewport {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  background: #0b1014;
+  border-block: 1px solid #323b42;
+  overflow: hidden;
+}
+.browser-viewport canvas {
+  max-width: 100%;
+  max-height: 100%;
+  cursor: default;
+  user-select: none;
+  outline-offset: -2px;
+}
+.browser-viewport canvas:focus { outline: 2px solid var(--accent); }
+.browser-viewport p, .browser-toolbar p, .approval-card .browser-instruction {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #bac6cc;
+}
+.browser-viewport p {
+  padding: 20px;
+  max-width: 440px;
+  text-align: center;
+}
+.browser-viewport [role="alert"] { color: #efb2a5; }
+.browser-viewport .spin { vertical-align: middle; margin-right: 5px; }
+.browser-toolbar p { flex: 1; }
+.browser-toolbar .button { flex-shrink: 0; }
+.approval-card .browser-instruction { margin-bottom: 14px; }

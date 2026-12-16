@@ -6,6 +6,7 @@
 //! automation are separate external authority boundaries.
 
 mod browser;
+pub use browser::{BrowserFrame, BrowserInput, BrowserReservation, BrowserTakeover};
 mod files;
 mod home_import;
 mod mcp;
@@ -119,7 +120,7 @@ impl ToolOutput {
 
 pub struct ToolBroker {
     http: reqwest::Client,
-    browser: Arc<Mutex<browser::BrowserManager>>,
+    browser: Arc<browser::BrowserManager>,
     mcp: Arc<mcp::McpManager>,
     process_generation: Arc<AtomicU64>,
     native: Mutex<native::NativeBridge>,
@@ -135,9 +136,9 @@ impl ToolBroker {
             .map_err(|e| e.to_string())?;
         let process_generation = Arc::new(AtomicU64::new(0));
         Ok(Self {
-            browser: Arc::new(Mutex::new(browser::BrowserManager::with_generation(
+            browser: Arc::new(browser::BrowserManager::with_generation(
                 process_generation.clone(),
-            ))),
+            )),
             mcp: Arc::new(mcp::McpManager::with_generation(
                 http.clone(),
                 data_dir.join("mcp"),
@@ -186,11 +187,7 @@ impl ToolBroker {
             return self.mcp.call(name, args, context).await;
         }
         if name.starts_with("browser_") {
-            let mut browser = tokio::select! {
-                _ = context.cancellation.cancelled() => return Err("Browser tool cancelled".into()),
-                browser = self.browser.lock() => browser,
-            };
-            return browser.execute(name, &args, context).await;
+            return self.browser.execute(name, &args, context).await;
         }
         if matches!(
             name,
@@ -283,7 +280,7 @@ impl ToolBroker {
         let browser = self.browser.clone();
         let mcp = self.mcp.clone();
         async move {
-            browser.lock().await.invalidate_before(generation);
+            browser.invalidate_before(generation).await;
             mcp.invalidate_before(generation).await;
         }
     }
@@ -296,7 +293,7 @@ impl ToolBroker {
 
     pub async fn shutdown(&self) {
         self.mcp.shutdown().await;
-        self.browser.lock().await.shutdown();
+        self.browser.shutdown().await;
         self.native.lock().await.shutdown().await;
     }
 }

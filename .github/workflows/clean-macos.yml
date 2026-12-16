@@ -96,6 +96,14 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo test -p solar-tools --lib --locked account_ -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-account-tests.log"
+      - name: Exercise background Chrome and live handoff in both desktop access modes
+        if: ${{ inputs.account_tests_only }}
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+          cargo test -p solar-tools --lib --locked chrome_handoff_ -- --ignored --test-threads=1
       - name: Report shell crash summaries
         if: ${{ failure() }}
         run: |
@@ -111,7 +119,7 @@ jobs:
                       value = json.loads(raw[end:]) if raw[end:].strip() else json.loads(raw)
                   except (ValueError, OSError):
                       continue
-                  if value.get('procName') in ('sh', 'bash', 'zsh', 'sandbox-exec'):
+                  if value.get('procName') in ('sh', 'bash', 'zsh', 'sandbox-exec', 'Google Chrome', 'Google Chrome Helper', 'Google Chrome Helper (Renderer)'):
                       print(json.dumps({'report': report.name, 'process': value.get('procName'), 'exception': value.get('exception'), 'termination': value.get('termination'), 'applicationSpecificInformation': value.get('asi')}))
           PY
       - name: Build the application from clean release artifacts

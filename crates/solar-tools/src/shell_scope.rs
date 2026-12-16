@@ -165,8 +165,8 @@ pub(crate) fn process_argument_path_allowed(
         && scope.reads.iter().any(|root| target.starts_with(root)))
 }
 
-/// Chromium needs display transport and its own nested sandbox. These
-/// allowances belong only to the dedicated browser, never to shell/MCP tools.
+/// Chromium needs its own nested sandbox. The live browser view is rendered
+/// through CDP, so no X11 cookies, Wayland sockets or display mounts are needed.
 pub(crate) fn browser_command(
     executable: &Path,
     arguments: &[OsString],
@@ -201,10 +201,7 @@ pub(crate) fn browser_command(
         scope.reads.push(directory.to_owned());
     }
     #[cfg(target_os = "linux")]
-    let display = linux_display_runtime();
-    #[cfg(target_os = "linux")]
     {
-        scope.reads.extend(display.paths);
         for value in ["/etc/fonts", "/var/cache/fontconfig"] {
             if let Some(path) = existing(Path::new(value)) {
                 scope.reads.push(path);
@@ -219,88 +216,7 @@ pub(crate) fn browser_command(
     }
     let mut command = scoped_command(&executable, arguments, &scope, true, &[])?;
     command.env_clear();
-    #[cfg(target_os = "linux")]
-    for (name, value) in display.environment {
-        command.env(name, value);
-    }
     Ok(command)
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct DisplayRuntime {
-    paths: Vec<PathBuf>,
-    environment: Vec<(&'static str, OsString)>,
-}
-
-#[cfg(target_os = "linux")]
-fn linux_display_runtime() -> DisplayRuntime {
-    linux_display_runtime_with(
-        std::env::var_os("DISPLAY"),
-        std::env::var_os("XAUTHORITY").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        std::env::var_os("WAYLAND_DISPLAY"),
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn linux_display_runtime_with(
-    display: Option<OsString>,
-    authority: Option<PathBuf>,
-    home: Option<PathBuf>,
-    runtime: Option<PathBuf>,
-    wayland: Option<OsString>,
-) -> DisplayRuntime {
-    use std::os::unix::fs::FileTypeExt;
-    let mut result = DisplayRuntime::default();
-    if let Some(display) = display {
-        let text = display.to_string_lossy();
-        let local = text
-            .strip_prefix(':')
-            .or_else(|| text.strip_prefix("unix:"));
-        if let Some(number) = local
-            .and_then(|value| value.split('.').next())
-            .filter(|value| {
-                !value.is_empty() && value.len() <= 4 && value.bytes().all(|b| b.is_ascii_digit())
-            })
-        {
-            let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-            if std::fs::metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()) {
-                result.paths.push(socket);
-            }
-        }
-        result.environment.push(("DISPLAY", display));
-        let auth = authority.or_else(|| home.map(|home| home.join(".Xauthority")));
-        if let Some(auth) = auth.filter(|path| {
-            std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= 1_048_576)
-        }) {
-            if let Ok(auth) = auth.canonicalize() {
-                result
-                    .environment
-                    .push(("XAUTHORITY", auth.as_os_str().to_owned()));
-                result.paths.push(auth);
-            }
-        }
-    }
-    if let (Some(runtime), Some(display)) = (runtime, wayland) {
-        let display_path = PathBuf::from(&display);
-        if runtime.is_absolute()
-            && display_path
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            let socket = runtime.join(&display_path);
-            if std::fs::metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()) {
-                result.paths.push(socket);
-                result
-                    .environment
-                    .push(("XDG_RUNTIME_DIR", runtime.into_os_string()));
-                result.environment.push(("WAYLAND_DISPLAY", display));
-            }
-        }
-    }
-    result
 }
 
 fn resolve_executable(value: &Path) -> Result<PathBuf, String> {
@@ -1056,6 +972,9 @@ fn macos_profile_with_files(
     // Never let a shell ask a host service to launch an unsandboxed process.
     profile.push_str("(deny appleevent-send)\n(deny lsopen)\n(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\") (global-name \"com.apple.coreservices.appleevents\") (global-name \"com.apple.coreservices.launchservicesd\") (global-name \"com.apple.lsd.open\") (global-name \"com.apple.lsd.openurl\"))\n(deny mach-lookup (global-name \"com.apple.securityd.xpc\") (global-name \"com.apple.SecurityServer\"))\n(deny process-exec (regex #\"(^|/)git-credential-osxkeychain$\") (literal \"/usr/bin/security\") (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/bin/launchctl\") (literal \"/usr/bin/automator\"))\n");
     if browser {
+        // Remaining platform checks from Chromium's sandbox/policy/mac/common.sb.
+        // Restrict these to browser children and these exact read-only keys.
+        profile.push_str("(allow sysctl-read (sysctl-name \"kern.hv_vmm_present\") (sysctl-name \"kern.osvariant_status\") (sysctl-name \"kern.secure_kernel\") (sysctl-name \"kern.usrstack64\") (sysctl-name \"sysctl.proc_cputype\"))\n");
         // Selected display/GPU services from Chromium's own macOS GPU policy:
         // https://chromium.googlesource.com/chromium/src/+/main/sandbox/policy/mac/gpu.sb
         // LaunchServices, AppleEvents, preferences and Keychain remain denied.
@@ -1065,7 +984,7 @@ fn macos_profile_with_files(
         // against its registered child PIDs. Limit bootstrap access to those
         // service names, not arbitrary Chrome/host application IPC.
         // https://chromium.googlesource.com/chromium/src/+/main/sandbox/policy/mac/common.sb
-        let rendezvous = r##"#"^(com\.google\.Chrome|org\.chromium\.Chromium|com\.brave\.Browser)(\.(beta|dev|canary))?\.MachPortRendezvousServer\.[0-9]+$""##;
+        let rendezvous = r##"#"^((com\.google\.Chrome|org\.chromium\.Chromium|com\.brave\.Browser)(\.(beta|dev|canary))?|com\.google\.chrome\.for\.testing|com\.microsoft\.edgemac)\.MachPortRendezvousServer\.[0-9]+$""##;
         profile.push_str(&format!("(allow mach-lookup (global-name-regex {rendezvous}))\n(allow mach-register (global-name-regex {rendezvous}))\n"));
     }
     Ok(profile)
@@ -1385,41 +1304,6 @@ mod tests {
         );
     }
     #[cfg(target_os = "linux")]
-    #[test]
-    fn browser_display_grants_only_exact_auth_and_wayland_socket_paths() {
-        use std::os::unix::net::UnixListener;
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("wayland-test");
-        let _listener = UnixListener::bind(&socket).unwrap();
-        let auth = root.path().join("Xauthority");
-        std::fs::write(&auth, "display cookie").unwrap();
-        let display = linux_display_runtime_with(
-            Some("localhost:99".into()),
-            Some(auth.clone()),
-            None,
-            Some(root.path().into()),
-            Some("wayland-test".into()),
-        );
-        assert!(display.paths.contains(&auth));
-        assert!(display.paths.contains(&socket));
-        assert!(!display.paths.contains(&root.path().to_owned()));
-        assert!(
-            display
-                .environment
-                .iter()
-                .any(|(name, value)| *name == "XAUTHORITY" && value == auth.as_os_str())
-        );
-        let escaped = linux_display_runtime_with(
-            None,
-            None,
-            None,
-            Some(root.path().into()),
-            Some("../wayland-test".into()),
-        );
-        assert!(escaped.paths.is_empty());
-    }
-
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn browser_nested_namespace_cannot_uncover_denied_host_files() {
         let root = tempfile::tempdir().unwrap();
@@ -1450,6 +1334,7 @@ mod tests {
             progress: None,
         };
         let script = r#"test ! -r "$1/secret" || exit 1
+test -z "$XAUTHORITY$DISPLAY$WAYLAND_DISPLAY" || exit 5
 if printf overwritten > "$3/keep.txt" 2>/dev/null; then exit 4; fi
 unshare -Ur -m /bin/sh -c 'umount "$1" 2>/dev/null; if test -r "$1/secret"; then printf leaked > "$2"; fi; mount -o remount,rw "$3" 2>/dev/null; if printf overwritten > "$3/keep.txt" 2>/dev/null; then printf leaked > "$2"; fi' sh "$1" "$2" "$3" 2>/dev/null || true
 test ! -e "$2" || exit 2
@@ -1519,11 +1404,15 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
         assert!(profile.contains("private\\\"project"));
         assert!(profile_path(Path::new("/tmp/new\nline")).is_err());
         assert!(!profile.contains("com.apple.windowserver.active"));
+        assert!(!profile.contains("kern.osvariant_status"));
         let browser = macos_profile_for(&scope, true).unwrap();
+        assert!(browser.contains("kern.osvariant_status"));
         assert!(browser.contains("com.apple.windowserver.active"));
         assert!(browser.contains("(deny appleevent-send)"));
         assert!(browser.contains("(deny lsopen)"));
         assert!(browser.contains("(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\")"));
+        assert!(browser.contains(r"com\.google\.chrome\.for\.testing"));
+        assert!(browser.contains(r"com\.microsoft\.edgemac"));
         assert!(!browser.contains("(allow mach-lookup)"));
     }
 }

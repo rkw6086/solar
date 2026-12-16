@@ -1409,6 +1409,33 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn take_over_browser(
+        &self,
+        sprite_id: &str,
+    ) -> Result<solar_tools::BrowserTakeover, String> {
+        let _operation = self.reset_operations.read().await;
+        // Match the order in execute_tool. Wait out previous input and screen
+        // capture before showing any private page, including on a manual open.
+        let _computer = self.computer_action_gate.lock().await;
+        let _sharing = self.screen_share_gate.lock().await;
+        self.ensure_running()?;
+        validate_id(sprite_id)?;
+        if !self.orbit(sprite_id)?.enabled
+            || self
+                .resetting_orbits
+                .lock()
+                .map_err(|_| "Sprite reset state unavailable")?
+                .contains(sprite_id)
+        {
+            return Err("This Sprite is unavailable.".into());
+        }
+        if self.screen_share_matches(None, None)? {
+            return Err("Stop screen sharing before opening a Sprite’s browser.".into());
+        }
+        self.tools.browser_take_over(sprite_id).await
+    }
+
     pub async fn start_screen_share(
         &self,
         sprite_id: &str,
@@ -1436,6 +1463,9 @@ impl Engine {
                 "Wait for this Sprite to finish clearing its data before sharing your screen."
                     .into(),
             );
+        }
+        if self.tools.browser_in_use().await {
+            return Err("Close the private browser view before sharing your screen.".into());
         }
         self.tools.start_screen_share(sprite_id).await?;
         *self

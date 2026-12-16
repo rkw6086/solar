@@ -964,6 +964,31 @@ async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
 }
 
 #[tokio::test]
+async fn browser_handoff_without_an_open_page_returns_a_recoverable_tool_error() {
+    let (url, server) = fixture(vec![
+        single_tool_turn(
+            "handoff",
+            "browser_handoff",
+            json!({"reason":"Please sign in."}),
+        ),
+        response(json!({"content":"I need to open the page first."}), "stop"),
+    ])
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(directory.path().into()).unwrap();
+    common::add_assistant(&engine);
+    configure(&engine, url, true).await;
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let task = engine.send_message(&chat.id, "Sign in".into()).unwrap();
+    finished(&engine, &task.id).await;
+    let requests = server.await.unwrap();
+    let result = tool_result(&requests[1], "handoff");
+    assert!(result.contains("[ERROR]") && result.to_lowercase().contains("browser"));
+    assert!(engine.bootstrap().unwrap().approvals.is_empty());
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn rig_rejects_invalid_tool_batches_then_allows_a_corrected_retry() {
     let calls = json!({"role":"assistant","tool_calls":[
         {"index":0,"id":"valid-memory","type":"function","function":{"name":"memory_save","arguments":"{\"content\":\"Do not execute invalid batch\"}"}},

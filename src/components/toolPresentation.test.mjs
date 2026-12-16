@@ -21,6 +21,29 @@ test("timeout recovery distinguishes stopped commands from unconfirmed remote ac
   }
 });
 
+test("browser handoff cards present the reason without other page or input details", () => {
+  const args = { reason: "Complete sign-in", text: "private input", url: "https://private.site/secret" };
+  const view = presentTool(message("browser_handoff", args, '{"title":"private title"}'));
+  assert.equal(view.category, "web");
+  assert.equal(view.summary, args.reason);
+  assert.equal(presentApproval("browser_handoff", args).summary, args.reason);
+  assert.doesNotMatch(JSON.stringify(view), /private|secret/);
+});
+
+test("browser startup failures give safe next steps without echoing profile paths", () => {
+  for (const [messageText, hint] of [
+    ["Set SOLAR_BROWSER_EXECUTABLE to the absolute path...", /Chrome or Chromium/],
+    ["The Solar browser exited during startup. Check Chrome’s sandbox inside Bubblewrap.", /web_fetch/],
+    ["The Solar browser exited during startup", /local browser automation/],
+    ["The Solar browser did not open its local automation endpoint", /local browser automation/],
+    ["Close any other browser using this Sprite’s profile", /Close the other browser/],
+  ]) {
+    const card = presentTool(message("browser_open", {}, messageText + " /private/profile", "failed"));
+    assert.match(card.failure, hint);
+    assert.doesNotMatch(JSON.stringify(card), /private/);
+  }
+});
+
 test("a checklist card reports completed steps and keeps the saved order", () => {
   const steps = [{ title: "Gather records", status: "completed" }, { title: "Verify totals", status: "in_progress" }];
   const view = presentTool(message("task_checklist", {}, JSON.stringify({ steps })));

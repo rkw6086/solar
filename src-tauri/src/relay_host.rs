@@ -872,7 +872,7 @@ impl RelayHost {
 
     fn approve(&self, target: Target<'_>, approval_id: &str, allow: bool) -> Result<(), String> {
         validate_id(approval_id)?;
-        let task_id = self
+        let (task_id, handoff) = self
             .engine
             .approvals
             .lock()
@@ -880,9 +880,14 @@ impl RelayHost {
             .get(approval_id)
             .map(|(approval, _)| approval)
             .filter(|approval| target.contains(&approval.sprite_id))
-            .map(|approval| approval.task_id.clone())
+            .map(|approval| (approval.task_id.clone(), approval.tool == "browser_handoff"))
             .ok_or("That approval does not belong to this chat or is no longer pending.")?;
         self.selected_task(target, &task_id)?;
+        // Older clients may display a generic Allow button. They cannot
+        // complete a takeover of the host's local browser on the user's behalf.
+        if allow && handoff {
+            return Err("Finish browser control on the Sprite’s desktop.".into());
+        }
         self.engine.resolve_approval(approval_id, allow)
     }
 }
@@ -1308,6 +1313,26 @@ mod tests {
         assert!(host.approve(b, &approval.id, true).is_err());
         assert!(host.approve(team, &approval.id, true).is_err());
         host.approve(a, &approval.id, false).unwrap();
+        assert!(!receive.await.unwrap());
+
+        let handoff = Approval {
+            id: "fixture-handoff".into(),
+            tool: "browser_handoff".into(),
+            arguments: json!({"reason":"Please sign in."}),
+            ..approval
+        };
+        let (decision, receive) = tokio::sync::oneshot::channel();
+        engine
+            .approvals
+            .lock()
+            .unwrap()
+            .insert(handoff.id.clone(), (handoff.clone(), decision));
+        assert!(
+            host.approve(a, &handoff.id, true)
+                .unwrap_err()
+                .contains("desktop")
+        );
+        host.approve(a, &handoff.id, false).unwrap();
         assert!(!receive.await.unwrap());
     }
 

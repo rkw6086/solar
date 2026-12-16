@@ -22,7 +22,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         definition(
             "browser_open",
-            "Open an HTTP(S) page in this Sprite's visible, separate Solar browser profile.",
+            "Open an HTTP(S) page in this Sprite's built-in background Chrome browser. The same tab stays open between tools.",
             json!({"url":{"type":"string"}}),
             &["url"],
         ),
@@ -34,7 +34,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         definition(
             "browser_inspect",
-            "Read the current page title, URL, bounded visible text, and CSS selectors for interactive elements. Password values are excluded.",
+            "Read the current page title, URL, bounded visible text, and CSS selectors for interactive elements. Form values are excluded.",
             json!({}),
             &[],
         ),
@@ -51,6 +51,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
             &["selector", "text"],
         ),
         definition(
+            "browser_handoff",
+            "Pause and ask the user to take over this Sprite's existing browser tab in Solar desktop for a private step such as sign-in. Give a short reason without sensitive data. After handback, inspect the page before continuing.",
+            json!({"reason":{"type":"string","minLength":1,"maxLength":300}}),
+            &["reason"],
+        ),
+        definition(
             "browser_screenshot",
             "Capture the current Solar browser page as an image.",
             json!({}),
@@ -59,19 +65,60 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ]
 }
 
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 800;
+const NO_PAGE: &str = "This Sprite has no open web page. Ask it to open a page with browser_open or browser_search first.";
+const IN_USE: &str =
+    "The user has control of this Sprite's browser. Wait for handback before using it again.";
+
+mod takeover;
+pub use takeover::{BrowserFrame, BrowserInput, BrowserTakeover};
+
+use tokio::sync::Mutex;
+type SessionSlot = Arc<Mutex<Slot>>;
+
+#[derive(Default)]
+struct Slot {
+    session: Option<BrowserSession>,
+    reservation: std::sync::Weak<()>,
+}
+
+/// Held for the lifetime of the user's decision, including when a run is
+/// cancelled or steered. The browser must remain usable by the human.
+pub struct BrowserReservation {
+    _hold: Arc<()>,
+}
+
 pub struct BrowserManager {
-    sessions: HashMap<String, BrowserSession>,
+    sessions: Mutex<HashMap<String, SessionSlot>>,
     generation: Arc<AtomicU64>,
+    manual: Mutex<Option<takeover::Lease>>,
 }
 
 impl BrowserManager {
-    pub fn shutdown(&mut self) {
-        self.sessions.clear();
+    pub async fn shutdown(&self) {
+        self.sessions.lock().await.clear();
+        self.manual.lock().await.take();
     }
 
-    pub fn invalidate_before(&mut self, generation: u64) {
-        self.sessions
-            .retain(|_, session| session.generation >= generation);
+    pub async fn invalidate_before(&self, generation: u64) {
+        let slots = self
+            .sessions
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for slot in slots {
+            let mut slot = slot.lock().await;
+            if slot
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation < generation)
+            {
+                *slot = Slot::default();
+            }
+        }
     }
 
     #[cfg(test)]
@@ -81,62 +128,92 @@ impl BrowserManager {
 
     pub fn with_generation(generation: Arc<AtomicU64>) -> Self {
         Self {
-            sessions: HashMap::new(),
+            sessions: Mutex::default(),
             generation,
+            manual: Mutex::default(),
         }
     }
 
+    async fn existing(&self, sprite: &str) -> Result<tokio::sync::OwnedMutexGuard<Slot>, String> {
+        let slot = self
+            .sessions
+            .lock()
+            .await
+            .get(sprite)
+            .cloned()
+            .ok_or(NO_PAGE)?;
+        let mut slot = slot.lock_owned().await;
+        let session = slot.session.as_mut().ok_or(NO_PAGE)?;
+        if session.generation != self.generation.load(Ordering::SeqCst)
+            || !matches!(session._child.try_wait(), Ok(None))
+        {
+            return Err(NO_PAGE.into());
+        }
+        Ok(slot)
+    }
+
+    pub async fn reserve(&self, sprite: &str) -> Result<BrowserReservation, String> {
+        let mut slot = self.existing(sprite).await?;
+        if slot.reservation.upgrade().is_some() {
+            return Err(IN_USE.into());
+        }
+        let hold = Arc::new(());
+        slot.reservation = Arc::downgrade(&hold);
+        Ok(BrowserReservation { _hold: hold })
+    }
+
     pub async fn execute(
-        &mut self,
+        &self,
         name: &str,
         args: &Value,
         context: &ToolContext,
     ) -> Result<ToolOutput, String> {
-        if context.cancellation.is_cancelled() {
-            self.sessions.remove(&context.sprite_id);
-            return Err("Browser tool cancelled".into());
-        }
         if !context.allow_host_execution {
-            self.sessions.remove(&context.sprite_id);
             return Err("Browser automation launches a host browser and requires this Sprite's explicit host-execution grant".into());
         }
-        let scope = match crate::shell_scope::fingerprint(context) {
-            Ok(scope) => scope,
-            Err(error) => {
-                self.sessions.remove(&context.sprite_id);
-                return Err(error);
-            }
-        };
-        let generation = self.generation.load(Ordering::SeqCst);
-        let directory = profile_directory(context)?;
-        if self
+        let slot = self
             .sessions
-            .get(&context.sprite_id)
-            .is_some_and(|session| {
-                session.directory != directory
-                    || session.scope != scope
-                    || session.generation != generation
-            })
-        {
-            self.sessions.remove(&context.sprite_id);
+            .lock()
+            .await
+            .entry(context.sprite_id.clone())
+            .or_default()
+            .clone();
+        let mut slot = tokio::select! {
+            biased;
+            _ = context.cancellation.cancelled() => return Err("Browser tool cancelled".into()),
+            slot = slot.lock() => slot,
+        };
+        if slot.reservation.upgrade().is_some() || self.in_use(Some(&context.sprite_id)).await {
+            return Err(IN_USE.into());
         }
-        if !self.sessions.contains_key(&context.sprite_id) {
+        let generation = self.generation.load(Ordering::SeqCst);
+        let scope = crate::shell_scope::fingerprint(context)?;
+        let directory = profile_directory(context)?;
+        if slot.session.as_mut().is_some_and(|session| {
+            session.directory != directory
+                || session.scope != scope
+                || session.generation != generation
+                || !matches!(session._child.try_wait(), Ok(None))
+        }) {
+            slot.session = None;
+        }
+        if slot.session.is_none() {
+            if !matches!(name, "browser_open" | "browser_search") {
+                return Err(NO_PAGE.into());
+            }
             let session = tokio::select! {
                 _ = context.cancellation.cancelled() => return Err("Browser tool cancelled".into()),
                 session = BrowserSession::launch(&directory, context, scope, generation) => session?,
             };
-            self.sessions.insert(context.sprite_id.clone(), session);
+            slot.session = Some(session);
         }
         if generation != self.generation.load(Ordering::SeqCst) {
-            self.sessions.remove(&context.sprite_id);
+            slot.session = None;
             return Err(
                 "Workspace access changed while the browser was starting; retry the tool".into(),
             );
         }
-        let session = self
-            .sessions
-            .get_mut(&context.sprite_id)
-            .ok_or("Browser session unavailable")?;
+        let session = slot.session.as_mut().ok_or(NO_PAGE)?;
         let result = tokio::select! {
             biased;
             _ = context.cancellation.cancelled() => Err("Browser tool cancelled".into()),
@@ -162,6 +239,7 @@ impl BrowserManager {
                 session.inspect().await
             }
             "browser_inspect" => session.inspect().await,
+            "browser_handoff" => Ok(ToolOutput::text("The user handed the browser back. Use browser_inspect to verify the current state before continuing.")),
             "browser_click" => {
                 let selector = serde_json::to_string(required_str(args, "selector")?)
                     .map_err(|e| e.to_string())?;
@@ -213,7 +291,7 @@ impl BrowserManager {
         }} => result,
         };
         if context.cancellation.is_cancelled() {
-            self.sessions.remove(&context.sprite_id);
+            slot.session = None;
         }
         result
     }
@@ -228,6 +306,16 @@ fn profile_directory(context: &ToolContext) -> Result<PathBuf, String> {
 // profile files are private, but this is not secret-backed encryption.
 fn browser_flags(without_keychain: bool) -> Vec<&'static str> {
     let mut flags = vec![
+        "--headless=new",
+        // Create the one controlled tab ourselves after connecting. Never
+        // attach the Sprite to a restored page, extension or startup tab.
+        "--no-startup-window",
+        "--window-size=1280,800",
+        "--mute-audio",
+        #[cfg(target_os = "linux")]
+        // A hidden prompt from a locked Secret Service can otherwise block
+        // the first HTTP request. Use an off-the-record context below.
+        "--password-store=basic",
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",
         "--no-first-run",
@@ -238,6 +326,16 @@ fn browser_flags(without_keychain: bool) -> Vec<&'static str> {
         flags.push("--use-mock-keychain");
     }
     flags
+}
+
+fn debugging_endpoint(contents: &str) -> Option<String> {
+    let mut lines = contents.lines();
+    let port = lines.next()?.parse::<u16>().ok()?;
+    let id = lines.next()?.strip_prefix("/devtools/browser/")?;
+    if port == 0 || uuid::Uuid::try_parse(id).is_err() || lines.next().is_some() {
+        return None;
+    }
+    Some(format!("ws://127.0.0.1:{port}/devtools/browser/{id}"))
 }
 
 fn prepare_browser_preferences(
@@ -372,7 +470,26 @@ fn configure_browser_environment(
             .env("HOME", &context.workspace)
             .env("USERPROFILE", &context.workspace);
     }
+    #[cfg(target_os = "linux")]
+    for name in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"] {
+        command.env_remove(name);
+    }
     Ok(())
+}
+
+fn launch_failure(status: std::process::ExitStatus, context: &ToolContext) -> String {
+    let hint = if status.success() {
+        "Close any other browser using this Sprite’s profile and try again."
+    } else if cfg!(target_os = "linux") {
+        if context.local_access == crate::LocalAccess::UserAccount {
+            "Use a system-installed Chrome or Chromium with OS sandbox support. Ubuntu may block downloaded browser builds."
+        } else {
+            "Check that your system allows Chrome’s sandbox inside Bubblewrap. Some Ubuntu AppArmor policies block nested user namespaces. Solar kept the workspace restrictions in place."
+        }
+    } else {
+        "Check that Chrome is up to date and local automation is allowed by your browser policy."
+    };
+    format!("The Solar browser exited during startup ({status}). {hint}")
 }
 
 impl BrowserSession {
@@ -382,7 +499,7 @@ impl BrowserSession {
         scope: String,
         generation: u64,
     ) -> Result<Self, String> {
-        let executable = browser_executable().ok_or("A compatible Chrome or Chromium installation is required. Set SOLAR_BROWSER_EXECUTABLE to its executable path if detection fails.")?;
+        let executable = browser_executable()?;
         Self::launch_executable(directory, context, scope, generation, &executable).await
     }
 
@@ -393,19 +510,21 @@ impl BrowserSession {
         generation: u64,
         executable: &Path,
     ) -> Result<Self, String> {
-        prepare_browser_preferences(directory, &context.workspace, cfg!(target_os = "macos"))?;
+        prepare_browser_preferences(directory, &context.workspace, true)?;
         let active_port = directory.join("DevToolsActivePort");
-        let _ = tokio::fs::remove_file(&active_port).await;
-        let mut arguments = vec![OsString::from(format!(
-            "--user-data-dir={}",
-            directory.display()
-        ))];
+        match tokio::fs::remove_file(&active_port).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("Cannot clear the previous Solar browser endpoint".into()),
+        }
+        let mut profile = OsString::from("--user-data-dir=");
+        profile.push(directory);
+        let mut arguments = vec![profile];
         arguments.extend(
             browser_flags(cfg!(target_os = "macos"))
                 .into_iter()
                 .map(OsString::from),
         );
-        arguments.push("about:blank".into());
         let mut command = crate::shell_scope::browser_command(
             executable,
             &arguments,
@@ -428,6 +547,8 @@ impl BrowserSession {
         command.stderr(Stdio::inherit());
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW for console launchers
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start browser: {e}"))?;
@@ -435,25 +556,29 @@ impl BrowserSession {
         let mut endpoint = None;
         for _ in 0..100 {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                return Err(format!(
-                    "Browser exited before remote control was ready ({status}). Check the browser's OS sandbox support; downloaded Chromium builds on Ubuntu may need an AppArmor profile. Solar does not disable Chromium's sandbox."
-                ));
+                return Err(launch_failure(status, context));
             }
-            if let Ok(port) = tokio::fs::read_to_string(&active_port).await {
-                let mut lines = port.lines();
-                if let (Some(port), Some(path)) = (lines.next(), lines.next())
-                    && let Ok(port) = port.parse::<u16>()
-                {
-                    endpoint = Some(format!("ws://127.0.0.1:{port}{path}"));
-                    break;
-                }
+            if let Ok(meta) = tokio::fs::symlink_metadata(&active_port).await
+                && meta.is_file()
+                && meta.len() <= 256
+                && let Ok(contents) = tokio::fs::read_to_string(&active_port).await
+                && let Some(url) = debugging_endpoint(&contents)
+            {
+                endpoint = Some(url);
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let endpoint = endpoint.ok_or("Browser did not open its local automation endpoint")?;
-        let (socket, _) = tokio_tungstenite::connect_async(endpoint)
-            .await
-            .map_err(|e| e.to_string())?;
+        let endpoint = endpoint.ok_or(
+            "The Solar browser did not open its local automation endpoint. Check that Chrome is up to date and your browser policy allows remote debugging.",
+        )?;
+        let (socket, _) = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio_tungstenite::connect_async(endpoint),
+        )
+        .await
+        .map_err(|_| "The Solar browser took too long to connect")?
+        .map_err(|_| "Could not connect to the Solar browser. Check your Chrome installation.")?;
         let mut browser = Self {
             directory: directory.to_owned(),
             scope,
@@ -465,9 +590,28 @@ impl BrowserSession {
             _child: child,
             _process_group: process_group,
         };
-        let target = browser
-            .call("Target.createTarget", json!({"url":"about:blank"}))
-            .await?;
+        // Linux uses the basic password backend to avoid a hidden keyring
+        // prompt. Keep its authentication cookies in memory only.
+        #[cfg(target_os = "linux")]
+        let target_args =
+            {
+                let private = browser
+                    .call(
+                        "Target.createBrowserContext",
+                        json!({"disposeOnDetach":true}),
+                    )
+                    .await?;
+                let id = private["browserContextId"]
+                    .as_str()
+                    .ok_or("Cannot create a private browser context")?;
+                browser.call("Browser.setDownloadBehavior",json!({
+                "browserContextId":id,"behavior":"allow","downloadPath":context.workspace
+            })).await?;
+                json!({"url":"about:blank","browserContextId":id})
+            };
+        #[cfg(not(target_os = "linux"))]
+        let target_args = json!({"url":"about:blank"});
+        let target = browser.call("Target.createTarget", target_args).await?;
         let target_id = target
             .get("targetId")
             .and_then(Value::as_str)
@@ -488,6 +632,14 @@ impl BrowserSession {
             .call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))
             .await?;
         browser.call("Runtime.enable", json!({})).await?;
+        // Platform decorations and display scaling otherwise change the
+        // mapping between the live screenshot and input coordinates.
+        browser
+            .call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width":WIDTH,"height":HEIGHT,"deviceScaleFactor":1,"mobile":false}),
+            )
+            .await?;
         Ok(browser)
     }
 
@@ -571,37 +723,137 @@ impl BrowserSession {
     }
 
     async fn inspect(&mut self) -> Result<ToolOutput, String> {
-        let expression = r#"(()=>({url:location.href,title:document.title,readyState:document.readyState,text:(document.body?.innerText||'').slice(0,24000),elements:Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')).filter(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0).slice(0,150).map((e,i)=>{e.setAttribute('data-solar-element',String(i));return {selector:'[data-solar-element="'+i+'"]',tag:e.tagName.toLowerCase(),text:(e.innerText||e.getAttribute('aria-label')||e.getAttribute('placeholder')||'').slice(0,250),type:e.getAttribute('type'),href:e.href||undefined,value:e.type==='password'?undefined:e.value};})}))()"#;
+        let expression = r#"(()=>({url:location.href,title:document.title,readyState:document.readyState,text:(document.body?.innerText||'').slice(0,24000),elements:Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')).filter(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0).slice(0,150).map((e,i)=>{e.setAttribute('data-solar-element',String(i));return {selector:'[data-solar-element="'+i+'"]',tag:e.tagName.toLowerCase(),text:(e.innerText||e.getAttribute('aria-label')||e.getAttribute('placeholder')||'').slice(0,250),type:e.getAttribute('type'),href:e.href||undefined};})}))()"#;
         self.evaluate(expression).await.map(ToolOutput::json)
     }
 }
 
-fn browser_executable() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SOLAR_BROWSER_EXECUTABLE") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Some(path);
+fn browser_executable() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let roots = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from);
+    #[cfg(windows)]
+    let browsers = [
+        r"Google\Chrome\Application\chrome.exe",
+        r"Chromium\Application\chrome.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+    ];
+
+    #[cfg(target_os = "macos")]
+    let roots = std::iter::once(PathBuf::from("/Applications"))
+        .chain(std::env::home_dir().map(|home| home.join("Applications")));
+    #[cfg(target_os = "macos")]
+    let browsers = [
+        "Google Chrome.app/Contents/MacOS/Google Chrome",
+        "Chromium.app/Contents/MacOS/Chromium",
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        "Brave Browser.app/Contents/MacOS/Brave Browser",
+        "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ];
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let roots = ["/usr/bin", "/usr/local/bin", "/snap/bin"]
+        .into_iter()
+        .map(PathBuf::from);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let browsers = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+        "microsoft-edge",
+    ];
+
+    find_browser(
+        std::env::var_os("SOLAR_BROWSER_EXECUTABLE").map(PathBuf::from),
+        roots.flat_map(|root| browsers.into_iter().map(move |name| root.join(name))),
+    )
+}
+
+fn find_browser(
+    configured: Option<PathBuf>,
+    mut candidates: impl Iterator<Item = PathBuf>,
+) -> Result<PathBuf, String> {
+    // The process starts in a writable Sprite workspace. Never resolve a
+    // browser relative to it, even when an override was explicitly set.
+    let usable = |path: &PathBuf| {
+        if !path.is_absolute() || !path.is_file() {
+            return false;
         }
-    }
-    for candidate in [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-    ] {
-        let path = PathBuf::from(candidate);
-        if path.is_file() {
-            return Some(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            path.metadata()
+                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
         }
+        #[cfg(not(unix))]
+        true
+    };
+    if let Some(path) = configured {
+        return usable(&path).then_some(path).ok_or_else(|| {
+            "Set SOLAR_BROWSER_EXECUTABLE to the absolute path of an installed Chrome or Chromium executable.".into()
+        });
     }
-    None
+    candidates.find(usable).ok_or_else(|| {
+        "Install Chrome or Chromium, or set SOLAR_BROWSER_EXECUTABLE to the browser's absolute executable path.".into()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_browser_does_not_start_extra_windows_or_disable_the_sandbox() {
+        for flags in [browser_flags(false), browser_flags(true)] {
+            for required in [
+                "--headless=new",
+                "--no-startup-window",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--remote-debugging-address=127.0.0.1",
+                "--mute-audio",
+            ] {
+                assert!(flags.contains(&required));
+            }
+            assert!(!flags.contains(&"--no-sandbox"));
+        }
+    }
+
+    #[test]
+    fn discovery_prefers_explicit_browsers_and_rejects_relative_paths() {
+        let valid = std::env::current_exe().unwrap();
+        let relative = PathBuf::from("chrome");
+        let candidates = [relative.clone(), valid.clone()].into_iter();
+        assert_eq!(find_browser(None, candidates.clone()).unwrap(), valid);
+        assert!(find_browser(Some(relative), candidates).is_err());
+        assert_eq!(
+            find_browser(Some(valid.clone()), std::iter::empty()).unwrap(),
+            valid
+        );
+    }
+
+    #[test]
+    fn debugging_endpoint_only_accepts_local_chrome_port_records() {
+        let path = "/devtools/browser/2f63c53a-82fc-42d1-9fa4-112233445566";
+        assert_eq!(
+            debugging_endpoint(&format!("9988\r\n{path}\r\n")),
+            Some(format!("ws://127.0.0.1:9988{path}"))
+        );
+        for invalid in [
+            format!("0\n{path}"),
+            format!("65536\n{path}"),
+            format!("9988\n@example.invalid{path}"),
+            format!("9988\n{path}?other"),
+            "9988\n/devtools/browser/".into(),
+        ] {
+            assert!(debugging_endpoint(&invalid).is_none());
+        }
+    }
 
     fn context(root: &Path, id: &str) -> ToolContext {
         ToolContext {
@@ -685,8 +937,19 @@ mod tests {
         let mut orbit = context(root.path(), "first");
         orbit.local_access = crate::LocalAccess::UserAccount;
         let mut command = tokio::process::Command::new("browser-fixture");
+        #[cfg(target_os = "linux")]
+        command
+            .env("DISPLAY", ":0")
+            .env("XAUTHORITY", "/private/Xauthority");
         configure_browser_environment(&mut command, &orbit).unwrap();
         let environment: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
+        #[cfg(target_os = "linux")]
+        for name in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"] {
+            assert!(!matches!(
+                environment.get(std::ffi::OsStr::new(name)),
+                Some(Some(_))
+            ));
+        }
         let home = environment[std::ffi::OsStr::new("HOME")].unwrap();
         assert!(Path::new(home).is_absolute());
         assert_ne!(home, orbit.workspace.as_os_str());
@@ -725,6 +988,30 @@ mod tests {
             BrowserSession::launch_executable(&profile, &orbit, scope, 0, Path::new(&executable))
                 .await
                 .unwrap();
+        let targets = browser.call("Target.getTargets", json!({})).await.unwrap();
+        let pages = targets["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|target| target["type"] == "page")
+            .count();
+        assert_eq!(pages, 1);
+        assert_eq!(
+            browser
+                .evaluate("[innerWidth, innerHeight, devicePixelRatio]")
+                .await
+                .unwrap(),
+            json!([1280, 800, 1])
+        );
+        let screenshot = browser
+            .call("Page.captureScreenshot", json!({"format": "png"}))
+            .await
+            .unwrap();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(screenshot["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&png[16..20], &1280_u32.to_be_bytes());
+        assert_eq!(&png[20..24], &800_u32.to_be_bytes());
         let url = url::Url::from_file_path(&outside).unwrap();
         browser
             .call("Page.navigate", json!({"url":url.as_str()}))

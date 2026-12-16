@@ -184,6 +184,15 @@ function failureSummary(activity: ToolActivity): string | undefined {
     if (detail) return detail;
   }
   const text = activity.output.toLowerCase();
+  if (activity.name.startsWith("browser_")) {
+    if (text.includes("solar_browser_executable")) return "Install Chrome or Chromium, or set SOLAR_BROWSER_EXECUTABLE to its absolute path.";
+    if (text.includes("sandbox inside bubblewrap")) return "Chrome’s sandbox could not start inside this workspace. The Sprite can still read public pages with web_fetch.";
+    if (text.includes("other browser using this sprite")) return "Close the other browser using this Sprite’s profile and try again.";
+    if (text.includes("browser exited during startup") || text.includes("did not open its local automation endpoint"))
+      return "Check that Chrome is installed, up to date and allowed to run local browser automation.";
+    if (text.includes("user has control")) return "The browser is in manual control. Hand it back before trying again.";
+    if (text.includes("no open web page")) return "Ask the Sprite to open the page before taking over.";
+  }
   if (/timed? out|timeout/.test(text)) {
     if (text.includes("shell timed out")) return "The command reached its time limit and was stopped. Check its output before trying again.";
     if (text.includes("mcp connection or discovery") || text.includes("account shell environment")) return "The MCP server did not finish connecting. Check its settings and that the server is available.";
@@ -260,6 +269,10 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   if (name.startsWith("mcp__")) {
     const { service, command } = mcpName(name, servers);
     return { ...base, category: "mcp", title: service, summary: command || "Connected command" };
+  }
+  if (name === "browser_handoff") {
+    return { ...base, category: "web", title: "Browser handoff",
+      summary: compact(args.reason, 300) || "Take over in the Sprite’s browser." };
   }
   if (name === "web_fetch" || name.startsWith("browser_")) {
     const source = sourceUrl(args.url) || sourceUrl(result.url);
