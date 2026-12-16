@@ -3,11 +3,14 @@ import type { CSSProperties } from "react";
 import { Plus, Sparkles } from "lucide-react";
 import type { Orbit } from "../types";
 import { Planet } from "./Planet";
+import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
 import { orbitPosition, orbitTracks } from "./solarSystemMotion";
 import "./solarSystem.css";
 
 interface SolarSystemProps {
   orbits: Orbit[];
+  remoteSprites: RemoteSprite[];
+  onSelectRemote: (sprite: RemoteSprite) => void;
   onSelectOrbit: (orbit: Orbit) => void;
   onCreateOrbit: () => void;
   reducedMotion?: boolean;
@@ -16,6 +19,8 @@ interface SolarSystemProps {
 
 export function SolarSystem({
   orbits,
+  remoteSprites,
+  onSelectRemote,
   onSelectOrbit,
   onCreateOrbit,
   reducedMotion = false,
@@ -26,7 +31,10 @@ export function SolarSystem({
   const elapsed = useRef(0);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const tracks = useMemo(() => orbitTracks(orbits), [orbits]);
+  const tracks = useMemo(() => orbitTracks([
+    ...orbits.map(sprite => ({ id: sprite.id, sprite, remote: false as const })),
+    ...remoteSprites.map(sprite => ({ id: remoteSpriteKey(sprite), sprite, remote: true as const })),
+  ]), [orbits, remoteSprites]);
 
   useEffect(() => {
     const element = stage.current;
@@ -122,32 +130,38 @@ export function SolarSystem({
             key={orbit.id}
             className="solar-system-track"
             aria-hidden="true"
-            style={{ width: `${x * 200}%`, height: `${y * 200}%`, "--track-color": orbit.color } as CSSProperties}
+            style={{ width: `${x * 200}%`, height: `${y * 200}%`, "--track-color": orbit.sprite.color } as CSSProperties}
           />
         ))}
         <div className="solar-system-star">
           <Planet sun color="#e8ad66" name="Solar" size={starSize} />
           <span>Solar</span>
         </div>
-        {tracks.map(({ orbit }) => (
-          <button
-            type="button"
-            className="solar-system-orbit"
-            key={orbit.id}
-            ref={(element) => {
-              if (element) planets.current.set(orbit.id, element);
-              else planets.current.delete(orbit.id);
-            }}
-            onClick={() => onSelectOrbit(orbit)}
-            onPointerEnter={() => setHovered(true)}
-            onPointerLeave={() => setHovered(false)}
-            aria-label={`Chat with ${orbit.name}, ${orbit.role}`}
-            title={`${orbit.name} · ${orbit.role}`}
-          >
-            <Planet color={orbit.color} name={orbit.name} identity={orbit.avatarSeed || orbit.id} size={planetSize} />
-            <span className="solar-system-orbit-name">{orbit.name}</span>
-          </button>
-        ))}
+        {tracks.map(({ orbit }) => {
+          const { name, color, avatarSeed, role } = orbit.sprite;
+          const source = orbit.remote
+            ? ` · ${orbit.sprite.relayName || orbit.sprite.hostName || "Remote"}${orbit.sprite.online ? "" : " · Offline"}`
+            : "";
+          return (
+            <button
+              type="button"
+              className="solar-system-orbit"
+              key={orbit.id}
+              ref={(element) => {
+                if (element) planets.current.set(orbit.id, element);
+                else planets.current.delete(orbit.id);
+              }}
+              onClick={() => orbit.remote ? onSelectRemote(orbit.sprite) : onSelectOrbit(orbit.sprite)}
+              onPointerEnter={() => setHovered(true)}
+              onPointerLeave={() => setHovered(false)}
+              aria-label={`Chat with ${name}, ${role || "Sprite"}${source}`}
+              title={`${name} · ${role || "Sprite"}${source}`}
+            >
+              <Planet color={color} name={name} identity={avatarSeed || (orbit.remote ? orbit.sprite.spriteId : orbit.id)} size={planetSize} />
+              <span className="solar-system-orbit-name">{name}{source}</span>
+            </button>
+          );
+        })}
       </div>
 
       <footer className="solar-system-footer">

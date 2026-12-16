@@ -25,6 +25,19 @@ fn main() {
         .or_else(|| git(&["rev-parse", "HEAD"]))
     {
         println!("cargo:rustc-env=SOLAR_SOURCE_COMMIT={commit}");
+        // Commit hashes have no chronological ordering. Only advertise automatic
+        // update offers for ancestors of this exact desktop build.
+        if matches!(channel.as_str(), "beta" | "release")
+            && git(&["rev-parse", "HEAD"]).as_deref() == Some(&commit)
+            && let Some(history) = git(&["rev-list", "--max-count=256", "--skip=1", "HEAD"])
+        {
+            let ancestors = history
+                .lines()
+                .filter(|line| line.len() == 40 && line.bytes().all(|c| c.is_ascii_hexdigit()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!("cargo:rustc-env=SOLAR_ANCESTOR_COMMITS={ancestors}");
+        }
     }
     if let Some(modified) = std::env::var("SOLAR_SOURCE_MODIFIED")
         .ok()

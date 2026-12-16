@@ -68,6 +68,27 @@ fn request_timeout_error(method: &str, timeout: Duration) -> String {
     }
 }
 
+/// Desktop integrations launched by Finder need the same PATH, KUBECONFIG
+/// and authentication helper environment as command line clients.
+#[cfg(target_os = "macos")]
+pub async fn account_command_environment() -> Result<BTreeMap<OsString, OsString>, String> {
+    let home = std::env::home_dir().ok_or("The account home directory is unavailable")?;
+    user_environment(&ToolContext {
+        local_access: crate::LocalAccess::UserAccount,
+        sprite_id: String::new(),
+        data_directory: home.clone(),
+        workspace: home,
+        allowed_roots: vec![],
+        mounts: vec![],
+        denied_roots: vec![],
+        allow_host_execution: true,
+        screen_share_allowed: false,
+        cancellation: Default::default(),
+        progress: None,
+    })
+    .await
+}
+
 /// Resolve the same exported environment used by an interactive login shell.
 /// Captured values stay in memory and never enter log messages or launch files.
 #[cfg(unix)]

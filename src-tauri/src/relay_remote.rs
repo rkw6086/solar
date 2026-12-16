@@ -37,7 +37,10 @@ use solar_relay_client::{
     RelayStatus,
     journal::{CHUNK_MAX, FILE_MAX, TOTAL_MAX},
 };
-use solar_relay_protocol::{Payload, PublicDevice, ResourceKind, Role, TaskAction};
+use solar_relay_protocol::{
+    ContainerSettings, ContainerSettingsUpdate, DISCOVERY_TTL_SECS, Payload, PublicDevice,
+    ResourceKind, Role, TaskAction,
+};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -350,6 +353,10 @@ pub(crate) struct RemoteSprite {
     avatar_seed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    container: bool,
+    configurable: bool,
     online: bool,
 }
 
@@ -468,6 +475,70 @@ fn sprite_directory(sessions: &BTreeMap<String, Arc<RunningRelay>>) -> Vec<Remot
         }));
     }
     sprites
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsReply {
+    sprite_id: String,
+    settings: ContainerSettings,
+}
+
+async fn worker_settings(
+    remote: &RelayRemote,
+    host_id: &str,
+    sprite_id: &str,
+    update: Option<ContainerSettingsUpdate>,
+) -> Result<ContainerSettings, String> {
+    let (session, peer) = remote.target(host_id, sprite_id).await?;
+    // Check the verified device, even if the UI or a desktop inventory is spoofed.
+    if peer.role != Role::Sprite || peer.id != sprite_id {
+        return Err("Only a container Sprite can be configured through Relay.".into());
+    }
+    if !session
+        .sprites()
+        .iter()
+        .any(|s| s.host_id == peer.id && s.sprite_id == sprite_id && s.configurable)
+    {
+        return Err("Update this container Sprite to manage its settings through Relay.".into());
+    }
+    if let Some(draft) = &update {
+        draft.validate()?;
+    }
+    let request = Payload::ContainerSettings {
+        sprite_id: sprite_id.into(),
+        expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
+        update: update.map(Box::new),
+    };
+    let reply = sprite_call(&session, &peer, sprite_id, request).await?;
+    let reply: SettingsReply = state_details(reply, "containerSettings")?;
+    if reply.sprite_id != sprite_id {
+        return Err("The container replied for a different Sprite.".into());
+    }
+    Ok(reply.settings)
+}
+
+#[tauri::command]
+pub(crate) async fn relay_remote_sprite_settings(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+) -> Result<ContainerSettings, String> {
+    require_main(&window)?;
+    worker_settings(&remote, &host_id, &sprite_id, None).await
+}
+
+#[tauri::command]
+pub(crate) async fn relay_remote_save_sprite_settings(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+    settings: ContainerSettingsUpdate,
+) -> Result<ContainerSettings, String> {
+    require_main(&window)?;
+    worker_settings(&remote, &host_id, &sprite_id, Some(settings)).await
 }
 
 #[derive(Deserialize, Serialize)]

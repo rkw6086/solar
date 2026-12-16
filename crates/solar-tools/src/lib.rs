@@ -15,6 +15,8 @@ mod shell_scope;
 mod shell_session;
 
 pub use home_import::{HomeImportPlan, search_user_home};
+#[cfg(target_os = "macos")]
+pub use mcp::account_command_environment;
 pub use mcp::{McpAuthorization, McpConfig, McpServerInfo, McpTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

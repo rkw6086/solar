@@ -18,7 +18,11 @@ use solar_relay_protocol::{
 use std::{collections::HashMap, env, fs::File, io::Read, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time};
 
+#[path = "settings.rs"]
+mod settings;
+
 const PROVIDER_ID: &str = "remote-provider";
+const DEFAULT_PROVIDER_URL: &str = "https://api.openai.com/v1";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(crate) struct Worker {
@@ -27,6 +31,8 @@ pub(crate) struct Worker {
     journal: Journal,
     events: broadcast::Receiver<AppEvent>,
     dirty: bool,
+    managed_path: std::path::PathBuf,
+    revision: String,
 }
 
 pub(crate) async fn run(
@@ -120,6 +126,21 @@ fn provider_key() -> Result<Option<String>> {
 
 impl Worker {
     async fn open(data: &Path, sprite_id: &str) -> Result<Self> {
+        Self::open_with(
+            data,
+            sprite_id,
+            Self::provision,
+            env::var_os("SOLAR_SPRITE_MCP_CONFIG_FILE"),
+        )
+        .await
+    }
+
+    async fn open_with(
+        data: &Path,
+        sprite_id: &str,
+        provision: impl FnOnce(&Engine, &mut Orbit) -> Result<()>,
+        mcp_config: Option<std::ffi::OsString>,
+    ) -> Result<Self> {
         let data_dir = solar_relay_client::private_dir(&data.join("engine"))?;
         let engine = Engine::open_headless(data_dir).map_err(as_error)?;
         let existing = engine.orbit(sprite_id).ok();
@@ -141,50 +162,12 @@ impl Worker {
             y: None,
             enabled: true,
         });
-        if let Some(name) = env_value("SOLAR_SPRITE_NAME") {
-            sprite.name = name;
-        }
-        if let Some(model) = env_value("SOLAR_SPRITE_MODEL") {
-            sprite.model = model;
-        }
-        if let Some(role) = env_value("SOLAR_SPRITE_ROLE") {
-            sprite.role = role;
-        }
-        if let Some(instructions) = env_value("SOLAR_SPRITE_INSTRUCTIONS") {
-            sprite.instructions = instructions;
-        }
-        if let Some(personality) = env_value("SOLAR_SPRITE_PERSONALITY") {
-            sprite.personality = personality;
-        }
-        if let Some(tasks) = env_value("SOLAR_SPRITE_TASKS") {
-            sprite.tasks = tasks;
-        }
-        if let Some(autonomy) = env_value("SOLAR_SPRITE_AUTONOMY") {
-            sprite.autonomy = autonomy;
-        }
-        if !sprite.model.is_empty() {
-            let profile = engine.provider(PROVIDER_ID).ok();
-            let base_url = env_value("SOLAR_SPRITE_PROVIDER_URL")
-                .or_else(|| profile.as_ref().map(|profile| profile.base_url.clone()))
-                .unwrap_or_else(|| "https://api.openai.com/v1".into());
-            let draft = ProviderProfile {
-                id: PROVIDER_ID.into(),
-                name: "Container provider".into(),
-                kind: ProviderKind::OpenAi,
-                base_url,
-                models: vec![sprite.model.clone()],
-                experimental: false,
-            };
-            let key = provider_key()?;
-            if profile.as_ref() != Some(&draft) || key.is_some() {
-                engine
-                    .save_provider(ProviderDraft {
-                        profile: draft,
-                        api_key: key,
-                    })
-                    .map_err(as_error)?;
-            }
-            sprite.provider_id = PROVIDER_ID.into();
+        let managed_path = data.join("client-settings.json");
+        let managed = managed_path.try_exists()?
+            && solar_relay_client::read_local_record::<String>(&managed_path)? == sprite_id
+            && existing.is_some();
+        if !managed {
+            provision(&engine, &mut sprite)?;
         }
         if let Some(previous) = existing
             && serde_json::to_value(previous)? == serde_json::to_value(&sprite)?
@@ -193,7 +176,7 @@ impl Worker {
         } else {
             sprite = engine.save_orbit(sprite).map_err(as_error)?;
         }
-        if let Some(path) = env::var_os("SOLAR_SPRITE_MCP_CONFIG_FILE") {
+        if let Some(path) = mcp_config {
             let drafts: Vec<McpServerDraft> = solar_relay_client::read_record(Path::new(&path))?;
             ensure!(
                 drafts.len() <= 32,
@@ -218,7 +201,66 @@ impl Worker {
             journal,
             events,
             dirty: true,
+            managed_path,
+            revision: uuid::Uuid::new_v4().to_string(),
         })
+    }
+
+    fn provision(engine: &Engine, sprite: &mut Orbit) -> Result<()> {
+        if let Some(name) = env_value("SOLAR_SPRITE_NAME") {
+            sprite.name = name;
+        }
+        if let Some(model) = env_value("SOLAR_SPRITE_MODEL") {
+            sprite.model = model;
+        }
+        if let Some(role) = env_value("SOLAR_SPRITE_ROLE") {
+            sprite.role = role;
+        }
+        if let Some(instructions) = env_value("SOLAR_SPRITE_INSTRUCTIONS") {
+            sprite.instructions = instructions;
+        }
+        if let Some(personality) = env_value("SOLAR_SPRITE_PERSONALITY") {
+            sprite.personality = personality;
+        }
+        if let Some(tasks) = env_value("SOLAR_SPRITE_TASKS") {
+            sprite.tasks = tasks;
+        }
+        if let Some(autonomy) = env_value("SOLAR_SPRITE_AUTONOMY") {
+            sprite.autonomy = autonomy;
+        }
+        let endpoint = env_value("SOLAR_SPRITE_PROVIDER_URL");
+        let key = provider_key()?;
+        if !sprite.model.is_empty() || endpoint.is_some() || key.is_some() {
+            let profile = engine.provider(PROVIDER_ID).ok();
+            let base_url = endpoint
+                .or_else(|| profile.as_ref().map(|profile| profile.base_url.clone()))
+                .unwrap_or_else(|| DEFAULT_PROVIDER_URL.into());
+            let draft = ProviderProfile {
+                id: PROVIDER_ID.into(),
+                name: "Container provider".into(),
+                kind: ProviderKind::OpenAi,
+                base_url,
+                models: settings::models(&sprite.model),
+                experimental: false,
+            };
+            if key.is_none()
+                && profile
+                    .as_ref()
+                    .is_some_and(|old| old.base_url != draft.base_url)
+            {
+                engine.logout_provider(PROVIDER_ID).map_err(as_error)?;
+            }
+            if profile.as_ref() != Some(&draft) || key.is_some() {
+                engine
+                    .save_provider(ProviderDraft {
+                        profile: draft,
+                        api_key: key,
+                    })
+                    .map_err(as_error)?;
+            }
+            sprite.provider_id = PROVIDER_ID.into();
+        }
+        Ok(())
     }
 
     async fn poll(&mut self, relay: &Relay, data: &Path, trust: &Trust) -> Result<()> {
@@ -397,6 +439,8 @@ impl Worker {
             None,
             json!({
                 "kind": "activity",
+                "spriteId": self.sprite.id,
+                "configurable": true,
                 "avatarSeed": self.sprite.avatar_seed,
                 "color": self.sprite.color,
                 "role": self.sprite.role,
@@ -561,12 +605,18 @@ impl Worker {
                     .map_err(as_error)?;
                 self.state(Some(id.clone()), json!({
                     "kind": "status",
+                    "configurable": true,
                     "spriteId": self.sprite.id,
                     "avatarSeed": self.sprite.avatar_seed,
                     "color": self.sprite.color,
                     "role": self.sprite.role,
                     "model": self.sprite.model,
-                    "providerConnected": state.providers.iter().any(|provider| provider.profile.id == self.sprite.provider_id && provider.connected),
+                    // Custom endpoints may run without authentication. Only
+                    // show the chat's setup prompt for an incomplete profile.
+                    "providerConnected": !self.sprite.model.is_empty() && state.providers.iter().any(|p| {
+                        p.profile.id == self.sprite.provider_id
+                            && (p.connected || p.profile.base_url.trim_end_matches('/') != DEFAULT_PROVIDER_URL)
+                    }),
                     "conversationId": conversation_id,
                     "conversations": conversations,
                     "messages": messages,
@@ -577,6 +627,11 @@ impl Worker {
                     "attentionItems": state.attention_items,
                 }))
             }
+            Payload::ContainerSettings {
+                sprite_id,
+                expires_at,
+                update,
+            } => self.handle_settings(id, &sprite_id, expires_at, update)?,
             Payload::Threads { before, limit } => {
                 self.thread_page(id, None, before.as_deref(), limit)?
             }
@@ -629,7 +684,7 @@ impl Worker {
             } => {
                 ensure!(
                     !self.sprite.model.is_empty(),
-                    "Configure SOLAR_SPRITE_MODEL and provider credentials on this Sprite to start a chat"
+                    "Open this Sprite’s settings to choose its AI connection and model before starting a chat."
                 );
                 let conversation_id = self.conversation(conversation_id.as_deref())?;
                 let uploads = self.uploads(&envelope.from, attachments, &attachment_transfers)?;

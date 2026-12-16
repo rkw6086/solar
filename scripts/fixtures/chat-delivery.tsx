@@ -59,8 +59,11 @@ async function check() {
   await savedSettings;
   await render("main", true);
   expect(sendButton().getAttribute("aria-label") === "Steer current run" && !!stop(), "Popup lacks Steer and Stop");
+  expect(document.querySelector("#busy-message-description")?.textContent?.includes("Changes already made remain"),
+    "Settings must explain that steering cannot undo previous effects");
   const beforeSteer = (await bootstrap()).tasks.length;
   const input = draft("Adjust the current work");
+  expect(notice().includes("Steer interrupts the current tool"), "Composer must explain the interruption before sending");
   flushSync(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))); await step();
   expect(notice().includes("Accepted for the current run"), "Enter did not steer the popup");
   const after = await bootstrap();

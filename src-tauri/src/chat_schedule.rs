@@ -3,6 +3,7 @@
 use crate::model::{Message, Task};
 use std::collections::{HashMap, VecDeque};
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) struct ChatSchedule {
     queues: HashMap<String, VecDeque<(String, watch::Sender<bool>)>>,
@@ -29,11 +30,17 @@ pub(super) struct Recipient {
     pub(super) sprite_id: String,
     inputs: Vec<Message>,
     pending: watch::Sender<bool>,
+    active_tool: Option<CancellationToken>,
 }
 
 impl Recipient {
     pub(super) fn push(&mut self, message: Message) {
         self.inputs.push(message);
+        // Queue never enters this inbox. Interrupt only the receiver's current
+        // tool, keeping the run available to process the new instruction.
+        if let Some(token) = self.active_tool.take() {
+            token.cancel();
+        }
         self.pending.send_replace(true);
     }
 }
@@ -120,6 +127,7 @@ impl ChatSchedule {
                     sprite_id: task.sprite_id.clone(),
                     inputs: vec![],
                     pending: watch::channel(false).0,
+                    active_tool: None,
                 });
         }
     }
@@ -142,6 +150,14 @@ impl ChatSchedule {
 
     pub(super) fn pending(&self, task: &Task) -> bool {
         self.for_task(task).is_some_and(|r| !r.inputs.is_empty())
+    }
+
+    pub(super) fn set_active_tool(&mut self, task: &Task, token: Option<CancellationToken>) {
+        if let Some(recipient) = self.recipients.get_mut(&task.conversation_id)
+            && recipient.task_id == task.id
+        {
+            recipient.active_tool = token;
+        }
     }
 
     pub(super) fn wake(&self, task: &Task) -> Option<watch::Receiver<bool>> {

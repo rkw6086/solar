@@ -32,6 +32,127 @@ pub enum ResourceKind {
     Projects,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContainerBusyMode {
+    #[default]
+    Queue,
+    Steer,
+}
+
+/// A worker's public configuration, returned only to the requesting paired client.
+/// This type deliberately has no credential field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContainerSettings {
+    pub revision: String,
+    pub name: String,
+    pub role: String,
+    pub personality: String,
+    pub tasks: String,
+    pub instructions: String,
+    pub color: String,
+    pub avatar_seed: Option<String>,
+    pub autonomy: String,
+    #[serde(default)]
+    pub busy_message_mode: ContainerBusyMode,
+    pub provider_kind: String,
+    pub base_url: String,
+    pub model: String,
+    pub connected: bool,
+}
+
+/// Only write requests can carry a key. Do not format it into errors or traces.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerSettingsUpdate {
+    #[serde(flatten)]
+    pub settings: ContainerSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+}
+
+impl std::fmt::Debug for ContainerSettingsUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ContainerSettingsUpdate")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ContainerSettingsUpdate {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.api_key.zeroize();
+    }
+}
+
+impl ContainerSettingsUpdate {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let s = &self.settings;
+        if s.name.trim().is_empty()
+            || s.name.len() > 100
+            || s.name.chars().any(char::is_control)
+            || s.role.trim().is_empty()
+            || s.role.len() > 300
+            || s.role.chars().any(char::is_control)
+        {
+            return Err("Enter a name and role on one line, up to 100 and 300 bytes respectively.");
+        }
+        if s.personality.len() > 8_000 || s.tasks.len() > 32_000 || s.instructions.len() > 32_000 {
+            return Err(
+                "Limit personality to 8,000 bytes and tasks and instructions to 32,000 bytes each.",
+            );
+        }
+        if s.color.len() != 7
+            || !s.color.starts_with('#')
+            || !s.color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+            || s.avatar_seed.as_deref().is_some_and(|seed| {
+                seed.is_empty()
+                    || seed.len() > 80
+                    || !seed
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            })
+        {
+            return Err("Choose a valid Sprite color and avatar.");
+        }
+        if !matches!(s.autonomy.as_str(), "ask" | "workspace" | "trusted") {
+            return Err("Choose a supported Sprite permission level.");
+        }
+        if !matches!(s.provider_kind.as_str(), "openai" | "litellm")
+            || s.model.len() > 512
+            || s.model.chars().any(char::is_control)
+        {
+            return Err("Select OpenAI-compatible or LiteLLM and a valid model ID.");
+        }
+        if s.base_url.len() > 2048
+            || s.base_url.chars().any(char::is_control)
+            || !url::Url::parse(s.base_url.trim()).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+        {
+            return Err("Use an HTTP(S) provider URL without credentials, query, or fragment.");
+        }
+        if let Some(key) = &self.api_key {
+            if key.len() > 32_768 || key.chars().any(char::is_control) {
+                return Err("The provider key is invalid.");
+            }
+            if self.clear_api_key && !key.trim().is_empty() {
+                return Err("Choose either a replacement key or removal of the saved key.");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Display information published only inside a host's encrypted discovery response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -167,6 +288,13 @@ pub enum Payload {
         kind: ResourceKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    /// Direct worker operation. It must never be routable inside ForSprite or ForTeam.
+    ContainerSettings {
+        sprite_id: String,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<Box<ContainerSettingsUpdate>>,
     },
     ProjectDiff {
         project_id: String,

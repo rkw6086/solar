@@ -316,8 +316,16 @@ pub struct ChatSubmission {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpriteCluster {
+    pub context: String,
+    pub namespace: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sprite_clusters: Vec<SpriteCluster>,
     pub desktop_enabled: bool,
     pub reduced_motion: bool,
     pub max_concurrent: usize,
@@ -348,6 +356,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            sprite_clusters: Vec::new(),
             desktop_enabled: true,
             reduced_motion: false,
             max_concurrent: 2,

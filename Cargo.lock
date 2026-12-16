@@ -6458,6 +6458,7 @@ dependencies = [
  "solar-providers",
  "solar-relay-client",
  "solar-relay-protocol",
+ "tempfile",
  "tokio",
  "uuid",
 ]

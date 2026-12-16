@@ -398,6 +398,8 @@ pub(crate) struct RelayProfile {
     url: String,
     name: String,
     paired: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<Role>,
     state: ConnectionState,
 }
 
@@ -774,16 +776,17 @@ pub(crate) async fn relay_connections(
         {
             continue;
         }
-        let state = match saved {
-            SavedPairing::Claiming { .. } => ConnectionState::ClaimRequired,
-            SavedPairing::Joining { .. } => ConnectionState::AwaitingApproval,
-            SavedPairing::Connected { .. } => ConnectionState::Connected,
+        let (state, role) = match saved {
+            SavedPairing::Claiming { .. } => (ConnectionState::ClaimRequired, None),
+            SavedPairing::Joining { .. } => (ConnectionState::AwaitingApproval, None),
+            SavedPairing::Connected { role, .. } => (ConnectionState::Connected, Some(role)),
         };
         profiles.push(RelayProfile {
             id: url.clone(),
             name: relay_name(&url),
             url,
             paired: state == ConnectionState::Connected,
+            role,
             state,
         });
     }

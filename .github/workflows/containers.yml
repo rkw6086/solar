@@ -2,19 +2,9 @@ name: Container images and Helm chart
 
 on:
   push:
+    # Every desktop beta can deploy its exact commit, including UI-only changes.
     branches: [main]
     tags: ['[0-9]*.[0-9]*.[0-9]*']
-    paths:
-      - '.github/workflows/containers.yml'
-      - '.dockerignore'
-      - 'Dockerfile'
-      - 'compose*.yaml'
-      - 'Cargo.*'
-      - 'package.json'
-      - 'scripts/release*.mjs'
-      - 'crates/**'
-      - 'src-tauri/**'
-      - 'deploy/helm/**'
   workflow_dispatch:
 
 concurrency:

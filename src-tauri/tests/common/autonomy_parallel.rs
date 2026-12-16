@@ -197,3 +197,82 @@ async fn autonomous_parent_waits_for_parallel_children_and_verifies_each_once() 
     );
     engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn busy_chat_steering_a_parent_leaves_an_already_dispatched_thread_alone() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Steer, false).await;
+    let main = engine.open_main_thread("assistant").unwrap();
+    let parent = engine
+        .send_message(&main.id, "parent-request".into())
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, plan) = checklist_turn(
+        &listener,
+        socket,
+        "plan",
+        json!({
+            "followThrough":true,
+            "steps":[{"title":"Review the spelling"}]
+        }),
+    )
+    .await;
+    send_response(
+        socket,
+        200,
+        &single_tool_turn(
+            "delegate",
+            "task_delegate",
+            json!({"itemId":plan["steps"][0]["id"]}),
+        ),
+    )
+    .await;
+    let first = busy_chat_request(&listener).await;
+    let second = busy_chat_request(&listener).await;
+    let ((socket, receipt), (child_socket, _)) =
+        if wire_user_text(&first.1).contains("parent-request") {
+            (first, second)
+        } else {
+            (second, first)
+        };
+    let receipt: Value = serde_json::from_str(tool_result(&receipt, "delegate")).unwrap();
+    let child = receipt["taskId"].as_str().unwrap();
+    // The delegation tool has returned its receipt. A correction to the
+    // parent's next call must not cancel a separate thread's ongoing work.
+    send_response(
+        socket,
+        200,
+        &single_tool_turn(
+            "needs-approval",
+            "shell_run",
+            json!({"command":"echo superseded"}),
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !engine
+            .bootstrap()
+            .unwrap()
+            .approvals
+            .iter()
+            .any(|a| a.task_id == parent.id)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let follow = engine
+        .submit_chat_message(&main.id, "change-parent-only".into(), vec![])
+        .unwrap();
+    assert_eq!(follow.delivery, ChatDelivery::Steered);
+    let (socket, resumed) = busy_chat_request(&listener).await;
+    assert!(tool_result(&resumed, "needs-approval").contains("Skipped before execution"));
+    assert!(wire_user_text(&resumed).contains("change-parent-only"));
+    assert!(engine.bootstrap().unwrap().approvals.is_empty());
+    assert_eq!(engine.task(child).unwrap().unwrap().status, "running");
+    reply_to_chat(child_socket, "Spelling confirmed.").await;
+    finished(&engine, child).await;
+    reply_to_chat(socket, "Changed parent work.").await;
+    finished(&engine, &parent.id).await;
+    engine.shutdown().await;
+}

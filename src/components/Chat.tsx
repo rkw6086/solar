@@ -240,8 +240,8 @@ export function Chat({
       if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
       previousRecoveries.delete(receipt.taskId);
       if (previousRecoveries.size) setDismissedRecoveryIds(dismissed => new Set([...dismissed, ...previousRecoveries]));
-      if (receipt.delivery === "steered") setDeliveryNotice({ text: teamChat ? "The current responder will get your guidance at its next model turn."
-        : "Accepted for the current run. The Sprite can use your message at its next model turn." });
+      if (receipt.delivery === "steered") setDeliveryNotice({ text: teamChat ? "The current responder will use your guidance on its next turn."
+        : "Accepted for the current run. The Sprite will use your message on its next turn." });
       else if (receipt.delivery === "queued") setDeliveryNotice({ text: recipient
         ? `Queued for ${recipient.name}’s reply when they’re available.` : teamChat ? "Queued for a separate run when the Team can reply."
         : "Queued for a separate run when the Sprite is available." });
@@ -625,6 +625,7 @@ export function Chat({
             }
             onChange={event => {
               const filled = Boolean(event.target.value.trim());
+              if (deliveryNotice) setDeliveryNotice(null);
               if (filled !== hasDraft) setHasDraft(filled);
               if (sendFailed) setSendFailed(false);
               mentions.update(event.currentTarget);
@@ -712,7 +713,7 @@ export function Chat({
         </form>
         <p className={deliveryNotice || running.length ? "composer-delivery-hint" : "composer-caption"} role="status">
           {deliveryNotice?.text ?? (running.length ? (steering
-            ? "Steer adds guidance at the next model turn. Tools already running continue."
+            ? "Steer interrupts the current tool and redirects the Sprite on its next turn."
             : teamChat ? (queueReply ? "Queue saves your message for a separate Team reply." : "The current responder can receive guidance at its next model turn.")
             : preferSteer ? "Solar will steer this thread’s active run if it can accept the message, or start a separate run."
             : "Queue sends your message as a separate run after the current work.") : teamChat

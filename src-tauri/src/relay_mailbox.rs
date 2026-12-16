@@ -408,6 +408,9 @@ impl Session {
         interactive: bool,
     ) -> Result<Payload, String> {
         let envelope = self.seal(to, &request)?;
+        // An update can contain a write-only credential. Drop the plaintext
+        // request immediately, before waiting for the encrypted reply.
+        drop(request);
         let (sender, receiver) = oneshot::channel();
         {
             let mut pending = self
@@ -805,11 +808,39 @@ impl Session {
             } => {
                 self.notify_attention(sender, items, approval_ids, sampled_at);
             }
-            Payload::State { name, details, .. }
-                if sender.role == Role::Sprite && details["kind"] == "activity" =>
-            {
-                notify(&sender.id, None);
-                self.notify_worker_attention(sender, name, &details);
+            Payload::State {
+                name,
+                version,
+                details,
+                ..
+            } if sender.role == Role::Sprite && details["kind"] == "activity" => {
+                self.notify_worker_attention(sender, name.clone(), &details);
+                // Current workers include a public profile in each encrypted
+                // activity event. Refresh paired clients immediately after edits.
+                let now = chrono::Utc::now().timestamp();
+                let sampled = details["sampledAt"].as_i64().unwrap_or_default() / 1000;
+                if sampled > now - DISCOVERY_TTL_SECS
+                    && sampled <= now + 10
+                    && details["spriteId"] == sender.id
+                    && self
+                        .record_inventory(
+                            notify,
+                            sender,
+                            Payload::State {
+                                request_id: None,
+                                name,
+                                version,
+                                details,
+                            },
+                            sampled,
+                            true,
+                        )
+                        .await
+                {
+                    self.settle_initial_peer(notify, &sender.id);
+                } else {
+                    notify(&sender.id, None);
+                }
             }
             _ => {}
         }
@@ -1319,31 +1350,16 @@ impl Session {
                     .filter_map(|sprite| display_sprite(&peer.id, Some(&host_name), sprite))
                     .collect()
             }
-            Payload::State { name, details, .. }
-                if peer.role == Role::Sprite && details["kind"] == "status" =>
-            {
-                let Some(id) = member_string(&details, "spriteId") else {
+            Payload::State {
+                name,
+                version,
+                details,
+                ..
+            } => {
+                let Some(sprite) = display_worker(peer, name, version, &details) else {
                     return false;
                 };
-                display_sprite(
-                    &peer.id,
-                    None,
-                    HostedSprite {
-                        id: id.to_owned(),
-                        name,
-                        role: member_string(&details, "role")
-                            .unwrap_or("Assistant")
-                            .to_owned(),
-                        color: member_string(&details, "color")
-                            .unwrap_or("#86a5d7")
-                            .to_owned(),
-                        avatar_seed: member_string(&details, "avatarSeed")
-                            .unwrap_or(id)
-                            .to_owned(),
-                    },
-                )
-                .into_iter()
-                .collect()
+                vec![sprite]
             }
             _ => return false,
         };
@@ -1446,6 +1462,41 @@ fn display_text(value: &str, max: usize, default: &str) -> String {
     }
 }
 
+fn display_worker(
+    peer: &PublicDevice,
+    name: String,
+    version: String,
+    details: &Value,
+) -> Option<RemoteSprite> {
+    if peer.role != Role::Sprite
+        || !matches!(member_string(details, "kind"), Some("status" | "activity"))
+    {
+        return None;
+    }
+    let id = member_string(details, "spriteId")?;
+    let mut sprite = display_sprite(
+        &peer.id,
+        None,
+        HostedSprite {
+            id: id.to_owned(),
+            name,
+            role: member_string(details, "role")
+                .unwrap_or("Assistant")
+                .to_owned(),
+            color: member_string(details, "color")
+                .unwrap_or("#86a5d7")
+                .to_owned(),
+            avatar_seed: member_string(details, "avatarSeed")
+                .unwrap_or(id)
+                .to_owned(),
+        },
+    )?;
+    sprite.container = true;
+    sprite.configurable = peer.id == id && details["configurable"] == true;
+    sprite.version = Some(display_text(&version, 80, "unknown"));
+    Some(sprite)
+}
+
 pub(super) fn display_sprite(
     host_id: &str,
     host_name: Option<&str>,
@@ -1475,6 +1526,36 @@ pub(super) fn display_sprite(
         avatar_seed: Some(display_text(&sprite.avatar_seed, 120, &sprite.id)),
         color,
         host_name: host_name.map(str::to_owned),
+        container: false,
+        configurable: false,
+        version: None,
         online: true,
     })
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use solar_relay_protocol::Identity;
+
+    #[test]
+    fn container_controls_require_worker_identity_and_a_matching_capability() {
+        let worker = Identity::generate(Role::Sprite);
+        let client = Identity::generate(Role::Client);
+        let mut state = serde_json::json!({"spriteId":worker.public().id,"kind":"status"});
+        let metadata = |peer: &PublicDevice, details: &Value| {
+            display_worker(peer, "Nova".into(), "1.0.9".into(), details)
+        };
+        let older = metadata(worker.public(), &state).unwrap();
+        assert!(older.container && !older.configurable);
+        state["configurable"] = true.into();
+        assert!(metadata(client.public(), &state).is_none());
+        assert!(metadata(worker.public(), &state).unwrap().configurable);
+        state["kind"] = "activity".into();
+        let after_save = metadata(worker.public(), &state).unwrap();
+        assert!(after_save.container && after_save.configurable);
+        assert_eq!(after_save.version.as_deref(), Some("1.0.9"));
+        state["spriteId"] = "different".into();
+        assert!(!metadata(worker.public(), &state).unwrap().configurable);
+    }
 }

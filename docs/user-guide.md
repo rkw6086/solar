@@ -6,6 +6,7 @@ Solar runs on your computer and stores its data in `~/.solar`. The model you cho
 
 - [Install or update Solar](#install-or-update-solar)
 - [Set up your first Sprite](#set-up-your-first-sprite)
+- [Connect a remote Sprite](#connect-a-remote-sprite)
 - [Direct messages and teams](#direct-messages-and-teams)
 - [Use the desktop companions](#use-the-desktop-companions)
 - [Projects and shared folders](#projects-and-shared-folders)
@@ -100,6 +101,23 @@ Choose projects to include in the Sprite’s context and decide when tools shoul
 
 If setup discovers familiar configuration folders such as `.config` or `.kube`, nothing is selected automatically. Choose only the items you want linked into all current and future Sprite workspaces. You can manage those choices later in **Projects → Shared folders**.
 
+## Connect a remote Sprite
+
+Open **Connections → Solar Relay** to pair this device. Once connected, shared Sprites appear alongside local Sprites in **Solar system**. Hover over a planet or focus it with the keyboard to see its Relay. Choose the planet to open the chat on its host. Teams have their own section in the sidebar.
+
+For a **Docker** Sprite, use the settings icon in its chat on any paired phone or desktop. **Profile** controls its identity, instructions, tool approvals, and how it handles messages while busy. **AI connection** holds its own provider URL, model ID, and API key. Use a URL the container can reach. A Sprite shared from another desktop still uses that computer’s settings.
+
+### Deploy or upgrade with kubectl
+
+1. On the Relay owner’s desktop, open **Connections → Kubernetes Sprites**. This section appears when Solar finds kubectl and a configured context. Install a release or beta build for deployment controls.
+2. Choose a context, select **New Sprite**, enter a deployment name and an existing namespace, and choose your Relay. Check the target and select **Deploy Sprite**. Solar creates one worker with a 10 GiB persistent volume claim and pairs it with your Relay.
+3. Once the Sprite appears, open its settings and choose **AI connection**. Send a test message to check the model.
+4. To inspect existing workers, select **Find Sprites**. A blank namespace searches all namespaces in that context. Select **Upgrade** to review a known older build. **Review image** means Solar could not establish which image is newer.
+
+Select **Check … for upgrades at startup** to receive offers when you install a newer Solar build. New deployments offer this choice during setup. Remove a saved scope with its × button. Solar asks before changing an image. Upgrading restarts that worker, so let active work finish first.
+
+See [Kubernetes setup and troubleshooting](relay.md#deploy-from-the-desktop) for cluster permissions, storage, and Helm details.
+
 ## Direct messages and teams
 
 The left sidebar has **Direct messages** above **Teams**. Its main list scrolls while **Connections** and **Settings** stay available at the bottom.
@@ -143,7 +161,7 @@ You can reopen the full transcript of any retained thread, including routine run
 Choose **Settings → Work and connections → Messages sent while working**. The setting applies to messages you send from the main window and the desktop chat widget.
 
 - **Queue** (default) starts a separate run after the current work in the same thread. Queued messages run in the order you send them. Messages in other threads can start independently, subject to Solar’s model concurrency limit.
-- **Steer** is useful for a correction. Send “Focus on the Windows tests first” in the same thread, and the Sprite will use it at its next safe step. A tool already running can finish. Steering keeps completed work, follows the usual approval rules, and uses the current run’s remaining turns.
+- **Steer** interrupts the current tool call and skips any remaining calls in that batch. Send “Focus on the Windows tests first” in the same thread and the Sprite will receive your correction on its next turn. Files already written and requests sent to other services can still take effect. The Sprite can check what happened and resume the work if needed. The same approvals and remaining turns apply.
 
 You can include attachments in either mode. Messages already queued keep their place if you switch modes. The chat confirms how Solar handled your message. **Stop** remains available separately.
 

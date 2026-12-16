@@ -571,3 +571,42 @@ fn attention_details_are_visible_only_to_the_intended_recipient() {
     assert_eq!(decoded.response_to(), None);
     assert_eq!(decoded, notice);
 }
+
+#[test]
+fn worker_settings_are_direct_encrypted_requests_with_a_write_only_key() {
+    let worker = Identity::generate(Role::Sprite);
+    let secret = "test-only-sprite-credential";
+    let draft: ContainerSettingsUpdate = serde_json::from_value(serde_json::json!({
+        "name":"Nova","role":"Research","tasks":"","personality":"Kind","instructions":"Verify.",
+        "color":"#8290bd","avatarSeed":null,"autonomy":"workspace","revision":"old",
+        "baseUrl":"https://provider.example/v1", "providerKind":"litellm","model":"alpha",
+        "connected":false,"apiKey":secret
+    }))
+    .unwrap();
+    draft.validate().unwrap();
+    let response = serde_json::to_string(&draft.settings).unwrap();
+    assert!(!response.contains(secret) && !response.contains("apiKey"));
+    let command = Payload::ContainerSettings {
+        sprite_id: worker.public().id.clone(),
+        expires_at: 100,
+        update: Some(Box::new(draft)),
+    };
+    assert!(!format!("{command:?}").contains(secret));
+    assert!(!command.is_sprite_request());
+    assert!(Payload::for_sprite("desktop".into(), command.clone()).is_err());
+    assert!(Payload::for_team("team".into(), command.clone()).is_err());
+    for role in [Role::Owner, Role::Client] {
+        let client = Identity::generate(role);
+        let envelope = client.seal(worker.public(), RELAY, &command).unwrap();
+        assert!(!serde_json::to_string(&envelope).unwrap().contains(secret));
+        assert_eq!(
+            worker.open(&envelope, client.public(), RELAY).unwrap(),
+            command
+        );
+        assert!(
+            Identity::generate(Role::Client)
+                .open(&envelope, client.public(), RELAY)
+                .is_err()
+        );
+    }
+}

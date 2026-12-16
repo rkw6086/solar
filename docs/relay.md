@@ -33,6 +33,18 @@ The sample maps host port 9080 to Relay and replaces the three named volumes wit
 | `SOLAR_SPRITE_MCP_CONFIG_FILE` | Path to a mounted MCP JSON configuration |
 | `SOLAR_SPRITE_AUTONOMY` | Default `workspace` requests approval for shell and other sensitive tools. Set through the Sprite service environment |
 
+## Configure a container Sprite
+
+You can start a container without a model or key. Once the owner enrolls it, any currently paired desktop or phone on that Relay can open its Sprite settings, edit the profile and permissions, and configure the Sprite’s own AI connection. Update older container images first. Sprites shared from another desktop keep their configuration on that desktop.
+
+Choose **OpenAI-compatible** or **LiteLLM**, enter the model ID and a base URL reachable from the container, then supply an API key if the provider needs one. Use HTTPS for credentials. The Relay delivers settings through an encrypted message addressed to that worker. Only the worker stores the provider key. A saved key indicates that a credential is present. Send a test message to verify that the provider and model accept it.
+
+Leave the key field empty to keep the saved key for the same provider and endpoint. When changing providers or endpoints, enter a replacement key or explicitly clear the old one. Changing the model or credentials may interrupt work in progress. If another device has already saved an edit or the container restarted, reopen the settings to load the latest version.
+
+The worker also controls how it receives messages while busy. **Queue** waits for its current work in the thread to finish. **Steer** interrupts the current tool and sends the correction to the Sprite. This choice applies to everyone messaging that container.
+
+Until the first in-app save, the environment values above provision the Sprite on startup. After that, the persistent volume supplies its profile, permissions, model, endpoint and credentials across restarts and image upgrades. Rotate the key in the Sprite’s settings from then on. The trust, Relay and MCP configuration still come from the deployment. Keep one private volume per Sprite.
+
 ## Pair a device in Solar
 
 For the first owner, open the private setup link supplied by the Relay administrator. The setup page displays a QR code and a **Copy setup link** button. On desktop, paste the link in **Connections → Solar Relay**. On mobile, open Solar and tap **Scan pairing QR**. The first claim sets the owner for future requests.
@@ -47,7 +59,7 @@ Back up the owner’s Solar data before resetting or deleting that installation.
 
 ### Use Sprites from another computer
 
-Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. In a Sprite’s settings, use **Relay sharing** to choose which Relays can open its direct chats. New Relay connections start with private Sprites. Solar preserves access for existing enabled Sprites when upgrading a previously paired desktop. Shared Sprites appear under **Direct messages** and **Your Sprites**, labeled with their Relay. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.
+Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. In a Sprite’s settings, use **Relay sharing** to choose which Relays can open its direct chats. New Relay connections start with private Sprites. Solar preserves access for existing enabled Sprites when upgrading a previously paired desktop. Shared Sprites appear in **Solar system**, **Direct messages** and **Your Sprites**, labeled with their Relay. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.
 
 Open **Relay sharing** from a Sprite card’s actions menu to change its access on each Relay. On a paired desktop, **Memory** and **Skills** show records from online Sprite hosts with a **Remote** badge. An item assigned to several Sprites appears only when all of them are shared on that Relay. Edit or delete those items on their host.
 
@@ -106,6 +118,18 @@ docker compose run --rm --no-deps -T client watch
 To attach a file, mount its folder read-only in the client container and pass the in-container path with `send --file`. The `status`, `approve`, `task`, and `download` commands accept `--help` for their arguments. Configure a model and provider key before sending chat requests.
 
 ## Kubernetes and Helm
+
+### Deploy from the desktop
+
+**Connections → Kubernetes Sprites** on the Relay owner’s computer can create an independent Sprite in an existing namespace. Solar reads local context names from kubectl. **Find Sprites** contacts only the selected context, using that context’s normal authentication. A configured credential plugin may prompt for login. For startup checks, Solar saves only the context name and namespace in its settings. Remove a scope under **Checked at startup** to stop checking it.
+
+The desktop needs permission to list and read Deployments. Enrollment also needs permission to create a Deployment, create and read persistent volume claims, patch and watch Deployments, discover pods and run commands in the new Sprite pod. Use a namespace with a default storage class that can supply 10 GiB of ReadWriteOnce storage. The pod needs outbound access to the Relay URL and the cluster must be able to pull from GHCR. Solar uses the worker’s public identity to enroll it and supplies the Relay’s public trust record. The private identity stays on the worker volume.
+
+If rollout or pairing stops midway, use **Find Sprites** in the same context and namespace. Check storage provisioning and image pulls, then use **Finish pairing** with the same owner Relay. Solar verifies the original Deployment identity before proceeding.
+
+**Upgrade** targets a single Solar Deployment with a single replica and the Recreate strategy. It changes only the Sprite image after checking the workload ID and current image. The desktop uses its numbered release tag or its exact beta commit. For digest-pinned images Solar may read public image metadata from GHCR to identify the commit. Solar recognizes lower numbered releases and up to 256 recent ancestor commits. For an unknown revision, review the current and target images manually. If Helm manages the Deployment, also update `sprite.image` in your values file to keep the change on subsequent Helm releases.
+
+### Deploy with Helm
 
 The generic chart starts one Relay and optionally one Sprite. Both use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Sprite settings in an override file. [Helm chart](../deploy/helm/solar)
 

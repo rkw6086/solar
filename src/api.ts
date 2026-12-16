@@ -784,7 +784,9 @@ export async function api<T = void>(
     try {
       return await invoke<T>(command, args);
     } catch (error) {
-      reportDiagnostic("command_failed", command.endsWith("_vault_secret") || command === "list_vault_secrets" ? "Vault operation failed" : error, { command });
+      const sensitive = command.endsWith("_vault_secret") || command === "list_vault_secrets"
+        || command.endsWith("_sprite_settings") || command.startsWith("kubernetes_");
+      reportDiagnostic("command_failed", sensitive ? "Private operation failed" : error, { command });
       throw error;
     }
   }

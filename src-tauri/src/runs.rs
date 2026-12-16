@@ -1969,24 +1969,29 @@ impl Engine {
                             let observation = self.project_observation_tracker.begin(
                                 std::iter::once(workspace.clone()).chain(roots.iter().cloned()),
                             );
+                            let redirect = self.steering_signal(&ctx.task)?;
                             tokio::select! {
                                 biased;
                                 _ = ctx.token.cancelled() => None,
+                                _ = redirect => None,
                                 snapshot = crate::tool_diffs::GitSnapshot::capture_scoped(&workspace, &roots, &protected) => Some((snapshot, observation)),
                             }
                         } else {
                             None
                         };
-                        // Linearize the start receipt against incoming user corrections.
-                        // Once started, the action reports its actual outcome.
-                        let redirected = {
-                            let schedule = self
+                        // Register the child token under the same lock as the
+                        // start receipt. Steering must either prevent the call
+                        // or reach its cancellation path, never miss both.
+                        let tool_token = ctx.token.child_token();
+                        let mut redirected = {
+                            let mut schedule = self
                                 .chat_schedule
                                 .lock()
                                 .map_err(|_| "Chat scheduling is unavailable")?;
                             let redirected = schedule.pending(&ctx.task);
                             if allowed && !redirected {
                                 run.record_tool_started(&call.id)?;
+                                schedule.set_active_tool(&ctx.task, Some(tool_token.clone()));
                             }
                             redirected
                         };
@@ -2009,51 +2014,34 @@ impl Engine {
                                     "tool_name": call.name,
                                 }),
                             );
-                            match home_import {
-                                Some(Ok(plan)) => {
-                                    self.scope_orbits(ctx)?;
-                                    let _gate = self.vault.tool_gate.read().await;
-                                    let denied = self.protected_tool_roots(ctx)?;
-                                    let token = ctx.token.clone();
-                                    let applied = tokio::task::spawn_blocking(move || {
-                                        plan.validate_scope(&denied)?;
-                                        plan.apply_with_receipt(&token)
-                                    })
-                                    .await
-                                    .map_err(|_| "Home sharing was interrupted".to_owned())?;
-                                    match applied {
-                                        Ok(receipt) => {
-                                            if ctx.token.is_cancelled() {
-                                                receipt.rollback()?;
-                                                return Err("Cancelled".into());
-                                            }
-                                            match self.register_home_links(
-                                                &ctx.task.sprite_id,
-                                                &ctx.task.id,
-                                                receipt.mounts(),
-                                            ) {
-                                                Ok(()) => Ok(ToolOutput::json(receipt.commit())),
-                                                Err(error) => {
-                                                    receipt.rollback().map_err(|cleanup| {
-                                                        format!("{error}; link cleanup: {cleanup}")
-                                                    })?;
-                                                    Err(error)
-                                                }
-                                            }
-                                        }
-                                        Err(error) => Err(error),
-                                    }
-                                }
-                                Some(Err(error)) => Err(error),
-                                None => {
-                                    self.execute_tool_live(
-                                        ctx,
-                                        call,
-                                        &mut activity,
-                                        vault_redactor.is_empty(),
-                                    )
-                                    .await
-                                }
+                            // Use the tool token for the entire operation, including
+                            // nested helpers and delegated runs. Let cancellation
+                            // finish cleanup before restoring the original run.
+                            let run_token = std::mem::replace(&mut ctx.token, tool_token);
+                            let result = self
+                                .execute_authorized_tool(
+                                    ctx,
+                                    call,
+                                    &mut activity,
+                                    vault_redactor.is_empty(),
+                                    home_import,
+                                )
+                                .await;
+                            let tool_token = std::mem::replace(&mut ctx.token, run_token);
+                            self.chat_schedule
+                                .lock()
+                                .map_err(|_| "Chat scheduling is unavailable")?
+                                .set_active_tool(&ctx.task, None);
+                            // A committed success wins a race with cancellation.
+                            // An interrupted operation may have partial effects.
+                            if result.is_err()
+                                && tool_token.is_cancelled()
+                                && !ctx.token.is_cancelled()
+                            {
+                                redirected = true;
+                                Err("Interrupted by the user's correction. The tool may have made partial changes.".into())
+                            } else {
+                                result
                             }
                         } else {
                             Err("Permission denied for this tool or task scope".into())
@@ -2064,13 +2052,14 @@ impl Engine {
                         {
                             let diff =
                                 changes.finish_with_changes(|text| vault_redactor.scrub(text));
-                            let (diffs, mut observed_files) = if ctx.token.is_cancelled() {
-                                tokio::time::timeout(Duration::from_secs(1), diff)
-                                    .await
-                                    .unwrap_or_default()
-                            } else {
-                                diff.await
-                            };
+                            let (diffs, mut observed_files) =
+                                if redirected || ctx.token.is_cancelled() {
+                                    tokio::time::timeout(Duration::from_secs(1), diff)
+                                        .await
+                                        .unwrap_or_default()
+                                } else {
+                                    diff.await
+                                };
                             observed_files.retain(|file| observation.is_uncontested(file.path()));
                             if result.is_err() {
                                 observed_files.clear();
@@ -2167,9 +2156,13 @@ impl Engine {
                         {
                             details["delegated_status"] = json!(status);
                         }
+                        if redirected {
+                            details["status"] = json!("cancelled");
+                            details["error_kind"] = json!("steered");
+                        }
                         task_event(
                             &ctx.task,
-                            outcome.level,
+                            if redirected { "info" } else { outcome.level },
                             "tool_finished",
                             "Tool execution finished",
                             details,
@@ -2198,7 +2191,11 @@ impl Engine {
                             Err(error) => {
                                 // Recovery data is local to this Sprite and goes only into
                                 // its model result. Keep the card and remote log content-free.
-                                let error = if allowed
+                                let error = if redirected && allowed {
+                                    format!(
+                                        "{error} Follow the new instruction, check what already happened, and resume only if still needed. Ask before repeating any action whose outcome is uncertain."
+                                    )
+                                } else if allowed
                                     && call.name == "task_checklist"
                                     && crate::checklist::failure_kind(&error) == "missing_item"
                                 {
@@ -2252,6 +2249,21 @@ impl Engine {
             .lock()
             .map_err(|_| "Chat scheduling is unavailable")?
             .pending(task))
+    }
+
+    fn steering_signal(&self, task: &Task) -> Result<impl Future<Output = ()> + use<>, String> {
+        let receiver = self
+            .chat_schedule
+            .lock()
+            .map_err(|_| "Chat scheduling is unavailable")?
+            .wake(task);
+        Ok(async move {
+            if let Some(mut receiver) = receiver {
+                let _ = receiver.wait_for(|pending| *pending).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 
     /// Take eligible messages in admission order. Only the current conversational
@@ -2918,18 +2930,7 @@ impl Engine {
         if !prompt {
             return Ok(true);
         }
-        let receiver = self
-            .chat_schedule
-            .lock()
-            .map_err(|_| "Chat scheduling is unavailable")?
-            .wake(&ctx.task);
-        let redirect = async move {
-            if let Some(mut receiver) = receiver {
-                let _ = receiver.wait_for(|pending| *pending).await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        };
+        let redirect = self.steering_signal(&ctx.task)?;
         tokio::pin!(redirect);
         // Do not render an approval underneath an in-flight synthetic click.
         // Other Sprites cannot use computer control to approve it on the user's behalf.
@@ -3012,6 +3013,60 @@ impl Engine {
             }),
         );
         Ok(allowed)
+    }
+
+    async fn execute_authorized_tool(
+        self: &Arc<Self>,
+        ctx: &RunContext,
+        call: &ToolCall,
+        activity: &mut ToolActivityRecord,
+        stream_output: bool,
+        home_import: Option<Result<solar_tools::HomeImportPlan, String>>,
+    ) -> Result<ToolOutput, String> {
+        match home_import {
+            Some(Ok(plan)) => {
+                self.scope_orbits(ctx)?;
+                let _gate = tokio::select! {
+                    _ = ctx.token.cancelled() => return Err("Cancelled".into()),
+                    gate = self.vault.tool_gate.read() => gate,
+                };
+                let denied = self.protected_tool_roots(ctx)?;
+                let token = ctx.token.clone();
+                let applied = tokio::task::spawn_blocking(move || {
+                    plan.validate_scope(&denied)?;
+                    plan.apply_with_receipt(&token)
+                })
+                .await
+                .map_err(|_| "Home sharing was interrupted".to_owned())?;
+                match applied {
+                    Ok(receipt) => {
+                        if ctx.token.is_cancelled() {
+                            receipt.rollback()?;
+                            return Err("Cancelled".into());
+                        }
+                        match self.register_home_links(
+                            &ctx.task.sprite_id,
+                            &ctx.task.id,
+                            receipt.mounts(),
+                        ) {
+                            Ok(()) => Ok(ToolOutput::json(receipt.commit())),
+                            Err(error) => {
+                                receipt.rollback().map_err(|cleanup| {
+                                    format!("{error}; link cleanup: {cleanup}")
+                                })?;
+                                Err(error)
+                            }
+                        }
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Some(Err(error)) => Err(error),
+            None => {
+                self.execute_tool_live(ctx, call, activity, stream_output)
+                    .await
+            }
+        }
     }
 
     async fn execute_tool_live(

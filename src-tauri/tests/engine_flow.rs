@@ -2013,8 +2013,116 @@ async fn busy_chat_steering_wakes_a_pending_approval_and_stop_does_not_replay_an
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn busy_chat_steering_during_an_inflight_delegate_preserves_its_result_for_the_lead() {
+async fn busy_chat_steer_stops_a_running_shell_and_descendants_while_queue_waits() {
+    for mode in [BusyMessageMode::Steer, BusyMessageMode::Queue] {
+        let (_root, engine, listener) = busy_chat_fixture(mode, false).await;
+        let mut sprite = engine.orbit("assistant").unwrap();
+        sprite.autonomy = "trusted".into();
+        engine.save_orbit(sprite).unwrap();
+        let chat = engine.open_main_thread("assistant").unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let first = engine
+            .submit_chat_message(&chat.id, "original-request".into(), vec![])
+            .unwrap();
+        let (socket, _) = busy_chat_request(&listener).await;
+        let command = "sh -c 'echo $$ > child.pid; echo working; while [ ! -f release ]; do sleep 0.05; done; echo finished > completed' & wait";
+        let call = json!({"role":"assistant","tool_calls":[
+            {"index":0,"id":"long","type":"function","function":{"name":"shell_run",
+                "arguments":json!({"shell":"/bin/sh","command":command,"workingDirectory":work.path(),"timeoutSeconds":30}).to_string()}},
+            {"index":1,"id":"remaining","type":"function","function":{"name":"project_list","arguments":"{}"}}
+        ]});
+        send_response(socket, 200, &response(call, "tool_calls")).await;
+        // Observe output from a real child before submitting the new input.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if engine.messages(&chat.id).unwrap().iter().any(|message| {
+                    message.tool_activity.as_ref().is_some_and(|activity| {
+                        activity.status == "running" && activity.output.contains("working")
+                    })
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("shell never began streaming");
+        let pid = std::fs::read_to_string(work.path().join("child.pid")).unwrap();
+        let follow = engine
+            .submit_chat_message(&chat.id, "new-instruction".into(), vec![])
+            .unwrap();
+        if mode == BusyMessageMode::Queue {
+            assert_eq!(follow.delivery, ChatDelivery::Queued);
+            std::fs::write(work.path().join("release"), "").unwrap();
+        }
+        let (socket, request) = busy_chat_request(&listener).await;
+        match mode {
+            BusyMessageMode::Steer => {
+                assert_eq!(follow.delivery, ChatDelivery::Steered);
+                assert_eq!(follow.task_id, first.task_id);
+                assert_eq!(
+                    wire_user_text(&request).matches("new-instruction").count(),
+                    1
+                );
+                assert!(tool_result(&request, "long").contains("partial changes"));
+                assert!(tool_result(&request, "long").contains("resume only if still needed"));
+                assert!(tool_result(&request, "remaining").contains("Skipped before execution"));
+                let messages = engine.messages(&chat.id).unwrap();
+                let card = messages
+                    .iter()
+                    .filter_map(|m| m.tool_activity.as_ref())
+                    .find(|a| a.call_id == "long")
+                    .unwrap();
+                assert_eq!(card.status, "cancelled");
+                assert!(card.output.contains("working"));
+                assert!(card.output.contains("Interrupted"));
+                assert!(!card.output.contains("resume only if still needed"));
+                // An exited child can briefly appear as a zombie until reaped.
+                let state = format!("/proc/{}/status", pid.trim());
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while let Ok(status) = std::fs::read_to_string(&state) {
+                        if status.contains("(zombie)") {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the shell's child is still running");
+                assert!(!work.path().join("completed").exists());
+                // Already settled calls and future calls share the same run,
+                // but a new tool must receive a fresh cancellation token.
+                send_response(
+                    socket,
+                    200,
+                    &single_tool_turn("fresh", "project_list", json!({})),
+                )
+                .await;
+                let (socket, next) = busy_chat_request(&listener).await;
+                assert_eq!(tool_result(&next, "fresh"), "[]");
+                reply_to_chat(socket, "Switched directions.").await;
+            }
+            BusyMessageMode::Queue => {
+                assert_eq!(tool_result(&request, "remaining"), "[]");
+                assert!(tool_result(&request, "long").contains("exitCode"));
+                assert!(!wire_user_text(&request).contains("new-instruction"));
+                assert!(work.path().join("completed").exists());
+                reply_to_chat(socket, "Finished the first request.").await;
+                let (socket, next) = busy_chat_request(&listener).await;
+                assert!(wire_user_text(&next).contains("new-instruction"));
+                reply_to_chat(socket, "Finished the follow-up.").await;
+            }
+        }
+        finished(&engine, &first.task_id).await;
+        finished(&engine, &follow.task_id).await;
+        engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn busy_chat_steering_interrupts_an_inflight_delegate_and_keeps_the_lead() {
     let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Steer, false).await;
     let mut child = engine.orbit("assistant").unwrap();
     child.id = "specialist".into();
@@ -2049,20 +2157,20 @@ async fn busy_chat_steering_during_an_inflight_delegate_preserves_its_result_for
         .unwrap();
     assert_eq!(steer.delivery, ChatDelivery::Steered);
     assert_eq!(steer.task_id, lead.task_id);
-    send_response(
-        socket,
-        200,
-        &single_tool_turn("specialist-read", "project_list", json!({})),
-    )
-    .await;
-    let (socket, specialist_next) = busy_chat_request(&listener).await;
-    assert_eq!(tool_result(&specialist_next, "specialist-read"), "[]");
-    assert!(!wire_user_text(&specialist_next).contains("change-lead-output"));
-    reply_to_chat(socket, "original-specialist-result").await;
-    let (socket, lead_next) = busy_chat_request(&listener).await;
-    assert_eq!(
-        tool_result(&lead_next, "already-started"),
-        "original-specialist-result"
+    // Keep the specialist's socket unanswered. Steering should cancel
+    // just that call and wake the lead without waiting for a response.
+    let (next, lead_next) = busy_chat_request(&listener).await;
+    drop(socket);
+    assert!(
+        tool_result(&lead_next, "already-started").contains("Interrupted by the user's correction")
+    );
+    assert!(
+        engine
+            .bootstrap()
+            .unwrap()
+            .tasks
+            .iter()
+            .any(|task| { task.sprite_id == "specialist" && task.status == "cancelled" })
     );
     assert_eq!(
         wire_user_text(&lead_next)
@@ -2070,7 +2178,7 @@ async fn busy_chat_steering_during_an_inflight_delegate_preserves_its_result_for
             .count(),
         1
     );
-    reply_to_chat(socket, "changed-lead-answer").await;
+    reply_to_chat(next, "changed-lead-answer").await;
     finished(&engine, &lead.task_id).await;
     assert_eq!(engine.bootstrap().unwrap().tasks.len(), 2);
     engine.shutdown().await;

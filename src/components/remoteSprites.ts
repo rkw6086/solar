@@ -14,6 +14,9 @@ export interface RemoteSprite {
   relayId?: string;
   relayName?: string;
   kind?: "team";
+  container?: boolean;
+  configurable?: boolean;
+  version?: string;
   objective?: string;
   spriteIds?: string[];
   online: boolean;

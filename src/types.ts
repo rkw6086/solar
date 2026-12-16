@@ -235,6 +235,7 @@ export interface RemoteProject {
 }
 
 export interface Settings {
+  spriteClusters?: { context: string; namespace: string }[];
   busyMessageMode?: BusyMessageMode;
   autoResumeCancelled?: boolean;
   autonomousTasks?: boolean;

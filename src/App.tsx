@@ -70,6 +70,8 @@ import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
 import { RemoteChat } from "./components/RemoteChat";
+import { ContainerSettingsButton } from "./components/ContainerSpriteSettings";
+import { KubernetesSprites, useSpriteUpgrades } from "./components/KubernetesSprites";
 import { remoteSpriteKey, useRemoteSprites, type RemoteSprite } from "./components/remoteSprites";
 import { useRemoteNotifications } from "./components/remoteNotifications";
 import { conversationSidebar } from "./components/conversationSidebar";
@@ -188,7 +190,7 @@ export function App() {
   const [selectedRemote, setSelectedRemote] = useState<RemoteSprite | null>(null);
   const [selectedRemoteThread, setSelectedRemoteThread] = useState<string>();
   const remoteEntries = useRemoteSprites();
-  const remoteSprites = remoteEntries.filter(entry => entry.kind !== "team");
+  const remoteSprites = useMemo(() => remoteEntries.filter(entry => entry.kind !== "team"), [remoteEntries]);
   const remoteTeams = remoteEntries.filter(entry => entry.kind === "team");
   const remoteRoutines = useRemoteResources("routines", page === "routines" ? remoteSprites : []);
   const projectSprite = remoteDiffFocus && remoteSprites.find(sprite => remoteSpriteKey(sprite) === remoteDiffFocus.spriteKey);
@@ -222,6 +224,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const updatesBlocked = loading || Boolean(dialog) || Boolean(confirm) || busy || replayWelcome || !data.settings.onboardingComplete;
   const updates = useUpdates(updatesBlocked);
+  const spriteUpgrades = useSpriteUpgrades(data.settings);
+  const firstUpgrade = spriteUpgrades.offers[0];
   const importFile = useRef<HTMLInputElement>(null);
   const currentConversation = data.conversations.find(
     (conversation) => conversation.id === conversationId,
@@ -707,7 +711,7 @@ export function App() {
             {!native && <span className="preview-badge">Browser preview</span>}
             <span className="local-badge">
               <LockKeyhole size={12} />
-              {page === "remoteChat" ? "Paired computer" : "Local workspace"}
+              {page === "remoteChat" ? remote?.container ? "Docker Sprite" : "Paired computer" : "Local workspace"}
             </span>
             <button
               className="notification-button"
@@ -728,6 +732,15 @@ export function App() {
             </button>
           </div>
         </div>
+        {firstUpgrade && page !== "chat" && page !== "remoteChat" && <div className="kube-offer" role="status">
+          <span>{firstUpgrade.name} in {firstUpgrade.context} has a Sprite upgrade available.
+            {spriteUpgrades.offers.length > 1 && ` +${spriteUpgrades.offers.length - 1} more`}</span>
+          <button className="button button-quiet" onClick={() => {
+            spriteUpgrades.setReview({ context: firstUpgrade.context, namespace: firstUpgrade.namespace });
+            go("connections");
+          }}>Review upgrade</button>
+          <button className="icon-button" aria-label="Dismiss Sprite upgrades" onClick={spriteUpgrades.dismiss}><X size={15} /></button>
+        </div>}
         {(error || loadError) && (
           <div className="global-error" role="alert">
             <span>{error || loadError}</span>
@@ -752,6 +765,8 @@ export function App() {
             {page === "home" && (
               <SolarSystem
                 orbits={data.orbits}
+                remoteSprites={remoteSprites}
+                onSelectRemote={openRemote}
                 onSelectOrbit={(orbit) => void startChat(orbit)}
                 onCreateOrbit={() => setDialog({ kind: "orbit" })}
                 reducedMotion={data.settings.reducedMotion}
@@ -1015,6 +1030,7 @@ export function App() {
                       <button onClick={() => openRemote(sprite)}>
                         <MessageCircle size={15} /> Chat with {sprite.name} <ArrowRight size={14} />
                       </button>
+                      <ContainerSettingsButton sprite={sprite} />
                     </div>
                   </article>)}
                   <button
@@ -1166,6 +1182,8 @@ export function App() {
                   </button>
                 </PageHeading>
                 <RelayPairingPanel />
+                <KubernetesSprites upgrades={spriteUpgrades} watched={data.settings.spriteClusters ?? []}
+                  onSave={async spriteClusters => { await action("save_settings", { settings: { ...data.settings, spriteClusters } }); }} />
                 <hr className="connections-divider" aria-hidden="true" />
                 <section aria-labelledby="connections-models-heading">
                   <div className="section-heading">

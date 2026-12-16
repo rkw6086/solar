@@ -18,6 +18,7 @@ import { ThreadPicker } from "./ThreadBrowser";
 import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
+import { ContainerSettingsButton } from "./ContainerSpriteSettings";
 import "./remoteSprites.css";
 
 const MobileAttachment = lazy(() => import("./MobileAttachment").then(module => ({ default: module.MobileAttachment })));
@@ -92,7 +93,8 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpe
         <p>{mobile && "Remote · "}{team.length > 1 ? team.map(member => member.name).join(", ") : sprite.role || "Sprite"}
           {sprite.relayName && ` · ${sprite.relayName}`}{sprite.hostName && ` · ${sprite.hostName}`}</p>
       </div>
-      <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>Remote</span>
+      <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>{sprite.container ? "Docker" : "Remote"}</span>
+      <ContainerSettingsButton sprite={sprite} mobile={!!mobile} />
       {onOpenDiffs && <button type="button" className="button button-quiet chat-threads-button"
         title="Review remote project changes" aria-label="Review remote project changes" onClick={onOpenDiffs}>
         <GitCompareArrows size={16} aria-hidden="true" /><span>Diffs</span>
@@ -321,8 +323,8 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       });
       if (receipt?.submission?.taskId) previousRecoveries.delete(receipt.submission.taskId);
       if (previousRecoveries.size) setRetiredResumes(items => new Set([...items, ...previousRecoveries]));
-      if (receipt?.submission?.delivery === "steered") setDeliveryNotice(isTeam ? "The current responder will get your guidance at its next model turn."
-        : "Accepted for the current run. The Sprite can use your message at its next model turn.");
+      if (receipt?.submission?.delivery === "steered") setDeliveryNotice(isTeam ? "The current responder will use your guidance on its next turn."
+        : "Accepted for the current run. The Sprite will use your message on its next turn.");
       else if (receipt?.submission?.delivery === "queued") setDeliveryNotice(recipient
         ? `Queued for ${recipient.name}’s reply when they’re available.` : isTeam ? "Queued for a separate run when the Team can reply."
         : "Queued for a separate run when the Sprite is available.");
@@ -461,7 +463,9 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       {!sprite.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message."
         : isTeam ? "The Team’s computer is offline." : "This Sprite’s computer is offline."}</div>}
       {snapshot?.providerConnected === false && sprite.online && <div className="connection-hint" role="status">
-        {isTeam ? "Connect a model for an enabled Sprite on the Team’s computer." : "This Sprite needs a model connection on its computer."}
+        {isTeam ? "Connect a model for an enabled Sprite on the Team’s computer." : sprite.container
+          ? "Open Sprite settings to set up this container’s AI connection."
+          : "This Sprite needs a model connection on its computer."}
       </div>}
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <input ref={files} className="chat-attachment-input" type="file" multiple aria-label="Choose files to attach"
