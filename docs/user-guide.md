@@ -259,6 +259,8 @@ The page stays in Chrome. Manual keystrokes and the live preview stay out of the
 
 Use the main Solar window on the Sprite’s computer for takeover. A phone, another paired desktop or a widget can show the request. The Docker worker has no desktop browser. Sites that depend on native dialogs, new windows, or hardware security keys may still require a regular browser.
 
+On macOS, a blocked project or a nonempty secrets vault adds file protection that conflicts with Chrome’s sandbox. Solar keeps those protections in place and gives affected Sprites `web_fetch` for public pages. Interactive browsing and takeover are unavailable in this mode.
+
 If startup fails, check that Chrome is installed, up to date and allowed to use local debugging. For a nonstandard installation set `SOLAR_BROWSER_EXECUTABLE` to the absolute path to the executable in Solar's launch environment. If an operating-system policy blocks Chrome from running inside an additional workspace sandbox, ask the Sprite to read public pages with `web_fetch`. Keep Chrome’s sandbox enabled.
 
 ### Screen sharing and computer control

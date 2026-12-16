@@ -2596,14 +2596,21 @@ impl Engine {
         })
     }
 
+    pub(crate) fn browser_available(&self, ancestry: &[String]) -> Result<bool, String> {
+        Ok(!self.headless
+            && (!cfg!(target_os = "macos") || self.protected_roots_for(ancestry)?.is_empty()))
+    }
+
     async fn available_tools(&self, ctx: &RunContext) -> Result<Vec<ToolDefinition>, String> {
         self.scope_orbits(ctx)?;
+        let browser = self.browser_available(&ctx.ancestry)?;
         let mut tools: Vec<_> = self
             .tools
             .all_definitions()
             .await
             .into_iter()
             .filter(|tool| !self.headless || headless_tool_available(&tool.name))
+            .filter(|tool| browser || !tool.name.starts_with("browser_"))
             .map(|t| ToolDefinition {
                 description: if self.headless && t.name == "shell_run" {
                     "Run a command in the container Sprite's workspace with its private CLI configuration. Commands can use installed tools and the container network. Tool approvals, cancellation, and timeout settings apply.".into()
@@ -2709,7 +2716,11 @@ impl Engine {
     }
 
     fn protected_tool_roots(&self, ctx: &RunContext) -> Result<Vec<std::path::PathBuf>, String> {
-        let mut denied = self.denied_project_roots(&ctx.ancestry)?;
+        self.protected_roots_for(&ctx.ancestry)
+    }
+
+    fn protected_roots_for(&self, ancestry: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
+        let mut denied = self.denied_project_roots(ancestry)?;
         if !denied.is_empty() {
             denied.extend(
                 ["solar.sqlite", "solar.sqlite-wal", "solar.sqlite-shm"]
@@ -2907,10 +2918,16 @@ impl Engine {
             preamble.push_str("\nYour outstanding tasks in this thread (saved data, in priority order). Only act on items within the current request. Read task_checklist for the full list.\n");
             preamble.push_str(&serde_json::Value::Array(outstanding).to_string());
         }
-        if !self.headless {
+        if self.browser_available(&ctx.ancestry)? {
             preamble.push_str(
                 "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing.",
             );
+        } else if !self.headless {
+            preamble.push_str(
+                "\nUse web_fetch for public web pages. Chrome cannot run inside this Sprite's additional macOS file sandbox. Do not retry Chrome through shell commands, MCP, or desktop control. If interaction is essential, explain the limitation to the user.",
+            );
+        }
+        if !self.headless {
             let (participants, projects) = self.skill_audience(ctx)?;
             let index = self.skill_index(&participants, &projects)?;
             if !index.is_empty() {
@@ -4072,6 +4089,43 @@ mod tests {
                 assert_eq!(prompt.contains(name), !headless);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn browser_advertising_tracks_project_revocation_and_keeps_web_fetch() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let ctx = activity_test_context(&engine);
+        engine
+            .add_project_for_agent(
+                &ctx.ancestry,
+                "assistant",
+                Some(project.path().to_str().unwrap().into()),
+                None,
+                &ctx.token,
+            )
+            .unwrap();
+        assert!(engine.browser_available(&ctx.ancestry).unwrap());
+        let mut sprite = engine.orbit("assistant").unwrap();
+        sprite.project_ids.clear();
+        engine.save_orbit(sprite).unwrap();
+        assert!(!engine.protected_tool_roots(&ctx).unwrap().is_empty());
+        let tools = engine.available_tools(&ctx).await.unwrap();
+        assert!(tools.iter().any(|tool| tool.name == "web_fetch"));
+        let prompt = engine
+            .system_prompt(&engine.orbit("assistant").unwrap(), &ctx)
+            .unwrap();
+        assert!(prompt.contains("web_fetch"));
+        assert_eq!(
+            tools.iter().any(|tool| tool.name.starts_with("browser_")),
+            !cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            prompt.contains("browser_handoff"),
+            !cfg!(target_os = "macos")
+        );
     }
 
     #[tokio::test]

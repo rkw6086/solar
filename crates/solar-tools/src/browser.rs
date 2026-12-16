@@ -4,6 +4,7 @@ use crate::{
     managed_subdirectory, required_str,
 };
 use base64::Engine;
+#[cfg(not(unix))]
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -15,7 +16,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
+#[cfg(not(unix))]
 use tokio::net::TcpStream;
+#[cfg(not(unix))]
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 pub fn definitions() -> Vec<ToolDefinition> {
@@ -71,6 +74,8 @@ const NO_PAGE: &str = "This Sprite has no open web page. Ask it to open a page w
 const IN_USE: &str =
     "The user has control of this Sprite's browser. Wait for handback before using it again.";
 
+#[cfg(unix)]
+mod pipe;
 mod takeover;
 pub use takeover::{BrowserFrame, BrowserInput, BrowserTakeover};
 
@@ -171,6 +176,11 @@ impl BrowserManager {
         if !context.allow_host_execution {
             return Err("Browser automation launches a host browser and requires this Sprite's explicit host-execution grant".into());
         }
+        // macOS terminates Chrome when it tries to initialize its own sandbox
+        // inside sandbox-exec. Don't trigger a crash report or retry unguarded.
+        if cfg!(target_os = "macos") && context.local_access != crate::LocalAccess::UserAccount {
+            return Err("Chrome cannot start inside this Sprite’s additional macOS file sandbox. Use web_fetch for public web pages.".into());
+        }
         let slot = self
             .sessions
             .lock()
@@ -217,7 +227,11 @@ impl BrowserManager {
         let result = tokio::select! {
             biased;
             _ = context.cancellation.cancelled() => Err("Browser tool cancelled".into()),
-            result = async { match name {
+            result = async {
+            if !matches!(name, "browser_open" | "browser_search" | "browser_inspect") {
+                session.document().await?;
+            }
+            match name {
             "browser_open" | "browser_search" => {
                 let url = if name == "browser_search" {
                     let mut url = http_url("https://duckduckgo.com/")?;
@@ -316,7 +330,11 @@ fn browser_flags(without_keychain: bool) -> Vec<&'static str> {
         // A hidden prompt from a locked Secret Service can otherwise block
         // the first HTTP request. Use an off-the-record context below.
         "--password-store=basic",
+        #[cfg(unix)]
+        "--remote-debugging-pipe",
+        #[cfg(not(unix))]
         "--remote-debugging-port=0",
+        #[cfg(not(unix))]
         "--remote-debugging-address=127.0.0.1",
         "--no-first-run",
         "--no-default-browser-check",
@@ -328,6 +346,7 @@ fn browser_flags(without_keychain: bool) -> Vec<&'static str> {
     flags
 }
 
+#[cfg(not(unix))]
 fn debugging_endpoint(contents: &str) -> Option<String> {
     let mut lines = contents.lines();
     let port = lines.next()?.parse::<u16>().ok()?;
@@ -446,6 +465,9 @@ struct BrowserSession {
     directory: PathBuf,
     scope: String,
     generation: u64,
+    #[cfg(unix)]
+    socket: pipe::BrowserPipe,
+    #[cfg(not(unix))]
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     session_id: String,
     next_id: u64,
@@ -511,7 +533,9 @@ impl BrowserSession {
         executable: &Path,
     ) -> Result<Self, String> {
         prepare_browser_preferences(directory, &context.workspace, true)?;
+        #[cfg(not(unix))]
         let active_port = directory.join("DevToolsActivePort");
+        #[cfg(not(unix))]
         match tokio::fs::remove_file(&active_port).await {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -549,36 +573,46 @@ impl BrowserSession {
         command.process_group(0);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW for console launchers
+        #[cfg(unix)]
+        let (child, socket) = pipe::BrowserPipe::spawn(command)
+            .map_err(|e| format!("Could not start browser: {e}"))?;
+        #[cfg(not(unix))]
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start browser: {e}"))?;
         let process_group = ProcessGroup(child.id());
-        let mut endpoint = None;
-        for _ in 0..100 {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                return Err(launch_failure(status, context));
+        #[cfg(not(unix))]
+        let socket = {
+            let mut endpoint = None;
+            for _ in 0..100 {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    return Err(launch_failure(status, context));
+                }
+                if let Ok(meta) = tokio::fs::symlink_metadata(&active_port).await
+                    && meta.is_file()
+                    && meta.len() <= 256
+                    && let Ok(contents) = tokio::fs::read_to_string(&active_port).await
+                    && let Some(url) = debugging_endpoint(&contents)
+                {
+                    endpoint = Some(url);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if let Ok(meta) = tokio::fs::symlink_metadata(&active_port).await
-                && meta.is_file()
-                && meta.len() <= 256
-                && let Ok(contents) = tokio::fs::read_to_string(&active_port).await
-                && let Some(url) = debugging_endpoint(&contents)
-            {
-                endpoint = Some(url);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let endpoint = endpoint.ok_or(
-            "The Solar browser did not open its local automation endpoint. Check that Chrome is up to date and your browser policy allows remote debugging.",
-        )?;
-        let (socket, _) = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio_tungstenite::connect_async(endpoint),
-        )
-        .await
-        .map_err(|_| "The Solar browser took too long to connect")?
-        .map_err(|_| "Could not connect to the Solar browser. Check your Chrome installation.")?;
+            let endpoint = endpoint.ok_or(
+                "The Solar browser did not open its local automation endpoint. Check that Chrome is up to date and your browser policy allows remote debugging.",
+            )?;
+            let (socket, _) = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio_tungstenite::connect_async(endpoint),
+            )
+            .await
+            .map_err(|_| "The Solar browser took too long to connect")?
+            .map_err(
+                |_| "Could not connect to the Solar browser. Check your Chrome installation.",
+            )?;
+            socket
+        };
         let mut browser = Self {
             directory: directory.to_owned(),
             scope,
@@ -590,6 +624,24 @@ impl BrowserSession {
             _child: child,
             _process_group: process_group,
         };
+        // On Unix the private pipes exist before Chrome has initialized.
+        // Wait for a successful CDP round trip before creating a tab.
+        #[cfg(unix)]
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                browser.call("Browser.getVersion", json!({})),
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            if let Ok(Ok(status)) =
+                tokio::time::timeout(Duration::from_millis(150), browser._child.wait()).await
+            {
+                return Err(launch_failure(status, context));
+            }
+            return Err("The Solar browser did not open its local automation endpoint. Check that Chrome is up to date and your browser policy allows remote debugging.".into());
+        }
         // Linux uses the basic password backend to avoid a hidden keyring
         // prompt. Keep its authentication cookies in memory only.
         #[cfg(target_os = "linux")]
@@ -643,6 +695,16 @@ impl BrowserSession {
         Ok(browser)
     }
 
+    async fn send(&mut self, message: &Value) -> Result<(), String> {
+        #[cfg(unix)]
+        return self.socket.send(message).await;
+        #[cfg(not(unix))]
+        self.socket
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
@@ -650,40 +712,43 @@ impl BrowserSession {
         if !self.session_id.is_empty() {
             message["sessionId"] = json!(self.session_id);
         }
-        self.socket
-            .send(Message::Text(message.to_string().into()))
-            .await
-            .map_err(|e| e.to_string())?;
         tokio::time::timeout(Duration::from_secs(30), async {
+            self.send(&message).await?;
             loop {
-                let message = self
-                    .socket
-                    .next()
-                    .await
-                    .ok_or("Browser connection closed")?
-                    .map_err(|e| e.to_string())?;
-                if let Message::Text(text) = message {
-                    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-                    if value.get("method").and_then(Value::as_str) == Some("Page.lifecycleEvent")
-                        && matches!(
-                            value["params"]["name"].as_str(),
-                            Some("DOMContentLoaded" | "load")
-                        )
-                        && let Some(loader) = value["params"]["loaderId"].as_str()
-                    {
-                        self.loaded_documents.push(loader.into());
-                        if self.loaded_documents.len() > 16 {
-                            self.loaded_documents.remove(0);
-                        }
-                    }
-                    if value.get("id").and_then(Value::as_u64) != Some(id) {
+                #[cfg(unix)]
+                let value = self.socket.receive().await?;
+                #[cfg(not(unix))]
+                let value: Value = {
+                    let message = self
+                        .socket
+                        .next()
+                        .await
+                        .ok_or("Browser connection closed")?
+                        .map_err(|e| e.to_string())?;
+                    let Message::Text(text) = message else {
                         continue;
+                    };
+                    serde_json::from_str(&text).map_err(|e| e.to_string())?
+                };
+                if value.get("method").and_then(Value::as_str) == Some("Page.lifecycleEvent")
+                    && matches!(
+                        value["params"]["name"].as_str(),
+                        Some("DOMContentLoaded" | "load")
+                    )
+                    && let Some(loader) = value["params"]["loaderId"].as_str()
+                {
+                    self.loaded_documents.push(loader.into());
+                    if self.loaded_documents.len() > 16 {
+                        self.loaded_documents.remove(0);
                     }
-                    if let Some(error) = value.get("error") {
-                        return Err(format!("Browser operation failed: {error}"));
-                    }
-                    return Ok(value["result"].clone());
                 }
+                if value.get("id").and_then(Value::as_u64) != Some(id) {
+                    continue;
+                }
+                if let Some(error) = value.get("error") {
+                    return Err(format!("Browser operation failed: {error}"));
+                }
+                return Ok(value["result"].clone());
             }
         })
         .await
@@ -723,6 +788,7 @@ impl BrowserSession {
     }
 
     async fn inspect(&mut self) -> Result<ToolOutput, String> {
+        self.document().await?;
         let expression = r#"(()=>({url:location.href,title:document.title,readyState:document.readyState,text:(document.body?.innerText||'').slice(0,24000),elements:Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')).filter(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0).slice(0,150).map((e,i)=>{e.setAttribute('data-solar-element',String(i));return {selector:'[data-solar-element="'+i+'"]',tag:e.tagName.toLowerCase(),text:(e.innerText||e.getAttribute('aria-label')||e.getAttribute('placeholder')||'').slice(0,250),type:e.getAttribute('type'),href:e.href||undefined};})}))()"#;
         self.evaluate(expression).await.map(ToolOutput::json)
     }
@@ -815,12 +881,25 @@ mod tests {
                 "--no-startup-window",
                 "--no-first-run",
                 "--no-default-browser-check",
-                "--remote-debugging-address=127.0.0.1",
                 "--mute-audio",
             ] {
                 assert!(flags.contains(&required));
             }
             assert!(!flags.contains(&"--no-sandbox"));
+            #[cfg(unix)]
+            {
+                assert!(flags.contains(&"--remote-debugging-pipe"));
+                assert!(
+                    !flags
+                        .iter()
+                        .any(|flag| flag.starts_with("--remote-debugging-port"))
+                );
+            }
+            #[cfg(not(unix))]
+            {
+                assert!(flags.contains(&"--remote-debugging-address=127.0.0.1"));
+                assert!(flags.contains(&"--remote-debugging-port=0"));
+            }
         }
     }
 
@@ -837,6 +916,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(unix))]
     #[test]
     fn debugging_endpoint_only_accepts_local_chrome_port_records() {
         let path = "/devtools/browser/2f63c53a-82fc-42d1-9fa4-112233445566";
@@ -988,6 +1068,8 @@ mod tests {
             BrowserSession::launch_executable(&profile, &orbit, scope, 0, Path::new(&executable))
                 .await
                 .unwrap();
+        #[cfg(unix)]
+        assert!(!profile.join("DevToolsActivePort").exists());
         let targets = browser.call("Target.getTargets", json!({})).await.unwrap();
         let pages = targets["targetInfos"]
             .as_array()

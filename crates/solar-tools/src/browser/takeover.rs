@@ -171,7 +171,7 @@ impl ToolBroker {
 impl BrowserSession {
     // Read the top-level URL from Chrome itself. A site can neither supply its
     // own origin label nor inject credentials or query strings into that label.
-    async fn document(&mut self) -> Result<(String, String), String> {
+    pub(super) async fn document(&mut self) -> Result<(String, String), String> {
         let tree = self
             .call("Page.getFrameTree", json!({}))
             .await
@@ -387,6 +387,32 @@ mod tests {
         let broker = ToolBroker::new(root.path().into()).unwrap();
         let id = ctx.sprite_id.as_str();
         assert!(broker.browser_take_over(id).await.is_err());
+        if cfg!(target_os = "macos") && access == LocalAccess::GuardedAccount {
+            let error = broker
+                .execute("browser_open", json!({"url":origin}), &ctx)
+                .await
+                .expect_err("macOS cannot nest Chrome's sandbox");
+            assert!(error.contains("web_fetch"), "{error}");
+            assert!(!ctx.data_directory.join("browser").exists());
+            let page = broker
+                .execute("web_fetch", json!({"url":origin}), &ctx)
+                .await
+                .unwrap();
+            assert!(page.content.contains("Solar browser test"));
+            assert!(
+                broker
+                    .execute(
+                        "files_read",
+                        json!({"path":private.join("private.txt")}),
+                        &ctx
+                    )
+                    .await
+                    .is_err()
+            );
+            broker.shutdown().await;
+            server.abort();
+            return;
+        }
         let opened = broker
             .execute(
                 "browser_open",
@@ -487,6 +513,34 @@ mod tests {
             .await
             .unwrap();
         assert!(result.content.contains("Returned") && !result.content.contains("sample"));
+        // Ensure a real navigation after the frame was displayed cannot
+        // redirect pending typing or paste into the new page.
+        let previous = broker.browser_take_over(id).await.unwrap();
+        {
+            let mut slot = broker.browser.existing(id).await.unwrap();
+            let session = slot.session.as_mut().unwrap();
+            let nav = session
+                .call("Page.navigate", json!({"url":format!("{origin}/other")}))
+                .await
+                .unwrap();
+            session
+                .wait_for_document(nav["loaderId"].as_str())
+                .await
+                .unwrap();
+        }
+        let err = broker
+            .browser_input(
+                id,
+                &previous.lease,
+                &previous.frame.document_id,
+                BrowserInput::Text {
+                    text: "discard".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, CHANGED);
+        broker.browser_release(id, &previous.lease).await;
         if access == LocalAccess::GuardedAccount {
             let mut slot = broker.browser.existing(id).await.unwrap();
             let session = slot.session.as_mut().unwrap();
