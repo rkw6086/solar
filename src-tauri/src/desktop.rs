@@ -161,13 +161,13 @@ fn open_remote_widget_chat(window: tauri::WebviewWindow) -> Result<(), String> {
             !sprite.is_team() && remote_planet_id(&sprite.host_id, &sprite.sprite_id) == expected
         })
         .ok_or("This remote Sprite is no longer shared with this device.")?;
-    if let Some(item) = crate::desktop_attention::widget_notice(app, expected)? {
-        open_remote_chat(app, &sprite, Some(&item.conversation_id))?;
+    let notice = crate::desktop_attention::widget_notice(app, expected)?;
+    open_remote_chat(app, &sprite)?;
+    if let Some(item) = notice {
         app.state::<crate::remote_attention::RemoteAttention>()
             .dismiss(app, &item.id);
-        return Ok(());
     }
-    open_remote_chat(app, &sprite, None)
+    Ok(())
 }
 
 #[tauri::command]
@@ -734,13 +734,12 @@ pub(crate) fn open_full_chat(app: tauri::AppHandle, conversation_id: String) -> 
 pub(crate) fn open_remote_chat(
     app: &tauri::AppHandle,
     sprite: &crate::relay_remote::RemoteSprite,
-    conversation_id: Option<&str>,
 ) -> Result<(), String> {
     show_launcher(app)?;
     app.emit_to(
         "main",
         "solar://navigate-remote",
-        serde_json::json!({"sprite": sprite, "conversationId": conversation_id}),
+        serde_json::json!({"sprite": sprite}),
     )
     .map_err(|error| error.to_string())
 }
@@ -1072,15 +1071,12 @@ fn open_orbit_chat(
     sprite_id: String,
 ) -> Result<(), String> {
     crate::validation::validate_id(&sprite_id)?;
-    if let Some(item) = crate::desktop_attention::widget_notice(&app, &sprite_id)?
-        && crate::desktop_attention::needs_full_chat(&engine, &item)?
-    {
-        open_full_chat(app.clone(), item.conversation_id)?;
-        return crate::desktop_attention::dismiss_attention(app, engine, item.id);
+    let notice = crate::desktop_attention::widget_notice(&app, &sprite_id)?;
+    open_main_orbit_chat(app.clone(), engine.clone(), sprite_id)?;
+    if let Some(item) = notice {
+        crate::desktop_attention::dismiss_attention(app, engine, item.id)?;
     }
-    // The popup's existing visibility tracking consumes main-thread alerts
-    // once the conversation is actually shown.
-    open_main_orbit_chat(app, engine, sprite_id)
+    Ok(())
 }
 
 pub(crate) fn open_main_orbit_chat(
@@ -1752,7 +1748,7 @@ pub fn run() {
                                     point.is_some_and(|point| point.contains_window());
                             }
                             if label == "attention" {
-                                crate::desktop_attention::update_hit_region(&window);
+                                crate::desktop_attention::update_hit_region(&window, point);
                                 continue;
                             }
                             if label != "sun" && !label.starts_with("orbit-") {
@@ -1899,6 +1895,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            crate::thread_reads::get_thread_reads,
+            crate::thread_reads::mark_thread_read,
             crate::updates::get_update_state,
             crate::updates::check_for_updates,
             crate::updates::install_update,

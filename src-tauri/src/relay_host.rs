@@ -712,11 +712,6 @@ impl RelayHost {
         if let Some(team) = &mut active_team {
             team.project_id = None;
         }
-        let active_conversations: Vec<_> = threads
-            .iter()
-            .filter(|thread| working.contains(&thread.id))
-            .chain(active_team.as_ref())
-            .collect();
         let start = if let Some(cursor) = before {
             threads
                 .iter()
@@ -729,6 +724,21 @@ impl RelayHost {
         let last = (start
             + usize::from(limit.unwrap_or(INITIAL_THREAD_LIMIT as u16).clamp(1, 100)))
         .min(threads.len());
+        // Activity polls often ask for one row. Read only the page and
+        // working rows the requesting client is allowed to see.
+        self.engine.store.attach_thread_activity(
+            threads
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, thread)| (start..last).contains(i) || working.contains(&thread.id))
+                .map(|(_, thread)| thread)
+                .chain(active_team.iter_mut()),
+        )?;
+        let active_conversations: Vec<_> = threads
+            .iter()
+            .filter(|thread| working.contains(&thread.id))
+            .chain(active_team.as_ref())
+            .collect();
         let next_cursor = (last < threads.len()).then(|| &threads[last - 1].id);
         Ok(state(
             target,
@@ -1122,7 +1132,30 @@ mod tests {
             };
             details
         };
+        let reply = engine
+            .message(
+                &alpha_main.id,
+                Some(alpha.id.clone()),
+                "assistant",
+                "Reply".into(),
+            )
+            .unwrap();
+        engine
+            .message(&alpha_main.id, None, "user", "Follow up".into())
+            .unwrap();
+        let team_reply = engine
+            .message(
+                &team.id,
+                Some(beta.id.clone()),
+                "assistant",
+                "Team reply".into(),
+            )
+            .unwrap();
         let first = page(target, None, None);
+        assert_eq!(
+            first["conversations"][0]["latestAssistantAt"],
+            reply.created_at
+        );
         assert_eq!(first["conversations"][0]["id"], alpha_main.id);
         assert_eq!(first["nextCursor"], alpha_main.id);
         assert_eq!(first["activeConversations"], json!([report]));
@@ -1139,7 +1172,12 @@ mod tests {
             None,
         );
         assert_eq!(team_page["conversations"], json!([]));
-        assert_eq!(team_page["activeConversations"], json!([team]));
+        let mut team_with_activity = team.clone();
+        team_with_activity.latest_assistant_at = Some(team_reply.created_at);
+        assert_eq!(
+            team_page["activeConversations"],
+            json!([team_with_activity])
+        );
         let mut finished = engine.task("routine").unwrap().unwrap();
         finished.status = "completed".into();
         engine.store.put("tasks", &finished.id, &finished).unwrap();

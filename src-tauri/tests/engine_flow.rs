@@ -503,6 +503,7 @@ async fn normal_entrypoint_waits_for_approval_executes_tool_and_preserves_follow
     assert_eq!(approval.tool, "memory_save");
     let alert = engine.attention_items().unwrap().remove(0);
     assert_eq!(alert.kind, "approval");
+    assert_eq!(alert.title, "Review a memory before saving it.");
     assert_eq!(alert.task_id, first.id);
     assert_eq!(alert.conversation_id, chat.id);
     let desktop_state = serde_json::to_value(engine.bootstrap().unwrap()).unwrap();
@@ -556,6 +557,23 @@ async fn normal_entrypoint_waits_for_approval_executes_tool_and_preserves_follow
     );
     assert!(requests[2].to_string().contains("What color?"));
     assert!(requests[2].to_string().contains("Saved the color."));
+    assert!(
+        requests[0]
+            .to_string()
+            .contains("notification on a lock screen")
+    );
+    let state = engine.bootstrap().unwrap();
+    assert_eq!(state.attention_items.len(), 1);
+    assert_eq!(state.attention_items[0].title, "The color is blue.");
+    assert!(
+        state
+            .conversations
+            .iter()
+            .find(|thread| thread.id == chat.id)
+            .unwrap()
+            .latest_assistant_at
+            .is_some()
+    );
     assert!(engine.bootstrap().unwrap().approvals.is_empty());
     engine.shutdown().await;
 }

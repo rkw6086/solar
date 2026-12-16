@@ -343,7 +343,7 @@ impl Engine {
         let sprite_ids: HashSet<_> = orbits.iter().map(|sprite| sprite.id.as_str()).collect();
         // Retired Sprites keep their private archives on disk. Group conversations
         // remain available to their other participants.
-        let conversations: Vec<_> = self
+        let mut conversations: Vec<_> = self
             .store
             .list::<Conversation>("conversations")?
             .into_iter()
@@ -351,6 +351,7 @@ impl Engine {
                 chat.sprite_ids.len() != 1 || sprite_ids.contains(chat.sprite_ids[0].as_str())
             })
             .collect();
+        self.store.attach_thread_activity(&mut conversations)?;
         let providers = self
             .store
             .list::<ProviderProfile>("providers")?
@@ -1078,6 +1079,7 @@ impl Engine {
             return Ok(existing);
         }
         let conversation = Conversation {
+            latest_assistant_at: None,
             id: id(),
             title: if title.trim().is_empty() {
                 "New conversation".into()

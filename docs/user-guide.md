@@ -191,11 +191,13 @@ The sun and each Sprite blink at their own pace. The sun smiles as it rolls or s
 
 ### Notifications and sound
 
-When a local or remote Sprite needs you, it gives a little hop and shows a speech bubble with an exclamation mark. If the Sprites are gathered, the sun carries the alert until you expand them. Click the alerting Sprite to open the relevant chat. A local main thread opens in the usual popup. Other threads and remote chats open in the main window. Reduced motion keeps the bubble visible without the hop or blinking.
+When a local or remote Sprite needs you, it gives a little hop and shows a speech bubble with an exclamation mark. If the Sprites are gathered, the sun carries the alert until you expand them. Click the Sprite to open its main chat. Local Sprites open in the usual popup and remote Sprites open in the main window. Reduced motion keeps the bubble visible without the hop or blinking.
 
-A Sprite can peek down from the top of the display when it needs permission, finishes a task, or encounters a problem. Solar places its own overlay around the display's camera-housing safe area; it does not modify the system Dynamic Island.
+Alerts appear at the top edge of the display, above the Mac menu bar and clear of the camera housing. Solar shows one alert per Sprite. New updates replace the previous text, with permission requests taking priority. Solar skips alerts for a conversation already on screen.
 
-Open the alert to reach the relevant conversation. Dismissing an alert does **not** approve an action. If that conversation is already visible, Solar skips its matching alert and chime.
+An alert can show the first sentence of a Sprite’s reply. Solar asks for a short summary suitable for notifications and uses generic text when the sentence is missing, too long or appears sensitive.
+
+Open an alert to go to the Sprite’s main chat. Select **Threads** to look for dots beside unread conversations and pending permissions. Read the latest reply in that thread to clear its unread dot on this device. Opening or dismissing an alert never approves a tool.
 
 Each Sprite has a short synthesized notification sound. Use **Settings → Attention sound** for alert sound and volume, and **Settings → Welcome experience** for general sound effects and their volume. Reduced motion applies to desktop and welcome animations too.
 

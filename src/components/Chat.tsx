@@ -25,6 +25,7 @@ import { Planet } from "./Planet";
 import { useConversationMessages } from "./useConversationMessages";
 import { VirtualMessages } from "./VirtualMessages";
 import { useChatScroll } from "./useChatScroll";
+import { useThreadActivity, useThreadRead } from "./threadUnread";
 import { knownRecoveryIds } from "./RunRecovery";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
@@ -146,6 +147,9 @@ export function Chat({
   const approvals = data.approvals.filter((approval) =>
     running.some((task) => task.id === approval.taskId),
   );
+  useThreadActivity(compact ? data : undefined);
+  useThreadRead({ spriteId: conversation.leadSpriteId, conversationId: loaded ? conversation.id : undefined,
+    messages, tasks: data.tasks, approvals, pane: messagePane });
   const browserSprite = browser && data.orbits.find(item => item.id === browser.spriteId);
   const handoff = (spriteId: string) => approvals.find(item => item.tool === "browser_handoff" && item.spriteId === spriteId);
   const sharing = data.sharingConversationId === conversation.id;

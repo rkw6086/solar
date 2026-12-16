@@ -373,6 +373,7 @@ mod tests {
     #[test]
     fn shared_thread_exposes_text_and_tool_names_without_private_provider_payloads() {
         let conversation = Conversation {
+            latest_assistant_at: None,
             id: "group".into(),
             title: "Group".into(),
             objective: String::new(),

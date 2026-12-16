@@ -77,6 +77,8 @@ pub struct SharedFolder {
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_assistant_at: Option<String>,
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub objective: String,
@@ -232,6 +234,49 @@ pub struct AttentionItem {
     pub kind: String,
     pub title: String,
     pub created_at: String,
+}
+
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
+impl AttentionItem {
+    pub(crate) fn supersedes(&self, other: &Self) -> bool {
+        self.sprite_id == other.sprite_id
+            && self.id != other.id
+            && self.kind != "approval"
+            && other.kind != "approval"
+            && !self.id.starts_with("preview:")
+            && !other.id.starts_with("preview:")
+    }
+}
+
+// Group after checking chat visibility. A reply to an open conversation must
+// not hide a different thread's alert. Keep the first slot and the newest
+// content, with outstanding permission requests ahead of ordinary replies.
+pub(crate) fn grouped_notifications<'a, T: Clone>(
+    items: &'a [T],
+    identify: impl Fn(&'a T) -> (Option<&'a str>, &'a AttentionItem),
+) -> Vec<T> {
+    let mut grouped: Vec<&T> = Vec::new();
+    let mut positions = std::collections::HashMap::new();
+    for entry in items {
+        let (host, item) = identify(entry);
+        if item.id.starts_with("preview:") {
+            grouped.push(entry);
+            continue;
+        }
+        let key = (host, item.sprite_id.as_str());
+        let index = *positions.entry(key).or_insert(grouped.len());
+        if index == grouped.len() {
+            grouped.push(entry);
+        } else {
+            let (_, current) = identify(grouped[index]);
+            if current.kind != "approval"
+                && (item.kind == "approval" || item.created_at >= current.created_at)
+            {
+                grouped[index] = entry;
+            }
+        }
+    }
+    grouped.into_iter().cloned().collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

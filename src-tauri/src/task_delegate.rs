@@ -211,6 +211,7 @@ impl Engine {
         let mut ancestry = ctx.ancestry.clone();
         ancestry.push(target.into());
         let conversation = Conversation {
+            latest_assistant_at: None,
             id: child_id.clone(),
             title,
             objective: String::new(),

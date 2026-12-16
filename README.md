@@ -65,7 +65,7 @@ The launcher closes into the menu bar. Sun and planet widgets appear while the l
 
 The launcher's **Solar system** home shows your star and the Sprites you create moving on paths with resonant periods. Select a planet to open its chat. With no Sprites, the star invites you to create your first teammate. Returning from a conversation also shows the system above your conversation history. Motion pauses when you interact with the planets or hide the page, and respects reduced-motion preferences. Existing Sprite profiles are preserved.
 
-When a Sprite needs permission, encounters a task problem, or finishes your request, it peeks down from the top of the display. Solar uses the built-in display when available, reads the actual camera-housing safe area, and keeps the character and controls below the notch. Displays without a notch use a top-center panel below the menu bar. Opening the alert takes you to the relevant conversation; dismissing it never approves a tool. Multiple alerts queue, with permission requests first.
+When a Sprite needs permission, encounters a problem, or finishes a request, an alert peeks down from the top edge of the display. On a Mac, the panel covers the menu bar and keeps the controls below the camera housing. Each Sprite has one alert, with permission requests taking priority. Open it to go to the Sprite’s main chat, then check **Threads** for unread dots. Opening or dismissing an alert never approves a tool.
 
 When that conversation is already visible in the launcher or a popup chat, Solar skips its alert and chime. Approval controls remain in the chat, and unrelated conversations can still notify you.
 

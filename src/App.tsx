@@ -73,6 +73,7 @@ import { RemoteChat } from "./components/RemoteChat";
 import { ContainerSettingsButton } from "./components/ContainerSpriteSettings";
 import { KubernetesSprites, useSpriteUpgrades } from "./components/KubernetesSprites";
 import { remoteSpriteKey, useRemoteSprites, type RemoteSprite } from "./components/remoteSprites";
+import { useThreadActivity } from "./components/threadUnread";
 import { useRemoteNotifications } from "./components/remoteNotifications";
 import { conversationSidebar } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
@@ -197,12 +198,15 @@ export function App() {
   const projectDirectory = page === "projects" && (!remoteDiffFocus || projectSprite) ? remoteSprites : [];
   const remoteProjects = useRemoteResources("projects", projectDirectory, projectSprite);
   const remoteNotices = useRemoteNotifications();
+  useThreadActivity(data, remoteNotices);
+  const [remoteNavigation, setRemoteNavigation] = useState(0);
   const remote = selectedRemote && (remoteEntries.find(sprite => remoteSpriteKey(sprite) === remoteSpriteKey(selectedRemote))
     ?? { ...selectedRemote, online: false });
   const spriteCount = data.orbits.length + remoteSprites.length;
-  const localNotices = (data.attentionItems ?? []).filter(item => !item.id.startsWith("preview:") &&
-    !data.approvals.some(approval => item.id === `approval:${approval.id}`));
-  const notificationCount = data.approvals.length + localNotices.length + remoteNotices.length;
+  // The inbox has one entry per sender. Pending approvals also live in
+  // the original thread, independently of whether its alert was dismissed.
+  const localNotices = (data.attentionItems ?? []).filter(item => !item.id.startsWith("preview:"));
+  const notificationCount = localNotices.length + remoteNotices.length;
   const [threadBrowserSpriteId, setThreadBrowserSpriteId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [requestedOrbitSettings, setRequestedOrbitSettings] = useState<string | null>(null);
@@ -284,6 +288,8 @@ export function App() {
     void listen<{ conversationId: string }>(
       "solar://navigate",
       ({ payload }) => {
+        setDialog(null);
+        setSearch("");
         setPage("chat");
         setConversationId(payload.conversationId);
         void refresh();
@@ -302,10 +308,11 @@ export function App() {
     if (!native) return;
     let disposed = false;
     let cleanup: (() => void) | undefined;
-    void listen<{ sprite: RemoteSprite; conversationId?: string | null }>("solar://navigate-remote", ({ payload }) => {
+    void listen<{ sprite: RemoteSprite }>("solar://navigate-remote", ({ payload }) => {
       setDialog(null);
       setSelectedRemote(payload.sprite);
-      setSelectedRemoteThread(payload.conversationId ?? undefined);
+      setSelectedRemoteThread(undefined);
+      setRemoteNavigation(id => id + 1);
       setConversationId(null);
       setSearch("");
       setPage("remoteChat");
@@ -438,6 +445,7 @@ export function App() {
     setDialog(null);
     setSelectedRemote(sprite);
     setSelectedRemoteThread(threadId);
+    setRemoteNavigation(id => id + 1);
     go("remoteChat");
   }
   const closeDialog = useCallback(() => setDialog(null), []);
@@ -717,11 +725,8 @@ export function App() {
               className="notification-button"
               aria-label="View notifications"
               onClick={() => {
-                const pending = data.approvals[0];
-                const task = data.tasks.find(task => task.id === pending?.taskId);
                 const notice = localNotices[0] ?? remoteNotices[0];
-                if (task) { setPage("chat"); setConversationId(task.conversationId); }
-                else if (notice) void api("open_attention", { id: notice.id })
+                if (notice) void api("open_attention", { id: notice.id })
                   .catch(failure => setError(errorText(failure)));
               }}
             >
@@ -1085,7 +1090,7 @@ export function App() {
               </div>
             ))}
             {page === "remoteChat" && remote && <RemoteChat key={`${remoteSpriteKey(remote)}:${selectedRemoteThread ?? ""}`}
-              sprite={remote} initialThreadId={selectedRemoteThread}
+              sprite={remote} initialThreadId={selectedRemoteThread} navigationId={remoteNavigation}
               hostSprites={remoteSprites.filter(sprite => sprite.hostId === remote.hostId)} onBack={() => go("home")}
               onOpenDiffs={remote.kind === "team" || !remote.online ? undefined : () => showRemoteDiffs(remote)} />}
             {page === "projects" && (

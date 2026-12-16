@@ -5,7 +5,11 @@ mod attention;
 mod chat_attachments;
 mod chat_upload;
 pub use chat_upload::AttachmentUpload;
-#[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
+#[cfg_attr(feature = "desktop", allow(dead_code))]
+#[cfg(any(
+    all(feature = "relay-mobile", not(feature = "desktop")),
+    all(feature = "desktop", test)
+))]
 mod android_notifications;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -80,6 +84,8 @@ mod sprite_resources;
 mod storage_root;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod store;
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
+mod thread_reads;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod tool_diffs;
 #[cfg(any(feature = "desktop", test))]

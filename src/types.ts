@@ -58,6 +58,7 @@ export interface HomeShareCandidate {
 }
 
 export interface Conversation {
+  latestAssistantAt?: string;
   id: string;
   title: string;
   objective?: string;

@@ -22,6 +22,28 @@ pub(super) fn preferred_main_thread(
 }
 
 impl Store {
+    /// Include only the latest reply time in thread directories. The partial
+    /// index keeps this a single seek per thread, even with large transcripts.
+    pub(crate) fn attach_thread_activity<'a>(
+        &self,
+        threads: impl IntoIterator<Item = &'a mut Conversation>,
+    ) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        for thread in threads {
+            let owner = match thread.sprite_ids.as_slice() {
+                [sprite] if state.profile.is_some() => Some(sprite.as_str()),
+                _ => None,
+            };
+            thread.latest_assistant_at = state.connection(owner)?
+                .prepare_cached("SELECT created_at FROM messages WHERE conversation_id=?1
+                    AND json_valid(data) AND json_extract(data,'$.role')='assistant' AND length(trim(json_extract(data,'$.content')))>0
+                    ORDER BY created_at DESC LIMIT 1")
+                .and_then(|mut stmt| stmt.query_row([&thread.id], |row| row.get(0)).optional())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Child metadata and the first task share a single transaction. A retried
     /// tool call observes the previous claim even if Solar stopped mid-run.
     pub(crate) fn claim_task_thread(
@@ -117,6 +139,7 @@ impl Store {
             (thread, changed)
         } else {
             let thread = Conversation {
+                latest_assistant_at: None,
                 id: id(),
                 title: sprite.name,
                 objective: String::new(),

@@ -1668,12 +1668,7 @@ impl Engine {
                     "message"
                 }
                 .into(),
-                title: if task.status == "failed" || task.summary == "Needs input" {
-                    "A task needs your attention"
-                } else {
-                    "Your update is ready"
-                }
-                .into(),
+                title: self.completion_title(&result, task.summary == "Needs input"),
                 created_at: now(),
             });
         }
@@ -2894,6 +2889,7 @@ impl Engine {
             .map(|id| self.project(id))
             .transpose()?;
         let mut preamble = crate::orbit_prompt::orbit_preamble(orbit);
+        preamble.push_str("\nBegin a normal final reply with one short, plain sentence under 96 characters stating the outcome or the decision you need. Solar can display this sentence as a notification on a lock screen. Keep personal details, secrets, identifiers, links, paths, and code out of it. Put details afterward. Skip this convention when the user specifies an exact format.");
         let settings = self.settings()?;
         if !settings.autonomous_tasks {
             preamble.push_str(
@@ -3050,11 +3046,7 @@ impl Engine {
             task_id: ctx.task.id.clone(),
             conversation_id: ctx.task.conversation_id.clone(),
             kind: "approval".into(),
-            title: if call.name == "browser_handoff" {
-                "Your browser needs attention on the host desktop".into()
-            } else {
-                "Permission needed to continue".into()
-            },
+            title: crate::attention::approval_title(&call.name).into(),
             created_at: now(),
         });
         self.changed();

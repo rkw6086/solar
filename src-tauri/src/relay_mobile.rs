@@ -57,6 +57,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            crate::thread_reads::get_thread_reads,
+            crate::thread_reads::mark_thread_read,
             crate::android_notifications::android_delivery_settings,
             crate::android_notifications::configure_android_delivery,
             crate::android_notifications::take_android_widget_target,
@@ -83,6 +85,7 @@ pub fn run() {
             crate::relay_remote::relay_remote_approval,
             crate::relay_remote::relay_remote_attachment_data,
             crate::remote_attention::get_remote_attention,
+            crate::remote_attention::dismiss_remote_attention,
             crate::remote_attention::set_active_remote_chat,
             open_external_url,
         ])

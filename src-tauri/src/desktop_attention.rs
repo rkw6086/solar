@@ -1,7 +1,7 @@
 use crate::{
     attention_geometry::{self, AttentionPlacement},
     engine::Engine,
-    model::{AttentionItem, Conversation},
+    model::{AttentionItem, grouped_notifications},
     remote_attention::{PresentedAttention, RemoteAttention},
 };
 use serde::Serialize;
@@ -80,13 +80,13 @@ pub(crate) fn widget_notice(
     Ok(widget_target(pending_notices(app)?, key))
 }
 
-/// Read the alerted thread directly. Looking up the Sprite's main thread via
-/// open_main_thread can create one, even when opening a routine or Team.
-pub(crate) fn needs_full_chat(engine: &Engine, item: &AttentionItem) -> Result<bool, String> {
-    Ok(engine
-        .store
-        .get::<Conversation>("conversations", &item.conversation_id)?
-        .is_some_and(|thread| !thread.main_thread && thread.sprite_ids.contains(&item.sprite_id)))
+// Replacing a Sprite's text should not replay the entrance or its chime.
+fn presentation_key(notice: &PresentedAttention) -> String {
+    match &notice.remote {
+        Some(sprite) => format!("relay:{}:{}", sprite.host_id, sprite.sprite_id),
+        None if notice.item.id.starts_with("preview:") => notice.item.id.clone(),
+        None => format!("local:{}", notice.item.sprite_id),
+    }
 }
 
 #[derive(Serialize)]
@@ -102,7 +102,7 @@ pub(crate) struct AttentionState {
 
 fn pending_notices(app: &tauri::AppHandle) -> Result<Vec<PresentedAttention>, String> {
     let engine = app.state::<Arc<Engine>>();
-    let mut items: Vec<_> = unseen_items(engine.inner(), engine.attention_items()?, |item| {
+    let mut items: Vec<_> = unseen_items(engine.inner(), engine.thread_notices()?, |item| {
         crate::desktop::attention_is_visible(app, item)
     })?
     .into_iter()
@@ -143,15 +143,25 @@ fn unseen_items(
     items: Vec<AttentionItem>,
     mut chat_is_visible: impl FnMut(&AttentionItem) -> bool,
 ) -> Result<Vec<AttentionItem>, String> {
+    let mut consumed = std::collections::HashSet::new();
     let mut pending = Vec::with_capacity(items.len());
     for item in items {
         if !item.id.starts_with("preview:") && chat_is_visible(&item) {
-            engine.dismiss_attention(&item.id)?;
+            consumed.insert(item.id);
         } else {
             pending.push(item);
         }
     }
-    Ok(pending)
+    let grouped = grouped_notifications(&pending, |item| (None, item));
+    // Retire replaced updates so they cannot reappear when the user opens
+    // the latest thread directly. Never consume a newly arrived notice.
+    for item in pending {
+        if grouped.iter().any(|entry| entry.supersedes(&item)) {
+            consumed.insert(item.id);
+        }
+    }
+    engine.consume_notices(&consumed)?;
+    Ok(grouped)
 }
 
 #[tauri::command]
@@ -181,19 +191,11 @@ pub(crate) fn attention_bounds(window: tauri::WebviewWindow, height: f64) -> Res
     Ok(())
 }
 
-pub(crate) fn update_hit_region(window: &tauri::WebviewWindow) {
-    if !window.is_visible().unwrap_or(false) {
-        return;
-    }
-    if let (Ok(cursor), Ok(position), Ok(size), Ok(scale)) = (
-        window.cursor_position(),
-        window.outer_position(),
-        window.outer_size(),
-        window.scale_factor(),
-    ) {
-        let x = (cursor.x - position.x as f64) / scale;
-        let y = (cursor.y - position.y as f64) / scale;
-        let width = size.width as f64 / scale;
+pub(crate) fn update_hit_region(
+    window: &tauri::WebviewWindow,
+    point: Option<crate::desktop_pointer::PointerGeometry>,
+) {
+    if let Some(crate::desktop_pointer::PointerGeometry { x, y, width, .. }) = point {
         let height = f64::from_bits(PANEL_HEIGHT.load(Ordering::SeqCst));
         if height <= 0.0 {
             return;
@@ -244,7 +246,7 @@ pub(crate) fn open_attention(
             .item(&id)
             .ok_or("This update has already been dismissed")?;
         let sprite = notice.remote.ok_or("This Sprite is unavailable")?;
-        crate::desktop::open_remote_chat(&app, &sprite, Some(&notice.item.conversation_id))?;
+        crate::desktop::open_remote_chat(&app, &sprite)?;
         remote.dismiss(&app, &id);
         return Ok(());
     }
@@ -256,10 +258,10 @@ pub(crate) fn open_attention(
     if item.conversation_id.is_empty() {
         crate::desktop::open_main_orbit_chat(app.clone(), engine.clone(), item.sprite_id)?;
     } else {
-        crate::desktop::open_full_chat(app.clone(), item.conversation_id)?;
+        let main = engine.open_main_thread(&item.sprite_id)?;
+        crate::desktop::open_full_chat(app.clone(), main.id)?;
     }
-    // Opening a permission request only opens the existing approval UI.
-    // It never grants permission or changes the task's authorization.
+    // Permission requests stay in their own threads until explicitly answered.
     engine.dismiss_attention(&id)?;
     refresh(&app);
     Ok(())
@@ -307,9 +309,12 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
     if app.state::<WidgetAttention>().update(&snapshot.items) {
         let _ = app.emit("solar://desktop-widget-view", ());
     }
-    let current_was_removed = previously_presented
-        .as_ref()
-        .is_some_and(|id| snapshot.items.iter().all(|notice| notice.item.id != *id));
+    let current_was_removed = previously_presented.as_ref().is_some_and(|id| {
+        snapshot
+            .items
+            .iter()
+            .all(|notice| presentation_key(notice) != *id)
+    });
     if current_was_removed {
         let _ = crate::attention_sound::stop();
     }
@@ -383,16 +388,14 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
         {
-            use objc2::{msg_send, runtime::AnyObject};
-            if let Ok(handle) = window.ns_window() {
-                // A transient alert can join fullscreen Spaces without stealing focus.
-                unsafe {
-                    let ns = handle as *mut AnyObject;
-                    let _: () =
-                        msg_send![ns, setCollectionBehavior: 1usize | 16usize | 64usize | 256usize];
-                    let _: () = msg_send![ns, setLevel: 25isize];
-                }
-            }
+            use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+            // A transient alert can join fullscreen Spaces without stealing focus.
+            attention_window(&window)?.setCollectionBehavior(
+                Behavior::CanJoinAllSpaces
+                    | Behavior::Stationary
+                    | Behavior::IgnoresCycle
+                    | Behavior::FullScreenAuxiliary,
+            );
         }
         window.on_window_event(|event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -414,19 +417,20 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     show_without_focus(&window)?;
-    let current = &snapshot.current.as_ref().expect("checked above").item;
+    let current = snapshot.current.as_ref().expect("checked above");
+    let key = presentation_key(current);
     let mut presented = PRESENTED
         .lock()
         .map_err(|_| "Attention state unavailable")?;
-    if presented.as_deref() != Some(&current.id) {
-        *presented = Some(current.id.clone());
+    if presented.as_ref() != Some(&key) {
+        *presented = Some(key);
         let collapsed = !engine.desktop_expanded.load(Ordering::SeqCst);
         if settings.sound_effects && settings.attention_sound && (collapsed || preview) {
             let mut last = LAST_SOUND.lock().map_err(|_| "Sound state unavailable")?;
             if last.is_none_or(|time| time.elapsed() >= Duration::from_millis(1000)) {
                 *last = Some(Instant::now());
                 if let Err(error) =
-                    crate::attention_sound::play(&current.sprite_id, settings.attention_volume)
+                    crate::attention_sound::play(&current.item.sprite_id, settings.attention_volume)
                 {
                     eprintln!("Could not play Sprite attention sound: {error}");
                 }
@@ -436,17 +440,28 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn attention_window(
+    window: &tauri::WebviewWindow,
+) -> Result<objc2::rc::Retained<objc2_app_kit::NSWindow>, String> {
+    let _main = objc2::MainThreadMarker::new().ok_or("AppKit main thread is unavailable")?;
+    let handle = window.ns_window().map_err(|error| error.to_string())?;
+    // SAFETY: Tauri supplies the live window's NSWindow pointer. Retain it for
+    // the duration of the main-thread UI operation.
+    unsafe { objc2::rc::Retained::retain(handle.cast::<objc2_app_kit::NSWindow>()) }
+        .ok_or_else(|| "The attention window is unavailable".into())
+}
+
 fn show_without_focus(window: &tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        use objc2::{msg_send, runtime::AnyObject};
-        let handle = window.ns_window().map_err(|error| error.to_string())?;
+        let ns = attention_window(window)?;
+        // Place the borderless capsule above the menu bar and its status
+        // items each time it appears, including after a display or Space change.
+        ns.setLevel(objc2_app_kit::NSStatusWindowLevel + 1);
         // Standard show() may make the NSWindow key. Attention should reveal
         // itself without interrupting typing in the user's current app.
-        unsafe {
-            let ns = handle as *mut AnyObject;
-            let _: () = msg_send![ns, orderFrontRegardless];
-        }
+        ns.orderFrontRegardless();
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -560,25 +575,12 @@ mod tests {
     }
 
     #[test]
-    fn local_widgets_keep_main_chat_in_the_popup_and_open_routines_in_full() {
-        let directory = tempfile::tempdir().unwrap();
-        let engine = Engine::open(directory.path().into()).unwrap();
-        crate::test_support::add_assistant(&engine);
-        let main = engine.open_main_thread("assistant").unwrap();
-        let routine = engine
-            .create_conversation_with_routine(
-                vec!["assistant".into()],
-                "assistant".into(),
-                "Daily review".into(),
-                None,
-                Some("daily".into()),
-            )
-            .unwrap();
-        let full_chat =
-            |thread: &str| needs_full_chat(&engine, &item("task:done", thread, "message")).unwrap();
-        assert!(!full_chat(&main.id));
-        assert!(full_chat(&routine.id));
-        assert!(!full_chat("deleted-thread"));
+    fn same_sprite_keeps_one_presentation_across_threads() {
+        let first = PresentedAttention::from(item("task:one", "first", "message"));
+        let second = PresentedAttention::from(item("task:two", "other", "failed"));
+        let preview = PresentedAttention::from(item("preview:test", "", "message"));
+        assert_eq!(presentation_key(&first), presentation_key(&second));
+        assert_ne!(presentation_key(&first), presentation_key(&preview));
     }
 
     #[test]
@@ -606,7 +608,7 @@ mod tests {
 
         let badges = WidgetAttention::default();
         let visible_notices = |visible| {
-            unseen_items(&engine, engine.attention_items().unwrap(), |_| visible)
+            unseen_items(&engine, engine.thread_notices().unwrap(), |_| visible)
                 .unwrap()
                 .into_iter()
                 .map(PresentedAttention::from)
@@ -624,10 +626,30 @@ mod tests {
         ));
         // Hiding the chat cannot resurrect a notification that was seen there.
         assert!(
-            unseen_items(&engine, engine.attention_items().unwrap(), |_| false)
+            unseen_items(&engine, engine.thread_notices().unwrap(), |_| false)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn reading_the_latest_update_does_not_replay_other_threads() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        for thread in ["older", "newer"] {
+            engine
+                .request_attention(item(thread, thread, "message"))
+                .unwrap();
+        }
+        let first = unseen_items(&engine, engine.thread_notices().unwrap(), |_| false).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, "newer");
+        let next = unseen_items(&engine, engine.thread_notices().unwrap(), |i| {
+            i.id == "newer"
+        })
+        .unwrap();
+        assert!(next.is_empty());
     }
 
     #[test]
@@ -642,7 +664,7 @@ mod tests {
         ] {
             engine.request_attention(item).unwrap();
         }
-        let pending = unseen_items(&engine, engine.attention_items().unwrap(), |item| {
+        let pending = unseen_items(&engine, engine.thread_notices().unwrap(), |item| {
             assert!(!item.id.starts_with("preview:"));
             item.conversation_id == "open-chat"
         })

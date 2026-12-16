@@ -15,6 +15,7 @@ import { useChatScroll } from "./useChatScroll";
 import { TeamObjective } from "./TeamObjective";
 import { useTeamMentions } from "./TeamMentions";
 import { ThreadPicker } from "./ThreadBrowser";
+import { useThreadRead } from "./threadUnread";
 import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
@@ -34,10 +35,11 @@ interface MobileChatOptions {
   onDetails?: () => void;
   enterToSend: boolean;
 }
-export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpenDiffs, mobile }: {
+export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId, onBack, onOpenDiffs, mobile }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   initialThreadId?: string;
+  navigationId?: number;
   mobile?: MobileChatOptions;
   onBack: () => void;
   onOpenDiffs?: () => void;
@@ -46,6 +48,13 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpe
   const selectedThread = mobile ? mobile.threadId : desktopThread;
   const [checklist, setChecklist] = useState<{ threadId?: string; items: ThreadTask[]; itemsJson: string }>();
   const [browsing, setBrowsing] = useState(false);
+  const desktop = !mobile;
+  useEffect(() => {
+    if (desktop) {
+      setSelectedThread(initialThreadId);
+      setBrowsing(false);
+    }
+  }, [desktop, initialThreadId, navigationId]);
   const { threads, workingThreadIds, cursor, loading: threadsBusy, failure: threadError, load: loadThreads } = useRemoteThreads(sprite, browsing);
   const closePicker = useMobileDialogHistory(browsing && !!mobile, () => setBrowsing(false));
   const thread = threads.find(item => item.id === selectedThread);
@@ -113,7 +122,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, onBack, onOpe
       <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
     {isTeam && <TeamObjective objective={sprite.objective} />}
-    {browsing && <ThreadPicker title={`${sprite.name}’s threads`}
+    {browsing && <ThreadPicker remote={sprite} title={`${sprite.name}’s threads`}
       threads={pinned ? threads : [defaultThread, ...threads.filter(row => row.id !== defaultThread.id)]}
       workingThreadIds={workingThreadIds} selectedId={selectedThread ?? pinned?.id ?? defaultThread.id} loading={threadsBusy} loadError={threadError}
       onMore={sprite.online && cursor ? () => void loadThreads(cursor) : undefined}
@@ -179,6 +188,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   useRemoteChatPresence(sprite.hostId, currentId);
   const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.spriteId)) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
+  useThreadRead({ ...target, conversationId: snapshot?.conversationId, messages: snapshot?.messages, tasks, approvals, pane });
   const activeRuns = tasks.filter(activeTask);
   const queuedCount = activeRuns.filter(task => task.status === "queued").length;
   const running = activeRuns.length > queuedCount;

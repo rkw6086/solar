@@ -6,6 +6,8 @@ import type { ThreadScope } from "./conversationSidebar";
 import type { Bootstrap, Conversation, Project } from "../types";
 import { activeTask, errorText } from "../types";
 import { api } from "../api";
+import { useUnreadThreads } from "./threadUnread";
+import type { ThreadHost } from "./threadActivity";
 import "./threadBrowser.css";
 
 const pageSize = 12;
@@ -25,16 +27,22 @@ export function ThreadBrowser({ data, scope, title, selectedId, onOpen, onClose,
   const workingThreadIds = useMemo(() => new Set(data.tasks
     .filter(task => activeTask(task) && task.status !== "queued")
     .map(task => task.conversationId)), [data.tasks]);
+  const pendingIds = useMemo(() => {
+    const pending = new Set(data.approvals.map(approval => approval.taskId));
+    return new Set(data.tasks.filter(task => pending.has(task.id)).map(task => task.conversationId));
+  }, [data.tasks, data.approvals]);
   return <ThreadPicker threads={threads} projects={data.projects} routineHistory={"routineId" in scope}
-    workingThreadIds={workingThreadIds} title={title} selectedId={selectedId} onOpen={onOpen} onClose={onClose} onRename={async (threadId, name) => {
+    workingThreadIds={workingThreadIds} pendingIds={pendingIds} title={title} selectedId={selectedId} onOpen={onOpen} onClose={onClose} onRename={async (threadId, name) => {
       await api("rename_thread", { conversationId: threadId, title: name });
       await onChanged();
     }} />;
 }
 
 export function ThreadPicker({ threads, projects, workingThreadIds = noWorkingThreads, routineHistory = false, title, subtitle, selectedId, onOpen, onClose, onRename,
-  loading, loadError, onMore, onRetry }: {
+  loading, loadError, onMore, onRetry, remote, pendingIds }: {
   threads: Conversation[];
+  remote?: ThreadHost;
+  pendingIds?: ReadonlySet<string>;
   projects?: Project[];
   workingThreadIds?: ReadonlySet<string>;
   routineHistory?: boolean;
@@ -55,6 +63,7 @@ export function ThreadPicker({ threads, projects, workingThreadIds = noWorkingTh
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const activity = useUnreadThreads();
   const search = query.trim().toLocaleLowerCase();
   const main = routineHistory ? undefined : threads.find(thread => thread.mainThread);
   const matches = useMemo(() => threads.filter(thread => thread.id !== main?.id &&
@@ -89,6 +98,7 @@ export function ThreadPicker({ threads, projects, workingThreadIds = noWorkingTh
       {!main && !visible.length && !loading && !loadError && <p className="muted">{search ? "No threads match your search." : routineHistory ? "No linked runs yet." : "No threads yet."}</p>}
       <ul className="thread-browser-list">{rows.map(thread => {
         const working = workingThreadIds.has(thread.id);
+        const indicator = pendingIds?.has(thread.id) ? "Awaiting approval" : activity.unread(thread, remote) ? "Unread" : "";
         const isRun = isRoutineRun(thread);
         const group = isTeamConversation(thread);
         const project = projects?.find(item => item.id === thread.projectId);
@@ -110,6 +120,7 @@ export function ThreadPicker({ threads, projects, workingThreadIds = noWorkingTh
           <span><strong>{thread.title || "Untitled thread"}</strong>
             <small>{[working ? "Working" : "", kind, project?.name, thread.mainThread ? "" : when].filter(Boolean).join(" · ")}</small>
           </span>
+          {indicator && <i className="thread-unread-dot" role="img" aria-label={indicator} title={indicator} />}
           <ChevronRight size={16} aria-hidden="true" />
         </button>{onRename && !thread.mainThread && <button type="button" className="icon-button" disabled={saving}
           aria-label={`Rename ${thread.title || "thread"}`} title="Rename thread"

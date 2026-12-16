@@ -280,15 +280,15 @@ async function previewCommand(
       const conversation = preview.conversations.find((item) =>
         isDirectThread(item, orbit.id),
       );
-      previewAttention.push({
-        id: crypto.randomUUID(),
+      previewAttention = [{
+        id: `preview:${crypto.randomUUID()}`,
         spriteId: orbit.id,
         taskId: "preview",
         conversationId: conversation?.id ?? "preview",
         kind: "message",
         title: "Your update is ready",
         createdAt: now(),
-      });
+      }];
       emitPreviewAttention();
       window.location.hash = "attention";
       return;

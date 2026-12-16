@@ -268,10 +268,24 @@ async function run() {
   expect(composer.getBoundingClientRect().right <= viewport.getBoundingClientRect().right, "Composer overflowed the cover screen after refolding");
   click(button("Back to Sprite inbox"));await wait(()=>button("Open mobile settings"),"Back from main chat failed");
   await wait(()=>calls.some(call=>call.command==="get_remote_attention"),"Mobile did not listen for attention");
-  emit("solar://relay-attention",[{id:"notice",taskId:"t",spriteId:"same/id",conversationId:"night",kind:"approval",title:"Review the overnight run",createdAt:at,
-    remote:{hostId:"office",spriteId:"same/id"}}]);
-  click(await wait(()=>find(".mobile-attention button"),"A pending approval did not link to its thread"));
-  await wait(()=>words().includes("Routine history"),"Attention opened the wrong thread");
+  const notice={id:"relay:office:approval:review",taskId:"t",spriteId:"same/id",conversationId:"night",kind:"approval",
+    title:"Review the overnight run",createdAt:new Date(Date.parse(at)+1000).toISOString(),remote:{hostId:"office",spriteId:"same/id"}};
+  const update={...notice,id:"relay:office:task:latest",conversationId:"day",kind:"message",title:"Daily review ready"};
+  emit("solar://relay-attention",[notice,update,{...update,id:"relay:studio:task:latest",remote:{...notice.remote,hostId:"studio"}}]);
+  const notifications=()=>[...document.querySelectorAll<HTMLButtonElement>(".mobile-attention button")];
+  const nova=await wait(()=>notifications().find(row=>row.querySelector("strong")?.textContent==="Nova"),"A pending approval did not show in the inbox");
+  expect(notifications().length===2 && notifications().some(row=>row.textContent.includes("Indigo")),
+    "Attention should group threads from one Sprite but preserve another host with the same Sprite ID");
+  click(nova);
+  await wait(()=>location.hash===chatHash && words().includes("Hi from Office"),"Attention did not open the Sprite’s main chat");
+  expect(calls.some(call=>call.command==="dismiss_remote_attention" && call.args.id===notice.id),"Opening the Sprite did not dismiss its notice");
+  emit("solar://relay-attention",[]);
+  click(button("Browse threads"));
+  await wait(()=>threadChoice("Daily review")?.querySelector(".thread-unread-dot"),"Opening the main chat cleared another thread’s unread dot");
+  click(await wait(()=>{const more=button("More threads");return more && !more.disabled && more;},"Thread history was unavailable"));
+  await wait(()=>threadChoice("Nightly report")?.querySelector(".thread-unread-dot"),"The approval's thread lost its unread dot");
+  history.back();
+  await wait(()=>!dialog(),"Back did not close the thread picker");
   click(button("Back to Sprite inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
   click(inboxRow("Survey"));
   await wait(() => visible(find(".remote-chat")) && words().includes("Review the survey results."), "The shared Team did not show its objective");

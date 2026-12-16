@@ -7,6 +7,7 @@ import { MobileNotificationSettings } from "./MobileNotificationSettings";
 import { MobileSpriteResources } from "./MobileSpriteResources";
 import { RelayPairingPanel, type PairingStatus } from "./RelayPairingPanel";
 import { RemoteChat } from "./RemoteChat";
+import { useThreadActivity } from "./threadUnread";
 import { useRemoteNotifications } from "./remoteNotifications";
 import { remoteSpriteKey, useRemoteSpriteDirectory, type RemoteSprite } from "./remoteSprites";
 import { useRelayProfiles } from "./relayProfiles";
@@ -89,15 +90,16 @@ function MobileSettings({ preferences, change, onStatus, preferenceError }: {
   </div>;
 }
 
-function MobileAttention({ sprites }: { sprites: RemoteSprite[] }) {
-  const notices = useRemoteNotifications();
+type Notices = ReturnType<typeof useRemoteNotifications>;
+
+function MobileAttention({ sprites, notices }: { sprites: RemoteSprite[]; notices: Notices }) {
   const allowed = new Map(sprites.map(sprite => [remoteSpriteKey(sprite), sprite]));
   const seen = new Set<string>();
   const actionable = notices.flatMap(item => {
     if (!item.remote || !item.conversationId) return [];
     const sprite = allowed.get(remoteSpriteKey(item.remote));
     if (!sprite || !sprite.online) return [];
-    const key = JSON.stringify([sprite.hostId, sprite.spriteId, item.conversationId]);
+    const key = remoteSpriteKey(sprite);
     if (seen.has(key)) return [];
     seen.add(key);
     return [{ key, item, sprite }];
@@ -105,8 +107,11 @@ function MobileAttention({ sprites }: { sprites: RemoteSprite[] }) {
   if (!actionable.length) return null;
   return <section className="mobile-chat-list mobile-attention"><h2><Bell size={14} aria-hidden="true" /> Needs attention</h2>
     <ul>{actionable.map(({ key, item, sprite }) => <li key={key}><button type="button" className="mobile-sprite"
-      onClick={() => openMobile({ page: "chat", hostId: sprite.hostId, spriteId: sprite.spriteId, threadId: item.conversationId })}>
-      <span className="mobile-sprite-info"><strong>{sprite.name}</strong><small>{item.title || (item.kind === "approval" ? "Review an approval" : "Open this thread")}</small></span>
+      onClick={() => {
+        openMobile({ page: "chat", hostId: sprite.hostId, spriteId: sprite.spriteId });
+        void api("dismiss_remote_attention", { id: item.id }).catch(() => {});
+      }}>
+      <span className="mobile-sprite-info"><strong>{sprite.name}</strong><small>{item.title || (item.kind === "approval" ? "Review an approval" : "Open chat")}</small></span>
       <ChevronRight size={16} aria-hidden="true" /></button></li>)}</ul>
   </section>;
 }
@@ -140,7 +145,8 @@ function ChatList({ title, entries, selected, connected }: {
   </section>;
 }
 
-function Directory({ route, preferences, connection }: {
+function Directory({ route, preferences, connection, notices }: {
+  notices: Notices;
   route: MobileRoute; preferences: MobileChatSettings; connection: ReturnType<typeof useConnection>;
 }) {
   const { status, error: statusError } = connection;
@@ -219,7 +225,7 @@ function Directory({ route, preferences, connection }: {
             {!direct.length && !teams.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared chats…</div>
               : <Empty icon={connected ? <Radio /> : <WifiOff />} title={query.trim() ? "No matching chats" : connected ? "No shared chats yet" : "No chats available offline"}>
                 {query.trim() ? "Try another Sprite, Team, Relay or computer name." : connected ? "Share a Sprite or Team with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
-            {connected && !query.trim() && <MobileAttention sprites={sprites} />}
+            {connected && !query.trim() && <MobileAttention sprites={sprites} notices={notices} />}
             <ChatList title="Direct messages" entries={direct} selected={selected} connected={connected} />
             <ChatList title="Teams" entries={teams} selected={selected} connected={connected} />
           </>}
@@ -243,6 +249,8 @@ function Directory({ route, preferences, connection }: {
 
 export function MobileApp({ routeHash }: { routeHash: string }) {
   const route = readMobileRoute(routeHash);
+  const notices = useRemoteNotifications();
+  useThreadActivity(undefined, notices);
   const surface = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!native || !/Android/i.test(navigator.userAgent)) return;
@@ -288,6 +296,6 @@ export function MobileApp({ routeHash }: { routeHash: string }) {
   }
   return <main ref={surface} className={'mobile-companion' + (preferences.largerText ? ' large-chat-text' : '')}>
     {route.page === "settings" ? <MobileSettings preferences={preferences} change={change} preferenceError={preferenceError} onStatus={connection.accept} />
-      : <Directory route={route} connection={connection} preferences={preferences} />}
+      : <Directory notices={notices} route={route} connection={connection} preferences={preferences} />}
   </main>;
 }

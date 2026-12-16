@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -33,6 +34,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
+import net.solar.orbits.MainActivity
 import net.solar.orbits.R
 import net.solar.orbits.widgets.SolarWidgets
 
@@ -41,6 +43,7 @@ private const val MAX_SPRITE_CHANNELS = 64
 private const val CHIME_BYTES = 70_604 // 800 ms mono PCM + RIFF header
 private const val SPRITE_CHANNEL = "solar.sprite."
 private const val DEFAULT_CHANNEL = "solar.spriteAlerts"
+private const val OPEN_NOTICE = "net.solar.orbits.notification.OPEN."
 private val digest = Regex("[0-9a-f]{64}")
 
 @InvokeArg
@@ -62,7 +65,7 @@ internal class NoticeArgs {
 ])
 class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
     private val context = activity.applicationContext
-    private val widgetTarget = AtomicReference(SolarWidgets.target(context, activity.intent))
+    private val widgetTarget = AtomicReference(target(activity.intent))
     private var mainView: WebView? = null
     private val notifications = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -90,9 +93,26 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onNewIntent(intent: Intent) {
-        widgetTarget.set(SolarWidgets.target(context, intent) ?: return)
+        widgetTarget.set(target(intent) ?: return)
         // The event is only a wake-up. Never interpolate Relay data into JS.
         mainView?.evaluateJavascript("window.dispatchEvent(new Event('solar-widget-open'))", null)
+    }
+
+    private fun target(intent: Intent): JSObject? {
+        val action = intent.action
+        if (action == null || !action.startsWith(OPEN_NOTICE)) return SolarWidgets.target(context, intent)
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+        val tag = action.removePrefix(OPEN_NOTICE)
+        intent.action = null
+        if (!digest.matches(tag)) return null
+        // Only Rust's verified Relay directory can resolve this opaque tag.
+        return JSObject().apply { put("noticeTag", tag) }
+    }
+
+    private fun openNotice(tag: String): PendingIntent {
+        // Distinct actions keep each sender's PendingIntent independent.
+        val intent = Intent(context, MainActivity::class.java).setAction(OPEN_NOTICE + tag)
+        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     @Command
@@ -211,8 +231,7 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
                 .setSmallIcon(R.drawable.ic_sprite_alert)
                 .setContentTitle(notice.spriteName)
                 .setContentText(notice.title)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(notice.title))
-                .setContentIntent(SolarRelayService.openApp(context))
+                .setContentIntent(openNotice(notice.id))
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)

@@ -24,6 +24,13 @@ impl From<AttentionItem> for PresentedAttention {
 }
 
 impl PresentedAttention {
+    fn sender(&self) -> (Option<&str>, &str) {
+        (
+            self.remote.as_ref().map(|sprite| sprite.host_id.as_str()),
+            &self.item.sprite_id,
+        )
+    }
+
     fn is_in_chat(&self, host: &str, conversation: &str) -> bool {
         self.remote
             .as_ref()
@@ -43,6 +50,17 @@ struct Inbox {
 }
 
 impl Inbox {
+    fn presented(&self) -> Vec<PresentedAttention> {
+        crate::model::grouped_notifications(&self.items, |notice| (notice.sender().0, &notice.item))
+    }
+
+    fn dismiss(&mut self, id: &str) {
+        if let Some(current) = self.presented().into_iter().find(|n| n.item.id == id) {
+            self.items
+                .retain(|other| other.sender() != current.sender());
+        }
+    }
+
     fn receive(
         &mut self,
         relay_id: &str,
@@ -93,6 +111,19 @@ impl Inbox {
                 },
                 remote: Some(sprite),
             };
+            if kind != "approval"
+                && let Some(slot) = self.items.iter_mut().find(|old| {
+                    old.item.kind != "approval"
+                        && old.sender() == notice.sender()
+                        && old.item.conversation_id == notice.item.conversation_id
+                })
+            {
+                if notice.item.created_at >= slot.item.created_at {
+                    *slot = notice;
+                    changed = true;
+                }
+                continue;
+            }
             let insert_at = if kind == "approval" {
                 self.items
                     .iter()
@@ -133,7 +164,13 @@ impl Inbox {
             self.items
                 .retain(|notice| !notice.is_in_chat(host, conversation));
         }
-        self.items.clone()
+        let grouped = self.presented();
+        self.items.retain(|notice| {
+            !grouped.iter().any(|current| {
+                current.sender() == notice.sender() && current.item.supersedes(&notice.item)
+            })
+        });
+        grouped
     }
 }
 
@@ -150,33 +187,31 @@ impl RemoteAttention {
         approvals: Option<Vec<String>>,
     ) {
         let Ok(mut inbox) = self.0.lock() else { return };
-        #[cfg(target_os = "android")]
         let previous: std::collections::HashSet<_> = inbox
             .items
             .iter()
             .map(|notice| notice.item.id.clone())
             .collect();
         let changed = inbox.receive(relay_id, host_id, items, approvals);
-        #[cfg(target_os = "android")]
-        let alerts = inbox
+        let fresh: Vec<_> = inbox
             .items
             .iter()
-            .filter(|notice| {
-                !previous.contains(&notice.item.id)
-                    && !(inbox.foreground
-                        && inbox
-                            .active_chat
-                            .as_ref()
-                            .is_some_and(|(host, conversation)| {
-                                notice.is_in_chat(host, conversation)
-                            }))
-            })
+            .filter(|notice| !previous.contains(&notice.item.id))
             .cloned()
             .collect();
         #[cfg(target_os = "android")]
         let foreground = inbox.foreground;
+        #[cfg(target_os = "android")]
+        let alerts = inbox
+            .unseen(foreground)
+            .into_iter()
+            .filter(|notice| !previous.contains(&notice.item.id))
+            .collect();
         drop(inbox);
         if changed {
+            if !fresh.is_empty() {
+                let _ = app.emit_to("main", "solar://thread-attention", &fresh);
+            }
             self.refresh(app);
             #[cfg(target_os = "android")]
             crate::android_notifications::post(app, foreground, alerts);
@@ -197,7 +232,7 @@ impl RemoteAttention {
             |mut inbox| {
                 let before = inbox.items.len();
                 let items = inbox.unseen(visible);
-                let consumed = items.len() != before;
+                let consumed = inbox.items.len() != before;
                 (items, consumed)
             },
         );
@@ -207,21 +242,19 @@ impl RemoteAttention {
         items
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", target_os = "android"))]
     pub(crate) fn item(&self, id: &str) -> Option<PresentedAttention> {
         self.0
             .lock()
             .ok()?
-            .items
-            .iter()
+            .presented()
+            .into_iter()
             .find(|notice| notice.item.id == id)
-            .cloned()
     }
 
-    #[cfg(feature = "desktop")]
     pub(crate) fn dismiss(&self, app: &AppHandle, id: &str) {
         if let Ok(mut inbox) = self.0.lock() {
-            inbox.items.retain(|notice| notice.item.id != id);
+            inbox.dismiss(id);
         }
         self.refresh(app);
     }
@@ -256,6 +289,21 @@ impl RemoteAttention {
         #[cfg(feature = "desktop")]
         crate::desktop_attention::refresh(app);
     }
+}
+
+#[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
+#[tauri::command]
+pub(crate) fn dismiss_remote_attention(
+    app: AppHandle,
+    window: WebviewWindow,
+    remote: State<'_, RemoteAttention>,
+    id: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Open Solar to dismiss notifications.".into());
+    }
+    remote.dismiss(&app, &id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -342,6 +390,28 @@ mod tests {
     }
 
     #[test]
+    fn replacing_and_dismissing_remote_updates_respects_the_host_and_sender() {
+        let mut inbox = Inbox::default();
+        let mut reply = notice("task:next", "message");
+        reply.conversation_id = "different".into();
+        for host in ["a", "b"] {
+            inbox.receive(
+                "relay",
+                host,
+                vec![notice("task:first", "message"), reply.clone()],
+                None,
+            );
+        }
+        inbox.dismiss("relay:a:task:first");
+        let current = inbox.unseen(false);
+        assert_eq!(current.len(), 2);
+        assert_eq!(current[0].item.id, "relay:a:task:next");
+        inbox.dismiss(&current[0].item.id);
+        assert_eq!(inbox.unseen(false).len(), 1);
+        assert_eq!(inbox.items[0].item.id, "relay:b:task:next");
+    }
+
+    #[test]
     fn relay_notifications_clear_only_resolved_approvals_for_the_reporting_host() {
         let mut inbox = Inbox::default();
         for host in ["first", "second"] {
@@ -357,7 +427,8 @@ mod tests {
         }
         assert!(inbox.receive("relay", "first", Vec::new(), Some(Vec::new())));
         let remaining = inbox.unseen(false);
-        assert_eq!(remaining.len(), 3);
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[1].item.id, "relay:first:task:done");
         assert_eq!(remaining[0].item.id, "relay:second:approval:pending");
         assert!(!inbox.receive(
             "relay",

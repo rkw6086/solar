@@ -6,6 +6,8 @@ The phone app connects to Solar Relay, pairs with your Solar devices, and opens 
 
 Open **Chats** to see **Direct messages** for individual Sprites and **Teams** for group conversations. Each section combines chats from all paired Relays, with online chats first. Check the Relay and computer listed under a name to tell similar chats apart. Search both sections by name, role, Relay or computer.
 
+**Needs attention** shows one update per Sprite. Tap it to open the main chat. Open **Threads** to find unread dots beside other conversations, including routine runs. Each device keeps its own read positions.
+
 ## Put Solar on your Android home screen
 
 1. Open Solar once and let your shared Sprites appear in **Chats**.
@@ -64,7 +66,7 @@ Open Solar and tap **Scan pairing QR**. Allow camera access when the phone asks,
 
 #### Android notification delivery
 
-Open Solar’s **Settings → Android notifications** and tap **Allow notifications**. Every Sprite’s alerts use its Solar chime and appear in the Android notification tray.
+Open Solar’s **Settings → Android notifications** and tap **Allow notifications**. Each Sprite gets one notification in the Android tray. A new alert plays its chime. Further updates replace it quietly until you dismiss it. Tap the notification to open the Sprite’s main chat. Team alerts open the Team.
 
 To keep receiving alerts when you switch apps, turn on **Listen in background**. Android displays an ongoing notification with a **Stop** action while Solar listens to your Relays. If Android puts Solar to sleep, open **Battery settings**, select Solar in the app list, and allow it to run without battery optimization. The name of this option varies by device.
 

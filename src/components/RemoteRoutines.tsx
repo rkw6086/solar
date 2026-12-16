@@ -73,7 +73,7 @@ function RemoteRoutineThreads({ sprite, routineId, title, onOpen, onClose }: His
     void load(request.before);
   }, [load, request]);
 
-  return <ThreadPicker title={title} subtitle={`Remote · ${sprite.name} · ${remoteResourceSource(sprite)}`} routineHistory
+  return <ThreadPicker remote={sprite} title={title} subtitle={`Remote · ${sprite.name} · ${remoteResourceSource(sprite)}`} routineHistory
     threads={threads} workingThreadIds={workingThreadIds} loading={loading} loadError={failure} onClose={onClose}
     onMore={cursor ? () => setRequest({ before: cursor }) : undefined}
     onRetry={() => setRequest({ before: request.before })}

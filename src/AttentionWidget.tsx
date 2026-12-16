@@ -119,7 +119,7 @@ export function AttentionWidget() {
     const id = displayed.id;
     setPending(true);
     setLeaving(true);
-    transition.current = setTimeout(() => {
+    const send = () => {
       void api(command, { id }).catch((reason) => {
         if (currentId.current === id) {
           setFailure(errorText(reason));
@@ -127,7 +127,11 @@ export function AttentionWidget() {
           setPending(false);
         }
       });
-    }, state?.reducedMotion ? 0 : 180);
+    };
+    // A replacement alert can cancel the exit animation. Route a tap
+    // immediately so a busy Sprite cannot swallow the user's click.
+    if (command === "open_attention" || state?.reducedMotion) send();
+    else transition.current = setTimeout(send, 180);
   }
 
   useEffect(() => {
@@ -160,7 +164,7 @@ export function AttentionWidget() {
     <div className="attention-stage" style={style}>
       <section
         ref={capsule}
-        key={displayed.id}
+        key={displayed.id.startsWith("preview:") ? displayed.id : JSON.stringify([displayed.remote?.hostId, displayed.spriteId])}
         className={`attention-capsule ${state.geometry.mode === "notch" ? "has-notch" : "at-edge"} ${leaving ? "is-leaving" : ""} ${state.reducedMotion ? "reduce-motion" : ""}`}
         aria-label={`${name} needs your attention`}
         aria-live="polite"
@@ -194,7 +198,7 @@ export function AttentionWidget() {
             </span>
             <span className="attention-title">{displayed.title}</span>
             <span className="attention-action">
-              Open conversation <ArrowUpRight size={13} />
+              Open chat <ArrowUpRight size={13} />
             </span>
           </button>
           {remaining > 0 && (
