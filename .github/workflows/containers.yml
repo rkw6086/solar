@@ -34,7 +34,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Validate Compose
         run: docker compose -f compose.yaml -f compose.override.example.yaml --profile sprite config --quiet
       - name: Validate versions
@@ -50,12 +49,17 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          # Each job builds one native platform. Use the runner's bundled
+          # BuildKit and isolate the GHCR login from runner Docker Hub credentials.
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/solar-docker.XXXXXXXX")"
+          docker buildx inspect default --bootstrap
           namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
           for target in relay sprite; do
             image="$namespace/solar-$target:sha-$GITHUB_SHA-$ARCH"
-            docker buildx build --load --platform "linux/$ARCH" --target "$target" \
+            docker buildx build --builder default --load --platform "linux/$ARCH" --target "$target" \
               --build-arg "SOLAR_SOURCE_COMMIT=$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
