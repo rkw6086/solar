@@ -75,7 +75,11 @@ export function ToolActivityPanel({ message, servers = [], expansion }: { messag
       </ol> : <p className="tool-detail-summary">{view.summary}</p>}
       {view.failure && <p className="tool-failure">{view.failure}</p>}
       {view.truncated && <p className="tool-note">Output was shortened to keep this conversation responsive.</p>}
-      {view.diffs.length > 0 && <section className="tool-diffs" aria-label="File changes"><h4>File changes <span>observed during this tool</span></h4>{view.diffs.map((diff, index) => <FileDiff key={`${diff.path}-${index}`} diff={diff} />)}</section>}
+      {view.diffs.length > 0 && <section className="tool-diffs" aria-label="File changes">
+        <h4>File changes <span>observed during this tool</span></h4>
+        {view.diffs.map((diff, index) => <FileDiff key={`${diff.path}-${index}`} diff={diff} />)}
+        {view.diffsPartial && <p className="tool-note">This preview may be incomplete. Review all changes in Projects.</p>}
+      </section>}
     </div>}
   </details>;
 }

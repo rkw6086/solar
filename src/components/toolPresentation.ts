@@ -15,6 +15,7 @@ export interface ToolPresentation {
   status: ToolActivity["status"] | "blocked" | "linked";
   truncated: boolean;
   diffs: ToolFileDiff[];
+  diffsPartial: boolean;
 }
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -235,6 +236,15 @@ function memoryAudience(value: Record<string, unknown>, saved: boolean): string 
   return "";
 }
 
+// Older conversations stored preview notices as files. Match the whole notice
+// so an actual file with the same name or a shortened patch still appears.
+function legacyDiffNotice(diff: ToolFileDiff): boolean {
+  return diff.truncated === true && (
+    (diff.path === "File changes" && diff.patch === "The diff preview timed out. Review the project for any changes.") ||
+    (diff.path === "Additional changes" && diff.patch === "Preview limits were reached. Some files or changes are omitted.")
+  );
+}
+
 /** Deliberately projects useful labels from tool data instead of dumping payloads. */
 export function presentTool(message: Message, servers: McpServer[] = []): ToolPresentation {
   const activity = message.toolActivity ?? legacyActivity(message);
@@ -242,11 +252,14 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   const parsed = parse(activity.output);
   const result = record(parsed);
   const name = activity.name;
+  const savedDiffs = activity.diffs ?? [];
+  const diffs = savedDiffs.filter(diff => !legacyDiffNotice(diff));
   const base: ToolPresentation = {
     category: "generic", title: "Tool activity", summary: name.replaceAll("_", " "), status: activity.status,
     outcome: outcome(activity.status, activity.exitCode), truncated: activity.truncated || result.truncated === true,
     failure: failureSummary(activity),
-    diffs: activity.diffs ?? [],
+    diffs,
+    diffsPartial: diffs.length > 0 && (activity.diffsPartial === true || diffs.length < savedDiffs.length),
   };
   if (name === "shell_run") {
     const structured = !message.toolActivity && (typeof result.stdout === "string" || typeof result.stderr === "string");
@@ -258,7 +271,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
       const secretRefs = [...new Set(args.secrets.filter((item): item is string => typeof item === "string")
         .map(item => item.trim().toUpperCase()).filter(item => /^[A-Z][A-Z0-9_]{0,47}$/.test(item)))].slice(0, 8);
       return { ...base, category: "shell", title: "Shell command with secrets", summary: compact(args.command, 160) || "Protected command",
-        command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), secretRefs, truncated: false, diffs: [],
+        command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), secretRefs, truncated: false, diffs: [], diffsPartial: false,
         failure: activity.status !== "failed" ? undefined : /vault reference is unavailable/i.test(activity.output)
           ? "Check this reference and its Sprite grants in Secrets." : /requires Bubblewrap|cannot start a protected secret command|protected vault commands are available on macOS and Linux/i.test(activity.output)
           ? "Protected shell commands require macOS or Linux with Bubblewrap installed." : undefined,

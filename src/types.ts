@@ -124,6 +124,7 @@ export interface ToolActivity {
   truncated: boolean;
   exitCode?: number;
   diffs: ToolFileDiff[];
+  diffsPartial?: boolean;
 }
 
 export interface Task {

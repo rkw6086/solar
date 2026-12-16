@@ -37,11 +37,27 @@ enum FileFingerprint {
 pub(crate) struct ObservedChange {
     path: PathBuf,
     fingerprint: Option<FileFingerprint>,
+    preview: Option<FileDiff>,
 }
 
 impl ObservedChange {
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ToolChanges {
+    pub files: Vec<ObservedChange>,
+    pub partial: bool,
+}
+
+impl ToolChanges {
+    pub fn take_previews(&mut self) -> Vec<FileDiff> {
+        self.files
+            .iter_mut()
+            .filter_map(|file| file.preview.take())
+            .collect()
     }
 }
 
@@ -226,7 +242,26 @@ async fn untracked_patch(root: &Path, relative: &Path, label: &str) -> Option<(S
 #[derive(PartialEq)]
 enum Contents {
     Text(Vec<u8>),
-    Omitted(u64, Option<SystemTime>),
+    Binary(u64, [u8; 32]),
+    Omitted(u64),
+}
+
+impl Contents {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Text(bytes) => bytes.len() as u64,
+            Self::Binary(size, _) | Self::Omitted(size) => *size,
+        }
+    }
+
+    fn changed(&self, other: &Self) -> bool {
+        // A different file can consume the remaining preview budget. Switching
+        // between captured and omitted contents isn't evidence of an edit.
+        match (self, other) {
+            (Self::Omitted(_), _) | (_, Self::Omitted(_)) => self.len() != other.len(),
+            _ => self != other,
+        }
+    }
 }
 
 struct File {
@@ -237,7 +272,8 @@ struct File {
 #[derive(Default)]
 struct Tree {
     files: BTreeMap<PathBuf, File>,
-    partial: bool,
+    incomplete_listing: bool,
+    omitted_contents: bool,
 }
 
 pub(crate) struct GitSnapshot {
@@ -309,64 +345,63 @@ impl GitSnapshot {
 
     #[cfg(test)]
     async fn finish(self) -> Vec<FileDiff> {
-        self.finish_with_changes(|_| {}).await.0
+        self.finish_with_changes(|_| {}).await.take_previews()
     }
 
-    pub(crate) async fn finish_with_changes(
-        self,
-        scrub: impl Fn(&mut String),
-    ) -> (Vec<FileDiff>, Vec<ObservedChange>) {
-        tokio::time::timeout(Duration::from_secs(6), self.finish_inner(scrub))
-            .await
-            .unwrap_or_else(|_| {
-                (
-                    vec![FileDiff {
-                        path: "File changes".into(),
-                        patch: "The diff preview timed out. Review the project for any changes."
-                            .into(),
-                        truncated: true,
-                    }],
-                    Vec::new(),
-                )
-            })
+    pub(crate) async fn finish_with_changes(self, scrub: impl Fn(&mut String)) -> ToolChanges {
+        let mut changes = ToolChanges::default();
+        // A timeout isn't a changed file. Keep any previews already completed.
+        if tokio::time::timeout(
+            Duration::from_secs(6),
+            self.finish_inner(scrub, &mut changes),
+        )
+        .await
+        .is_err()
+        {
+            changes.partial = true;
+        }
+        changes
     }
 
-    async fn finish_inner(
-        self,
-        scrub: impl Fn(&mut String),
-    ) -> (Vec<FileDiff>, Vec<ObservedChange>) {
+    async fn finish_inner(self, scrub: impl Fn(&mut String), changes: &mut ToolChanges) {
         if self.scopes.is_empty() {
-            return (Vec::new(), Vec::new());
+            return;
         }
         let after = snapshot(&self.scopes, &self.denied).await;
         let paths: BTreeSet<_> = self.before.files.keys().chain(after.files.keys()).collect();
-        let mut diffs = Vec::new();
-        let mut observed = Vec::new();
         let mut preview_bytes = 0;
-        let mut partial = self.before.partial || after.partial;
+        changes.partial = self.before.incomplete_listing
+            || after.incomplete_listing
+            || self.before.omitted_contents
+            || after.omitted_contents;
         for path in paths {
             let old = self.before.files.get(path);
             let new = after.files.get(path);
             // A bounded/incomplete snapshot cannot prove a file was absent.
-            if (old.is_none() && self.before.partial) || (new.is_none() && after.partial) {
+            if (old.is_none() && self.before.incomplete_listing)
+                || (new.is_none() && after.incomplete_listing)
+            {
                 continue;
             }
-            if old.map(|f| &f.contents) == new.map(|f| &f.contents) {
+            if let (Some(old), Some(new)) = (old, new)
+                && !old.contents.changed(&new.contents)
+            {
                 continue;
             }
             let fingerprint = match new.map(|file| &file.contents) {
                 Some(Contents::Text(bytes)) => {
                     Some(FileFingerprint::Text(Sha256::digest(bytes).into()))
                 }
-                Some(Contents::Omitted(..)) => None,
+                Some(Contents::Binary(..) | Contents::Omitted(..)) => None,
                 None => deletion_stamp(path).map(FileFingerprint::Deleted),
             };
-            observed.push(ObservedChange {
+            changes.files.push(ObservedChange {
                 path: path.clone(),
                 fingerprint,
+                preview: None,
             });
-            if diffs.len() == MAX_PATCHES || preview_bytes >= 512 * 1024 {
-                partial = true;
+            if changes.files.len() > MAX_PATCHES || preview_bytes >= 512 * 1024 {
+                changes.partial = true;
                 continue;
             }
             let mut label = new.or(old).unwrap().label.clone();
@@ -394,20 +429,12 @@ impl GitSnapshot {
                 ),
             };
             preview_bytes += patch.len();
-            diffs.push(FileDiff {
+            changes.files.last_mut().unwrap().preview = Some(FileDiff {
                 path: label,
                 patch,
                 truncated,
             });
         }
-        if partial {
-            diffs.push(FileDiff {
-                path: "Additional changes".into(),
-                patch: "Preview limits were reached. Some files or changes are omitted.".into(),
-                truncated: true,
-            });
-        }
-        (diffs, observed)
     }
 }
 
@@ -424,7 +451,7 @@ fn text_bytes(file: Option<&File>) -> Option<&[u8]> {
     match file.map(|file| &file.contents) {
         None => Some(&[]),
         Some(Contents::Text(bytes)) => Some(bytes),
-        Some(Contents::Omitted(..)) => None,
+        Some(Contents::Binary(..) | Contents::Omitted(..)) => None,
     }
 }
 
@@ -446,12 +473,12 @@ async fn snapshot(scopes: &[(PathBuf, PathBuf)], denied: &[PathBuf]) -> Tree {
         )
         .await
         else {
-            tree.partial = true;
+            tree.incomplete_listing = true;
             continue;
         };
         for relative in paths.split(|byte| *byte == 0).filter(|p| !p.is_empty()) {
             let Some(relative) = path_from_bytes(relative) else {
-                tree.partial = true;
+                tree.incomplete_listing = true;
                 continue;
             };
             // Git names are relative to scope, and must never escape it.
@@ -467,7 +494,7 @@ async fn snapshot(scopes: &[(PathBuf, PathBuf)], denied: &[PathBuf]) -> Tree {
                 continue;
             }
             if tree.files.len() >= MAX_FILES {
-                tree.partial = true;
+                tree.incomplete_listing = true;
                 break;
             }
             // Do not follow file or directory symlinks into an ungranted tree.
@@ -489,6 +516,7 @@ async fn snapshot(scopes: &[(PathBuf, PathBuf)], denied: &[PathBuf]) -> Tree {
                 && total.saturating_add(meta.len() as usize) <= MAX_SNAPSHOT
             {
                 let Ok(file) = tokio::fs::File::open(&path).await else {
+                    tree.incomplete_listing = true;
                     continue;
                 };
                 let mut bytes = Vec::new();
@@ -498,6 +526,7 @@ async fn snapshot(scopes: &[(PathBuf, PathBuf)], denied: &[PathBuf]) -> Tree {
                     .await
                     .is_err()
                 {
+                    tree.incomplete_listing = true;
                     continue;
                 }
                 total += bytes.len();
@@ -507,13 +536,11 @@ async fn snapshot(scopes: &[(PathBuf, PathBuf)], denied: &[PathBuf]) -> Tree {
                 {
                     Contents::Text(bytes)
                 } else {
-                    Contents::Omitted(meta.len(), meta.modified().ok())
+                    Contents::Binary(bytes.len() as u64, Sha256::digest(&bytes).into())
                 }
             } else {
-                if total.saturating_add(meta.len() as usize) > MAX_SNAPSHOT {
-                    tree.partial = true;
-                }
-                Contents::Omitted(meta.len(), meta.modified().ok())
+                tree.omitted_contents = true;
+                Contents::Omitted(meta.len())
             };
             let relative = path.strip_prefix(repo).unwrap_or(&path);
             let label = format!(
@@ -648,6 +675,32 @@ mod tests {
     use super::*;
     async fn init(path: &Path) {
         assert!(git(path, &["init", "-q"]).await.is_some());
+    }
+
+    #[test]
+    fn exhausting_the_preview_budget_does_not_turn_unchanged_files_into_edits() {
+        let captured = Contents::Text(b"existing".to_vec());
+        let omitted = Contents::Omitted(8);
+        assert!(!captured.changed(&omitted));
+        assert!(!omitted.changed(&captured));
+        assert!(omitted.changed(&Contents::Omitted(9)));
+    }
+
+    #[tokio::test]
+    async fn identical_binary_rewrites_are_quiet_but_real_binary_edits_are_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init(repo).await;
+        let file = repo.join("sample.bin");
+        tokio::fs::write(&file, [0, 1]).await.unwrap();
+        let before = GitSnapshot::capture(repo, &[]).await;
+        tokio::fs::write(&file, [0, 1]).await.unwrap();
+        assert!(before.finish().await.is_empty());
+        let before = GitSnapshot::capture(repo, &[]).await;
+        tokio::fs::write(&file, [0, 2]).await.unwrap();
+        let diffs = before.finish().await;
+        assert_eq!(diffs.len(), 1);
+        assert!(diffs[0].path.ends_with("/sample.bin"));
     }
 
     #[tokio::test]

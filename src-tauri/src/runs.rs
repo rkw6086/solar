@@ -292,6 +292,7 @@ impl ToolActivityRecord {
                     truncated: false,
                     exit_code: None,
                     diffs: Vec::new(),
+                    diffs_partial: false,
                 }),
             },
             finished: false,
@@ -2110,18 +2111,20 @@ impl Engine {
                         {
                             let diff =
                                 changes.finish_with_changes(|text| vault_redactor.scrub(text));
-                            let (diffs, mut observed_files) =
-                                if redirected || ctx.token.is_cancelled() {
-                                    tokio::time::timeout(Duration::from_secs(1), diff)
-                                        .await
-                                        .unwrap_or_default()
-                                } else {
-                                    diff.await
-                                };
-                            observed_files.retain(|file| observation.is_uncontested(file.path()));
-                            if result.is_err() {
-                                observed_files.clear();
-                            } else if call.name == "files_write" {
+                            let mut changes = if redirected || ctx.token.is_cancelled() {
+                                tokio::time::timeout(Duration::from_secs(1), diff)
+                                    .await
+                                    .unwrap_or_default()
+                            } else {
+                                diff.await
+                            };
+                            let changed = !changes.files.is_empty();
+                            // Apply the same ownership boundaries to chat previews and
+                            // saved observations. Parallel tools can see each other's edits.
+                            changes
+                                .files
+                                .retain(|file| observation.is_uncontested(file.path()));
+                            if call.name == "files_write" {
                                 let target = self
                                     .workspace(&ctx.task.sprite_id)
                                     .ok()
@@ -2129,13 +2132,16 @@ impl Engine {
                                     .and_then(|(workspace, path)| {
                                         workspace.join(path).canonicalize().ok()
                                     });
-                                observed_files
+                                changes
+                                    .files
                                     .retain(|file| target.as_deref() == Some(file.path()));
                             }
-                            if !observed_files.is_empty()
+                            let diffs = changes.take_previews();
+                            if result.is_ok()
+                                && !changes.files.is_empty()
                                 && self
                                     .project_diff_observations
-                                    .record(&ctx.task.sprite_id, observed_files, &self.store)
+                                    .record(&ctx.task.sprite_id, changes.files, &self.store)
                                     .is_err()
                             {
                                 task_event(
@@ -2146,10 +2152,12 @@ impl Engine {
                                     json!({}),
                                 );
                             }
-                            if !diffs.is_empty() {
+                            if changed {
                                 self.project_diff_observations.invalidate();
                                 let _ = self.events.send(AppEvent::ProjectDiffs);
                             }
+                            activity.activity().diffs_partial =
+                                changes.partial && !diffs.is_empty();
                             activity.activity().diffs = diffs;
                         }
                         activity.finish(

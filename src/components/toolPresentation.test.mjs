@@ -339,6 +339,27 @@ test("starting a routine reports queued work rather than a finished routine", ()
   assert.equal(presentTool(message("routine_run", {}, "{}")).outcome, "Complete");
 });
 
+test("preview warnings alone do not count as changed files in current or older chats", () => {
+  const timeout = { path: "File changes", patch: "The diff preview timed out. Review the project for any changes.", truncated: true };
+  const limit = { path: "Additional changes", patch: "Preview limits were reached. Some files or changes are omitted.", truncated: true };
+  for (const extra of [{ diffs: [timeout] }, { diffs: [limit] }, { diffsPartial: true }]) {
+    const card = presentTool(message("shell_run", { command: "pwd" }, "/project", "completed", extra));
+    assert.deepEqual(card.diffs, []);
+    assert.equal(card.diffsPartial, false);
+    assert.equal(card.output, "/project");
+  }
+  const file = { path: limit.path, patch: "@@ -1 +1 @@\n-before\n+after", truncated: true };
+  for (const extra of [{ diffs: [file, limit] }, { diffs: [file], diffsPartial: true }]) {
+    const card = presentTool(message("mcp__editor__write", {}, "", "completed", extra));
+    assert.deepEqual(card.diffs, [file]);
+    assert.equal(card.diffsPartial, true);
+  }
+  const sameText = [{ ...timeout, path: "repo/notes" }, { ...limit, truncated: false }];
+  const card = presentTool(message("files_write", {}, "", "completed", { diffs: sameText }));
+  assert.deepEqual(card.diffs, sameText);
+  assert.equal(card.diffsPartial, false);
+});
+
 test("diff headings are not counted as added and removed content", () => {
   assert.equal(diffLineKind("+++ b/a.rs"), "header");
   assert.equal(diffLineKind("@@ -1 +1 @@"), "hunk");
@@ -383,10 +404,11 @@ test("protected shell cards show references and status without showing output, d
   const approval = presentApproval("shell_run", args);
   assert.deepEqual(approval.secretRefs, ["TOKEN_1"]);
   const card = presentTool(message("shell_run", args, "synthetic-private-output", "failed",
-    { exitCode: 2, truncated: true, diffs: [{ path: "config", patch: "+synthetic-private-output", truncated: false }] }));
+    { exitCode: 2, truncated: true, diffsPartial: true, diffs: [{ path: "config", patch: "+synthetic-private-output", truncated: false }] }));
   assert.match(card.output, /withheld/);
   assert.equal(card.outcome, "Exit code 2");
   assert.deepEqual(card.diffs, []);
+  assert.equal(card.diffsPartial, false);
   assert.ok(!JSON.stringify(card).includes("synthetic-private-output"));
   assert.match(presentTool(message("shell_run", args, "That vault reference is unavailable for this Sprite.", "failed")).failure, /Sprite grants/);
 });

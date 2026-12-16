@@ -188,6 +188,8 @@ pub struct ToolActivity {
     pub exit_code: Option<i64>,
     #[serde(default)]
     pub diffs: Vec<FileDiff>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diffs_partial: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

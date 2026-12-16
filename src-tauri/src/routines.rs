@@ -811,6 +811,7 @@ mod tests {
                 truncated: false,
                 exit_code: None,
                 diffs: vec![],
+                diffs_partial: false,
             });
             engine.store.save_message(&receipt).unwrap();
         }

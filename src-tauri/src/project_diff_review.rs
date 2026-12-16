@@ -998,7 +998,7 @@ mod tests {
         tokio::fs::remove_file(project.join("deleted"))
             .await
             .unwrap();
-        let (_, changes) = before.finish_with_changes(|_| {}).await;
+        let changes = before.finish_with_changes(|_| {}).await.files;
         assert_eq!(changes.len(), 2);
         let db = root.join("observations.sqlite");
         let store = Store::open(&db).unwrap();
@@ -1166,7 +1166,7 @@ mod tests {
             for (path, content) in files {
                 tokio::fs::write(repo.join(path), content).await.unwrap();
             }
-            let (_, observed) = snapshot.finish_with_changes(|_| {}).await;
+            let observed = snapshot.finish_with_changes(|_| {}).await.files;
             assert_eq!(observed.len(), files.len());
             engine
                 .project_diff_observations

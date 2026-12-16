@@ -233,12 +233,22 @@ async fn shell_activity_streams_then_finishes_with_incremental_git_changes() {
         .unwrap();
     assert!(initialized.success());
     std::fs::write(project.path().join("note.txt"), "existing user edit\n").unwrap();
+    // A large unrelated file exceeds the preview budget on both calls.
+    std::fs::File::create(project.path().join("large.bin"))
+        .unwrap()
+        .set_len(33 * 1024 * 1024)
+        .unwrap();
     let call = json!({"role":"assistant","tool_calls":[{"index":0,"id":"live-shell","type":"function","function":{"name":"shell_run","arguments":json!({
         "command":"echo 'starting work'; sleep 1; echo 'updated by tool' > note.txt; echo 'done'",
         "workingDirectory":project.path(),
     }).to_string()}}]});
+    let read = json!({"role":"assistant","tool_calls":[{"index":0,"id":"read-shell","type":"function","function":{"name":"shell_run","arguments":json!({
+        "command":"cat note.txt",
+        "workingDirectory":project.path(),
+    }).to_string()}}]});
     let (url, server) = fixture(vec![
         response(call, "tool_calls"),
+        response(read, "tool_calls"),
         response(json!({"content":"Updated the note."}), "stop"),
     ])
     .await;
@@ -291,16 +301,22 @@ async fn shell_activity_streams_then_finishes_with_incremental_git_changes() {
         .iter()
         .filter(|message| message.tool_activity.is_some())
         .collect();
-    assert_eq!(activities.len(), 1);
+    assert_eq!(activities.len(), 2);
     assert_eq!(activities[0].id, running_id);
     let activity = activities[0].tool_activity.as_ref().unwrap();
     assert_eq!(activity.status, "completed");
     assert_eq!(activity.exit_code, Some(0));
     assert!(activity.output.contains("starting work\ndone"));
     assert_eq!(activity.diffs.len(), 1);
+    assert!(activity.diffs_partial);
     assert!(activity.diffs[0].path.ends_with("note.txt"));
     assert!(activity.diffs[0].patch.contains("-existing user edit"));
     assert!(activity.diffs[0].patch.contains("+updated by tool"));
+    let read = activities[1].tool_activity.as_ref().unwrap();
+    assert_eq!(read.exit_code, Some(0));
+    assert!(read.output.contains("updated by tool"));
+    assert!(read.diffs.is_empty());
+    assert!(!read.diffs_partial);
     let requests = tokio::time::timeout(Duration::from_secs(2), server)
         .await
         .unwrap()
