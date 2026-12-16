@@ -289,6 +289,14 @@ fn validate_master(master: &MasterConfig) -> Result<(), String> {
         return Err("Unsupported Solar config.toml version".into());
     }
     let settings = &master.settings;
+    if !(1..=8).contains(&settings.max_concurrent_subagents)
+        || !(1..=8).contains(&settings.max_stalled_attempts)
+    {
+        return Err(
+            "Set maxConcurrentSubagents and maxStalledAttempts between 1 and 8 in Solar config.toml"
+                .into(),
+        );
+    }
     if !(1..=8).contains(&settings.max_concurrent)
         || !settings.attention_volume.is_finite()
         || !(0.0..=1.0).contains(&settings.attention_volume)
@@ -706,6 +714,58 @@ impl ProfileConfig {
         write_toml(&updated.root.join("config.toml"), &updated.master)?;
         *self = updated;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod task_autonomy_tests {
+    use super::*;
+    use crate::engine::Engine;
+
+    #[test]
+    fn older_workspaces_get_task_defaults_and_retain_explicit_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(
+            &path,
+            "version = 2\n[settings]\nunlimitedModelTurns = true\nautoResumeCancelled = false\n",
+        )
+        .unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        let mut settings = engine.settings().unwrap();
+        assert!(settings.autonomous_tasks && settings.auto_delegate_tasks);
+        assert!(settings.resume_unfinished_jobs && settings.notify_job_completion);
+        assert_eq!(settings.max_concurrent_subagents, 3);
+        assert_eq!(settings.max_stalled_attempts, 3);
+        settings.autonomous_tasks = false;
+        settings.auto_delegate_tasks = false;
+        settings.resume_unfinished_jobs = false;
+        settings.notify_job_completion = false;
+        settings.max_concurrent_subagents = 2;
+        settings.max_stalled_attempts = 5;
+        engine.save_settings(settings).unwrap();
+        drop(engine);
+        let engine = Engine::open(root.path().into()).unwrap();
+        let settings = engine.settings().unwrap();
+        assert!(!settings.autonomous_tasks && !settings.auto_delegate_tasks);
+        assert!(!settings.resume_unfinished_jobs && !settings.notify_job_completion);
+        assert_eq!(settings.max_concurrent_subagents, 2);
+        assert_eq!(settings.max_stalled_attempts, 5);
+        assert!(settings.unlimited_model_turns);
+        assert!(!settings.auto_resume_cancelled);
+    }
+
+    #[test]
+    fn task_limits_in_config_must_be_between_one_and_eight() {
+        let mut master = MasterConfig::default();
+        for (workers, attempts) in [(0, 3), (9, 3), (3, 0), (3, 9), (1, 8), (8, 1)] {
+            master.settings.max_concurrent_subagents = workers;
+            master.settings.max_stalled_attempts = attempts;
+            assert_eq!(
+                validate_master(&master).is_ok(),
+                (1..=8).contains(&workers) && (1..=8).contains(&attempts)
+            );
+        }
     }
 }
 

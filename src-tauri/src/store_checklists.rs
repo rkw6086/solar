@@ -5,6 +5,7 @@ use crate::{
     model::{Conversation, id, now},
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 
 struct DelegatedItem {
     title: String,
@@ -27,10 +28,17 @@ fn rollover(db: &Connection, day: &str) -> rusqlite::Result<bool> {
 }
 
 fn items(db: &Connection, conversation: &str, sprite: &str) -> rusqlite::Result<Vec<Item>> {
+    // Older rows have no detail record. Leave them unassigned and use the
+    // current title until a Sprite saves a more specific prompt.
     db.prepare(
-        "SELECT id,sprite_id,title,status,priority,carryover,created_at,thread_id
-         FROM thread_checklists WHERE conversation_id=?1 AND sprite_id=?2
-         ORDER BY carryover DESC, priority='high' DESC, created_at, rowid",
+        "SELECT id,sprite_id,title,status,priority,carryover,created_at,thread_id,
+                COALESCE(NULLIF(prompt,''),title),COALESCE(success_criteria,''),
+                COALESCE(progress,''),COALESCE(verification,''),job_id,
+                (SELECT json_group_array(dependency_id ORDER BY rowid)
+                 FROM thread_checklist_dependencies WHERE item_id=c.id)
+         FROM thread_checklists c LEFT JOIN thread_checklist_details d ON d.item_id=c.id
+         WHERE conversation_id=?1 AND sprite_id=?2
+         ORDER BY carryover DESC, priority='high' DESC, created_at, c.rowid",
     )?
     .query_map(params![conversation, sprite], |row| {
         Ok(Item {
@@ -42,6 +50,19 @@ fn items(db: &Connection, conversation: &str, sprite: &str) -> rusqlite::Result<
             carryover: row.get(5)?,
             created_at: row.get(6)?,
             thread_id: row.get(7)?,
+            prompt: row.get(8)?,
+            success_criteria: row.get(9)?,
+            progress: row.get(10)?,
+            verification: row.get(11)?,
+            job_id: row.get(12)?,
+            job_paused: false,
+            depends_on: serde_json::from_str(&row.get::<_, String>(13)?).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    13,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
         })
     })?
     .collect()
@@ -59,15 +80,20 @@ fn apply_edit(
     sprite: &str,
     change: &Edit,
     day: &str,
+    job_id: Option<&str>,
 ) -> Result<(), String> {
     let existing = if let Some(id) = &change.id {
         Some(id.clone())
     } else {
-        // Older clients update by exact title. A new-item retry with its default
-        // pending status must not reopen an item completed since the first call.
+        // An exact-title retry may reuse a task within this job. Adopting
+        // another job's instructions or a previous plan needs an explicit ID.
         let matched: Option<(String, String)> = db.query_row(
-            "SELECT id,status FROM thread_checklists WHERE conversation_id=?1 AND sprite_id=?2 AND title=?3 ORDER BY rowid DESC LIMIT 1",
-            params![conversation, sprite, change.title], |row| Ok((row.get(0)?,row.get(1)?)),
+            "SELECT c.id,c.status FROM thread_checklists c
+             LEFT JOIN thread_checklist_details d ON d.item_id=c.id
+             WHERE c.conversation_id=?1 AND c.sprite_id=?2 AND c.title=?3
+               AND (d.job_id IS ?4 OR (d.job_id IS NULL AND c.status='completed' AND ?5='completed'))
+             ORDER BY c.rowid DESC LIMIT 1",
+            params![conversation, sprite, change.title, job_id, change.status], |row| Ok((row.get(0)?,row.get(1)?)),
         ).optional().map_err(|e| e.to_string())?;
         if matched
             .as_ref()
@@ -78,7 +104,7 @@ fn apply_edit(
         }
         matched.map(|(id, _)| id)
     };
-    if let Some(id) = existing {
+    let item_id = if let Some(id) = existing {
         let found = db
             .execute(
                 "UPDATE thread_checklists SET title=coalesce(?4,title), status=coalesce(?5,status),
@@ -102,13 +128,90 @@ fn apply_edit(
                 "Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use a returned id. To create a task, send a title and omit id.".into(),
             );
         }
+        id
     } else {
+        let id = id();
         let status = change.status.as_deref().unwrap_or("pending");
         db.execute(
             "INSERT INTO thread_checklists(id,conversation_id,sprite_id,title,status,priority,created_at,created_day,completed_day)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![id(),conversation,sprite,change.title,status,change.priority.as_deref().unwrap_or("normal"),now(),day,(status=="completed").then_some(day)],
+            params![id,conversation,sprite,change.title,status,change.priority.as_deref().unwrap_or("normal"),now(),day,(status=="completed").then_some(day)],
         ).map_err(|e| e.to_string())?;
+        id
+    };
+    if change.title.is_none()
+        && change.status.is_none()
+        && change.priority.is_none()
+        && change.prompt.is_none()
+        && change.success_criteria.is_none()
+        && change.progress.is_none()
+        && change.verification.is_none()
+        && change.depends_on.is_none()
+    {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT INTO thread_checklist_details(item_id,prompt,success_criteria,progress,verification,job_id)
+         SELECT id,?2,?3,?4,?5,CASE WHEN status!='completed' THEN ?6 END
+         FROM thread_checklists WHERE id=?1
+         ON CONFLICT(item_id) DO UPDATE SET
+             prompt=coalesce(excluded.prompt,prompt),
+             success_criteria=coalesce(excluded.success_criteria,success_criteria),
+             progress=coalesce(excluded.progress,progress),
+             verification=coalesce(excluded.verification,verification),
+             job_id=coalesce(excluded.job_id,job_id)",
+        params![item_id, change.prompt, change.success_criteria, change.progress, change.verification, job_id],
+    ).map_err(|e| e.to_string())?;
+    if let Some(ids) = &change.depends_on {
+        db.execute(
+            "DELETE FROM thread_checklist_dependencies WHERE item_id=?1",
+            [&item_id],
+        )
+        .map_err(|e| e.to_string())?;
+        for dependency in ids {
+            let count = db.execute(
+                "INSERT INTO thread_checklist_dependencies(item_id,dependency_id)
+                 SELECT ?1,id FROM thread_checklists WHERE id=?2 AND conversation_id=?3 AND sprite_id=?4",
+                params![item_id, dependency, conversation, sprite],
+            ).map_err(|e| e.to_string())?;
+            if count == 0 {
+                return Err("Invalid task checklist: dependsOn must reference saved tasks on this Sprite’s checklist in this thread.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// Check the final graph once per batch. Replacing a dependency on one item
+// and removing the inverse link on another must be atomic and order-independent.
+fn validate_dependencies(list: &[Item]) -> Result<(), String> {
+    let mut dependents: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut remaining = Vec::with_capacity(list.len());
+    let mut ready = Vec::new();
+    for (index, item) in list.iter().enumerate() {
+        remaining.push(item.depends_on.len());
+        if item.depends_on.is_empty() {
+            ready.push(index);
+        }
+        for dependency in &item.depends_on {
+            dependents.entry(dependency).or_default().push(index);
+        }
+    }
+    while let Some(index) = ready.pop() {
+        if let Some(children) = dependents.get(list[index].id.as_str()) {
+            for &child in children {
+                if list[child].status == "completed" && list[index].status != "completed" {
+                    return Err("Invalid task checklist: finish the prerequisites before completing a dependent step.".into());
+                }
+                remaining[child] -= 1;
+                if remaining[child] == 0 {
+                    ready.push(child);
+                }
+            }
+        }
+    }
+    if remaining.into_iter().any(|count| count > 0) {
+        return Err("Invalid task checklist: dependsOn would create a dependency cycle.".into());
     }
     Ok(())
 }
@@ -120,6 +223,17 @@ impl Store {
         sprite: &str,
         edits: &[Edit],
         day: &str,
+    ) -> Result<(Vec<Item>, bool), String> {
+        self.edit_job_checklist(thread, sprite, edits, day, None)
+    }
+
+    pub(crate) fn edit_job_checklist(
+        &self,
+        thread: &str,
+        sprite: &str,
+        edits: &[Edit],
+        day: &str,
+        job_id: Option<&str>,
     ) -> Result<(Vec<Item>, bool), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         if !conversation(&state, thread)?
@@ -136,10 +250,16 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let changed = rollover(&tx, day).map_err(|e| e.to_string())?;
         for (index, change) in edits.iter().enumerate() {
-            apply_edit(&tx, thread, sprite, change, day)
+            apply_edit(&tx, thread, sprite, change, day, job_id)
                 .map_err(|e| format!("Checklist step {} failed. {e}", index + 1))?;
         }
         let list = items(&tx, thread, sprite).map_err(|e| e.to_string())?;
+        if edits
+            .iter()
+            .any(|edit| edit.depends_on.is_some() || edit.status.is_some())
+        {
+            validate_dependencies(&list)?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
         Ok((list, changed || !edits.is_empty()))
     }
@@ -260,6 +380,18 @@ impl Store {
         } else {
             if saved.status == "completed" {
                 return Err("This task is already complete.".into());
+            }
+            let waiting: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM thread_checklist_dependencies d
+                 JOIN thread_checklists c ON c.id=d.dependency_id
+                 WHERE d.item_id=?1 AND c.status!='completed')",
+                    [item],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if waiting {
+                return Err("Finish this task’s dependencies before delegating it.".into());
             }
             let child = id();
             tx.execute("UPDATE thread_checklists SET thread_id=?2,assigned_sprite_id=?3,status='in_progress' WHERE id=?1",

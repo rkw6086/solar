@@ -9,6 +9,9 @@ use solar_agent_core::ToolDefinition;
 use solar_tools::ToolOutput;
 
 const MAX_BATCH: usize = 32;
+const MAX_PROMPT_BYTES: usize = 16_000;
+const MAX_NOTE_BYTES: usize = 4_000;
+const MAX_DEPENDENCIES: usize = 32;
 
 pub(crate) fn local_day() -> String {
     chrono::Local::now().date_naive().to_string()
@@ -20,6 +23,15 @@ pub(crate) struct Item {
     pub id: String,
     pub sprite_id: String,
     pub title: String,
+    pub prompt: String,
+    pub success_criteria: String,
+    pub progress: String,
+    pub verification: String,
+    pub depends_on: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub job_paused: bool,
     pub status: String,
     pub priority: String,
     pub carryover: bool,
@@ -28,10 +40,15 @@ pub(crate) struct Item {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Edit {
     pub id: Option<String>,
     pub title: Option<String>,
+    pub prompt: Option<String>,
+    pub success_criteria: Option<String>,
+    pub progress: Option<String>,
+    pub verification: Option<String>,
+    pub depends_on: Option<Vec<String>>,
     pub status: Option<String>,
     pub priority: Option<String>,
     // Models can echo a returned item. Its owner, dates and links belong to Solar.
@@ -56,15 +73,20 @@ struct Args {
 pub(crate) fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "task_checklist".into(),
-        description: "Read your tasks in this conversation with {}. To add a task, send its title and omit id or set id to null. Solar assigns the id. To update a task, use an id from this Sprite’s current checklist and send the changed fields. Omitted tasks are preserved. Use completed for verified work and blocked when missing information or access prevents progress. At the next local day Solar clears completed tasks and promotes unfinished ones to high priority. Use task_delegate with an item's id to work in a linked sub-thread.".into(),
+        description: "Read your tasks in this conversation with {}. To add a task, send its title, prompt and successCriteria and omit id or set id to null. Solar assigns the id. To update a task, use an id from this Sprite’s current checklist and send only the changed fields. Omitted tasks and null fields are preserved. Save concise progress and verification so work can resume without repeating completed actions. Use completed for verified work and blocked when missing information or access prevents progress. At the next local day Solar clears completed tasks and promotes unfinished ones to high priority. Use task_delegate with an item's id to work in a linked sub-thread.".into(),
         input_schema: json!({
             "type":"object", "properties":{
-              "followThrough":{"type":["boolean","null"],"description":"Set true to keep executing actionable tasks during this run when the user authorized the work. Omit or set to null for a plan or status request."},
+              "followThrough":{"type":["boolean","null"],"description":"Set true only for a job the user authorized Solar to carry through, including after an interruption. Include only steps that belong to that job. Set false for planning only. Omit or use null to read or update the current list."},
               "steps":{
                 "type":["array","null"], "maxItems":MAX_BATCH, "items":{
                     "type":"object","properties":{
                         "id":{"type":["string","null"],"description":"Omit or use null to create. For updates, copy the exact id returned by task_checklist in this thread."},
                         "title":{"type":["string","null"],"description":"Required for a new task. Use a short title of at most 300 UTF-8 bytes."},
+                        "prompt":{"type":["string","null"],"maxLength":MAX_PROMPT_BYTES,"description":"Self-contained instructions, scope, constraints and required context. Never include credentials. Defaults to the title. At most 16000 UTF-8 bytes."},
+                        "successCriteria":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES,"description":"How to tell the task is done, including checks to perform. At most 4000 UTF-8 bytes."},
+                        "progress":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES,"description":"Verified progress, next step or reason for a blocker. At most 4000 UTF-8 bytes."},
+                        "verification":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES,"description":"Evidence and check results supporting completion. At most 4000 UTF-8 bytes."},
+                        "dependsOn":{"type":["array","null"],"maxItems":MAX_DEPENDENCIES,"items":{"type":"string"},"description":"Existing task IDs on this checklist that must finish first. Use [] to clear."},
                         "status":{"type":["string","null"],"enum":["pending","in_progress","completed","blocked",null]},
                         "priority":{"type":["string","null"],"enum":["high","normal",null]}
                     },"additionalProperties":false
@@ -77,9 +99,6 @@ pub(crate) fn definition() -> ToolDefinition {
 /// Diagnostics and retry policy use stable categories, without copying task
 /// titles, identifiers, raw arguments or provider error text into remote logs.
 pub(crate) fn failure_kind(error: &str) -> &'static str {
-    if error.starts_with("Invalid task checklist:") {
-        return "invalid_arguments";
-    }
     let step_error = |prefix: &str, separator: &str| {
         let (number, message) = error.strip_prefix(prefix)?.split_once(separator)?;
         number.parse::<usize>().ok().map(|_| message)
@@ -96,6 +115,7 @@ pub(crate) fn failure_kind(error: &str) -> &'static str {
     }
     let error = step_error("Checklist step ", " failed. ").unwrap_or(error);
     match error {
+        error if error.starts_with("Invalid task checklist:") => "invalid_arguments",
         "Update at most 32 tasks per call." => "batch_too_large",
         "This thread no longer exists." => "thread_unavailable",
         "This Sprite is not in this thread." | "Sprite no longer exists" => "scope",
@@ -109,12 +129,13 @@ pub(crate) fn failure_kind(error: &str) -> &'static str {
     }
 }
 
-fn apply(
+fn apply_job(
     store: &Store,
     conversation: &str,
     sprite: &str,
     args: &Value,
     day: &str,
+    job_id: Option<&str>,
 ) -> Result<(Vec<Item>, bool), String> {
     let mut edits = Args::deserialize(args)
         .map_err(|error| format!("Invalid task checklist: {error}"))?
@@ -132,6 +153,43 @@ fn apply(
         if let Some(title) = &mut edit.title {
             *title = title.trim().to_owned();
             validate_text(title, &format!("Title for step {}", index + 1), 300)?;
+        }
+        for (field, value, limit) in [
+            ("prompt", &mut edit.prompt, MAX_PROMPT_BYTES),
+            (
+                "successCriteria",
+                &mut edit.success_criteria,
+                MAX_NOTE_BYTES,
+            ),
+            ("progress", &mut edit.progress, MAX_NOTE_BYTES),
+            ("verification", &mut edit.verification, MAX_NOTE_BYTES),
+        ] {
+            if let Some(text) = value {
+                *text = text.trim().to_owned();
+                if text.len() > limit {
+                    return Err(format!(
+                        "Invalid task checklist: {field} for step {} exceeds {limit} UTF-8 bytes.",
+                        index + 1
+                    ));
+                }
+            }
+        }
+        if let Some(deps) = &mut edit.depends_on {
+            if deps.len() > MAX_DEPENDENCIES {
+                return Err(format!(
+                    "Invalid task checklist: at most {MAX_DEPENDENCIES} dependencies per step."
+                ));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for id in deps {
+                *id = id.trim().to_owned();
+                if crate::validation::validate_id(id).is_err() || !seen.insert(id.as_str()) {
+                    return Err(format!(
+                        "Invalid task checklist: dependsOn for step {} must contain distinct saved task IDs.",
+                        index + 1
+                    ));
+                }
+            }
         }
         if edit.id.is_none() && edit.title.is_none() {
             return Err(format!(
@@ -158,28 +216,52 @@ fn apply(
             ));
         }
     }
-    store.edit_checklist(conversation, sprite, &edits, day)
+    store.edit_job_checklist(conversation, sprite, &edits, day, job_id)
 }
 
 impl Engine {
+    #[cfg(test)]
     pub(crate) fn execute_checklist(
         &self,
         conversation: &str,
         sprite: &str,
         arguments: &Value,
     ) -> Result<ToolOutput, String> {
-        let (items, changed) = apply(&self.store, conversation, sprite, arguments, &local_day())?;
+        self.execute_job_checklist(conversation, sprite, arguments, None)
+    }
+
+    pub(crate) fn execute_job_checklist(
+        &self,
+        conversation: &str,
+        sprite: &str,
+        arguments: &Value,
+        job_id: Option<&str>,
+    ) -> Result<ToolOutput, String> {
+        let (mut items, changed) = apply_job(
+            &self.store,
+            conversation,
+            sprite,
+            arguments,
+            &local_day(),
+            job_id,
+        )?;
         if changed {
             self.changed();
+        }
+        // Control of a job belongs to Solar, not the model or a saved prompt.
+        for item in &mut items {
+            item.job_id = None;
+            item.job_paused = false;
         }
         Ok(ToolOutput::json(json!({"steps":items})))
     }
 
     pub(crate) fn get_thread_tasks(&self, conversation: &str) -> Result<Vec<Item>, String> {
-        let (items, changed) = self.store.visible_checklist(conversation, &local_day())?;
+        let (mut items, changed) = self.store.visible_checklist(conversation, &local_day())?;
         if changed {
             self.changed();
         }
+        self.decorate_task_jobs(conversation, &mut items)?;
         Ok(items)
     }
 }
@@ -188,6 +270,16 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::test_support::add_assistant;
+
+    fn apply(
+        store: &Store,
+        conversation: &str,
+        sprite: &str,
+        args: &Value,
+        day: &str,
+    ) -> Result<(Vec<Item>, bool), String> {
+        apply_job(store, conversation, sprite, args, day, None)
+    }
 
     #[test]
     fn model_can_round_trip_returned_steps_without_changing_their_owner_dates_or_links() {
@@ -278,6 +370,14 @@ mod tests {
                 "invalid_priority",
             ),
             (
+                json!({"steps":[{"title":"x","prompt":"☀".repeat(MAX_PROMPT_BYTES / 3 + 1)}]}),
+                "invalid_arguments",
+            ),
+            (
+                json!({"steps":[{"title":"x","progress":"x".repeat(MAX_NOTE_BYTES + 1)}]}),
+                "invalid_arguments",
+            ),
+            (
                 json!({"steps":vec![json!({"title":"x"});MAX_BATCH + 1]}),
                 "batch_too_large",
             ),
@@ -311,6 +411,11 @@ mod tests {
             &properties["followThrough"],
             &fields["id"],
             &fields["title"],
+            &fields["prompt"],
+            &fields["successCriteria"],
+            &fields["progress"],
+            &fields["verification"],
+            &fields["dependsOn"],
             &fields["status"],
             &fields["priority"],
         ] {
@@ -324,6 +429,171 @@ mod tests {
                     .contains(&Value::Null)
             );
         }
+    }
+
+    #[test]
+    fn exact_title_retries_never_adopt_instructions_from_an_unrelated_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().into()).unwrap();
+        add_assistant(&engine);
+        let thread = engine.open_main_thread("assistant").unwrap().id;
+        let args = json!({"steps":[{"title":"Test the app"}]});
+        let old = json!({"steps":[{"title":"Test the app","prompt":"Earlier project."}]});
+        engine
+            .execute_checklist(&thread, "assistant", &old)
+            .unwrap();
+        for job in ["one", "one", "two", "two"] {
+            engine
+                .execute_job_checklist(&thread, "assistant", &args, Some(job))
+                .unwrap();
+        }
+        let (items, _) = engine
+            .store
+            .visible_checklist(&thread, &local_day())
+            .unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].prompt, "Earlier project.");
+        assert!(items[0].job_id.is_none());
+        for (item, job) in items[1..].iter().zip(["one", "two"]) {
+            assert_eq!(item.job_id.as_deref(), Some(job));
+            assert_eq!(item.prompt, "Test the app");
+        }
+    }
+
+    #[test]
+    fn task_details_survive_restart_and_only_authorized_edits_join_a_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().into()).unwrap();
+        add_assistant(&engine);
+        let thread = engine.open_main_thread("assistant").unwrap().id;
+        let old = engine
+            .execute_checklist(
+                &thread,
+                "assistant",
+                &json!({"steps":[
+                    {"title":"Legacy task"}, {"title":"Another plan"}
+                ]}),
+            )
+            .unwrap();
+        let old: Value = serde_json::from_str(&old.content).unwrap();
+        let legacy = &old["steps"][0]["id"];
+        let path = engine
+            .store
+            .orbit_dir("assistant")
+            .unwrap()
+            .join("orbit.sqlite");
+        drop(engine);
+        // Simulate the previous schema, which only had thread_checklists.
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE thread_checklist_dependencies; DROP TABLE thread_checklist_details;",
+            )
+            .unwrap();
+        let engine = Engine::open(dir.path().into()).unwrap();
+        let execute = |args: Value| {
+            engine.execute_job_checklist(&thread, "assistant", &args, Some("current-job"))
+        };
+        execute(json!({"followThrough":true})).unwrap();
+        let items = engine.get_thread_tasks(&thread).unwrap();
+        assert!(items.iter().all(|item| item.job_id.is_none()));
+        assert_eq!(items[0].prompt, "Legacy task");
+        let saved = execute(json!({"steps":[
+            {"id":legacy, "prompt":"Inspect the widget.", "progress":"Build succeeded",
+             "successCriteria":"It blinks.", "verification":"Compiled."},
+            {"title":"Check again","dependsOn":[legacy]},
+            {"id":old["steps"][1]["id"]},
+            {"title":"Finished before","status":"completed"}
+        ]}))
+        .unwrap();
+        assert!(!saved.content.contains("jobId") && !saved.content.contains("jobPaused"));
+        assert!(execute(json!({"steps":[{"id":legacy, "jobId":"forged"}]})).is_err());
+        engine
+            .execute_checklist(
+                &thread,
+                "assistant",
+                &json!({"steps":[
+                    {"id":legacy, "status":"in_progress", "progress":"Running tests", "prompt":null}
+                ]}),
+            )
+            .unwrap();
+        drop(engine);
+        let engine = Engine::open(dir.path().into()).unwrap();
+        let (items, _) = engine
+            .store
+            .visible_checklist(&thread, &local_day())
+            .unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].prompt, "Inspect the widget.");
+        assert_eq!(items[0].progress, "Running tests");
+        assert_eq!(items[0].verification, "Compiled.");
+        assert_eq!(items[0].success_criteria, "It blinks.");
+        assert_eq!(items[2].depends_on, [items[0].id.clone()]);
+        assert_eq!(items[0].job_id.as_deref(), Some("current-job"));
+        assert_eq!(items[2].job_id.as_deref(), Some("current-job"));
+        assert!(items[1].job_id.is_none() && items[3].job_id.is_none());
+    }
+
+    #[test]
+    fn dependencies_are_scoped_acyclic_and_released_by_completed_rollover() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        for id in ["one", "two"] {
+            store
+                .put(
+                    "conversations",
+                    id,
+                    &json!({
+                        "id":id,"title":"Chat","spriteIds":["first","other"],
+                        "leadSpriteId":"first","createdAt":"today"
+                    }),
+                )
+                .unwrap();
+        }
+        let day = local_day();
+        let new = json!({"steps":[{"title":"First"},{"title":"Second"},{"title":"Third"}]});
+        let (saved, _) = apply(&store, "one", "first", &new, &day).unwrap();
+        let a = &saved[0].id;
+        let b = &saved[1].id;
+        let c = &saved[2].id;
+        let edit = |steps: Value| apply(&store, "one", "first", &json!({"steps":steps}), &day);
+        edit(json!([{"id":b,"dependsOn":[a]},{"id":c,"dependsOn":[a,b]}])).unwrap();
+        let err = edit(json!([{"id":b,"status":"completed"}])).unwrap_err();
+        assert!(err.contains("prerequisites"));
+        for (thread, sprite) in [("one", "other"), ("two", "first")] {
+            let (outside, _) = apply(&store, thread, sprite, &new, &day).unwrap();
+            assert!(edit(json!([{"id":a,"dependsOn":[outside[0].id]}])).is_err());
+        }
+        for deps in [json!([a]), json!([c]), json!([b, b]), json!(["unknown"])] {
+            let err = edit(json!([{"id":a, "progress":"not saved","dependsOn":deps}])).unwrap_err();
+            assert_eq!(failure_kind(&err), "invalid_arguments");
+        }
+        let items = edit(json!([])).unwrap().0;
+        assert!(items[0].progress.is_empty() && items[0].depends_on.is_empty());
+        assert!(
+            store
+                .reserve_checklist_thread("one", "first", b, "first")
+                .is_err()
+        );
+        edit(json!([{"id":a,"status":"completed"}])).unwrap();
+        assert!(
+            store
+                .reserve_checklist_thread("one", "first", b, "first")
+                .is_ok()
+        );
+        let next = chrono::Local::now()
+            .date_naive()
+            .succ_opt()
+            .unwrap()
+            .to_string();
+        store.rollover_checklists(&next).unwrap();
+        let items = edit(json!([])).unwrap().0;
+        assert_eq!(items.len(), 2);
+        assert!(items[0].depends_on.is_empty());
+        assert_eq!(items[1].depends_on, std::slice::from_ref(b));
+        let (items, _) = edit(json!([{"id":b,"dependsOn":[c]}, {"id":c,"dependsOn":[]}])).unwrap();
+        assert_eq!(items[0].depends_on, std::slice::from_ref(c));
+        assert!(items[1].depends_on.is_empty());
     }
 
     #[test]

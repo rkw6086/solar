@@ -365,6 +365,7 @@ mod tests {
             token: CancellationToken::new(),
             user_message_id: None,
             progress: Default::default(),
+            children: Default::default(),
             model_origin: None,
         }
     }

@@ -122,9 +122,19 @@ Sprites are instructed to identify assumptions, say what they could verify, and 
 
 Open **Threads** to revisit a conversation. Use the pencil beside a secondary thread to rename it, or ask your Sprite from a chat with the same participants. Renaming a Sprite also renames its main chat.
 
-For a multi-step job, ask your Sprite to track the tasks and follow through. Select **Tasks** at the top of the chat to see the current list. Select a linked task name to open its work thread. Use the back control there to return to the parent chat.
+### Keep a Sprite working through a checklist
 
-When the local date changes, Solar removes tasks completed on earlier days. Unfinished tasks carry over at high priority and appear above new tasks. Solar catches up after sleep or restart. Sprites can research unresolved questions, delegate focused items to a sub-thread, and continue the other steps when one is blocked. They still follow your approval settings.
+Try “Check the three reports, compare their totals, and give me a list of differences. Track the steps and work through them.” Open **Tasks** at the top of the chat. Expand an item to see its instructions, success criteria, prerequisites, progress, and verification. Select a linked task name to open its work thread. The back control returns you to the parent chat.
+
+When a Sprite finishes a reply with work still pending, Solar checks the current job for a step it can take. Independent steps can run in linked threads. Solar waits for delegated results and asks the parent Sprite to verify them. A blocked step leaves unrelated work free to continue. Asking for a plan or viewing an old list does not start that work.
+
+In **Tasks** on the host desktop, choose **Pause autonomy** to pause the parent between tools or model turns, then **Resume autonomy** to continue. Work already running in a linked thread can still finish. **Stop** cancels the run and its active sub-agents. Remote clients can review task details.
+
+Under **Settings → Task autonomy**, follow-through, automatic delegation, startup recovery, and completion notifications are on by default. Each job can run up to three sub-agents at once. After three follow-ups without recorded progress, Solar marks the step blocked and looks for other work. Both limits can be set from 1 to 8. Your model turn limits, concurrency limits, and tool approvals still apply. Eligible jobs can resume when Solar restarts. Paused or deliberately stopped jobs wait for you.
+
+When the local date changes, Solar removes tasks completed on earlier days. Unfinished tasks carry over at high priority and appear above new tasks. Solar catches up after sleep or restart.
+
+### Chat history
 
 You can reopen the full transcript of any retained thread, including routine runs. Each thread keeps a separate working context for the Sprite. When a request nears the selected model's input limit, Rig uses that model to summarize older exchanges and keep recent messages and tool calls with their results. If the input limit is unknown, Solar tries compaction when the provider rejects a request for being too large. The transcript still has the exact wording of older exchanges.
 

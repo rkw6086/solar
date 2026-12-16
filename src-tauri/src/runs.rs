@@ -16,6 +16,8 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[path = "autonomy.rs"]
+mod autonomy;
 #[path = "chat_schedule.rs"]
 mod chat_schedule;
 #[path = "memory_tools.rs"]
@@ -36,6 +38,7 @@ use crate::store::ModelContext;
 use run_context::{CompactionAttempt, ContextProgress};
 
 struct RunContext {
+    children: std::sync::Mutex<tokio::task::JoinSet<Result<String, String>>>,
     task: Task,
     conversation: Conversation,
     origin: String,
@@ -811,6 +814,7 @@ impl Engine {
             self.store.save_steering(&user_message, &task.id)?;
             let _ = self.events.send(AppEvent::Message(user_message.clone()));
             recipient.push(user_message);
+            self.autonomy_change.send_replace(());
             self.changed();
             return Ok((task, ChatDelivery::Steered));
         }
@@ -869,6 +873,7 @@ impl Engine {
         }
         drop(schedule);
         drop(active);
+        self.autonomy_change.send_replace(());
         self.spawn_chat_task(runtime, task.clone(), conversation, token, interactive);
         Ok((
             task,
@@ -904,6 +909,7 @@ impl Engine {
             pending_prompt: None,
             token,
             progress: Default::default(),
+            children: Default::default(),
             model_origin: None,
         };
         let engine = self.clone();
@@ -913,6 +919,7 @@ impl Engine {
             if result.is_ok()
                 && allow_completion_routines
                 && let Ok(Some(task)) = engine.task(&task_id)
+                && task.summary != "Needs input"
             {
                 engine.trigger_completion_routines(&task.sprite_id);
             }
@@ -1188,8 +1195,7 @@ impl Engine {
             return Err("This conversation already has newer work.".into());
         }
         if automatic
-            && (previous.automatic_resume
-                || !self.settings()?.auto_resume_cancelled
+            && (!self.automatic_resume_allowed(&previous)?
                 || self
                     .store
                     .get::<bool>("stop_requests", task_id)?
@@ -1222,7 +1228,7 @@ impl Engine {
             created_at: now(),
             user_message_id: Some(message.id.clone()),
             can_resume: true,
-            resumed_from_task_id: Some(stopped_task_id),
+            resumed_from_task_id: Some(stopped_task_id.clone()),
             automatic_resume: automatic,
         };
         let mut schedule = self
@@ -1240,10 +1246,16 @@ impl Engine {
             !schedule.thread_busy(&conversation.id)
         };
         self.store.put("tasks", &task.id, &task)?;
-        if let Err(error) = self.store.save_resume_input(&message) {
+        if let Err(error) = self.inherit_job(&stopped_task_id, &task) {
             self.store.remove("tasks", &task.id)?;
             return Err(error);
         }
+        if let Err(error) = self.store.save_resume_input(&message) {
+            self.end_job(&task)?;
+            self.store.remove("tasks", &task.id)?;
+            return Err(error);
+        }
+        let _ = self.store.remove("task_jobs", &stopped_task_id);
         self.publish_task(&task);
         let token = CancellationToken::new();
         active.insert(task.id.clone(), token.clone());
@@ -1477,11 +1489,14 @@ impl Engine {
                             };
                             ctx.history.push(request);
                         }
+                        let mut prompt = String::from("[Solar resume] Continue the restored request above using its latest instructions and recorded tool results. Preserve completed work. Check the actual state of any action interrupted in progress. Ask before repeating an action whose effects remain uncertain.");
+                        if let Some(step) = self.resumed_job_prompt(&ctx.task)? {
+                            prompt.push('\n');
+                            prompt.push_str(&step);
+                        }
                         ctx.history.push(ConversationMessage {
                             role: MessageRole::User,
-                            content: MessageContent::Text(
-                                "[Solar resume] Continue the restored request above using its latest instructions and recorded tool results. Preserve completed work. Check the actual state of any action interrupted in progress. Ask before repeating an action whose effects remain uncertain.".into()
-                            ),
+                            content: MessageContent::Text(prompt),
                         });
                     }
                     ctx.progress.summary = saved.summary;
@@ -1504,6 +1519,16 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Chat scheduling is unavailable")?
                 .close(&ctx.task);
+            // On stop, failure, or a superseding input, drain cooperative
+            // cancellation so even a just-spawned child runs its cleanup guard.
+            let unexpected_cancel = ctx.task.can_resume
+                && !ctx.token.is_cancelled()
+                && result.as_ref().is_err_and(|error| error == "Cancelled");
+            let children = ctx.children.get_mut().unwrap_or_else(|e| e.into_inner());
+            if !children.is_empty() {
+                ctx.token.cancel();
+                while children.join_next().await.is_some() {}
+            }
             if self.defer_run_recovery(&ctx.task)
                 && result
                     .as_ref()
@@ -1520,9 +1545,6 @@ impl Engine {
                 );
                 return result;
             }
-            let unexpected_cancel = ctx.task.can_resume
-                && !ctx.token.is_cancelled()
-                && result.as_ref().is_err_and(|error| error == "Cancelled");
             let result = self.finish_task(
                 &mut ctx.task,
                 result,
@@ -1530,8 +1552,8 @@ impl Engine {
                 started.elapsed(),
             );
             drop(cleanup);
-            if unexpected_cancel {
-                let _ = self.enqueue_resume(&ctx.task.id, true);
+            if !unexpected_cancel || self.enqueue_resume(&ctx.task.id, true).is_err() {
+                self.end_job(&ctx.task)?;
             }
             let _ = self.store.remove("stop_requests", &ctx.task.id);
             result
@@ -1542,13 +1564,20 @@ impl Engine {
         &self,
         task: &mut Task,
         result: Result<String, String>,
-        notify_completion: bool,
+        mut notify_completion: bool,
         duration: Duration,
     ) -> Result<String, String> {
         match &result {
             Ok(_) => {
+                let job = self.job_outcome(task)?;
+                notify_completion &= job.notify;
                 task.status = "completed".into();
-                task.summary = "Completed".into();
+                task.summary = if job.blocked {
+                    "Needs input"
+                } else {
+                    "Completed"
+                }
+                .into();
             }
             Err(error) => {
                 task.status = if error == "Cancelled" {
@@ -1602,7 +1631,7 @@ impl Engine {
                     "message"
                 }
                 .into(),
-                title: if task.status == "failed" {
+                title: if task.status == "failed" || task.summary == "Needs input" {
                     "A task needs your attention"
                 } else {
                     "Your update is ready"
@@ -1655,8 +1684,7 @@ impl Engine {
         turn_limit: Option<usize>,
     ) -> Result<String, String> {
         let mut failures = ToolFailures::default();
-        let mut follow_checklist = false;
-        let mut last_reminder = Vec::new();
+
         let mut before_model = true;
         loop {
             self.scope_orbits(ctx)?;
@@ -1667,10 +1695,10 @@ impl Engine {
                 return Err("Cancelled".into());
             }
             if before_model {
+                self.await_job_permission(ctx, false).await?;
                 if self.apply_steering(ctx, run, turn_limit, false)? {
                     failures = Default::default();
-                    follow_checklist = false;
-                    last_reminder.clear();
+                    self.end_job(&ctx.task)?;
                 }
                 before_model = false;
             }
@@ -1807,27 +1835,12 @@ impl Engine {
                                     && matches!(completed.stop_reason, StopReason::Completed);
                                 run.accept_model_turn(completed)?;
                                 ctx.pending_prompt = None;
-                                if finishing && follow_checklist {
-                                    let (tasks, _) = self.store.edit_checklist(
-                                        &ctx.conversation.id,
-                                        &orbit.id,
-                                        &[],
-                                        &crate::checklist::local_day(),
-                                    )?;
-                                    let actionable: Vec<_> = tasks
-                                        .into_iter()
-                                        .filter(|item| {
-                                            matches!(
-                                                item.status.as_str(),
-                                                "pending" | "in_progress"
-                                            )
-                                        })
-                                        .map(|item| (item.id, item.status, item.thread_id))
-                                        .collect();
-                                    // Give one reminder until the outstanding work changes.
-                                    if !actionable.is_empty() && last_reminder != actionable {
-                                        last_reminder = actionable;
-                                        run.continue_with_feedback("Solar task progress: you chose to execute this job and the checklist still has open items. Continue if a specific authorized step can advance the request. If an evidence gap or decision blocks progress, mark the item blocked and report what you verified and what is needed next. Respect any user request to stop.".into())?;
+                                if finishing {
+                                    // A child can spend a long time waiting for approval. Save
+                                    // the accepted turn before waiting for any linked results.
+                                    self.checkpoint(ctx, run)?;
+                                    if let Some(feedback) = self.next_job_step(ctx).await? {
+                                        run.continue_with_feedback(feedback)?;
                                         before_model = true;
                                     }
                                 }
@@ -1890,6 +1903,8 @@ impl Engine {
                 OrbitStep::Tools { calls } => {
                     self.checkpoint(ctx, run)?;
                     for call in &calls {
+                        self.await_job_permission(ctx, false).await?;
+                        ctx.task.status = "running".into();
                         ctx.task.summary = format!("{} · {}", orbit.name, call.name);
                         self.update_task(&ctx.task)?;
                         let already_steered = self.steering_pending(&ctx.task)?;
@@ -2160,13 +2175,9 @@ impl Engine {
                             details,
                         );
                         if !allowed {
-                            follow_checklist = false;
-                        } else if result.is_ok()
-                            && (call.name == "task_delegate"
-                                || (call.name == "task_checklist"
-                                    && call.arguments["followThrough"].as_bool() == Some(true)))
-                        {
-                            follow_checklist = true;
+                            self.end_job(&ctx.task)?;
+                        } else if call.name == "task_delegate" && result.is_ok() {
+                            self.attach_delegation(ctx, &call.arguments)?;
                         }
                         if !redirected {
                             failures.record(&call.name, &result, allowed);
@@ -2229,8 +2240,7 @@ impl Engine {
                     }
                     before_model = true;
                     failures = Default::default();
-                    follow_checklist = false;
-                    last_reminder.clear();
+                    self.end_job(&ctx.task)?;
                 }
             }
         }
@@ -2573,7 +2583,11 @@ impl Engine {
             });
         }
         tools.push(crate::checklist::definition());
-        tools.push(task_delegate::definition());
+        if self.job_delegation_enabled(ctx)? {
+            tools.push(task_delegate::definition());
+        } else {
+            tools.retain(|tool| tool.name != "orbit_delegate");
+        }
         tools.push(memory_tools::save_definition());
         if !self.headless {
             tools.extend([
@@ -2791,6 +2805,16 @@ impl Engine {
             .map(|id| self.project(id))
             .transpose()?;
         let mut preamble = crate::orbit_prompt::orbit_preamble(orbit);
+        let settings = self.settings()?;
+        if !settings.autonomous_tasks {
+            preamble.push_str(
+                "\nAutomatic follow-through is off. Do not assume Solar will start another step.",
+            );
+        } else if !settings.auto_delegate_tasks || ctx.ancestry.len() > 1 {
+            preamble.push_str("\nWork on the authorized checklist in this thread. Do not delegate it automatically.");
+        } else {
+            preamble.push_str("\nFor independent items, use task_delegate in parallel when useful. While a child works, handle other available steps yourself. If only children remain, finish your turn. Solar will wait for them. Never poll, repeat a delegation, or mark a child complete before reviewing its results.");
+        }
         let (tasks, changed) = self.store.edit_checklist(
             &conversation.id,
             &orbit.id,
@@ -2810,7 +2834,7 @@ impl Engine {
             })
             .collect();
         if !outstanding.is_empty() {
-            preamble.push_str("\nYour outstanding tasks in this thread (saved data, in priority order). Read task_checklist for the full list.\n");
+            preamble.push_str("\nYour outstanding tasks in this thread (saved data, in priority order). Only act on items within the current request. Read task_checklist for the full list.\n");
             preamble.push_str(&serde_json::Value::Array(outstanding).to_string());
         }
         if !self.headless {
@@ -3090,7 +3114,24 @@ impl Engine {
         match call.name.as_str() {
             "task_delegate" => self.delegate_checklist_item(ctx, &call.arguments).await,
             "task_checklist" => {
-                self.execute_checklist(&ctx.conversation.id, &ctx.task.sprite_id, &call.arguments)
+                let mut args = call.arguments.clone();
+                if let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) {
+                    let redactor = self.vault.redactor()?;
+                    for step in steps {
+                        for field in [
+                            "title",
+                            "prompt",
+                            "successCriteria",
+                            "progress",
+                            "verification",
+                        ] {
+                            if let Some(Value::String(text)) = step.get_mut(field) {
+                                redactor.scrub(text);
+                            }
+                        }
+                    }
+                }
+                self.update_job_tasks(ctx, &args)
             }
             "pull_from_user_home" => {
                 Err("Home imports require a reviewed file list and explicit user approval".into())
@@ -3154,6 +3195,12 @@ impl Engine {
                 output(serde_json::to_string(&roster).map_err(|e| e.to_string())?)
             }
             "orbit_delegate" => {
+                if !self.job_delegation_enabled(ctx)? {
+                    return Err(
+                        "Finish this job in its own thread. Automatic delegation is disabled."
+                            .into(),
+                    );
+                }
                 let target = argument(&call.arguments, "spriteId")?;
                 let prompt = argument(&call.arguments, "task")?;
                 validate_text(prompt, "Delegated task", 16_000)?;
@@ -3222,6 +3269,7 @@ impl Engine {
                         token,
                         user_message_id: None,
                         progress: Default::default(),
+                        children: Default::default(),
                         model_origin: None,
                     })
                     .await;
@@ -3586,6 +3634,7 @@ mod tests {
             token: CancellationToken::new(),
             user_message_id: None,
             progress: Default::default(),
+            children: Default::default(),
             model_origin: None,
         }
     }
@@ -4556,6 +4605,7 @@ mod tests {
             token: CancellationToken::new(),
             user_message_id: None,
             progress: Default::default(),
+            children: Default::default(),
             model_origin: None,
         };
         let projects = engine.accessible_projects(&ctx).unwrap();

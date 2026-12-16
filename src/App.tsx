@@ -80,6 +80,7 @@ import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
 import { ModelTurnSetting } from "./components/ModelTurnSetting";
 import { BusyMessageSetting } from "./components/BusyMessageSetting";
 import { AutoResumeSetting } from "./components/AutoResumeSetting";
+import { TaskAutonomySettings } from "./components/TaskAutonomySettings";
 import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
 import { TeamForm, TeamRelaySharing } from "./components/TeamForm";
@@ -1609,6 +1610,9 @@ export function App() {
                     </button>
                   </SettingsRow>
                 </section>
+                <TaskAutonomySettings settings={data.settings} onSave={settings =>
+                  action("save_settings", { settings }, "Task autonomy settings saved.")
+                } />
                 <section className="settings-section" aria-label="Software updates">
                   <UpdatesPanel updates={updates} />
                 </section>

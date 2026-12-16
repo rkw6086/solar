@@ -260,6 +260,7 @@ fn remove_transcript<'a>(
         "DELETE FROM model_inputs WHERE conversation_id=?1",
         "DELETE FROM model_contexts WHERE conversation_id=?1",
         "DELETE FROM thread_checklists WHERE conversation_id=?1",
+        "DELETE FROM documents WHERE kind='task_jobs' AND json_extract(data,'$.conversationId')=?1",
         "UPDATE thread_checklists SET thread_id=NULL,assigned_sprite_id=NULL WHERE thread_id=?1",
     ] {
         db.execute(statement, [id]).map_err(|e| e.to_string())?;

@@ -316,6 +316,7 @@ mod tests {
             pending_prompt: None,
             progress: Default::default(),
             token: Default::default(),
+            children: Default::default(),
             model_origin: None,
             user_message_id: None,
         }

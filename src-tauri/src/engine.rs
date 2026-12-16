@@ -24,6 +24,8 @@ pub struct Engine {
     pub(crate) events: broadcast::Sender<AppEvent>,
     pub(crate) attention_created: broadcast::Sender<AttentionItem>,
     pub(crate) active: Mutex<HashMap<String, CancellationToken>>,
+    pub(crate) autonomy_write: Mutex<()>,
+    pub(crate) autonomy_change: tokio::sync::watch::Sender<()>,
     pub(crate) recovered_runs: Mutex<Vec<String>>,
     pub(crate) chat_schedule: Mutex<crate::runs::ChatSchedule>,
     pub(crate) resetting_orbits: Mutex<HashSet<String>>,
@@ -187,6 +189,8 @@ impl Engine {
             events,
             attention_created,
             active: Mutex::new(HashMap::new()),
+            autonomy_write: Mutex::new(()),
+            autonomy_change: tokio::sync::watch::channel(()).0,
             recovered_runs: Mutex::new(Vec::new()),
             chat_schedule: Mutex::new(Default::default()),
             resetting_orbits: Mutex::new(HashSet::new()),
@@ -225,6 +229,7 @@ impl Engine {
             engine.store.main_thread(&sprite.id)?;
         }
         engine.recover()?;
+        engine.clean_recovered_jobs()?;
         engine.store.recover_unclaimed_checklist_threads(None)?;
         if let Err(error) = engine.prune_routine_threads() {
             eprintln!("Solar routine history cleanup: {error}");
@@ -1252,6 +1257,8 @@ impl Engine {
             .lock()
             .map_err(|_| "Settings are unavailable")?;
         settings.max_concurrent = settings.max_concurrent.clamp(1, 8);
+        settings.max_concurrent_subagents = settings.max_concurrent_subagents.clamp(1, 8);
+        settings.max_stalled_attempts = settings.max_stalled_attempts.clamp(1, 8);
         settings.attention_volume = if settings.attention_volume.is_finite() {
             settings.attention_volume.clamp(0.0, 1.0)
         } else {
@@ -1283,6 +1290,7 @@ impl Engine {
         }
         self.model_notify.notify_waiters();
         self.model_notify.notify_one();
+        self.autonomy_change.send_replace(());
         self.changed();
         Ok(settings)
     }

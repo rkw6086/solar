@@ -61,6 +61,12 @@ function initialPreview(): PreviewState {
       maxConcurrent: 2,
       busyMessageMode: "queue",
       autoResumeCancelled: false,
+      autonomousTasks: true,
+      autoDelegateTasks: true,
+      resumeUnfinishedJobs: true,
+      maxConcurrentSubagents: 3,
+      maxStalledAttempts: 3,
+      notifyJobCompletion: true,
       unlimitedModelTurns: false,
       routineThreadRetentionHours: 72,
       experimentalClaude: false,
@@ -305,6 +311,16 @@ async function previewCommand(
       const id = requiredString(args, "conversationId");
       if (!preview.conversations.some(thread => thread.id === id)) throw new Error("This thread is no longer available.");
       return structuredClone(preview.threadTasks?.[id] ?? []);
+    }
+    case "set_task_autonomy_paused": {
+      const id = requiredString(args, "conversationId");
+      if (!preview.conversations.some(thread => thread.id === id)) throw new Error("This thread is no longer available.");
+      if (typeof args.paused !== "boolean") throw new Error("Choose whether to pause task autonomy.");
+      for (const item of preview.threadTasks?.[id] ?? []) {
+        if (item.jobId && item.status !== "completed") item.jobPaused = args.paused;
+      }
+      savePreview();
+      return;
     }
     case "save_orbit": {
       const orbit = args.orbit as Orbit;

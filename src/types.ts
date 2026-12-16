@@ -148,6 +148,13 @@ export interface SendMessageReceipt {
 export interface ThreadTask {
   id: string;
   title: string;
+  prompt?: string;
+  successCriteria?: string;
+  progress?: string;
+  verification?: string;
+  dependsOn?: string[];
+  jobPaused?: boolean;
+  jobId?: string;
   status: "pending" | "in_progress" | "completed" | "blocked";
   priority: "high" | "normal";
   carryover?: boolean;
@@ -230,6 +237,12 @@ export interface RemoteProject {
 export interface Settings {
   busyMessageMode?: BusyMessageMode;
   autoResumeCancelled?: boolean;
+  autonomousTasks?: boolean;
+  autoDelegateTasks?: boolean;
+  resumeUnfinishedJobs?: boolean;
+  maxConcurrentSubagents?: number;
+  maxStalledAttempts?: number;
+  notifyJobCompletion?: boolean;
   unlimitedModelTurns?: boolean;
   routineThreadRetentionHours?: number;
   reducedMotion?: boolean;

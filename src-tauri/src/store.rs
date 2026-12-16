@@ -94,6 +94,14 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
              WHERE status!='completed' AND carryover=0;
          CREATE INDEX IF NOT EXISTS checklist_completed_rollover ON thread_checklists(completed_day)
              WHERE status='completed';
+         CREATE TABLE IF NOT EXISTS thread_checklist_details (
+             item_id TEXT PRIMARY KEY REFERENCES thread_checklists(id) ON DELETE CASCADE,
+             prompt TEXT, success_criteria TEXT, progress TEXT, verification TEXT, job_id TEXT);
+         CREATE TABLE IF NOT EXISTS thread_checklist_dependencies (
+             item_id TEXT NOT NULL REFERENCES thread_checklists(id) ON DELETE CASCADE,
+             dependency_id TEXT NOT NULL REFERENCES thread_checklists(id) ON DELETE CASCADE,
+             PRIMARY KEY (item_id, dependency_id));
+         CREATE INDEX IF NOT EXISTS checklist_dependents ON thread_checklist_dependencies(dependency_id);
          CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(id UNINDEXED, content);",
         )
         .map_err(|e| e.to_string())?;

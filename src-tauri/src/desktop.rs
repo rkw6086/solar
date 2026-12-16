@@ -494,6 +494,17 @@ fn rename_thread(
     engine.rename_thread(&conversation_id, &title)
 }
 #[tauri::command]
+async fn set_task_autonomy_paused(
+    engine: AppState<'_>,
+    conversation_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    engine
+        .inner()
+        .set_task_autonomy_paused(&conversation_id, paused)
+}
+
+#[tauri::command]
 async fn get_thread_tasks(
     engine: AppState<'_>,
     conversation_id: String,
@@ -1972,6 +1983,7 @@ pub fn run() {
             rename_thread,
             get_messages,
             get_thread_tasks,
+            set_task_autonomy_paused,
             send_message,
             crate::chat_attachments::stage_chat_attachments,
             crate::chat_attachments::choose_chat_attachments,

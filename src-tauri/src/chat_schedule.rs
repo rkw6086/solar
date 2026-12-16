@@ -56,6 +56,16 @@ impl ChatSchedule {
         }
     }
 
+    pub(super) fn newer_input(&self, task: &Task) -> bool {
+        self.queues
+            .get(&task.conversation_id)
+            .is_some_and(|q| q.iter().any(|(id, _)| id != &task.id))
+            || self
+                .teams
+                .get(&task.conversation_id)
+                .is_some_and(|q| q.iter().any(|(id, _)| id != &task.id))
+    }
+
     pub(super) fn team_busy(&self, conversation: &str) -> bool {
         self.teams.contains_key(conversation)
     }

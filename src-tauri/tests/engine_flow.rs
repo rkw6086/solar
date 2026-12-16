@@ -3188,3 +3188,292 @@ async fn delegated_checklist_child_inherits_approvals_and_parent_cancellation() 
     );
     engine.shutdown().await;
 }
+
+async fn checklist_turn(
+    listener: &tokio::net::TcpListener,
+    socket: tokio::net::TcpStream,
+    call: &str,
+    args: Value,
+) -> (tokio::net::TcpStream, Value) {
+    send_response(socket, 200, &single_tool_turn(call, "task_checklist", args)).await;
+    let (next, request) = busy_chat_request(listener).await;
+    let result: Value = serde_json::from_str(tool_result(&request, call)).unwrap();
+    assert!(
+        result["steps"].is_array(),
+        "Checklist edit failed: {result}"
+    );
+    (next, result)
+}
+
+fn saved_step<'a>(result: &'a Value, title: &str) -> &'a Value {
+    result["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["title"] == title)
+        .unwrap_or_else(|| panic!("Missing step {title} in {result}"))
+}
+
+async fn follow_through_turn(
+    listener: &tokio::net::TcpListener,
+    socket: tokio::net::TcpStream,
+    expected: &Value,
+) -> (tokio::net::TcpStream, String) {
+    reply_to_chat(socket, "I have finished.").await;
+    let (next, request) = busy_chat_request(listener).await;
+    // Check only the fresh instruction. Older prompts and tool results are also in history.
+    let latest = request["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(latest["role"], "user");
+    let feedback = latest["content"].to_string();
+    for marker in [
+        "Solar task progress",
+        expected["id"].as_str().unwrap(),
+        expected["title"].as_str().unwrap(),
+    ] {
+        assert!(feedback.contains(marker), "Missing {marker} in {feedback}");
+    }
+    (next, feedback)
+}
+
+async fn finish_checklist_run(
+    listener: &tokio::net::TcpListener,
+    socket: tokio::net::TcpStream,
+    engine: &Arc<Engine>,
+    task: &str,
+) {
+    reply_to_chat(socket, "Here is my report.").await;
+    tokio::select! {
+        _ = finished(engine, task) => {}
+        _ = listener.accept() => panic!("Solar requested another model turn with no authorized work left"),
+    }
+}
+
+#[tokio::test]
+async fn autonomous_job_uses_a_saved_prompt_and_leaves_an_older_plan_alone() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let mut settings = engine.settings().unwrap();
+    settings.auto_delegate_tasks = false;
+    settings.notify_job_completion = false;
+    engine.save_settings(settings).unwrap();
+    let chat = engine.open_main_thread("assistant").unwrap();
+
+    let plan = engine
+        .send_message(&chat.id, "Plan an archive review for later.".into())
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, _) = checklist_turn(
+        &listener,
+        socket,
+        "plan-only",
+        json!({
+            "steps":[{"title":"Review the archive","priority":"high"}]
+        }),
+    )
+    .await;
+    finish_checklist_run(&listener, socket, &engine, &plan.id).await;
+
+    let job = engine
+        .send_message(&chat.id, "Verify the report and follow through.".into())
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, saved) = checklist_turn(
+        &listener,
+        socket,
+        "report",
+        json!({
+            "followThrough":true, "steps":[{
+                "title":"Verify report totals",
+                "prompt":"Compare every subtotal to the workbook.",
+                "successCriteria":"Both totals agree.",
+                "progress":"Opened the first sheet.",
+                "verification":"Header count confirmed."
+            }]
+        }),
+    )
+    .await;
+    let report = saved_step(&saved, "Verify report totals");
+    let (socket, feedback) = follow_through_turn(&listener, socket, report).await;
+    for field in [
+        "Compare every subtotal to the workbook.",
+        "Both totals agree.",
+        "Opened the first sheet.",
+        "Header count confirmed.",
+    ] {
+        assert!(feedback.contains(field), "Missing {field} in {feedback}");
+    }
+    assert!(!feedback.contains("Review the archive"));
+    let (socket, done) = checklist_turn(&listener, socket, "checked", json!({
+        "steps":[{"id":report["id"],"status":"completed","verification":"Both sheets total 300."}]
+    })).await;
+    assert_eq!(saved_step(&done, "Review the archive")["status"], "pending");
+    assert_eq!(
+        saved_step(&done, "Verify report totals")["status"],
+        "completed"
+    );
+    finish_checklist_run(&listener, socket, &engine, &job.id).await;
+    let messages = engine.messages(&chat.id).unwrap();
+    assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 2);
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.content.contains("Solar task progress"))
+    );
+    assert!(
+        !engine
+            .attention_items()
+            .unwrap()
+            .iter()
+            .any(|item| item.task_id == job.id)
+    );
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn autonomous_job_skips_blocked_steps_and_unmet_dependencies() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let mut settings = engine.settings().unwrap();
+    settings.auto_delegate_tasks = false;
+    engine.save_settings(settings).unwrap();
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let job = engine
+        .send_message(
+            &chat.id,
+            "Prepare the launch and finish everything possible.".into(),
+        )
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, saved) = checklist_turn(
+        &listener,
+        socket,
+        "permission",
+        json!({
+            "followThrough":true,
+            "steps":[{"title":"Get publishing permission","status":"blocked","priority":"high"}]
+        }),
+    )
+    .await;
+    let permission = saved_step(&saved, "Get publishing permission");
+    let (socket, saved) = checklist_turn(
+        &listener,
+        socket,
+        "launch",
+        json!({
+            "steps":[
+                {"title":"Publish notes","priority":"high","dependsOn":[permission["id"]]},
+                {"title":"Proofread the draft","prompt":"Read the saved draft."}
+            ]
+        }),
+    )
+    .await;
+    let draft = saved_step(&saved, "Proofread the draft");
+    let (socket, _) = follow_through_turn(&listener, socket, draft).await;
+    let (socket, done) = checklist_turn(
+        &listener,
+        socket,
+        "proofread",
+        json!({
+            "steps":[{"id":draft["id"],"status":"completed","verification":"No typos found."}]
+        }),
+    )
+    .await;
+    assert_eq!(
+        saved_step(&done, "Get publishing permission")["status"],
+        "blocked"
+    );
+    assert_ne!(saved_step(&done, "Publish notes")["status"], "completed");
+    finish_checklist_run(&listener, socket, &engine, &job.id).await;
+    assert_eq!(
+        engine
+            .bootstrap()
+            .unwrap()
+            .tasks
+            .iter()
+            .find(|t| t.id == job.id)
+            .unwrap()
+            .summary,
+        "Needs input"
+    );
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn autonomous_job_blocks_stalled_work_then_moves_to_the_next_item() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let mut settings = engine.settings().unwrap();
+    settings.auto_delegate_tasks = false;
+    settings.max_stalled_attempts = 2;
+    engine.save_settings(settings).unwrap();
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let job = engine
+        .send_message(&chat.id, "Check both files and follow through.".into())
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, saved) = checklist_turn(
+        &listener,
+        socket,
+        "files",
+        json!({
+            "followThrough":true, "steps":[
+                {"title":"Inspect archive","priority":"high"},
+                {"title":"Check spreadsheet"}
+            ]
+        }),
+    )
+    .await;
+    let stalled = saved_step(&saved, "Inspect archive");
+    let next = saved_step(&saved, "Check spreadsheet");
+    let (socket, _) = follow_through_turn(&listener, socket, stalled).await;
+    let (socket, _) = follow_through_turn(&listener, socket, stalled).await;
+    let (socket, _) = follow_through_turn(&listener, socket, next).await;
+    let (socket, done) = checklist_turn(
+        &listener,
+        socket,
+        "verified",
+        json!({
+            "steps":[{"id":next["id"],"status":"completed","verification":"All rows match."}]
+        }),
+    )
+    .await;
+    assert_eq!(saved_step(&done, "Inspect archive")["status"], "blocked");
+    assert_eq!(
+        saved_step(&done, "Check spreadsheet")["status"],
+        "completed"
+    );
+    finish_checklist_run(&listener, socket, &engine, &job.id).await;
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn autonomous_job_requires_both_the_setting_and_permission_to_execute() {
+    for (enabled, execute) in [(false, true), (true, false)] {
+        let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+        let mut settings = engine.settings().unwrap();
+        settings.autonomous_tasks = enabled;
+        engine.save_settings(settings).unwrap();
+        let chat = engine.open_main_thread("assistant").unwrap();
+        let request = if execute {
+            "Review the export."
+        } else {
+            "Plan only. Do not run the review."
+        };
+        let job = engine.send_message(&chat.id, request.into()).unwrap();
+        let (socket, _) = busy_chat_request(&listener).await;
+        let (socket, saved) = checklist_turn(
+            &listener,
+            socket,
+            "review",
+            json!({
+                "followThrough":execute, "steps":[{"title":"Review export"}]
+            }),
+        )
+        .await;
+        assert_eq!(saved_step(&saved, "Review export")["status"], "pending");
+        finish_checklist_run(&listener, socket, &engine, &job.id).await;
+        engine.shutdown().await;
+    }
+}
+
+#[path = "common/autonomy_controls.rs"]
+mod autonomy_controls;
+#[path = "common/autonomy_parallel.rs"]
+mod autonomy_parallel;

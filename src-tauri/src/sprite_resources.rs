@@ -117,6 +117,9 @@ impl Engine {
             .into_iter()
             .filter(|item| permits_sprite(&item.sprite_id))
             .map(|mut item| {
+                // Job control is local to the desktop hosting this run.
+                item.job_id = None;
+                item.job_paused = false;
                 if item
                     .thread_id
                     .as_deref()
