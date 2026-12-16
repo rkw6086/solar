@@ -1496,11 +1496,22 @@ async fn completion_routine_runs_once_without_triggering_itself() {
     engine.shutdown().await;
 }
 
-// Hold every optional summarizer response open. A slow background provider must
-// never stop the interactive thread from answering or accepting another turn.
+async fn reject_context(socket: tokio::net::TcpStream) {
+    let error = json!({"error":{
+        "code":"context_length_exceeded", "message":"Maximum context length exceeded."
+    }});
+    send_response(socket, 400, &error.to_string()).await;
+}
+
+fn checkpoint_marker(index: usize) -> String {
+    format!("Saved history checkpoint {index}.")
+}
+
+// Rig waits for a Markdown summary before retrying the interactive turn. A
+// large history can require several requests, each building on the last.
 async fn next_context_turn(
     listener: &tokio::net::TcpListener,
-    pending_summaries: &mut Vec<tokio::net::TcpStream>,
+    summary_inputs: &mut Vec<String>,
 ) -> (tokio::net::TcpStream, Value) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1511,9 +1522,14 @@ async fn next_context_turn(
             {
                 return (socket, request);
             }
-            assert!(request["messages"].to_string().contains("previousSummary"));
-            assert!(request["messages"].to_string().contains("newEvidence"));
-            pending_summaries.push(socket);
+            assert!(
+                request["messages"]
+                    .to_string()
+                    .contains("context summarization assistant")
+            );
+            summary_inputs.push(wire_user_text(&request));
+            let marker = checkpoint_marker(summary_inputs.len());
+            reply_to_chat(socket, &format!("## Progress\n{marker}")).await;
         }
     })
     .await
@@ -1844,12 +1860,18 @@ async fn busy_chat_steering_supersedes_unstarted_tools_and_keeps_other_threads_s
         .submit_chat_message(&group.id, "group-only-marker".into(), vec![])
         .unwrap();
     assert_ne!(unrelated.task_id, active.task_id);
-    assert_ne!(unrelated.delivery, ChatDelivery::Steered);
+    assert_eq!(unrelated.delivery, ChatDelivery::Started);
     let correction = engine
         .submit_chat_message(&dm.id, "skip-memory-action".into(), vec![])
         .unwrap();
     assert_eq!(correction.task_id, active.task_id);
     assert_eq!(correction.delivery, ChatDelivery::Steered);
+    // The idle teammate can answer immediately, while the original DM
+    // response is still in flight. Hold the team socket through the correction.
+    let (team_socket, other) = busy_chat_request(&listener).await;
+    let text = wire_user_text(&other);
+    assert!(text.contains("group-only-marker"));
+    assert!(!text.contains("dm-only-marker") && !text.contains("skip-memory-action"));
     send_response(
         socket,
         200,
@@ -1867,11 +1889,8 @@ async fn busy_chat_steering_supersedes_unstarted_tools_and_keeps_other_threads_s
     assert!(tool_result(&latest, "stale-write").contains("Skipped before execution"));
     assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
     reply_to_chat(socket, "dm-finished").await;
-    let (socket, other) = busy_chat_request(&listener).await;
-    let text = wire_user_text(&other);
-    assert!(text.contains("group-only-marker"));
-    assert!(!text.contains("dm-only-marker") && !text.contains("skip-memory-action"));
-    reply_to_chat(socket, "group-finished").await;
+    reply_to_chat(team_socket, "group-finished").await;
+    finished(&engine, &active.task_id).await;
     finished(&engine, &unrelated.task_id).await;
     assert!(engine.memories(Some("assistant"), None).unwrap().is_empty());
     engine.shutdown().await;
@@ -2253,8 +2272,7 @@ async fn unlimited_model_turns_finish_40_lead_and_20_delegated_turns_and_allow_c
 }
 
 #[tokio::test]
-async fn context_long_thread_compacts_repeatedly_while_refinement_is_pending_and_reopens_with_full_archive()
- {
+async fn context_long_thread_compacts_on_repeated_overflows_and_reopens_with_full_archive() {
     let directory = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -2271,38 +2289,53 @@ async fn context_long_thread_compacts_repeatedly_while_refinement_is_pending_and
         .unwrap();
 
     let mut archive = Vec::new();
-    let mut sizes = Vec::new();
-    let mut pending_summaries = Vec::new();
+    let mut summary_inputs = Vec::new();
     for index in 0..12 {
         let padding = "Appendix row with repeated detail. ".repeat(220);
+        let marker = format!("ARCHIVE-MIDDLE-{index}.");
         let prompt = format!(
-            "Review ledger {index}.\n{padding}ARCHIVE-MIDDLE-{index}.{padding}\nPreserve the ledger totals."
+            "Review ledger {index}.\n{padding}{marker}{padding}\nPreserve the ledger totals."
         );
         let answer = format!("Ledger {index} reviewed.");
         let task = engine.send_message(&chat.id, prompt.clone()).unwrap();
-        let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
-        let messages = request["messages"].to_string();
+        // The fixture model has no catalog limit. Only a provider rejection
+        // should start compaction, even as the unabridged transcript grows.
+        let (socket, request) = busy_chat_request(&listener).await;
         assert!(
-            messages.contains(&format!("ARCHIVE-MIDDLE-{index}.")),
-            "lost the current request"
+            request["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
         );
-        sizes.push(messages.len());
+        let (socket, request) = if matches!(index, 5 | 10) {
+            let previous = summary_inputs.len();
+            reject_context(socket).await;
+            let (retry_socket, retry) = next_context_turn(&listener, &mut summary_inputs).await;
+            assert!(summary_inputs.len() > previous);
+            assert!(retry["messages"].to_string().len() < request["messages"].to_string().len());
+            if previous == 0 {
+                assert!(summary_inputs[0].contains("ARCHIVE-MIDDLE-0."));
+            } else {
+                assert!(summary_inputs[previous].contains(&checkpoint_marker(previous)));
+            }
+            assert!(
+                summary_inputs[previous..]
+                    .iter()
+                    .all(|input| !input.contains(&marker))
+            );
+            assert!(wire_user_text(&retry).contains(&checkpoint_marker(summary_inputs.len())));
+            (retry_socket, retry)
+        } else {
+            (socket, request)
+        };
+        let messages = request["messages"].to_string();
+        assert_eq!(messages.matches(&marker).count(), 1);
         send_response(socket, 200, &response(json!({"content":answer}), "stop")).await;
         finished(&engine, &task.id).await;
         archive.push(("user", prompt));
         archive.push(("assistant", answer));
     }
-    assert!(
-        sizes.windows(2).filter(|s| s[0] > s[1]).count() >= 2,
-        "expected progressive reductions: {sizes:?}"
-    );
-    assert!(
-        !pending_summaries.is_empty(),
-        "expected a delayed refinement during the run"
-    );
     engine.shutdown().await;
     drop(engine);
-    drop(pending_summaries);
 
     let reopened = Engine::open(directory.path().into()).unwrap();
     let visible = reopened.messages(&chat.id).unwrap();
@@ -2317,9 +2350,9 @@ async fn context_long_thread_compacts_repeatedly_while_refinement_is_pending_and
     }
     let resumed = "Report the remaining ledger action after reopening.";
     let task = reopened.send_message(&chat.id, resumed.into()).unwrap();
-    let (socket, request) = next_context_turn(&listener, &mut Vec::new()).await;
+    let (socket, request) = busy_chat_request(&listener).await;
     let messages = request["messages"].to_string();
-    assert!(messages.contains("Solar conversation summary") && messages.contains("ledger"));
+    assert!(messages.contains(&checkpoint_marker(summary_inputs.len())));
     assert!(messages.contains(resumed) && messages.contains("Ledger 11 reviewed."));
     assert!(
         !messages.contains("ARCHIVE-MIDDLE-0."),
@@ -2351,13 +2384,13 @@ async fn context_overflow_retries_pending_step_with_smaller_history_and_executes
             None,
         )
         .unwrap();
-    let mut pending_summaries = Vec::new();
+    let mut summary_inputs = Vec::new();
     let prior = format!(
         "Keep the rehearsal date. {}",
         "Archived rehearsal details. ".repeat(250)
     );
     let first = engine.send_message(&chat.id, prior.clone()).unwrap();
-    let (socket, _) = next_context_turn(&listener, &mut pending_summaries).await;
+    let (socket, _) = busy_chat_request(&listener).await;
     send_response(
         socket,
         200,
@@ -2366,23 +2399,39 @@ async fn context_overflow_retries_pending_step_with_smaller_history_and_executes
     .await;
     finished(&engine, &first.id).await;
 
+    // Give Rig enough recent history to keep a suffix while folding the
+    // older conversation. The pending tool call must stay with its result.
+    let recent = format!("Recent notes. {}", "Rehearsal instructions. ".repeat(2_000));
+    let second = engine.send_message(&chat.id, recent).unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    reply_to_chat(socket, "Recent notes reviewed.").await;
+    finished(&engine, &second.id).await;
+
     let prompt = "Save the rehearsal color once.";
     let task = engine.send_message(&chat.id, prompt.into()).unwrap();
-    let (socket, _) = next_context_turn(&listener, &mut pending_summaries).await;
+    let (socket, _) = busy_chat_request(&listener).await;
     let call = json!({"role":"assistant","tool_calls":[{
         "index":0, "id":"only-write", "type":"function",
         "function":{"name":"memory_save","arguments":json!({"content":"Rehearsal color is blue","shared":false}).to_string()}
     }]});
     send_response(socket, 200, &response(call, "tool_calls")).await;
-    let (socket, rejected) = next_context_turn(&listener, &mut pending_summaries).await;
+    let (socket, rejected) = busy_chat_request(&listener).await;
     let tool_feedback = tool_result(&rejected, "only-write");
-    send_response(socket, 400, &json!({"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded."}}).to_string()).await;
+    reject_context(socket).await;
 
-    let (socket, retry) = next_context_turn(&listener, &mut pending_summaries).await;
+    let (socket, retry) = next_context_turn(&listener, &mut summary_inputs).await;
+    assert!(
+        summary_inputs
+            .iter()
+            .any(|input| input.contains("Keep the rehearsal date."))
+    );
+    let checkpoint = checkpoint_marker(summary_inputs.len());
     let retry_messages = retry["messages"].to_string();
     assert!(retry_messages.len() < rejected["messages"].to_string().len());
     assert_eq!(retry["tools"], rejected["tools"]);
-    assert!(retry_messages.contains("Solar conversation summary"));
+    assert!(retry_messages.contains(&checkpoint));
+    assert!(!retry_messages.contains("Keep the rehearsal date."));
+    assert!(retry_messages.contains("Recent notes reviewed."));
     assert_eq!(retry_messages.matches(prompt).count(), 1);
     assert_eq!(tool_result(&retry, "only-write"), tool_feedback);
     assert_eq!(
@@ -2436,54 +2485,17 @@ async fn context_overflow_retries_pending_step_with_smaller_history_and_executes
             .count(),
         1
     );
-    // The interactive tool turn already finished while its refinement was held.
-    // Synchronize with SQLite to avoid racing the next turn against the background write.
-    let summary_socket = if let Some(socket) = pending_summaries.pop() {
-        socket
-    } else {
-        let (socket, request) =
-            tokio::time::timeout(Duration::from_secs(3), receive_request(&listener))
-                .await
-                .unwrap();
-        assert!(request["messages"].to_string().contains("newEvidence"));
-        socket
-    };
-    let refined = "The rehearsal date was retained; the rehearsal color was saved as blue.";
-    let reply = response(
-        json!({"content":json!({"summary": refined}).to_string()}),
-        "stop",
-    );
-    send_response(summary_socket, 200, &reply).await;
-    let db = rusqlite::Connection::open(directory.path().join("orbits/sol/orbit.sqlite")).unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let stored: String = db
-                .query_row(
-                    "SELECT summary FROM model_contexts WHERE conversation_id=? AND sprite_id=?",
-                    [&chat.id, "assistant"],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            if stored == refined {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("provider refinement must persist");
-    drop(db);
     let next = engine
         .send_message(&chat.id, "What was the rehearsal color?".into())
         .unwrap();
-    let (socket, request) = next_context_turn(&listener, &mut pending_summaries).await;
-    assert!(request["messages"].to_string().contains(refined));
+    let (socket, request) = busy_chat_request(&listener).await;
+    assert!(request["messages"].to_string().contains(&checkpoint));
     assert!(
         !engine
             .messages(&chat.id)
             .unwrap()
             .iter()
-            .any(|m| m.content.contains(refined))
+            .any(|m| m.content.contains(&checkpoint))
     );
     send_response(socket, 200, &response(json!({"content":"Blue."}), "stop")).await;
     finished(&engine, &next.id).await;
