@@ -582,6 +582,9 @@ fn browser_origin(args: &Value) -> Option<String> {
 }
 
 fn activity_arguments(call: &ToolCall) -> Value {
+    if call.name == "browser_mixed_content" {
+        return json!({"url":browser_origin(&call.arguments), "failed": call.arguments["failed"].as_bool().unwrap_or(false)});
+    }
     if call.name == "browser_open" {
         return json!({"url":browser_origin(&call.arguments)});
     }
@@ -2199,6 +2202,13 @@ impl Engine {
                         {
                             details["error_kind"] = json!(category);
                         }
+                        if call.name.starts_with("browser_")
+                            && allowed
+                            && let Err(error) = &result
+                            && let Some(category) = solar_tools::browser_failure_kind(error)
+                        {
+                            details["error_kind"] = json!(category);
+                        }
                         if call.name == "memory_save" {
                             details["operation"] = json!(memory_action(&call.arguments));
                             if allowed && let Err(error) = &result {
@@ -2920,7 +2930,7 @@ impl Engine {
         }
         if !self.headless {
             preamble.push_str(
-                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing.",
+                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing. Report only the browser failure actually observed. Never infer a policy block from an unknown failure. If the user declines mixed content, stop. Never bypass browser protections.",
             );
             if cfg!(target_os = "macos") && !self.protected_tool_roots(ctx)?.is_empty() {
                 preamble.push_str("\nInteractive browsing uses a private WebKit session. HTTP(S) pages and browser_handoff work. Local files, uploads, downloads, popups and external app launches are blocked. Keep file protections in place. Never bypass them with another browser.");
@@ -3002,7 +3012,7 @@ impl Engine {
         }
         let prompt = matches!(
             call.name.as_str(),
-            "pull_from_user_home" | "browser_handoff"
+            "pull_from_user_home" | "browser_handoff" | "browser_mixed_content"
         ) || participants.iter().any(|orbit| {
             orbit.autonomy == "ask" || (needs_host(&call.name) && orbit.autonomy != "trusted")
         });
@@ -3096,7 +3106,7 @@ impl Engine {
 
     async fn execute_authorized_tool(
         self: &Arc<Self>,
-        ctx: &RunContext,
+        ctx: &mut RunContext,
         call: &ToolCall,
         activity: &mut ToolActivityRecord,
         stream_output: bool,
@@ -3142,8 +3152,31 @@ impl Engine {
             }
             Some(Err(error)) => Err(error),
             None => {
-                self.execute_tool_live(ctx, call, activity, stream_output)
-                    .await
+                let mut output = self
+                    .execute_tool_live(ctx, call, activity, stream_output)
+                    .await?;
+                let Some(review) = output.browser_review.take() else {
+                    return Ok(output);
+                };
+                // Only the browser can request this review. The page body stays on
+                // the host and no vault or browser lock is held during the prompt.
+                let consent = ToolCall {
+                    id: call.id.clone(),
+                    name: "browser_mixed_content".into(),
+                    arguments: json!({"url":review.origin, "failed":review.failed}),
+                };
+                let decision = self.authorize(ctx, &consent, None).await;
+                let _gate = self.vault.tool_gate.read().await;
+                let scope = self.scope_orbits(ctx);
+                let allow =
+                    matches!(decision, Ok(true)) && scope.is_ok() && !ctx.token.is_cancelled();
+                let result = self
+                    .tools
+                    .resolve_browser_review(&ctx.task.sprite_id, review, allow)
+                    .await;
+                decision?;
+                scope?;
+                result
             }
         }
     }
@@ -3239,7 +3272,13 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Approval state unavailable")?
                 .values()
-                .any(|(approval, _)| synthetic_input || approval.tool == "browser_handoff")
+                .any(|(approval, _)| {
+                    synthetic_input
+                        || matches!(
+                            approval.tool.as_str(),
+                            "browser_handoff" | "browser_mixed_content"
+                        )
+                })
             {
                 return Err(
                     "Computer control is paused while Solar awaits a human approval".into(),
@@ -3611,10 +3650,7 @@ fn argument_references_blocked_repo(value: &Value, blocked: &[String]) -> bool {
 }
 
 fn output(content: String) -> Result<ToolOutput, String> {
-    Ok(ToolOutput {
-        content,
-        images: Vec::new(),
-    })
+    Ok(ToolOutput::text(content))
 }
 fn argument<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
     value
@@ -4138,42 +4174,52 @@ mod tests {
             name: "browser_handoff".into(),
             arguments: json!({"reason":" Please sign in. ", "extra":"private field"}),
         };
-        for answer in [Some(true), Some(false), None] {
-            let mut ctx = activity_test_context(&engine);
-            let token = ctx.token.clone();
-            let decision = engine.authorize(&mut ctx, &call, None);
-            tokio::pin!(decision);
-            let approval = tokio::select! {
-                result = &mut decision => panic!("Handoff bypassed approval: {result:?}"),
-                approval = async {
-                    loop {
-                        if let AppEvent::Approval(approval) = events.recv().await.unwrap() {
-                            break approval;
+        let mixed = ToolCall {
+            id: id(),
+            name: "browser_mixed_content".into(),
+            arguments: json!({"url":"https://user:secret@example.test/private?key=private","failed":true,"body":"private"}),
+        };
+        for (call, expected) in [
+            (&call, json!({"reason":"Please sign in."})),
+            (&mixed, json!({"url":"https://example.test","failed":true})),
+        ] {
+            for answer in [Some(true), Some(false), None] {
+                let mut ctx = activity_test_context(&engine);
+                let token = ctx.token.clone();
+                let decision = engine.authorize(&mut ctx, call, None);
+                tokio::pin!(decision);
+                let approval = tokio::select! {
+                    result = &mut decision => panic!("Handoff bypassed approval: {result:?}"),
+                    approval = async {
+                        loop {
+                            if let AppEvent::Approval(approval) = events.recv().await.unwrap() {
+                                break approval;
+                            }
                         }
-                    }
-                } => approval,
-            };
-            assert_eq!(approval.arguments, json!({"reason":"Please sign in."}));
-            assert_eq!(approval.tool, "browser_handoff");
-            for name in ["computer_click", "computer_inspect", "screen_capture"] {
-                let attempt = ToolCall {
-                    id: id(),
-                    name: name.into(),
-                    arguments: json!({}),
+                    } => approval,
                 };
-                let error = engine
-                    .execute_tool(&activity_test_context(&engine), &attempt, None)
-                    .await
-                    .unwrap_err();
-                assert!(error.contains("human approval"));
+                assert_eq!(approval.arguments, expected);
+                assert_eq!(approval.tool, call.name);
+                for name in ["computer_click", "computer_inspect", "screen_capture"] {
+                    let attempt = ToolCall {
+                        id: id(),
+                        name: name.into(),
+                        arguments: json!({}),
+                    };
+                    let error = engine
+                        .execute_tool(&activity_test_context(&engine), &attempt, None)
+                        .await
+                        .unwrap_err();
+                    assert!(error.contains("human approval"));
+                }
+                if let Some(allow) = answer {
+                    engine.resolve_approval(&approval.id, allow).unwrap();
+                } else {
+                    token.cancel();
+                }
+                assert_eq!(decision.await.unwrap(), answer == Some(true));
+                assert!(engine.approvals.lock().unwrap().is_empty());
             }
-            if let Some(allow) = answer {
-                engine.resolve_approval(&approval.id, allow).unwrap();
-            } else {
-                token.cancel();
-            }
-            assert_eq!(decision.await.unwrap(), answer == Some(true));
-            assert!(engine.approvals.lock().unwrap().is_empty());
         }
     }
 

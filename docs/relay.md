@@ -63,6 +63,14 @@ Sharing a Sprite leaves terminal access off. A Mac or Linux host can [allow a te
 
 The client sends terminal requests over the existing encrypted mailbox. The host checks the pairing, shared Sprite, request expiry, session owner, input sequence, and output cursor. A new pairing on the same host requires fresh consent. Each device has a separate shell. Docker workers, Teams, and model tools cannot open a terminal through this interface.
 
+### Browser access
+
+A desktop host can [enable browser access](user-guide.md#background-browsing) separately for each shared Sprite and Relay. It starts off. All paired user devices on that Relay can then use the Sprite’s browser, including all its profiles and signed-in pages. Unsharing the Sprite revokes this access. A new host pairing needs new approval. Use a direct chat on an updated phone or desktop. The existing Relay server forwards the new messages without an upgrade.
+
+The host checks the requesting device, sharing settings, expiration, active session and input sequence. The client sends typed input and receives preview frames through the same encrypted mailbox as chat. The host keeps manual controls out of the conversation and the receipt cache. Every action targets the displayed document. A changed page or stale session requires fresh input.
+
+Solar encrypts the mailbox payload for the intended device with the hybrid ML-KEM-768 and X25519 recipient type in [age](https://age-encryption.org/v1). Device authentication uses Ed25519 signatures. Relay routing metadata, including device identifiers and message sizes, remains visible. Encryption ends at the paired devices. The browser’s requests to a site rely on that site’s transport security. An HTTP page can expose entered data on the host network.
+
 ### Use Sprites from another computer
 
 Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. In a Sprite’s settings, use **Relay sharing** to choose which Relays can open its direct chats. New Relay connections start with private Sprites. Solar preserves access for existing enabled Sprites when upgrading a previously paired desktop. Shared Sprites appear in **Solar system**, **Direct messages** and **Your Sprites**, labeled with their Relay. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.

@@ -4,9 +4,12 @@ import { api } from "../api";
 import { errorText } from "../types";
 import { useRelayProfiles, type RelayProfile } from "./relayProfiles";
 
-function TerminalAccess({ spriteId, relayId, name, disabled }: {
+function DeviceAccess({ kind, spriteId, relayId, name, disabled }: {
+  kind: "terminal" | "browser";
   spriteId: string; relayId: string; name: string; disabled: boolean;
 }) {
+  const browser = kind === "browser";
+  const label = browser ? "Browser" : "Terminal";
   const [access, setAccess] = useState<{ supported: boolean; enabled: boolean }>();
   const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -15,43 +18,45 @@ function TerminalAccess({ spriteId, relayId, name, disabled }: {
   useEffect(() => {
     let current = true;
     setFailed(false);
-    void api<{ supported: boolean; enabled: boolean }>("relay_terminal_access", { relayId, spriteId })
+    void api<{ supported: boolean; enabled: boolean }>(browser ? "relay_browser_access" : "relay_terminal_access", { relayId, spriteId })
       .then(result => { if (current) setAccess(result); })
       .catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [spriteId, relayId, attempt]);
+  }, [spriteId, relayId, attempt, browser]);
 
   async function change(enabled: boolean) {
     setSaving(true);
     setFailed(false);
     try {
-      const saved = await api<boolean>("relay_set_terminal_access", { relayId, spriteId, enabled });
+      const saved = await api<boolean>(browser ? "relay_set_browser_access" : "relay_set_terminal_access", { relayId, spriteId, enabled });
       setAccess({ supported: true, enabled: saved });
       setConfirm(false);
     } catch { setFailed(true); }
     finally { setSaving(false); }
   }
 
-  if (access && !access.supported) return <small>Terminal sharing requires a macOS or Linux host.</small>;
+  if (access && !access.supported) return <small>{browser ? "Browser sharing is unavailable on this host." : "Terminal sharing requires a macOS or Linux host."}</small>;
   if (!access && !failed) return null;
-  return <div className="sprite-terminal-access" role="group" aria-label={`Terminal access for ${name}`}>
+  return <div className="sprite-device-access" role="group" aria-label={`${label} access for ${name}`}>
     <div>
-      <strong>Remote terminal</strong>
+      <strong>Remote {kind}</strong>
       {access && <small>{access.enabled ? "Enabled" : "Off"}</small>}
-      {failed && <p className="inline-error" role="alert">Couldn’t verify terminal access. Check again.</p>}
+      {failed && <p className="inline-error" role="alert">Couldn’t verify {kind} access. Check again.</p>}
     </div>
     {failed ? <button className="button button-quiet" type="button" onClick={() => setAttempt(value => value + 1)}>Check again</button>
       : access?.enabled ? <button type="button" className="button button-secondary" disabled={saving || disabled}
-        aria-label={`Disable terminal on ${name}`} onClick={() => void change(false)}>Disable terminal</button>
+        aria-label={`Disable ${kind} on ${name}`} onClick={() => void change(false)}>Disable {kind}</button>
       : !confirm && <button type="button" className="button button-secondary" disabled={saving || disabled}
-        aria-label={`Enable terminal on ${name}`} onClick={() => setConfirm(true)}>Enable terminal…</button>}
-    {access && (confirm || access.enabled) && !failed && <div className="sprite-terminal-consent">
-      <p>Every device paired to {name} can run shell commands as your user on this computer through this Sprite.
-        Commands can edit files and use signed-in tools. Solar’s blocked file rules still apply.</p>
+        aria-label={`Enable ${kind} on ${name}`} onClick={() => setConfirm(true)}>Enable {kind}…</button>}
+    {access && (confirm || access.enabled) && !failed && <div className="sprite-device-consent">
+      {browser ? <p>Every user device paired to {name} can view and control this Sprite’s browser on this computer,
+        including signed-in pages. Your personal browser windows stay separate.</p> :
+        <p>Every user device paired to {name} can run shell commands as your user on this computer through this Sprite.
+          Commands can edit files and use signed-in tools. Solar’s blocked file rules still apply.</p>}
       {confirm && !access.enabled && <div className="button-row">
         <button type="button" className="button button-quiet" disabled={saving} onClick={() => setConfirm(false)}>Cancel</button>
         <button type="button" className="button button-secondary" disabled={saving || disabled}
-          onClick={() => void change(true)}>Allow terminal access</button>
+          onClick={() => void change(true)}>Allow {kind} access</button>
       </div>}
     </div>}
   </div>;
@@ -91,8 +96,10 @@ function SharingToggle({ spriteId, relay }: { spriteId: string; relay: RelayProf
       : <button type="button" className="button button-secondary" disabled={shared === undefined || saving}
           aria-label={shared ? `Stop sharing with ${name}` : `Share with ${name}`}
           onClick={() => void change(!shared)}>{shared ? "Stop sharing" : "Share"}</button>}
-    {shared && getCurrentWindow().label === "main" &&
-      <TerminalAccess spriteId={spriteId} relayId={relay.id} name={name} disabled={saving} />}
+    {shared && getCurrentWindow().label === "main" && <>
+      <DeviceAccess kind="browser" spriteId={spriteId} relayId={relay.id} name={name} disabled={saving} />
+      <DeviceAccess kind="terminal" spriteId={spriteId} relayId={relay.id} name={name} disabled={saving} />
+    </>}
   </li>;
 }
 

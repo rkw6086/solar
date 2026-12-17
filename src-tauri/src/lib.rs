@@ -43,6 +43,8 @@ mod project_access;
 mod project_location;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod project_observation;
+#[cfg(feature = "desktop")]
+mod relay_browser;
 #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod relay_connections;
 #[cfg(feature = "desktop")]

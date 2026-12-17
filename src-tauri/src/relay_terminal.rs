@@ -10,7 +10,7 @@ pub(crate) const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "li
 
 pub(crate) fn require_desktop(window: &WebviewWindow, engine: &Engine) -> Result<(), String> {
     if window.label() != "main" || engine.headless {
-        return Err("Open Solar’s main desktop window to use terminals.".into());
+        return Err("Open Solar’s main desktop window to use this feature.".into());
     }
     engine.ensure_running()
 }

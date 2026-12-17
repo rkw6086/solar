@@ -74,10 +74,15 @@ const NO_PAGE: &str = "This Sprite has no open web page. Ask it to open a page w
 const IN_USE: &str =
     "The user has control of this Sprite's browser. Wait for handback before using it again.";
 
+mod failure;
 #[cfg(unix)]
 mod pipe;
 #[cfg(all(test, target_os = "macos"))]
 mod protected_test;
+pub use failure::browser_failure_kind;
+use failure::{failure, navigation_failure};
+mod navigation;
+use navigation::ChromeTabs;
 mod takeover;
 pub use takeover::{BrowserFrame, BrowserInput, BrowserTakeover};
 
@@ -169,12 +174,11 @@ impl BrowserManager {
         Ok(BrowserReservation { _hold: hold })
     }
 
-    pub async fn execute(
+    async fn prepare(
         &self,
-        name: &str,
-        args: &Value,
         context: &ToolContext,
-    ) -> Result<ToolOutput, String> {
+        may_open: bool,
+    ) -> Result<tokio::sync::OwnedMutexGuard<Slot>, String> {
         if !context.allow_host_execution {
             return Err("Browser automation launches a host browser and requires this Sprite's explicit host-execution grant".into());
         }
@@ -188,7 +192,7 @@ impl BrowserManager {
         let mut slot = tokio::select! {
             biased;
             _ = context.cancellation.cancelled() => return Err("Browser tool cancelled".into()),
-            slot = slot.lock() => slot,
+            slot = slot.lock_owned() => slot,
         };
         if slot.reservation.upgrade().is_some() || self.in_use(Some(&context.sprite_id)).await {
             return Err(IN_USE.into());
@@ -210,7 +214,7 @@ impl BrowserManager {
             slot.session = None;
         }
         if slot.session.is_none() {
-            if !matches!(name, "browser_open" | "browser_search") {
+            if !may_open {
                 return Err(NO_PAGE.into());
             }
             let session = tokio::select! {
@@ -225,15 +229,47 @@ impl BrowserManager {
                 "Workspace access changed while the browser was starting; retry the tool".into(),
             );
         }
+        Ok(slot)
+    }
+
+    pub async fn execute(
+        &self,
+        name: &str,
+        args: &Value,
+        context: &ToolContext,
+    ) -> Result<ToolOutput, String> {
+        let mut slot = self
+            .prepare(context, matches!(name, "browser_open" | "browser_search"))
+            .await?;
+        if slot
+            .session
+            .as_ref()
+            .is_some_and(|session| session.pending.is_some())
+        {
+            return Err(failure("mixed_pending"));
+        }
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
         let result = tokio::select! {
             biased;
             _ = context.cancellation.cancelled() => Err("Browser tool cancelled".into()),
-            result = async {
-            if !matches!(name, "browser_open" | "browser_search" | "browser_inspect") {
-                session.document().await?;
+            result = session.execute_tool(name, args) => result,
+        };
+        if context.cancellation.is_cancelled() {
+            slot.session = None;
+        }
+        result
+    }
+}
+
+impl BrowserSession {
+    async fn execute_tool(&mut self, name: &str, args: &Value) -> Result<ToolOutput, String> {
+        if !matches!(name, "browser_open" | "browser_search" | "browser_inspect") {
+            let (id, _, _) = self.document().await?;
+            if self.declined.contains(&id) {
+                return Err(failure("mixed_declined"));
             }
-            match name {
+        }
+        match name {
             "browser_open" | "browser_search" => {
                 let url = if name == "browser_search" {
                     let mut url = http_url("https://duckduckgo.com/")?;
@@ -241,45 +277,38 @@ impl BrowserManager {
                         .append_pair("q", required_str(args, "query")?);
                     url
                 } else {
-                    http_url(required_str(args, "url")?)?
+                    http_url(required_str(args, "url")?).map_err(|_| failure("invalid_url"))?
                 };
-                let response = session
-                    .call("Page.navigate", json!({"url":url.as_str()}))
-                    .await?;
-                if let Some(error) = response.get("errorText").and_then(Value::as_str) {
-                    return Err(format!("Navigation failed: {error}"));
+                self.navigate(&url).await?;
+                self.inspect().await
+            }
+            "browser_inspect" => self.inspect().await,
+            "browser_handoff" => Ok(ToolOutput::text(
+                "The user handed the browser back. Use browser_inspect to verify the current state before continuing.",
+            )),
+            "browser_click" | "browser_type" => {
+                let selector = json!(required_str(args, "selector")?);
+                let text = if name == "browser_type" {
+                    json!(
+                        args.get("text")
+                            .and_then(Value::as_str)
+                            .ok_or("text must be a string")?
+                    )
+                } else {
+                    Value::Null
+                };
+                let expression = format!(
+                    "{}({selector},{text})",
+                    include_str!("browser/interaction.js").trim()
+                );
+                let value = self.evaluate(&expression).await?;
+                if let Some(code) = value["failure"].as_str() {
+                    return Err(failure(code));
                 }
-                session
-                    .wait_for_document(response.get("loaderId").and_then(Value::as_str))
-                    .await?;
-                session.inspect().await
-            }
-            "browser_inspect" => session.inspect().await,
-            "browser_handoff" => Ok(ToolOutput::text("The user handed the browser back. Use browser_inspect to verify the current state before continuing.")),
-            "browser_click" => {
-                let selector = serde_json::to_string(required_str(args, "selector")?)
-                    .map_err(|e| e.to_string())?;
-                let expression = format!(
-                    "(()=>{{const e=document.querySelector({selector});if(!e)throw Error('Element not found');e.scrollIntoView({{block:'center'}});e.click();return {{clicked:true}};}})()"
-                );
-                session.evaluate(&expression).await.map(ToolOutput::json)
-            }
-            "browser_type" => {
-                let selector = serde_json::to_string(required_str(args, "selector")?)
-                    .map_err(|e| e.to_string())?;
-                let text = serde_json::to_string(
-                    args.get("text")
-                        .and_then(Value::as_str)
-                        .ok_or("text must be a string")?,
-                )
-                .map_err(|e| e.to_string())?;
-                let expression = format!(
-                    "(()=>{{const e=document.querySelector({selector});if(!e)throw Error('Element not found');e.focus();if(e.isContentEditable)e.textContent={text};else {{const p=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');if(p?.set)p.set.call(e,{text});else e.value={text};}}e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return {{typed:true}};}})()"
-                );
-                session.evaluate(&expression).await.map(ToolOutput::json)
+                Ok(ToolOutput::json(value))
             }
             "browser_screenshot" => {
-                let response = session
+                let response = self
                     .call(
                         "Page.captureScreenshot",
                         json!({"format":"png","captureBeyondViewport":false}),
@@ -296,6 +325,7 @@ impl BrowserManager {
                     .decode(data)
                     .map_err(|e| e.to_string())?;
                 Ok(ToolOutput {
+                    browser_review: None,
                     content: "Current Solar browser viewport".into(),
                     images: vec![ToolImage {
                         data: image,
@@ -304,12 +334,7 @@ impl BrowserManager {
                 })
             }
             _ => Err("Unknown browser operation".into()),
-        }} => result,
-        };
-        if context.cancellation.is_cancelled() {
-            slot.session = None;
         }
-        result
     }
 }
 
@@ -480,6 +505,10 @@ struct BrowserSession {
     session_id: String,
     next_id: u64,
     loaded_documents: Vec<String>,
+    chrome_tabs: ChromeTabs,
+    pending: Option<MixedContentReview>,
+    approved: Option<String>,
+    declined: std::collections::HashSet<String>,
     _child: tokio::process::Child,
     _process_group: ProcessGroup,
 }
@@ -567,6 +596,10 @@ impl BrowserSession {
             session_id: String::new(),
             next_id: 0,
             loaded_documents: Vec::new(),
+            chrome_tabs: ChromeTabs::default(),
+            pending: None,
+            approved: None,
+            declined: Default::default(),
             _process_group: ProcessGroup(child.id()),
             _child: child,
         })
@@ -671,6 +704,10 @@ impl BrowserSession {
             session_id: String::new(),
             next_id: 0,
             loaded_documents: Vec::new(),
+            chrome_tabs: ChromeTabs::default(),
+            pending: None,
+            approved: None,
+            declined: Default::default(),
             _child: child,
             _process_group: process_group,
         };
@@ -713,35 +750,10 @@ impl BrowserSession {
             };
         #[cfg(not(target_os = "linux"))]
         let target_args = json!({"url":"about:blank"});
-        let target = browser.call("Target.createTarget", target_args).await?;
-        let target_id = target
-            .get("targetId")
-            .and_then(Value::as_str)
-            .ok_or("Browser target unavailable")?;
-        let attached = browser
-            .call(
-                "Target.attachToTarget",
-                json!({"targetId":target_id,"flatten":true}),
-            )
-            .await?;
-        browser.session_id = attached
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or("Browser session unavailable")?
-            .to_owned();
-        browser.call("Page.enable", json!({})).await?;
         browser
-            .call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))
-            .await?;
-        browser.call("Runtime.enable", json!({})).await?;
-        // Platform decorations and display scaling otherwise change the
-        // mapping between the live screenshot and input coordinates.
-        browser
-            .call(
-                "Emulation.setDeviceMetricsOverride",
-                json!({"width":WIDTH,"height":HEIGHT,"deviceScaleFactor":1,"mobile":false}),
-            )
-            .await?;
+            .chrome_tabs
+            .initialize(target_args, &context.workspace);
+        browser.new_chrome_tab().await?;
         Ok(browser)
     }
 
@@ -756,11 +768,34 @@ impl BrowserSession {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.send_command(method, params, false).await
+    }
+
+    async fn send_command(
+        &mut self,
+        method: &str,
+        params: Value,
+        browser_level: bool,
+    ) -> Result<Value, String> {
+        let session = if browser_level {
+            String::new()
+        } else {
+            self.session_id.clone()
+        };
+        self.send_to(&session, method, params).await
+    }
+
+    async fn send_to(
+        &mut self,
+        session: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
         let mut message = json!({"id":id,"method":method,"params":params});
-        if !self.session_id.is_empty() {
-            message["sessionId"] = json!(self.session_id);
+        if !session.is_empty() {
+            message["sessionId"] = json!(session);
         }
         tokio::time::timeout(Duration::from_secs(30), async {
             self.send(&message).await?;
@@ -796,7 +831,14 @@ impl BrowserSession {
                     continue;
                 }
                 if let Some(error) = value.get("error") {
-                    return Err(format!("Browser operation failed: {error}"));
+                    // Never interpolate a native or CDP error. Even descriptions and
+                    // error data can contain credentials or user-entered text.
+                    return Err(failure(error.as_str().unwrap_or(match method {
+                        "Page.captureScreenshot" => "snapshot_failed",
+                        "Page.navigate" => "navigation_failed",
+                        "Runtime.evaluate" => "script_failed",
+                        _ => "browser_failed",
+                    })));
                 }
                 return Ok(value["result"].clone());
             }
@@ -813,34 +855,136 @@ impl BrowserSession {
             )
             .await?;
         if response.get("exceptionDetails").is_some() {
-            return Err(
-                "Page operation failed. Inspect the current document and choose a valid element."
-                    .into(),
-            );
+            return Err(failure("script_failed"));
         }
         Ok(response["result"]["value"].clone())
     }
 
+    async fn navigate(&mut self, url: &url::Url) -> Result<(), String> {
+        let response = self
+            .call("Page.navigate", json!({"url":url.as_str()}))
+            .await?;
+        if let Some(error) = response.get("errorText").and_then(Value::as_str) {
+            // Chrome may commit its privileged error UI asynchronously. Move
+            // that target to a blank page so manual controls remain usable
+            // without exposing chrome-error: as a controllable document.
+            if !self.session_id.is_empty() && error != "net::ERR_ABORTED" {
+                let _ = self
+                    .call("Page.navigate", json!({"url":"about:blank"}))
+                    .await;
+            }
+            return Err(navigation_failure(error));
+        }
+        // Do not repeat a navigation, even if a redirect replaced the JS world.
+        // A bounded read-only probe can recover as soon as the new DOM is ready.
+        let loader = response.get("loaderId").and_then(Value::as_str);
+        self.wait_for_document(loader).await
+    }
+
     async fn wait_for_document(&mut self, loader: Option<&str>) -> Result<(), String> {
+        let mut last = None;
         for _ in 0..40 {
-            let state = self
-                .evaluate("document.readyState")
-                .await
-                .unwrap_or(Value::Null);
-            let committed = loader
-                .is_none_or(|loader| self.loaded_documents.iter().any(|loaded| loaded == loader));
-            if committed && matches!(state.as_str(), Some("interactive" | "complete")) {
-                return Ok(());
+            match self.evaluate("document.readyState").await {
+                Ok(state) => {
+                    let committed = loader
+                        .is_none_or(|id| self.loaded_documents.iter().any(|loaded| loaded == id));
+                    if committed && matches!(state.as_str(), Some("interactive" | "complete")) {
+                        return Ok(());
+                    }
+                    last = None;
+                }
+                Err(error)
+                    if matches!(
+                        browser_failure_kind(&error),
+                        Some("script_failed" | "document_changed" | "no_document")
+                    ) =>
+                {
+                    last = Some(error)
+                }
+                Err(error) => return Err(error),
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Ok(())
+        // Some streaming sites stay in "loading" indefinitely. A successful
+        // readiness probe still permits inspection of the current document.
+        last.map_or(Ok(()), Err)
     }
 
     async fn inspect(&mut self) -> Result<ToolOutput, String> {
-        self.document().await?;
-        let expression = r#"(()=>({url:location.href,title:document.title,readyState:document.readyState,text:(document.body?.innerText||'').slice(0,24000),elements:Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')).filter(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0).slice(0,150).map((e,i)=>{e.setAttribute('data-solar-element',String(i));return {selector:'[data-solar-element="'+i+'"]',tag:e.tagName.toLowerCase(),text:(e.innerText||e.getAttribute('aria-label')||e.getAttribute('placeholder')||'').slice(0,250),type:e.getAttribute('type'),href:e.href||undefined};})}))()"#;
-        self.evaluate(expression).await.map(ToolOutput::json)
+        let (id, origin, _) = self.document().await?;
+        if self.declined.contains(&id) {
+            return Err(failure("mixed_declined"));
+        }
+        let value = self.evaluate(include_str!("browser/inspect.js")).await?;
+        if id != self.document().await?.0 {
+            return Err(failure("document_changed"));
+        }
+        if self.approved.as_ref() != Some(&id)
+            && let Some(review) = MixedContentReview::detect(id, origin, &value)
+        {
+            self.pending = Some(review.clone());
+            return Ok(ToolOutput {
+                browser_review: Some(review),
+                ..Default::default()
+            });
+        }
+        Ok(ToolOutput::json(value))
+    }
+}
+
+/// A trusted host decision about one document. No page data, query, selector
+/// or session cookie is ever included in the approval request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixedContentReview {
+    id: String,
+    pub origin: String,
+    pub failed: bool,
+}
+
+impl MixedContentReview {
+    fn detect(id: String, origin: String, inspection: &Value) -> Option<Self> {
+        if !origin.starts_with("https://") {
+            return None;
+        }
+        let failed = match inspection["mixedContent"].as_str()? {
+            "failed" => true,
+            "referenced" => false,
+            _ => return None,
+        };
+        Some(Self { id, origin, failed })
+    }
+}
+
+impl crate::ToolBroker {
+    pub async fn resolve_browser_review(
+        &self,
+        sprite: &str,
+        review: MixedContentReview,
+        allow: bool,
+    ) -> Result<ToolOutput, String> {
+        let mut slot = self.browser.existing(sprite).await?;
+        let session = slot.session.as_mut().ok_or(NO_PAGE)?;
+        if session.pending.as_ref() != Some(&review) {
+            return Err(failure("document_changed"));
+        }
+        session.pending = None;
+        if !allow {
+            session.declined.insert(review.id);
+            return Err(failure("mixed_declined"));
+        }
+        let (id, origin, _) = session.document().await?;
+        if id != review.id || origin != review.origin {
+            return Err(failure("document_changed"));
+        }
+        session.approved = Some(review.id.clone());
+        let output = session.inspect().await?;
+        if output.browser_review.is_some() || session.document().await?.0 != review.id {
+            session.pending = None;
+            session.approved = None;
+            return Err(failure("document_changed"));
+        }
+        self.browser.check_session(session)?;
+        Ok(output)
     }
 }
 
@@ -922,6 +1066,34 @@ fn find_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_only_uses_browser_evidence_and_the_verified_secure_origin() {
+        let signal =
+            json!({"mixedContent":"referenced","url":"https://other.test/secret","text":"secret"});
+        assert!(
+            MixedContentReview::detect("id".into(), "http://example.test".into(), &signal)
+                .is_none()
+        );
+        assert!(
+            MixedContentReview::detect("id".into(), "https://example.test".into(), &json!({}))
+                .is_none()
+        );
+        let review =
+            MixedContentReview::detect("id".into(), "https://example.test".into(), &signal)
+                .unwrap();
+        assert_eq!(review.origin, "https://example.test");
+        assert!(!review.failed);
+        assert!(
+            MixedContentReview::detect(
+                "id".into(),
+                "https://example.test".into(),
+                &json!({"mixedContent":"failed"})
+            )
+            .unwrap()
+            .failed
+        );
+    }
 
     #[test]
     fn hidden_browser_does_not_start_extra_windows_or_disable_the_sandbox() {

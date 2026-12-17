@@ -1,20 +1,253 @@
 import AppKit
 import WebKit
 
-/// One off-screen page per process. Web content has no Tauri bridge, script
+// Only these fixed codes cross the helper boundary. NSError descriptions
+// and script exceptions may contain URLs, credentials, or typed input.
+private enum Failure: String, Error {
+    case timeout = "navigation_timeout"
+    case dns = "navigation_dns"
+    case connection = "navigation_connection"
+    case offline = "navigation_offline"
+    case tls = "navigation_tls"
+    case certificate = "navigation_certificate"
+    case transportSecurity = "navigation_ats"
+    case redirect = "navigation_redirect"
+    case cancelled = "navigation_cancelled"
+    case navigation = "navigation_failed"
+    case authentication = "navigation_auth"
+    case unsupported = "unsupported_response"
+    case blockedURL = "blocked_url"
+    case credentials = "blocked_credentials"
+    case download = "blocked_download"
+    case invalidURL = "invalid_url"
+    case noDocument = "no_document"
+    case changed = "document_changed"
+    case script = "script_failed"
+    case interaction = "interaction_unavailable"
+    case readOnly = "field_readonly"
+    case frame = "embedded_frame"
+    case snapshot = "snapshot_failed"
+    case terminated = "renderer_terminated"
+    case invalidRequest = "invalid_request"
+    case unknown = "browser_failed"
+    case tabLimit = "tab_limit"
+    case tabUnavailable = "tab_unavailable"
+    case profileLimit = "profile_limit"
+    case profileUnavailable = "profile_unavailable"
+    case profileName = "profile_name"
+
+    static func classify(_ error: Error, fallback: Failure) -> Failure {
+        if let failure = error as? Failure { return failure }
+        if let wk = error as? WKError, wk.code == .webContentProcessTerminated {
+            return .terminated
+        }
+        guard let urlError = error as? URLError else { return fallback }
+        switch urlError.code {
+        case .timedOut: return .timeout
+        case .cannotFindHost, .dnsLookupFailed: return .dns
+        case .cannotConnectToHost, .networkConnectionLost: return .connection
+        case .notConnectedToInternet: return .offline
+        case .secureConnectionFailed: return .tls
+        case .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: return .certificate
+        case .appTransportSecurityRequiresSecureConnection: return .transportSecurity
+        case .httpTooManyRedirects, .redirectToNonExistentLocation: return .redirect
+        case .cancelled: return .cancelled
+        case .clientCertificateRequired, .clientCertificateRejected,
+             .userAuthenticationRequired, .userCancelledAuthentication: return .authentication
+        case .badURL, .unsupportedURL: return .invalidURL
+        case .cannotDecodeContentData, .cannotDecodeRawData, .cannotParseResponse: return .unsupported
+        default: return fallback
+        }
+    }
+}
+
+/// Tabs in one profile share sign-in state in memory. Every profile gets a
+/// distinct private data store, released along with its tabs on close.
+@MainActor
+private final class ProtectedProfile {
+    let id: String
+    let name: String
+    private let store: WKWebsiteDataStore
+    private var tabs: [ProtectedPage]
+    private var selected: ProtectedPage
+
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        let first = ProtectedPage(store: dataStore)
+        store = dataStore
+        tabs = [first]
+        selected = first
+    }
+
+    var controls: [String: Any] {
+        let list: [[String: Any]] = tabs.map { tab in
+            ["id": tab.id, "title": tab.title, "active": tab === selected]
+        }
+        return ["tabs": list, "canGoBack": selected.canGoBack, "canGoForward": selected.canGoForward]
+    }
+
+    func reactivate() { selected.reactivate() }
+    func close() { tabs.forEach { $0.close() } }
+
+    func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        switch method {
+        case "Solar.newTab":
+            guard tabs.count < 12 else { throw Failure.tabLimit }
+            let tab = ProtectedPage(store: store)
+            tabs.append(tab)
+            selected = tab
+        case "Solar.closeTab", "Solar.selectTab":
+            guard let id = params["id"] as? String, let index = tabs.firstIndex(where: { $0.id == id }) else {
+                throw Failure.tabUnavailable
+            }
+            if method == "Solar.closeTab" {
+                guard tabs.count > 1 else { throw Failure.tabUnavailable }
+                let closed = tabs.remove(at: index)
+                closed.close()
+                if selected === closed {
+                    selected = tabs[min(index, tabs.count - 1)]
+                    selected.reactivate()
+                }
+            } else if selected !== tabs[index] {
+                selected = tabs[index]
+                selected.reactivate()
+            }
+        default:
+            return try await selected.handle(method, params)
+        }
+        return [:]
+    }
+}
+
+/// One helper per Sprite. Only the parent can create or switch profiles and
+/// tabs. Sites receive no script bridge to the session controls.
+@MainActor
+final class ProtectedBrowser {
+    private var profiles: [ProtectedProfile]
+    private var active: ProtectedProfile
+
+    init() {
+        let first = ProtectedProfile(id: "default", name: "Default")
+        profiles = [first]
+        active = first
+    }
+
+    private func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        switch method {
+        case "Solar.tabs":
+            var controls = active.controls
+            let list: [[String: Any]] = profiles.map { profile in
+                ["id": profile.id, "name": profile.name, "active": profile === active]
+            }
+            controls["profiles"] = list
+            return controls
+        case "Solar.newProfile":
+            guard profiles.count < 4 else { throw Failure.profileLimit }
+            guard let raw = params["name"] as? String else { throw Failure.profileName }
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...32).contains(name.unicodeScalars.count),
+                  !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+                  !profiles.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
+                throw Failure.profileName
+            }
+            let profile = ProtectedProfile(id: UUID().uuidString, name: name)
+            profiles.append(profile)
+            active = profile
+        case "Solar.closeProfile", "Solar.selectProfile":
+            guard let id = params["id"] as? String, let index = profiles.firstIndex(where: { $0.id == id }) else {
+                throw Failure.profileUnavailable
+            }
+            if method == "Solar.closeProfile" {
+                guard index != 0 else { throw Failure.profileUnavailable }
+                let closed = profiles.remove(at: index)
+                closed.close()
+                if active === closed {
+                    active = profiles[0]
+                    active.reactivate()
+                }
+            } else if active !== profiles[index] {
+                active = profiles[index]
+                active.reactivate()
+            }
+        default:
+            return try await active.handle(method, params)
+        }
+        return [:]
+    }
+
+    /// The parent serializes requests. Neither page data nor typed text is
+    /// reflected in errors. Respond with exactly one line per request.
+    func reply(to line: String) async -> Data {
+        var id = 0
+        var fallback = Failure.invalidRequest
+        do {
+            guard let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let sequence = request["id"] as? Int, let method = request["method"] as? String else { throw Failure.invalidRequest }
+            id = sequence
+            switch method {
+            case "Solar.tabs", "Solar.newTab", "Solar.closeTab", "Solar.selectTab",
+                 "Solar.newProfile", "Solar.selectProfile", "Solar.closeProfile": fallback = .unknown
+            case "Page.navigate", "Solar.back", "Solar.forward", "Solar.reload": fallback = .navigation
+            case "Page.captureScreenshot": fallback = .snapshot
+            case "Page.getFrameTree", "Runtime.evaluate": fallback = .script
+            case "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent": fallback = .interaction
+            default: throw Failure.invalidRequest
+            }
+            let result = try await handle(method, request["params"] as? [String: Any] ?? [:])
+            fallback = .unknown
+            let response: [String: Any] = ["id": id, "result": result]
+            var data = try JSONSerialization.data(withJSONObject: response)
+            data.append(10)
+            return data
+        } catch {
+            let failure = Failure.classify(error, fallback: fallback)
+            return Data("{\"id\":\(id),\"error\":\"\(failure.rawValue)\"}\n".utf8)
+        }
+    }
+}
+
+/// One off-screen page per tab. Web content has no Tauri bridge, script
 /// message handlers, filesystem grants or access to the helper's input pipe.
 @MainActor
-final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
+private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let id = UUID().uuidString
+    private var blankID = UUID().uuidString
     private let view: WKWebView
     private let window: NSWindow
-    private let world = WKContentWorld.world(name: "SolarProtectedBrowser")
-    private var document: (url: URL, id: String)?
+    private let world: WKContentWorld
+    private var document: (url: URL, id: String, navigation: WKNavigation)?
+    private var documentFailure = Failure.noDocument
     private var pending: (navigation: WKNavigation, completion: CheckedContinuation<Void, Error>)?
-    private let unavailable = NativeFailure.message("Protected browser operation unavailable")
 
-    override init() {
+    var canGoBack: Bool { view.canGoBack }
+    var canGoForward: Bool { view.canGoForward }
+
+    var title: String {
+        guard let host = document?.url.host else { return "New tab" }
+        // Do not expose a page-supplied title, query or path in the tab list.
+        let permitted = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_[]:"
+        guard host.allSatisfy({ permitted.contains($0) }) else { return "Web page" }
+        return String(host.prefix(120))
+    }
+
+    func reactivate() {
+        // Discard any input sent against a frame from a previous selection.
+        document?.id = UUID().uuidString
+        blankID = UUID().uuidString
+    }
+
+    func close() {
+        view.stopLoading()
+        window.contentView = nil
+        window.close()
+    }
+
+    init(store: WKWebsiteDataStore) {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.inactiveSchedulingPolicy = .none
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -27,27 +260,55 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             Object.defineProperty(window, 'Notification', {value: undefined});
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(permissions)
+        // An HTTP resource error on an HTTPS page is evidence of a failed
+        // load, not proof of a policy block. Record one bit in Solar's
+        // isolated world. Never copy a resource address into diagnostics.
+        let isolated = WKContentWorld.world(name: "SolarProtectedBrowser")
+        world = isolated
+        config.userContentController.addUserScript(WKUserScript(source: """
+            globalThis.solarMixedContentFailure = false;
+            if (location.protocol === 'https:') {
+                addEventListener('error', event => {
+                    const e = event.target;
+                    if (!event.isTrusted || !(e instanceof Element)) return;
+                    if (!e.matches('script[src],link[rel~="stylesheet"][href],iframe[src],object[data],embed[src],img[src],video[src],audio[src],source[src]')) return;
+                    try {
+                        const url = new URL(e.getAttribute(e.tagName === 'LINK' ? 'href' :
+                            e.tagName === 'OBJECT' ? 'data' : 'src'), e.baseURI);
+                        if (url.protocol !== 'http:') return;
+                        const host = url.hostname.replace(/[.]$/, '');
+                        if (host === 'localhost' || host.endsWith('.localhost') ||
+                            host === '[::1]' || /^127[.][0-9]+[.][0-9]+[.][0-9]+$/.test(host)) return;
+                        globalThis.solarMixedContentFailure = true;
+                    } catch {}
+                }, true);
+            }
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: isolated))
         let bounds = NSRect(x: 0, y: 0, width: 1280, height: 800)
         window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         view = WKWebView(frame: bounds, configuration: config)
         super.init()
         view.navigationDelegate = self
         view.uiDelegate = self
+        window.isReleasedWhenClosed = false
         window.contentView = view
         window.makeFirstResponder(view)
         // Keep the view attached for layout and snapshots. Never order this
         // window on screen or synthesize events into the user's desktop.
     }
 
-    private func permitted(_ url: URL?) -> Bool {
-        guard let url, let host = url.host, !host.isEmpty else { return false }
-        return (url.scheme == "https" || url.scheme == "http") && url.user == nil && url.password == nil
+    private func restriction(_ url: URL?) -> Failure? {
+        guard let url else { return .invalidURL }
+        guard url.scheme == "https" || url.scheme == "http" else { return .blockedURL }
+        guard let host = url.host, !host.isEmpty else { return .invalidURL }
+        guard url.user == nil && url.password == nil else { return .credentials }
+        return nil
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let frame = action.targetFrame else { return .cancel }
-        guard permitted(action.request.url), !action.shouldPerformDownload else {
-            if frame.isMainFrame { failPending() }
+        if let failure = restriction(action.request.url) ?? (action.shouldPerformDownload ? Failure.download : nil) {
+            if frame.isMainFrame { failPending(failure) }
             return .cancel
         }
         return .allow
@@ -55,9 +316,10 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
-        guard response.canShowMIMEType, permitted(response.response.url),
-              !disposition.lowercased().contains("attachment") else {
-            if response.isForMainFrame { failPending() }
+        let download = disposition.lowercased().contains("attachment")
+        if let failure = restriction(response.response.url) ?? (download ? Failure.download : nil)
+            ?? (response.canShowMIMEType ? nil : Failure.unsupported) {
+            if response.isForMainFrame { failPending(failure) }
             return .cancel
         }
         return .allow
@@ -78,27 +340,46 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         return (.cancelAuthenticationChallenge, nil)
     }
 
-    private func failPending() {
+    private func failPending(_ failure: Failure) {
         let waiting = pending
         pending = nil
-        waiting?.completion.resume(throwing: unavailable)
+        waiting?.completion.resume(throwing: failure)
+    }
+
+    private func requireDocument(_ id: String) throws {
+        guard let document else { throw documentFailure }
+        guard document.id == id else { throw Failure.changed }
+    }
+
+    // pushState and hash changes can replace the path without didCommit.
+    // Never label a preview with a provisional address or change its origin.
+    private func currentAddress(for committed: URL) -> URL {
+        guard let current = view.backForwardList.currentItem?.url,
+              restriction(current) == nil, current.scheme == committed.scheme,
+              current.host == committed.host, current.port == committed.port else { return committed }
+        return current
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-        if !permitted(webView.url) {
+        // The URL can be temporarily absent mid-redirect. The action, response
+        // and commit checks still require a permitted URL before use.
+        if let pending, pending.navigation !== navigation { return }
+        if let url = webView.url, let failure = restriction(url) {
+            failPending(failure)
             webView.stopLoading()
-            failPending()
         }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard let url = webView.url, permitted(url) else {
+        guard let url = webView.url, restriction(url) == nil, let navigation else {
             document = nil
+            documentFailure = restriction(webView.url) ?? .noDocument
+            if pending?.navigation === navigation { failPending(documentFailure) }
             webView.stopLoading()
-            failPending()
             return
         }
-        document = (url, UUID().uuidString)
+        document = (url, UUID().uuidString, navigation)
+        documentFailure = .noDocument
         if let waiting = pending, waiting.navigation === navigation {
             pending = nil
             waiting.completion.resume()
@@ -106,28 +387,71 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if pending?.navigation === navigation { failPending() }
+        if pending?.navigation === navigation { failPending(.classify(error, fallback: .navigation)) }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        document = nil
-        if pending?.navigation === navigation { failPending() }
+        let failure = Failure.classify(error, fallback: .navigation)
+        // A cancelled previous navigation can fail after a new document
+        // committed. It must never invalidate the new page or its frame.
+        if document?.navigation === navigation {
+            document = nil
+            documentFailure = failure
+        }
+        if pending?.navigation === navigation { failPending(failure) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         document = nil
-        failPending()
+        documentFailure = .terminated
+        failPending(.terminated)
     }
 
-    private func navigate(_ url: URL) async throws {
-        guard permitted(url), pending == nil else { throw unavailable }
-        let request = URLRequest(url: url, timeoutInterval: 20)
-        guard let navigation = view.load(request) else { throw unavailable }
-        let timeout = Task { @MainActor [weak self] in
-            try await Task.sleep(for: .seconds(24))
+    private func navigate(_ method: String, _ params: [String: Any]) async throws {
+        guard pending == nil else { throw Failure.changed }
+        let attempt: WKNavigation?
+        var historyItem: WKBackForwardListItem?
+        switch method {
+        case "Page.navigate":
+            guard let raw = params["url"] as? String, let url = URL(string: raw) else { throw Failure.invalidURL }
+            if let failure = restriction(url) { throw failure }
+            attempt = view.load(URLRequest(url: url, timeoutInterval: 20))
+        case "Solar.back", "Solar.forward":
+            let list = view.backForwardList
+            let destination = method == "Solar.back" ? list.backItem : list.forwardItem
+            guard let item = destination else { throw Failure.tabUnavailable }
+            if let failure = restriction(item.url) { throw failure }
+            historyItem = item
+            attempt = view.go(to: item)
+        case "Solar.reload":
+            guard let url = document?.url else { return }
+            if let failure = restriction(url) { throw failure }
+            attempt = view.reload()
+        default:
+            throw Failure.invalidRequest
+        }
+        guard let navigation = attempt else { throw Failure.navigation }
+        let timeout = Task { @MainActor [weak self, historyItem] in
+            // In-page history traversal may finish without a commit callback.
+            // Wait for WebKit's actual history selection, never just a URL
+            // match (multiple entries can represent different page states).
+            if let historyItem {
+                for _ in 0..<20 {
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard let self, let waiting = self.pending, waiting.navigation === navigation else { return }
+                    if !self.view.isLoading, self.view.backForwardList.currentItem === historyItem,
+                       let page = self.document, self.currentAddress(for: page.url) == historyItem.url {
+                        self.pending = nil
+                        self.document?.id = UUID().uuidString
+                        waiting.completion.resume()
+                        return
+                    }
+                }
+            }
+            try await Task.sleep(for: .seconds(historyItem == nil ? 24 : 23))
             guard let self, self.pending?.navigation === navigation else { return }
+            self.failPending(.timeout)
             self.view.stopLoading()
-            self.failPending()
         }
         defer { timeout.cancel() }
         try await withCheckedThrowingContinuation { completion in
@@ -144,88 +468,102 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         return try encode(image, format: format)
     }
 
-    private func encode(_ image: NSImage, format: String) throws -> String {
+    private func encode(_ image: NSImage?, format: String) throws -> String {
         // Normalize Retina snapshots to the coordinates used by the preview.
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1280, pixelsHigh: 800,
                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw unavailable }
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw Failure.snapshot }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
-        image.draw(in: view.bounds)
+        if let image {
+            image.draw(in: view.bounds)
+        } else {
+            context.cgContext.setFillColor(gray: 1, alpha: 1)
+            context.cgContext.fill(view.bounds)
+        }
         NSGraphicsContext.restoreGraphicsState()
         let jpeg = format == "jpeg"
         guard let data = bitmap.representation(using: jpeg ? .jpeg : .png,
-            properties: jpeg ? [.compressionFactor: 0.77] : [:]) else { throw unavailable }
+            properties: jpeg ? [.compressionFactor: 0.77] : [:]) else { throw Failure.snapshot }
         return data.base64EncodedString()
     }
 
-    /// The parent serializes requests. Neither page data nor typed text is
-    /// reflected in errors. Respond with exactly one line per request.
-    func reply(to line: String) async -> Data {
-        var id = 0
-        do {
-            guard let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  let sequence = request["id"] as? Int, let method = request["method"] as? String else { throw unavailable }
-            id = sequence
-            let result = try await handle(method, request["params"] as? [String: Any] ?? [:])
-            let response: [String: Any] = ["id": id, "result": result]
-            var data = try JSONSerialization.data(withJSONObject: response)
-            data.append(10)
-            return data
-        } catch {
-            return Data("{\"id\":\(id),\"error\":\"Protected browser operation failed or was blocked.\"}\n".utf8)
-        }
-    }
-
-    private func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
-        if method == "Page.navigate" {
-            guard let raw = params["url"] as? String, let url = URL(string: raw) else { throw unavailable }
-            try await navigate(url)
+    func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        switch method {
+        case "Page.navigate", "Solar.back", "Solar.forward", "Solar.reload":
+            try await navigate(method, params)
             return [:]
+        case "Page.captureScreenshot":
+            guard let format = params["format"] as? String, ["jpeg", "png"].contains(format) else { throw Failure.invalidRequest }
+            guard let page = document else { return ["data": try encode(nil, format: format)] }
+            let data = try await screenshot(format)
+            try requireDocument(page.id)
+            return ["data": data]
+        default:
+            break
         }
-        guard let page = document else { throw unavailable }
+        guard let page = document else {
+            // A new tab is an empty bitmap, never a navigable about: or file:
+            // URL. Failed first navigations leave the address bar usable.
+            if method == "Page.getFrameTree" {
+                return ["frameTree": ["frame": ["url": "about:blank", "loaderId": blankID]]]
+            }
+            if method.hasPrefix("Input.") {
+                guard params["documentId"] as? String == blankID else { throw Failure.changed }
+                return [:]
+            }
+            throw documentFailure
+        }
         switch method {
         case "Page.getFrameTree":
             // Bind input to the same isolated JS global as the displayed frame,
             // including the race between an input request and a page redirect.
             _ = try await view.callAsyncJavaScript("globalThis.solarDocument = token",
                 arguments: ["token": page.id], in: nil, contentWorld: world)
-            guard page.id == document?.id else { throw unavailable }
-            return ["frameTree": ["frame": ["url": page.url.absoluteString, "loaderId": page.id]]]
-        case "Page.captureScreenshot":
-            guard let format = params["format"] as? String, ["jpeg", "png"].contains(format) else { throw unavailable }
-            let data = try await screenshot(format)
-            guard page.id == document?.id else { throw unavailable }
-            return ["data": data]
+            try requireDocument(page.id)
+            let address = currentAddress(for: page.url)
+            return ["frameTree": ["frame": ["url": address.absoluteString, "loaderId": page.id]]]
         case "Runtime.evaluate":
             // Only Solar's fixed inspection and interaction scripts reach this
             // private pipe. JSON conversion drops unsupported undefined fields.
-            guard let expression = params["expression"] as? String else { throw unavailable }
+            guard let expression = params["expression"] as? String else { throw Failure.invalidRequest }
             let script = "return JSON.stringify((await (\(expression))) ?? null)"
             guard let json = try await view.callAsyncJavaScript(script, in: nil, contentWorld: world) as? String else {
-                throw unavailable
+                throw Failure.script
             }
+            try requireDocument(page.id)
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
             return ["result": ["value": value]]
         case "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent":
-            guard params["documentId"] as? String == page.id else { throw unavailable }
-            _ = try await view.callAsyncJavaScript(Self.interact,
+            guard params["documentId"] as? String == page.id else { throw Failure.changed }
+            let result = try await view.callAsyncJavaScript(Self.interact,
                 arguments: ["method": method, "event": params], in: nil, contentWorld: world)
+            if let reason = result as? String {
+                switch reason {
+                case "document_changed": throw Failure.changed
+                case "embedded_frame": throw Failure.frame
+                case "field_readonly": throw Failure.readOnly
+                default: throw Failure.interaction
+                }
+            }
+            guard (result as? Bool) == true else { throw Failure.interaction }
             return [:]
         default:
-            throw unavailable
+            throw Failure.invalidRequest
         }
     }
 
     // Use isolated DOM events on the off-screen page. Nothing is posted to
     // AppKit or the system keyboard, and text is always a data argument.
     private static let interact = """
-        if (event.documentId !== globalThis.solarDocument) throw Error();
+        if (event.documentId !== globalThis.solarDocument) return 'document_changed';
         const {x,y,type,key,modifiers} = event;
         if (method === 'Input.dispatchMouseEvent') {
             const target = document.elementFromPoint(x, y);
-            if (!target || target.tagName === 'IFRAME') throw Error();
+            if (!target) return 'interaction_unavailable';
+            if (target.tagName === 'IFRAME') return 'embedded_frame';
+            if (type !== 'mouseWheel' && target.matches(':disabled')) return 'field_readonly';
             if (type === 'mouseWheel') {
                 for (let e = target; e; e = e.parentElement) {
                     if (e.scrollHeight > e.clientHeight && /auto|scroll/.test(getComputedStyle(e).overflowY)) {
@@ -243,14 +581,14 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             return true;
         }
         const e = document.activeElement;
-        if (!e || e.tagName === 'IFRAME') throw Error();
+        if (!e) return 'interaction_unavailable';
+        if (e.tagName === 'IFRAME') return 'embedded_frame';
         const field = e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement;
         function edit(text, operation) {
+            if (field && (e.readOnly || e.disabled)) return 'field_readonly';
             if (!field || e.selectionStart === null) {
-                if (!document.execCommand(operation, false, text)) throw Error();
-                return;
+                return document.execCommand(operation, false, text) || 'interaction_unavailable';
             }
-            if (e.readOnly || e.disabled) throw Error();
             let start = e.selectionStart, end = e.selectionEnd;
             if (start === end) {
                 if (operation === 'delete') start = Math.max(0,start-1);
@@ -259,13 +597,13 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             const inputType = operation === 'delete' ? 'deleteContentBackward' :
                 operation === 'forwardDelete' ? 'deleteContentForward' : 'insertText';
             const options = {inputType, data:text, bubbles:true, composed:true};
-            if (!e.dispatchEvent(new InputEvent('beforeinput', {...options,cancelable:true}))) return;
+            if (!e.dispatchEvent(new InputEvent('beforeinput', {...options,cancelable:true}))) return true;
             e.setRangeText(text, start, end, 'end');
             e.dispatchEvent(new InputEvent('input', options));
+            return true;
         }
         if (method === 'Input.insertText') {
-            edit(event.text, 'insertText');
-            return true;
+            return edit(event.text, 'insertText');
         }
         const up = type === 'keyUp', shiftKey = !!(modifiers & 8);
         const keyboard = new KeyboardEvent(up ? 'keyup' : 'keydown', {key, bubbles:true, cancelable:true,
@@ -277,12 +615,12 @@ final class ProtectedBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             const i = focusable.indexOf(e), n = focusable.length;
             if (n) focusable[(i + (shiftKey ? -1 : 1) + n) % n].focus();
         } else if (key === 'Enter') {
-            if (e instanceof HTMLTextAreaElement) edit(String.fromCharCode(10), 'insertText');
+            if (e instanceof HTMLTextAreaElement) return edit(String.fromCharCode(10), 'insertText');
             else if (e.isContentEditable) document.execCommand('insertParagraph');
             else if (e instanceof HTMLInputElement) e.form?.requestSubmit();
             else e.click?.();
         } else if (key === 'Backspace' || key === 'Delete') {
-            if (field || e.isContentEditable) edit('', key === 'Backspace' ? 'delete' : 'forwardDelete');
+            if (field || e.isContentEditable) return edit('', key === 'Backspace' ? 'delete' : 'forwardDelete');
         } else if (key === 'a' || key === 'A') {
             if (field) e.select();
             else document.execCommand('selectAll');

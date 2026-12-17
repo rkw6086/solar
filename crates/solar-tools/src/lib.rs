@@ -6,7 +6,10 @@
 //! automation are separate external authority boundaries.
 
 mod browser;
-pub use browser::{BrowserFrame, BrowserInput, BrowserReservation, BrowserTakeover};
+pub use browser::{
+    BrowserFrame, BrowserInput, BrowserReservation, BrowserTakeover, MixedContentReview,
+    browser_failure_kind,
+};
 mod files;
 mod home_import;
 mod mcp;
@@ -99,6 +102,8 @@ pub struct ToolProgress {
 pub struct ToolOutput {
     pub content: String,
     pub images: Vec<ToolImage>,
+    /// Host-only consent request. No page content is returned until resolved.
+    pub browser_review: Option<MixedContentReview>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +116,7 @@ impl ToolOutput {
     pub fn text(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
-            images: Vec::new(),
+            ..Self::default()
         }
     }
 

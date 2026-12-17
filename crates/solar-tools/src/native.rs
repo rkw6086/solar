@@ -238,6 +238,7 @@ impl NativeBridge {
                 .map_err(|_| "Invalid native image")?;
             result.as_object_mut().map(|object| object.remove("image"));
             return Ok(ToolOutput {
+                browser_review: None,
                 content: result.to_string(),
                 images: vec![crate::ToolImage {
                     data,

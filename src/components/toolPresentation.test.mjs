@@ -423,3 +423,28 @@ test("protected shell cards show references and status without showing output, d
   assert.ok(!JSON.stringify(card).includes("synthetic-private-output"));
   assert.match(presentTool(message("shell_run", args, "That vault reference is unavailable for this Sprite.", "failed")).failure, /Sprite grants/);
 });
+
+test("browser failures use a fixed reason and never repeat raw renderer details", () => {
+  for (const [error, reason] of [
+    ["Browser [navigation_dns] secret", /resolve/],
+    ["Browser [navigation_certificate] secret", /certificate/],
+    ["Browser [blocked_download] secret", /blocked a file download/],
+    ["Protected browser operation failed or was blocked.", /unknown reason/],
+  ]) {
+    const { failure } = presentTool(message("browser_open", {}, error, "failed"));
+    assert.match(failure, reason);
+    assert.doesNotMatch(failure, /secret/);
+  }
+});
+
+test("mixed content review distinguishes references from failed loads and only shows the host", () => {
+  for (const failed of [true, false]) {
+    const card = presentApproval("browser_mixed_content", {
+      url: "https://secret:secret@example.test:8443/private?secret#secret", failed,
+    });
+    assert.equal(card.title, "Mixed content on example.test:8443");
+    assert.match(card.summary, failed ? /failed to load/ : /references/);
+    assert.match(card.summary, /protections stay on/);
+    assert.doesNotMatch(JSON.stringify(card), /secret|private|blocked/);
+  }
+});

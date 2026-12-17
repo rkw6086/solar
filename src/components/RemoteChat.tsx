@@ -1,7 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, ArrowUp, Check, ChevronDown, FileText, GitCompareArrows, History, LoaderCircle, Paperclip, ShieldCheck, Square, X } from "lucide-react";
-import { api } from "../api";
+import { ArrowLeft, ArrowUp, Check, ChevronDown, FileText, GitCompareArrows, Globe, History, LoaderCircle, Paperclip, ShieldCheck, Square, X } from "lucide-react";
+import { api, native } from "../api";
 import { activeTask, errorText } from "../types";
 import type { ChatAttachment, Conversation, Message, SendMessageReceipt, Task, ThreadTask } from "../types";
 import { Planet } from "./Planet";
@@ -20,6 +22,7 @@ import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import { ContainerSettingsButton } from "./ContainerSpriteSettings";
+import { BrowserTakeover } from "./BrowserTakeover";
 import { TerminalButton } from "./TerminalButton";
 import "./remoteSprites.css";
 
@@ -47,6 +50,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
 }) {
   const [desktopThread, setSelectedThread] = useState(initialThreadId);
   const selectedThread = mobile ? mobile.threadId : desktopThread;
+  const [browserSlot, setBrowserSlot] = useState<HTMLSpanElement | null>(null);
   const [goalSlot, setGoalSlot] = useState<HTMLDivElement | null>(null);
   const [checklist, setChecklist] = useState<{
     threadId?: string; items: ThreadTask[]; itemsJson: string; truncated?: boolean; terminalEnabled?: boolean;
@@ -109,6 +113,8 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>{sprite.container ? "Docker" : "Remote"}</span>
       <ContainerSettingsButton sprite={sprite} mobile={!!mobile} />
+      {!isTeam && !sprite.container && sprite.hostId && native && getCurrentWindow().label === "main" &&
+        <span className="remote-browser-slot" ref={setBrowserSlot} />}
       {!isTeam && sprite.hostId && <TerminalButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
         spriteId={sprite.spriteId} name={sprite.name} hostId={sprite.hostId} hostName={sprite.hostName} relayName={sprite.relayName}
         enabled={checklist?.threadId === selectedThread && checklist?.terminalEnabled === true}
@@ -138,17 +144,18 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       onOpen={row => closePicker(() => selectThread(row.mainThread ? undefined : row.id))} />}
     <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread}
       enterToSend={mobile?.enterToSend ?? true} mobile={!!mobile} relayOffline={mobile?.relayOnline === false}
-      onThreadState={updateThreadState} />
+      browserSlot={browserSlot} onThreadState={updateThreadState} />
   </section>;
 }
 
-function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, onThreadState }: {
+function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, browserSlot, onThreadState }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   requestedThread?: string;
   enterToSend: boolean;
   mobile: boolean;
   relayOffline: boolean;
+  browserSlot: HTMLSpanElement | null;
   onThreadState: (threadId: string | undefined, snapshot: RemoteHistory) => void;
 }) {
   const [snapshot, setSnapshot] = useState<RemoteHistory>();
@@ -196,6 +203,16 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   useRemoteChatPresence(sprite.hostId, currentId);
   const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.spriteId)) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
+  const browserEnabled = !!browserSlot && !isTeam && !sprite.container && snapshot?.browserEnabled === true;
+  const canTakeOver = browserEnabled && sprite.online && !relayOffline;
+  const [browser, setBrowser] = useState<{ approvalId?: string }>();
+  const closeBrowser = useMobileDialogHistory(!!browser && mobile, () => setBrowser(undefined));
+  const handoff = (id?: string) => approvals.find(item => item.tool === "browser_handoff"
+    && item.spriteId === sprite.spriteId && (!id || item.id === id));
+  const controlling = canTakeOver && browser && (!browser.approvalId || handoff(browser.approvalId));
+  useEffect(() => {
+    if (browser && !controlling) closeBrowser();
+  }, [browser, controlling, closeBrowser]);
   useThreadRead({ ...target, conversationId: snapshot?.conversationId, messages: snapshot?.messages, tasks, approvals, pane });
   const activeRuns = tasks.filter(activeTask);
   const queuedCount = activeRuns.filter(task => task.status === "queued").length;
@@ -410,6 +427,14 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }, [mobile, sprite.online, target]);
 
   return <>
+    {browserEnabled && createPortal(<button type="button" className="icon-button browser-view-button"
+      title={`Open ${sprite.name}’s browser`} aria-label={`Open ${sprite.name}’s browser`} aria-haspopup="dialog"
+      disabled={!canTakeOver || working} onClick={() => setBrowser({ approvalId: handoff()?.id })}>
+      <Globe size={17} />
+    </button>, browserSlot)}
+    {controlling && browser && <BrowserTakeover {...target} hostName={[sprite.hostName, sprite.relayName].filter(Boolean).join(" · ")} mobile={mobile} name={sprite.name} approvalId={browser.approvalId}
+      onClose={() => closeBrowser()} onDone={browser.approvalId ? () => void act(() =>
+        api("relay_remote_approval", { ...target, approvalId: browser.approvalId, allow: true })) : undefined} />}
     {nextBefore && <div className="remote-history-control">
       <button type="button" className="button button-quiet button-small" disabled={readingEarlier || !sprite.online} onClick={() => void loadEarlier()}>
         {readingEarlier ? "Loading…" : "Load earlier messages"}
@@ -462,13 +487,19 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
           <div className="approval-title"><ShieldCheck size={17} /><strong>{ownerName(approval.spriteId)} {approval.tool === "browser_handoff" ?
             "needs your help in the browser" : "would like permission"}</strong></div>
           <ToolApprovalDetails name={approval.tool} args={approval.arguments} />
-          {approval.tool === "browser_handoff" && <p className="connection-hint">Open this chat in Solar on the Sprite’s computer to take over.</p>}
+          {approval.tool === "browser_handoff" && !browserEnabled && <p className="browser-instruction">
+            Open this chat in Solar on the Sprite’s computer to take over.
+            {!isTeam && !sprite.container && " To allow remote control, enable browser access in the Sprite’s Relay sharing settings on that computer."}
+          </p>}
           <div className="button-row">
             <button type="button" className="button button-quiet" disabled={working || !sprite.online}
               onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: false }))}>Decline</button>
-            {approval.tool !== "browser_handoff" && <button type="button" className="button button-primary" disabled={working || !sprite.online}
+            {approval.tool === "browser_handoff" ? browserEnabled && approval.spriteId === sprite.spriteId &&
+              <button type="button" className="button button-primary" aria-haspopup="dialog" disabled={working || !canTakeOver}
+                onClick={() => setBrowser({ approvalId: approval.id })}><Globe size={15} /> Take over</button> :
+              <button type="button" className="button button-primary" disabled={working || !sprite.online}
               onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: true }))}>
-              <Check size={14} /> Allow once
+              <Check size={14} /> {approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
             </button>}
           </div>
         </div>)}

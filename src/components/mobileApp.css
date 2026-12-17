@@ -152,8 +152,10 @@
 .mobile-companion .chat-header .icon-button, .mobile-companion .chat-threads-button, .mobile-companion .send-button, .mobile-companion .stop-button, .mobile-companion .composer-tool { min-width: 44px; min-height: 44px; }
 .mobile-companion .chat-header > .remote-sprite-badge, .mobile-companion .chat-threads-button span { display: none; }
 @media (max-width: 480px) {
-  .mobile-companion .chat-header:has(.terminal-button) .chat-team-avatar { display: none; }
+  .mobile-companion .chat-header:has(.terminal-button, .browser-view-button) .chat-team-avatar { display: none; }
 }
+.mobile-companion .chat-header:has(.terminal-button):has(.browser-view-button) { gap: 3px; padding-inline: 4px; }
+.mobile-companion .chat-header:has(.terminal-button):has(.browser-view-button) .chat-team-avatar { display: none; }
 .mobile-companion .remote-history-control { padding: 5px var(--mobile-gutter); }
 .mobile-companion .thread-browser input[type="search"] { min-height: 44px; font-size: 16px; }
 .mobile-companion .chat-messages { padding: 15px var(--mobile-gutter) 9px; overscroll-behavior: contain; }

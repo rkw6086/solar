@@ -599,7 +599,7 @@ export function Chat({
                   })
                 }
               >
-                <Check size={14} /> Allow once
+                <Check size={14} /> {approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
               </button>}
             </div>
           </div>

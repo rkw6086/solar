@@ -822,6 +822,7 @@ export async function api<T = void>(
       return await invoke<T>(command, args);
     } catch (error) {
       if (command.startsWith("browser_") || command === "local_terminal" || command === "relay_remote_terminal" ||
+        command === "relay_remote_browser" || command === "relay_browser_access" || command === "relay_set_browser_access" ||
         command === "relay_terminal_access" || command === "relay_set_terminal_access") throw error;
       const sensitive = command.endsWith("_vault_secret") || command === "list_vault_secrets"
         || command.endsWith("_sprite_settings") || command.startsWith("kubernetes_");

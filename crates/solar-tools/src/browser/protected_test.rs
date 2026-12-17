@@ -188,6 +188,9 @@ async fn protected_browser_keeps_file_boundaries() {
             .await
             .expect_err("Unsafe navigation succeeded");
         assert!(!err.contains("fixture-private-file"));
+        if url.ends_with("/attachment") {
+            assert_eq!(err, super::failure("blocked_download"));
+        }
         // Reject a crash or broken transport masquerading as a blocked navigation.
         let restored = broker
             .execute("browser_open", json!({"url":origin}), &ctx)

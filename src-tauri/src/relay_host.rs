@@ -88,9 +88,10 @@ impl RelayHost {
         }
     }
 
-    pub(crate) fn retain_terminal_peers(&self, peers: &[String]) {
+    pub(crate) fn retain_control_peers(&self, peers: &[String]) {
         if let Some((relay, _)) = &self.connection {
             self.engine.terminals.retain_peers(relay, peers);
+            self.engine.remote_browser.retain_peers(relay, peers);
         }
     }
 
@@ -103,7 +104,7 @@ impl RelayHost {
     }
 
     /// The mailbox pump validates the current roster and opens the authenticated
-    /// envelope before dispatch, and journals its encrypted reply before ACK.
+    /// envelope before dispatch. Live terminal and browser traffic skips journals.
     pub(crate) async fn handle(
         &self,
         relay: &Relay,
@@ -181,23 +182,66 @@ impl RelayHost {
                     return Err("This Sprite is unavailable on this Relay.".into());
                 }
                 let sprite = self.engine.orbit(&sprite_id)?;
-                let mut reply = self
-                    .handle_target(
-                        Target {
-                            sprite: &sprite,
-                            team: None,
-                        },
-                        sender,
+                let target = Target {
+                    sprite: &sprite,
+                    team: None,
+                };
+                let browser_peer = || crate::relay_browser::Peer {
+                    relay: relay.audience.clone(),
+                    host: host.id.clone(),
+                    device: sender.id.clone(),
+                    sprite: sprite_id.clone(),
+                };
+                let (_, legacy) = self.connection.as_ref().ok_or("No Relay connection.")?;
+                if let Payload::Browser { expires_at, action } = *payload {
+                    if let solar_relay_protocol::BrowserAction::Open {
+                        approval_id: Some(id),
+                    } = &action
+                        && !self.pending_handoff(target, id)?
+                    {
+                        return Err("That approval is not a browser handoff.".into());
+                    }
+                    let reply = self
+                        .engine
+                        .remote_browser_action(
+                            &browser_peer(),
+                            *legacy,
+                            request_id,
+                            expires_at,
+                            action,
+                        )
+                        .await?;
+                    return Ok(Some(Payload::BrowserResult {
+                        request_id: request_id.to_owned(),
+                        reply,
+                    }));
+                }
+                if let Payload::Approval {
+                    approval_id,
+                    allow: true,
+                } = payload.as_ref()
+                    && self.pending_handoff(target, approval_id)?
+                {
+                    self.engine
+                        .approve_remote_browser(&browser_peer(), *legacy, approval_id)?;
+                    return Ok(Some(state(
+                        target,
                         request_id,
-                        *payload,
-                        journal,
-                    )
+                        json!({
+                            "kind":"approvalResolved","spriteId":sprite_id,"approvalId":approval_id,
+                        }),
+                    )));
+                }
+                let mut reply = self
+                    .handle_target(target, sender, request_id, *payload, journal)
                     .await?;
                 if let Some(Payload::State { details, .. }) = &mut reply
                     && details["kind"] == "status"
                 {
                     details["terminalEnabled"] =
                         json!(scope.permits_terminal(&sprite_id, &host.id));
+                    details["browserEnabled"] =
+                        json!(!self.engine.headless && scope.permits_browser(&sprite_id, &host.id));
                 }
                 Ok(reply)
             }
@@ -208,6 +252,7 @@ impl RelayHost {
                         | Payload::RoutineThreads { .. }
                         | Payload::ProjectDiff { .. }
                         | Payload::Terminal { .. }
+                        | Payload::Browser { .. }
                 ) {
                     return Err("Open the shared Sprite to view its resources.".into());
                 }
@@ -920,7 +965,7 @@ impl RelayHost {
         Ok(task)
     }
 
-    fn approve(&self, target: Target<'_>, approval_id: &str, allow: bool) -> Result<(), String> {
+    fn pending_handoff(&self, target: Target<'_>, approval_id: &str) -> Result<bool, String> {
         validate_id(approval_id)?;
         let (task_id, handoff) = self
             .engine
@@ -933,6 +978,11 @@ impl RelayHost {
             .map(|approval| (approval.task_id.clone(), approval.tool == "browser_handoff"))
             .ok_or("That approval does not belong to this chat or is no longer pending.")?;
         self.selected_task(target, &task_id)?;
+        Ok(handoff)
+    }
+
+    fn approve(&self, target: Target<'_>, approval_id: &str, allow: bool) -> Result<(), String> {
+        let handoff = self.pending_handoff(target, approval_id)?;
         // Older clients may display a generic Allow button. They cannot
         // complete a takeover of the host's local browser on the user's behalf.
         if allow && handoff {

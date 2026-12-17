@@ -37,6 +37,7 @@ pub(crate) async fn verify_pairing_mailboxes(
     client: Relay,
     trust: Trust,
     host: RelayHost,
+    engine: &Arc<Engine>,
     expected_sprite: &str,
 ) {
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
@@ -138,6 +139,10 @@ pub(crate) async fn verify_pairing_mailboxes(
         assert!(owner.sprites().iter().any(|sprite| {
             sprite.host_id == viewer_id && sprite.sprite_id == "assistant" && sprite.online
         }));
+        if std::env::var_os("SOLAR_BROWSER_EXECUTABLE").is_some() {
+            stage.set("encrypted manual browser and lease revocation");
+            verify_remote_browser(&viewer, &owner_peer, expected_sprite, engine).await;
+        }
         stage.set("correlated history and thread requests");
         let (status, threads) = tokio::try_join!(
             sprite_call(
@@ -496,4 +501,183 @@ pub(crate) async fn verify_pairing_mailboxes(
         );
     }
     viewer_engine.shutdown_for_exit().await;
+}
+
+// Only run with the explicitly selected fixture browser. The receipt assertion
+// above covers all of these exchanges on the actual authenticated mailbox.
+async fn verify_remote_browser(
+    viewer: &Session,
+    host: &solar_relay_protocol::PublicDevice,
+    sprite: &str,
+    engine: &Arc<Engine>,
+) {
+    use crate::relay_sharing::set_browser_access;
+    use serde_json::json;
+    use solar_relay_protocol::BrowserAction;
+
+    let relay = &viewer.connection.relay.audience;
+    let permission =
+        |enabled| set_browser_access(engine, relay, true, &host.id, sprite, enabled).unwrap();
+    let send = |action| {
+        sprite_call(
+            viewer,
+            host,
+            sprite,
+            Payload::Browser {
+                action,
+                expires_at: chrono::Utc::now().timestamp() + 30,
+            },
+        )
+    };
+    let open = BrowserAction::Open { approval_id: None };
+    assert!(send(open.clone()).await.is_err());
+    permission(true);
+    let status = sprite_call(
+        viewer,
+        host,
+        sprite,
+        Payload::Status {
+            conversation_id: None,
+            before: None,
+            limit: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    let history = super::state_details::<super::RemoteHistory>(status, "status").unwrap();
+    assert!(history.browser_enabled && !history.terminal_enabled);
+    let Payload::BrowserResult { reply, .. } = send(open.clone()).await.unwrap() else {
+        panic!("no browser frame")
+    };
+    let lease = reply.0["lease"].as_str().unwrap().to_owned();
+    let document = reply.0["frame"]["documentId"].as_str().unwrap().to_owned();
+    assert!(
+        reply.0["frame"]["jpeg"]
+            .as_str()
+            .is_some_and(|jpeg| !jpeg.is_empty())
+    );
+    assert!(send(open.clone()).await.is_err());
+    let input = |sequence, document_id: String| BrowserAction::Input {
+        lease: lease.clone(),
+        sequence,
+        document_id,
+        event: json!({"kind":"newTab"}),
+    };
+    assert!(send(input(2, document.clone())).await.is_err());
+    let error = send(input(1, "outdated".into())).await.unwrap_err();
+    assert_eq!(
+        solar_tools::browser_failure_kind(&error),
+        Some("document_changed")
+    );
+    let new_tab = input(2, document);
+    send(new_tab.clone()).await.unwrap();
+    assert!(send(new_tab).await.is_err());
+    let frame = BrowserAction::Frame {
+        lease: lease.clone(),
+    };
+    let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
+        panic!("browser refresh failed")
+    };
+    assert_eq!(reply.0["tabs"].as_array().unwrap().len(), 2);
+    let input = |sequence, event| BrowserAction::Input {
+        lease: lease.clone(),
+        sequence,
+        event,
+        document_id: reply.0["documentId"].as_str().unwrap().into(),
+    };
+    let refusal = send(input(
+        3,
+        json!({"kind":"navigate","url":"file:///private-fixture"}),
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(
+        solar_tools::browser_failure_kind(&refusal),
+        Some("invalid_url")
+    );
+    send(input(4, json!({"kind":"newProfile","name":"Review"})))
+        .await
+        .unwrap();
+    let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
+        panic!("browser profile unavailable")
+    };
+    assert_eq!(reply.0["profiles"].as_array().unwrap().len(), 2);
+    assert_eq!(reply.0["tabs"].as_array().unwrap().len(), 1);
+    send(BrowserAction::Release { lease }).await.unwrap();
+    assert!(send(frame).await.is_err());
+
+    // A handoff cannot be approved from a different peer, before release,
+    // or by a device that never took over the pending request.
+    let thread = engine.open_main_thread(sprite).unwrap();
+    let task = engine
+        .relay_thread_tasks(sprite, &thread.id)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let approval = Approval {
+        id: "browser-handoff".into(),
+        sprite_id: sprite.into(),
+        task_id: task.id,
+        arguments: json!({}),
+        tool: "browser_handoff".into(),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    engine
+        .approvals
+        .lock()
+        .unwrap()
+        .insert(approval.id.clone(), (approval.clone(), tx));
+    let peer = crate::relay_browser::Peer {
+        relay: relay.clone(),
+        host: host.id.clone(),
+        device: viewer.connection.relay.identity.public().id.clone(),
+        sprite: sprite.into(),
+    };
+    let other = crate::relay_browser::Peer {
+        device: "other".into(),
+        ..peer.clone()
+    };
+    let confirm = |device| engine.approve_remote_browser(device, true, &approval.id);
+    let Payload::BrowserResult { reply, .. } = send(BrowserAction::Open {
+        approval_id: Some(approval.id.clone()),
+    })
+    .await
+    .unwrap() else {
+        panic!("handoff unavailable")
+    };
+    let lease = reply.0["lease"].as_str().unwrap().to_owned();
+    let now = chrono::Utc::now().timestamp();
+    let release = BrowserAction::Release { lease };
+    assert!(
+        engine
+            .remote_browser_action(&other, true, "foreign", now + 10, release.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        engine
+            .remote_browser_action(&peer, true, "stale", now - 1, release.clone())
+            .await
+            .is_err()
+    );
+    assert!(confirm(&peer).is_err());
+    send(release).await.unwrap();
+    assert!(confirm(&other).is_err());
+    confirm(&peer).unwrap();
+    assert!(rx.await.unwrap());
+    assert!(confirm(&peer).is_err());
+
+    let Payload::BrowserResult { reply, .. } = send(open).await.unwrap() else {
+        panic!("second lease unavailable")
+    };
+    permission(false);
+    permission(true);
+    assert!(
+        send(BrowserAction::Frame {
+            lease: reply.0["lease"].as_str().unwrap().to_owned()
+        })
+        .await
+        .is_err()
+    );
+    permission(false);
 }

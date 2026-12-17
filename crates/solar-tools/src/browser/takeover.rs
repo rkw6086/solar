@@ -1,6 +1,9 @@
 //! A desktop user can drive an existing Chrome tab without sending screenshots
 //! or input through the tool transcript. No arbitrary CDP calls cross the IPC.
-use super::{BrowserManager, BrowserReservation, BrowserSession, HEIGHT, IN_USE, NO_PAGE, WIDTH};
+use super::{
+    BrowserManager, BrowserReservation, BrowserSession, HEIGHT, IN_USE, NO_PAGE, WIDTH,
+    browser_failure_kind, failure,
+};
 use crate::ToolBroker;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,7 +12,6 @@ use tokio::time::{Instant, timeout};
 
 const INACTIVE: Duration = Duration::from_secs(90);
 const EXPIRED: &str = "Browser control ended. Reopen the browser to continue.";
-const CHANGED: &str = "The page changed. Check the new page before entering more information.";
 const OFFLINE: &str = "The browser stopped responding. Reopen the page to continue.";
 
 #[derive(Serialize)]
@@ -18,6 +20,11 @@ pub struct BrowserFrame {
     jpeg: String,
     document_id: String,
     origin: String,
+    url: String,
+    engine: &'static str,
+    ephemeral: bool,
+    #[serde(flatten)]
+    controls: super::navigation::Controls,
     width: u32,
     height: u32,
 }
@@ -28,6 +35,20 @@ pub struct BrowserTakeover {
     frame: BrowserFrame,
 }
 
+impl BrowserTakeover {
+    pub fn into_parts(self) -> (String, BrowserFrame) {
+        (self.lease, self.frame)
+    }
+}
+
+fn preview_error(error: String) -> String {
+    if browser_failure_kind(&error).is_some() {
+        error
+    } else {
+        OFFLINE.into()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
@@ -36,6 +57,28 @@ pub struct BrowserTakeover {
     deny_unknown_fields
 )]
 pub enum BrowserInput {
+    Navigate {
+        url: String,
+    },
+    NewTab,
+    NewProfile {
+        name: String,
+    },
+    SelectProfile {
+        id: String,
+    },
+    CloseProfile {
+        id: String,
+    },
+    SelectTab {
+        id: String,
+    },
+    CloseTab {
+        id: String,
+    },
+    Reload,
+    Back,
+    Forward,
     Click {
         x: u32,
         y: u32,
@@ -84,7 +127,7 @@ impl BrowserManager {
         Ok(())
     }
 
-    fn check_session(&self, session: &BrowserSession) -> Result<(), String> {
+    pub(super) fn check_session(&self, session: &BrowserSession) -> Result<(), String> {
         if self.generation.load(Ordering::SeqCst) != session.generation {
             Err(EXPIRED.into())
         } else {
@@ -102,6 +145,23 @@ impl ToolBroker {
         self.browser.in_use(None).await
     }
 
+    /// A person can start from an empty tab even before the Sprite uses a
+    /// browser tool. Existing handoffs must keep their current session.
+    pub async fn open_browser_for_user(
+        &self,
+        context: &crate::ToolContext,
+    ) -> Result<BrowserTakeover, String> {
+        let sprite = &context.sprite_id;
+        if !context.allow_host_execution || context.cancellation.is_cancelled() {
+            return Err(NO_PAGE.into());
+        }
+        if self.browser.existing(sprite).await.is_err() {
+            drop(self.browser.prepare(context, true).await?);
+        }
+        self.browser_take_over_scoped(sprite, super::protected_webkit(context))
+            .await
+    }
+
     pub async fn browser_take_over(&self, sprite: &str) -> Result<BrowserTakeover, String> {
         self.browser_take_over_scoped(sprite, false).await
     }
@@ -113,6 +173,9 @@ impl ToolBroker {
     ) -> Result<BrowserTakeover, String> {
         let mut slot = self.browser.existing(sprite).await?;
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
+        if session.pending.is_some() {
+            return Err(failure("mixed_pending"));
+        }
         if cfg!(target_os = "macos") && protected && !session.session_id.is_empty() {
             return Err(
                 "File access changed. Ask the Sprite to reopen this page in its protected browser."
@@ -156,23 +219,44 @@ impl ToolBroker {
         let mut slot = self.browser.existing(sprite).await?;
         self.browser.renew(sprite, lease).await?;
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
-        let messages = event.commands()?;
-        timeout(Duration::from_secs(5), async {
+        let control = matches!(
+            &event,
+            BrowserInput::Navigate { .. }
+                | BrowserInput::Back
+                | BrowserInput::Forward
+                | BrowserInput::Reload
+                | BrowserInput::SelectTab { .. }
+                | BrowserInput::CloseTab { .. }
+                | BrowserInput::NewTab
+                | BrowserInput::NewProfile { .. }
+                | BrowserInput::SelectProfile { .. }
+                | BrowserInput::CloseProfile { .. }
+        );
+        timeout(Duration::from_secs(if control { 29 } else { 5 }), async {
             if session.document().await?.0 != document_id {
-                return Err(CHANGED.to_owned());
+                return Err(failure("document_changed"));
             }
             self.browser.check_session(session)?;
-            for (method, mut params) in messages {
+            if control {
+                return session.control(event).await;
+            }
+            for (method, mut params) in event.commands()? {
                 if cfg!(target_os = "macos") && session.session_id.is_empty() {
                     // Check again in WebKit before delivering each input event.
                     params["documentId"] = json!(document_id);
                 }
-                session.call(method, params).await.map_err(|_| OFFLINE)?;
+                session.call(method, params).await.map_err(preview_error)?;
             }
             Ok(())
         })
         .await
-        .map_err(|_| OFFLINE)?
+        .map_err(|_| {
+            if control {
+                failure("navigation_timeout")
+            } else {
+                OFFLINE.to_owned()
+            }
+        })?
     }
 
     pub async fn browser_release(&self, sprite: &str, lease: &str) {
@@ -189,22 +273,32 @@ impl ToolBroker {
 impl BrowserSession {
     // Read the top-level URL from Chrome itself. A site can neither supply its
     // own origin label nor inject credentials or query strings into that label.
-    pub(super) async fn document(&mut self) -> Result<(String, String), String> {
+    pub(super) async fn document(&mut self) -> Result<(String, String, String), String> {
         let tree = self
             .call("Page.getFrameTree", json!({}))
             .await
-            .map_err(|_| OFFLINE)?;
+            .map_err(preview_error)?;
         let frame = &tree["frameTree"]["frame"];
-        let url = frame["url"]
-            .as_str()
-            .and_then(|s| url::Url::parse(s).ok())
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .ok_or("Open a web page before taking over the browser.")?;
+        let raw = frame["url"].as_str().ok_or(OFFLINE)?;
+        let (origin, address) = if raw == "about:blank" {
+            ("null".into(), raw.to_owned())
+        } else {
+            let mut url = crate::http_url(raw).map_err(|_| failure("blocked_url"))?;
+            url.set_query(None);
+            url.set_fragment(None);
+            let origin = url.origin().ascii_serialization();
+            let address = if url.as_str().len() <= 8192 {
+                url.to_string()
+            } else {
+                origin.clone()
+            };
+            (origin, address)
+        };
         let id = frame["loaderId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or(OFFLINE)?;
-        Ok((id.to_owned(), url.origin().ascii_serialization()))
+        Ok((id.to_owned(), origin, address))
     }
 
     async fn frame(&mut self) -> Result<BrowserFrame, String> {
@@ -212,6 +306,7 @@ impl BrowserSession {
             // Don't label an image with the wrong site's address during redirects.
             for _ in 0..3 {
                 let before = self.document().await?;
+                let controls = self.controls().await?;
                 let mut result = self
                     .call(
                         "Page.captureScreenshot",
@@ -220,7 +315,7 @@ impl BrowserSession {
                         }),
                     )
                     .await
-                    .map_err(|_| OFFLINE)?;
+                    .map_err(preview_error)?;
                 if before != self.document().await? {
                     continue;
                 }
@@ -234,11 +329,19 @@ impl BrowserSession {
                     jpeg,
                     document_id: before.0,
                     origin: before.1,
+                    url: before.2,
+                    engine: if self.session_id.is_empty() {
+                        "webkit"
+                    } else {
+                        "chrome"
+                    },
+                    ephemeral: cfg!(target_os = "linux") || self.session_id.is_empty(),
+                    controls,
                     width: WIDTH,
                     height: HEIGHT,
                 });
             }
-            Err(CHANGED.into())
+            Err(failure("document_changed"))
         })
         .await
         .map_err(|_| OFFLINE)?
@@ -358,6 +461,226 @@ mod tests {
 
     // Exercise the public tool path, including executable discovery, without a
     // provider, an external site, shared profile or desktop display.
+    async fn control(
+        broker: &ToolBroker,
+        id: &str,
+        lease: &str,
+        frame: &BrowserFrame,
+        event: BrowserInput,
+    ) -> BrowserFrame {
+        broker
+            .browser_input(id, lease, &frame.document_id, event)
+            .await
+            .unwrap();
+        broker.browser_frame(id, lease).await.unwrap()
+    }
+
+    async fn check_controls(broker: &ToolBroker, ctx: &ToolContext, origin: &str) {
+        use BrowserInput::*;
+        let id = &ctx.sprite_id;
+        let (lease, blank) = broker
+            .open_browser_for_user(ctx)
+            .await
+            .unwrap()
+            .into_parts();
+        let controls = serde_json::to_value(&blank).unwrap();
+        assert_eq!(blank.url, "about:blank");
+        assert_eq!(controls["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(controls["profiles"][0]["id"], "default");
+        let first = controls["tabs"][0]["id"].as_str().unwrap().to_owned();
+        for event in [
+            Navigate {
+                url: "file:///tmp".into(),
+            },
+            Navigate {
+                url: "https://user:secret@example.test".into(),
+            },
+            CloseTab { id: first.clone() },
+            CloseProfile {
+                id: "default".into(),
+            },
+            NewProfile {
+                name: " DEFAULT ".into(),
+            },
+        ] {
+            assert!(
+                broker
+                    .browser_input(id, &lease, &blank.document_id, event)
+                    .await
+                    .is_err()
+            );
+        }
+        let a = control(
+            broker,
+            id,
+            &lease,
+            &blank,
+            Navigate {
+                url: format!("{origin}/remember?secret=private#private"),
+            },
+        )
+        .await;
+        assert_eq!(a.url, format!("{origin}/remember"));
+        let b = control(broker, id, &lease, &a, NewTab).await;
+        assert_eq!(b.url, "about:blank");
+        assert!(
+            broker
+                .browser_input(
+                    id,
+                    &lease,
+                    &a.document_id,
+                    Text {
+                        text: "stale".into()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        let second = serde_json::to_value(&b).unwrap()["tabs"][1]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = control(
+            broker,
+            id,
+            &lease,
+            &b,
+            Navigate {
+                url: format!("{origin}/check"),
+            },
+        )
+        .await;
+        broker.browser_release(id, &lease).await;
+        let inspected = broker
+            .execute("browser_inspect", json!({}), ctx)
+            .await
+            .unwrap();
+        assert!(inspected.content.contains("Recognized"));
+        let (lease, again) = broker
+            .open_browser_for_user(ctx)
+            .await
+            .unwrap()
+            .into_parts();
+        assert_eq!(again.url, b.url);
+        let profile = control(
+            broker,
+            id,
+            &lease,
+            &again,
+            NewProfile {
+                name: "Work".into(),
+            },
+        )
+        .await;
+        let meta = serde_json::to_value(&profile).unwrap();
+        assert_eq!(meta["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(meta["profiles"][1]["active"], true);
+        assert_eq!(meta["ephemeral"], controls["ephemeral"]);
+        let work = meta["profiles"][1]["id"].as_str().unwrap().to_owned();
+        assert!(
+            broker
+                .browser_input(
+                    id,
+                    &lease,
+                    &again.document_id,
+                    Text {
+                        text: "stale".into()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        let check = control(
+            broker,
+            id,
+            &lease,
+            &profile,
+            Navigate {
+                url: format!("{origin}/check"),
+            },
+        )
+        .await;
+        broker.browser_release(id, &lease).await;
+        let inspected = broker
+            .execute("browser_inspect", json!({}), ctx)
+            .await
+            .unwrap();
+        assert!(inspected.content.contains("Guest"));
+        let (lease, other) = broker
+            .open_browser_for_user(ctx)
+            .await
+            .unwrap()
+            .into_parts();
+        assert_eq!(check.url, other.url);
+        let original = control(
+            broker,
+            id,
+            &lease,
+            &other,
+            SelectProfile {
+                id: "default".into(),
+            },
+        )
+        .await;
+        assert_eq!(original.url, b.url);
+        let restored = control(broker, id, &lease, &original, SelectTab { id: first }).await;
+        assert_eq!(restored.url, a.url);
+        let restored = control(broker, id, &lease, &restored, CloseTab { id: second }).await;
+        let restored = control(
+            broker,
+            id,
+            &lease,
+            &restored,
+            CloseProfile { id: work.clone() },
+        )
+        .await;
+        assert!(
+            broker
+                .browser_input(
+                    id,
+                    &lease,
+                    &restored.document_id,
+                    SelectProfile { id: work }
+                )
+                .await
+                .is_err()
+        );
+        let meta = serde_json::to_value(&restored).unwrap();
+        assert_eq!(meta["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(meta["tabs"].as_array().unwrap().len(), 1);
+        let mut current = control(
+            broker,
+            id,
+            &lease,
+            &restored,
+            Navigate {
+                url: format!("{origin}/check"),
+            },
+        )
+        .await;
+        assert_eq!(serde_json::to_value(&current).unwrap()["canGoBack"], true);
+        for (event, path) in [(Back, "remember"), (Forward, "check"), (Reload, "check")] {
+            broker
+                .browser_input(id, &lease, &current.document_id, event)
+                .await
+                .unwrap();
+            current = timeout(Duration::from_secs(8), async {
+                loop {
+                    if let Ok(frame) = broker.browser_frame(id, &lease).await
+                        && frame.url == format!("{origin}/{path}")
+                        && frame.document_id != current.document_id
+                    {
+                        break frame;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("Browser history did not reach the expected page");
+        }
+        broker.browser_release(id, &lease).await;
+    }
+
     async fn exercise_chrome(access: LocalAccess) {
         let root = tempfile::tempdir().unwrap();
         let data_directory = root.path().join("sprite");
@@ -386,6 +709,11 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let html = r#"<!doctype html><title>Solar browser test</title>
+                <script>
+                  if(location.pathname==='/remember') document.cookie='solarFixture=yes; Path=/';
+                  if(location.pathname==='/check') document.title=document.cookie.includes('solarFixture=yes')?'Recognized':'Guest';
+                </script>
+                <input readonly id="locked">
                 <input id="public"><button onclick="document.title='Activated'">Check</button>
                 <input type="password" autocomplete="off" style="position:absolute;left:30px;top:100px;width:180px;height:40px" id="private">
                 <button style="position:absolute;left:30px;top:200px;width:180px;height:40px" onclick="if(document.querySelector('#private').value==='sample') document.title='Returned'">Finish</button>"#;
@@ -405,6 +733,51 @@ mod tests {
         let broker = ToolBroker::new(root.path().into()).unwrap();
         let id = ctx.sprite_id.as_str();
         assert!(broker.browser_take_over(id).await.is_err());
+        check_controls(&broker, &ctx, &origin).await;
+        // Exercise the decision boundary against a real document without
+        // installing trust roots or disabling HTTPS validation in the fixture.
+        for allow in [true, false] {
+            let review = {
+                let mut slot = broker.browser.existing(id).await.unwrap();
+                let session = slot.session.as_mut().unwrap();
+                let (doc, origin, _) = session.document().await.unwrap();
+                let review = super::super::MixedContentReview {
+                    id: doc,
+                    origin,
+                    failed: false,
+                };
+                session.pending = Some(review.clone());
+                review
+            };
+            let mut stale = review.clone();
+            stale.id.push('x');
+            assert_eq!(
+                broker
+                    .resolve_browser_review(id, stale, true)
+                    .await
+                    .unwrap_err(),
+                failure("document_changed")
+            );
+            assert!(broker.browser_take_over(id).await.is_err());
+            let blocked = broker
+                .execute("browser_inspect", json!({}), &ctx)
+                .await
+                .unwrap_err();
+            assert_eq!(blocked, failure("mixed_pending"));
+            let result = broker.resolve_browser_review(id, review, allow).await;
+            if allow {
+                assert!(result.unwrap().content.contains("Recognized"));
+            } else {
+                assert_eq!(result.unwrap_err(), failure("mixed_declined"));
+                assert_eq!(
+                    broker
+                        .execute("browser_screenshot", json!({}), &ctx)
+                        .await
+                        .unwrap_err(),
+                    failure("mixed_declined")
+                );
+            }
+        }
         let opened = broker
             .execute(
                 "browser_open",
@@ -414,6 +787,21 @@ mod tests {
             .await
             .unwrap();
         assert!(opened.content.contains("Solar browser test"));
+        for (selector, reason) in [
+            ("#missing", "element_missing"),
+            ("[", "invalid_selector"),
+            ("#locked", "field_readonly"),
+        ] {
+            let error = broker
+                .execute(
+                    "browser_type",
+                    json!({"selector":selector,"text":"sensitive"}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, failure(reason));
+        }
         broker
             .execute(
                 "browser_type",
@@ -531,7 +919,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(err, CHANGED);
+        assert_eq!(err, failure("document_changed"));
         broker.browser_release(id, &previous.lease).await;
         if access == LocalAccess::GuardedAccount {
             let mut slot = broker.browser.existing(id).await.unwrap();

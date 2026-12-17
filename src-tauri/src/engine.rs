@@ -21,6 +21,8 @@ pub struct Engine {
     pub(crate) memory_index: Arc<crate::memory_index::MemoryIndex>,
     #[cfg(feature = "desktop")]
     pub(crate) terminals: crate::relay_terminal::Terminals,
+    #[cfg(feature = "desktop")]
+    pub(crate) remote_browser: crate::relay_browser::RemoteBrowser,
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
@@ -188,6 +190,8 @@ impl Engine {
             memory_index: Arc::new(crate::memory_index::MemoryIndex::new(&data_dir)),
             #[cfg(feature = "desktop")]
             terminals: Default::default(),
+            #[cfg(feature = "desktop")]
+            remote_browser: Default::default(),
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
             events,
@@ -313,7 +317,10 @@ impl Engine {
 
     pub(crate) fn invalidate_workspace_sessions(&self) {
         #[cfg(feature = "desktop")]
-        self.terminals.clear();
+        {
+            self.terminals.clear();
+            self.remote_browser.clear();
+        }
         let cleanup = self.tools.invalidate_workspace_sessions();
         if let Ok(runtime) = background_runtime() {
             runtime.spawn(cleanup);
@@ -1421,6 +1428,15 @@ impl Engine {
         &self,
         sprite_id: &str,
     ) -> Result<solar_tools::BrowserTakeover, String> {
+        self.take_over_browser_for(sprite_id, None).await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn take_over_browser_for(
+        &self,
+        sprite_id: &str,
+        approval_id: Option<&str>,
+    ) -> Result<solar_tools::BrowserTakeover, String> {
         let _operation = self.reset_operations.read().await;
         // Match the order in execute_tool. Wait out previous input and screen
         // capture before showing any private page, including on a manual open.
@@ -1443,13 +1459,50 @@ impl Engine {
         if self.headless {
             return Err("Browser takeover requires a desktop Sprite.".into());
         }
-        let protected = cfg!(target_os = "macos")
-            && !self
-                .protected_roots_for(&[sprite_id.to_owned()])?
-                .is_empty();
-        self.tools
-            .browser_take_over_scoped(sprite_id, protected)
-            .await
+        let denied = self.protected_roots_for(&[sprite_id.to_owned()])?;
+        let handoff = self
+            .approvals
+            .lock()
+            .map_err(|_| "Approvals are unavailable.")?
+            .values()
+            .any(|(approval, _)| {
+                approval.sprite_id == sprite_id
+                    && approval.tool == "browser_handoff"
+                    && approval_id.is_none_or(|id| approval.id == id)
+            });
+        if approval_id.is_some() && !handoff {
+            return Err("This browser handoff is no longer pending.".into());
+        }
+        // A handoff must use the original page. Never replace it silently if it closed.
+        if handoff {
+            return self
+                .tools
+                .browser_take_over_scoped(
+                    sprite_id,
+                    cfg!(target_os = "macos") && !denied.is_empty(),
+                )
+                .await;
+        }
+        let workspace = self.workspace(sprite_id)?;
+        std::fs::create_dir_all(&workspace).map_err(|_| "The Sprite workspace is unavailable.")?;
+        let context = solar_tools::ToolContext {
+            local_access: if denied.is_empty() {
+                solar_tools::LocalAccess::UserAccount
+            } else {
+                solar_tools::LocalAccess::GuardedAccount
+            },
+            sprite_id: sprite_id.to_owned(),
+            data_directory: self.store.orbit_dir(sprite_id)?,
+            allowed_roots: vec![workspace.clone()],
+            workspace,
+            mounts: self.sync_workspace(sprite_id).unwrap_or_default(),
+            denied_roots: denied,
+            allow_host_execution: true,
+            screen_share_allowed: false,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        self.tools.open_browser_for_user(&context).await
     }
 
     pub async fn start_screen_share(
@@ -1791,7 +1844,10 @@ impl Engine {
         }
         let _sharing = self.screen_share_gate.lock().await;
         #[cfg(feature = "desktop")]
-        self.terminals.clear();
+        {
+            self.terminals.clear();
+            self.remote_browser.clear();
+        }
         self.tools.shutdown().await;
         if let Ok(mut share) = self.sharing.lock() {
             *share = None;

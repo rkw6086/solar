@@ -285,7 +285,7 @@ async fn run_session(
             }) {
                 #[cfg(feature = "desktop")]
                 if let LocalHost::Desktop(host) = &host {
-                    host.retain_terminal_peers(&[]);
+                    host.retain_control_peers(&[]);
                 }
                 session.clear_cached_peers(&notify).await;
                 app.state::<RemoteAttention>()
@@ -296,7 +296,7 @@ async fn run_session(
             if let Some(hosts) = session.authorized_hosts() {
                 #[cfg(feature = "desktop")]
                 if let LocalHost::Desktop(host) = &host {
-                    host.retain_terminal_peers(&hosts);
+                    host.retain_control_peers(&hosts);
                 }
                 let keys: Vec<_> = hosts
                     .iter()
@@ -312,7 +312,7 @@ async fn run_session(
     }
     #[cfg(feature = "desktop")]
     if let LocalHost::Desktop(host) = &host {
-        host.retain_terminal_peers(&[]);
+        host.retain_control_peers(&[]);
     }
     session.retire(&notify);
     app.state::<RemoteAttention>()
@@ -440,12 +440,13 @@ async fn sprite_call(
     request: Payload,
 ) -> Result<Payload, String> {
     session.target(&peer.id, sprite_id).await?;
+    let wait = if matches!(request, Payload::Browser { .. }) {
+        Duration::from_secs(45)
+    } else {
+        REQUEST_WAIT
+    };
     let reply = session
-        .call(
-            peer,
-            route(session, peer, sprite_id, request)?,
-            REQUEST_WAIT,
-        )
+        .call(peer, route(session, peer, sprite_id, request)?, wait)
         .await?;
     if let Payload::ChatResult {
         error: Some(error), ..
@@ -669,6 +670,8 @@ pub(crate) struct RemoteHistory {
     checklist_truncated: bool,
     #[serde(default)]
     terminal_enabled: bool,
+    #[serde(default)]
+    browser_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<String>,
     #[serde(default = "default_provider_connected")]
@@ -844,6 +847,30 @@ pub(crate) async fn relay_remote_action(
         .await?;
     state_details::<Value>(reply, expected)?;
     Ok(())
+}
+
+/// Human input and preview pixels use private, transient, correlated envelopes.
+#[tauri::command]
+pub(crate) async fn relay_remote_browser(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+    action: solar_relay_protocol::BrowserAction,
+) -> Result<Value, String> {
+    require_main(&window)?;
+    let (session, peer) = remote.target(&host_id, &sprite_id).await?;
+    if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
+        return Err("Open a shared desktop Sprite to control its browser.".into());
+    }
+    let request = Payload::Browser {
+        expires_at: chrono::Utc::now().timestamp() + 30,
+        action,
+    };
+    match sprite_call(&session, &peer, &sprite_id, request).await? {
+        Payload::BrowserResult { reply, .. } => Ok(reply.0),
+        _ => Err("The remote Sprite did not return a browser response.".into()),
+    }
 }
 
 /// This route is for an explicit user action in a direct desktop Sprite chat.

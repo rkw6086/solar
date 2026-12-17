@@ -1,3 +1,4 @@
+import { browserFailureMessage } from "./browserFailures.ts";
 import type { McpServer, Message, ToolActivity, ToolFileDiff } from "../types.ts";
 
 export type ToolCategory = "shell" | "web" | "mcp" | "files" | "memory" | "team" | "routine" | "checklist" | "computer" | "generic";
@@ -194,6 +195,8 @@ function failureSummary(activity: ToolActivity): string | undefined {
   }
   const text = activity.output.toLowerCase();
   if (activity.name.startsWith("browser_")) {
+    const hint = browserFailureMessage(activity.output);
+    if (hint) return hint;
     if (text.includes("solar_browser_executable")) return "Install Chrome or Chromium, or set SOLAR_BROWSER_EXECUTABLE to its absolute path.";
     if (text.includes("sandbox inside bubblewrap")) return "Chrome’s sandbox could not start inside this workspace. The Sprite can still read public pages with web_fetch.";
     if (text.includes("other browser using this sprite")) return "Close the other browser using this Sprite’s profile and try again.";
@@ -290,6 +293,18 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   if (name.startsWith("mcp__")) {
     const { service, command } = mcpName(name, servers);
     return { ...base, category: "mcp", title: service, summary: command || "Connected command" };
+  }
+  if (name === "browser_mixed_content") {
+    let host = "this page";
+    try {
+      const url = new URL(string(args.url));
+      if (url.protocol === "https:") host = url.host;
+    } catch { /* A redacted origin may be unavailable. */ }
+    const notice = args.failed === true
+      ? "An HTTP resource failed to load on this HTTPS page."
+      : "This HTTPS page references HTTP resources. Some features may be unavailable.";
+    return { ...base, category: "web", title: `Mixed content on ${host}`,
+      summary: `${notice} Continue lets the Sprite use the page as loaded. Browser protections stay on.` };
   }
   if (name === "browser_handoff") {
     return { ...base, category: "web", title: "Browser handoff",

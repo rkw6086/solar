@@ -405,6 +405,7 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
             fixture.client,
             fixture.trust,
             fixture.host,
+            &engine,
             "alpha",
         )
         .await;

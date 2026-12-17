@@ -29,9 +29,9 @@ pub use pairing::{
     valid_pairing_id,
 };
 pub use payload::{
-    Attachment, ContainerBusyMode, ContainerSettings, ContainerSettingsUpdate, DISCOVERY_TTL_SECS,
-    HostedSprite, HostedTeam, Payload, RelayAttention, ResourceKind, TaskAction, TerminalAction,
-    TerminalDirectory,
+    Attachment, BrowserAction, BrowserReply, ContainerBusyMode, ContainerSettings,
+    ContainerSettingsUpdate, DISCOVERY_TTL_SECS, HostedSprite, HostedTeam, Payload, RelayAttention,
+    ResourceKind, TaskAction, TerminalAction, TerminalDirectory,
 };
 
 mod pairing;

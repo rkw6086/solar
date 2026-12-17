@@ -36,6 +36,7 @@ async function check() {
   const changes: Record<string, unknown>[] = [];
   const sharedSprites = new Set<string>();
   const spriteChanges: Record<string, unknown>[] = [];
+  const browserChanges: Record<string, unknown>[] = [];
   const terminalChanges: Record<string, unknown>[] = [];
   const deletions: string[] = [];
   let teamBusy = true;
@@ -54,6 +55,11 @@ async function check() {
         case "relay_remote_sprites": case "get_remote_attention": case "get_messages": case "get_thread_tasks": return [];
         case "relay_connections": return relays;
         case "relay_sprite_sharing": return sharedSprites.has(JSON.stringify([args.spriteId, args.relayId]));
+        case "relay_browser_access": return { supported: true, enabled: browserChanges.at(-1)?.enabled ?? false };
+        case "relay_set_browser_access": {
+          browserChanges.push(args);
+          return args.enabled;
+        }
         case "relay_terminal_access": return { supported: true, enabled: terminalChanges.at(-1)?.enabled ?? false };
         case "relay_set_terminal_access": {
           terminalChanges.push(args);
@@ -147,11 +153,24 @@ async function check() {
   const stopSharing = await until(() => button("Stop sharing with Work Relay"), "Sharing Nova did not update the Work Relay row");
   expect(button("Share with Home Relay")?.closest("li")?.querySelector('[role="status"]')?.textContent === "Private",
     "Sharing Nova changed Home Relay");
+  expect(!button("Enable browser on Home Relay"), "Browser available on an unshared Relay");
+  click(await until(() => button("Enable browser on Work Relay"), "Missing browser opt-in"));
+  expect(!browserChanges.length && document.body.textContent?.includes("including signed-in pages"),
+    "Browser enabled before consent");
+  click(button("Cancel"));
+  expect(!browserChanges.length && !button("Allow browser access"), "Cancel enabled browser access");
+  click(button("Enable browser on Work Relay"));
+  click(button("Allow browser access"));
+  click(await until(() => button("Disable browser on Work Relay"), "Browser opt-in was not saved"));
+  await until(() => button("Enable browser on Work Relay"), "Could not revoke browser access");
+  expect(!terminalChanges.length && browserChanges.length === 2 && browserChanges.every((item, index) =>
+    item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index === 0)),
+    "Browser access changed another capability, Sprite or Relay");
   expect(!button("Enable terminal on Home Relay"), "Terminal available on an unshared Relay");
   click(await until(() => button("Enable terminal on Work Relay"), "Missing terminal opt-in on shared Sprite"));
   expect(!terminalChanges.length && document.body.textContent?.includes("run shell commands as your user"),
     "Terminal was enabled before showing what access allows");
-  click([...document.querySelectorAll<HTMLButtonElement>(".sprite-terminal-consent button")].find(item => item.textContent === "Cancel"));
+  click([...document.querySelectorAll<HTMLButtonElement>(".sprite-device-consent button")].find(item => item.textContent === "Cancel"));
   expect(!terminalChanges.length && !button("Allow terminal access"), "Cancel granted terminal access");
   click(button("Enable terminal on Work Relay"));
   click(button("Allow terminal access"));

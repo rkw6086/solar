@@ -1400,7 +1400,11 @@ fn parse_tool_result(value: Value) -> Result<ToolOutput, String> {
     {
         return Err(content);
     }
-    Ok(ToolOutput { content, images })
+    Ok(ToolOutput {
+        content,
+        images,
+        ..Default::default()
+    })
 }
 
 fn safe_name(name: &str) -> String {
