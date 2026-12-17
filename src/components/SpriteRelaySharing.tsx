@@ -1,7 +1,61 @@
 import { useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "../api";
 import { errorText } from "../types";
 import { useRelayProfiles, type RelayProfile } from "./relayProfiles";
+
+function TerminalAccess({ spriteId, relayId, name, disabled }: {
+  spriteId: string; relayId: string; name: string; disabled: boolean;
+}) {
+  const [access, setAccess] = useState<{ supported: boolean; enabled: boolean }>();
+  const [confirm, setConfirm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setFailed(false);
+    void api<{ supported: boolean; enabled: boolean }>("relay_terminal_access", { relayId, spriteId })
+      .then(result => { if (current) setAccess(result); })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [spriteId, relayId, attempt]);
+
+  async function change(enabled: boolean) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      const saved = await api<boolean>("relay_set_terminal_access", { relayId, spriteId, enabled });
+      setAccess({ supported: true, enabled: saved });
+      setConfirm(false);
+    } catch { setFailed(true); }
+    finally { setSaving(false); }
+  }
+
+  if (access && !access.supported) return <small>Terminal sharing requires a macOS or Linux host.</small>;
+  if (!access && !failed) return null;
+  return <div className="sprite-terminal-access" role="group" aria-label={`Terminal access for ${name}`}>
+    <div>
+      <strong>Remote terminal</strong>
+      {access && <small>{access.enabled ? "Enabled" : "Off"}</small>}
+      {failed && <p className="inline-error" role="alert">Couldn’t verify terminal access. Check again.</p>}
+    </div>
+    {failed ? <button className="button button-quiet" type="button" onClick={() => setAttempt(value => value + 1)}>Check again</button>
+      : access?.enabled ? <button type="button" className="button button-secondary" disabled={saving || disabled}
+        aria-label={`Disable terminal on ${name}`} onClick={() => void change(false)}>Disable terminal</button>
+      : !confirm && <button type="button" className="button button-secondary" disabled={saving || disabled}
+        aria-label={`Enable terminal on ${name}`} onClick={() => setConfirm(true)}>Enable terminal…</button>}
+    {access && (confirm || access.enabled) && !failed && <div className="sprite-terminal-consent">
+      <p>Every device paired to {name} can run shell commands as your user on this computer through this Sprite.
+        Commands can edit files and use signed-in tools. Solar’s blocked file rules still apply.</p>
+      {confirm && !access.enabled && <div className="button-row">
+        <button type="button" className="button button-quiet" disabled={saving} onClick={() => setConfirm(false)}>Cancel</button>
+        <button type="button" className="button button-secondary" disabled={saving || disabled}
+          onClick={() => void change(true)}>Allow terminal access</button>
+      </div>}
+    </div>}
+  </div>;
+}
 
 function SharingToggle({ spriteId, relay }: { spriteId: string; relay: RelayProfile }) {
   const [shared, setShared] = useState<boolean>();
@@ -37,6 +91,8 @@ function SharingToggle({ spriteId, relay }: { spriteId: string; relay: RelayProf
       : <button type="button" className="button button-secondary" disabled={shared === undefined || saving}
           aria-label={shared ? `Stop sharing with ${name}` : `Share with ${name}`}
           onClick={() => void change(!shared)}>{shared ? "Stop sharing" : "Share"}</button>}
+    {shared && getCurrentWindow().label === "main" &&
+      <TerminalAccess spriteId={spriteId} relayId={relay.id} name={name} disabled={saving} />}
   </li>;
 }
 
@@ -53,7 +109,7 @@ export function SpriteRelaySharing({ spriteId, onConnections }: { spriteId: stri
     <h3>Relay sharing</h3>
     {paired.length ? <>
       <p>Paired devices can open this Sprite’s chats and its shared memories and skills. Stopping access also unshares Teams that use this Sprite on that Relay.</p>
-      <ul>{paired.map(relay => <SharingToggle key={relay.id} spriteId={spriteId} relay={relay} />)}</ul>
+      <ul>{paired.map(relay => <SharingToggle key={JSON.stringify([spriteId, relay.id])} spriteId={spriteId} relay={relay} />)}</ul>
     </> : error ? <><p role="alert">{error}</p><button type="button" className="button button-secondary" onClick={refresh}>Retry</button></>
       : !loaded ? <p role="status">Checking Relay connections…</p> : <>
         <p>Pair a Relay in Connections to share this Sprite.</p>

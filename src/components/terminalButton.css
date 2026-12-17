@@ -1,0 +1,11 @@
+.terminal-setup { display: grid; gap: 18px; padding: 18px 24px 22px; }
+.terminal-setup p { font-size: 13px; line-height: 1.55; color: #bdc9ce; }
+.terminal-setup [role=group] { display: grid; gap: 8px; }
+.terminal-setup [aria-pressed] {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 10px 14px;
+  border-radius: 8px; border: 1px solid #384249; background: #131a1f; font-size: 14px; color: #d5dddd;
+}
+.terminal-setup [aria-pressed=true] { color: #ffdcab; border-color: #8e7352; background: #322c24; }
+.terminal-setup [aria-pressed=true] svg:last-child { margin-left: auto; }
+.terminal-setup .button-row { justify-content: flex-end; }
+.mobile-companion .terminal-setup .button { min-height: 44px; font-size: 14px; }

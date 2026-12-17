@@ -283,6 +283,10 @@ async fn run_session(
                     reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
                 )
             }) {
+                #[cfg(feature = "desktop")]
+                if let LocalHost::Desktop(host) = &host {
+                    host.retain_terminal_peers(&[]);
+                }
                 session.clear_cached_peers(&notify).await;
                 app.state::<RemoteAttention>()
                     .retain_hosts(app, relay_id, &[]);
@@ -290,6 +294,10 @@ async fn run_session(
             delay = (delay * 2).min(Duration::from_secs(20));
         } else {
             if let Some(hosts) = session.authorized_hosts() {
+                #[cfg(feature = "desktop")]
+                if let LocalHost::Desktop(host) = &host {
+                    host.retain_terminal_peers(&hosts);
+                }
                 let keys: Vec<_> = hosts
                     .iter()
                     .map(|host| qualified_host(relay_id, host))
@@ -301,6 +309,10 @@ async fn run_session(
             delay = POLL_INTERVAL;
         }
         session.wait_for_work(delay).await;
+    }
+    #[cfg(feature = "desktop")]
+    if let LocalHost::Desktop(host) = &host {
+        host.retain_terminal_peers(&[]);
     }
     session.retire(&notify);
     app.state::<RemoteAttention>()
@@ -655,6 +667,8 @@ pub(crate) struct RemoteHistory {
     checklist_items: Vec<Value>,
     #[serde(default)]
     checklist_truncated: bool,
+    #[serde(default)]
+    terminal_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<String>,
     #[serde(default = "default_provider_connected")]
@@ -830,6 +844,29 @@ pub(crate) async fn relay_remote_action(
         .await?;
     state_details::<Value>(reply, expected)?;
     Ok(())
+}
+
+/// This route is for an explicit user action in a direct desktop Sprite chat.
+/// It never submits keystrokes to chat, the agent tool dispatcher or model.
+#[tauri::command]
+pub(crate) async fn relay_remote_terminal(
+    window: WebviewWindow,
+    remote: State<'_, RelayRemote>,
+    host_id: String,
+    sprite_id: String,
+    action: solar_relay_protocol::TerminalAction,
+) -> Result<Value, String> {
+    require_main(&window)?;
+    let (session, peer) = remote.target(&host_id, &sprite_id).await?;
+    if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
+        return Err("Open a shared desktop Sprite to use its terminal.".into());
+    }
+    let request = Payload::Terminal {
+        expires_at: chrono::Utc::now().timestamp() + 25,
+        action,
+    };
+    let reply = sprite_call(&session, &peer, &sprite_id, request).await?;
+    state_details(reply, "terminal")
 }
 
 #[tauri::command]

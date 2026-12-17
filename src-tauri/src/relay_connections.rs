@@ -83,14 +83,19 @@ impl RelayConnections {
 
     #[cfg(feature = "desktop")]
     pub(crate) async fn verify_paired(&self, relay_id: &str) -> Result<bool, String> {
+        self.verified_host(relay_id).await.map(|(legacy, _)| legacy)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn verified_host(&self, relay_id: &str) -> Result<(bool, String), String> {
         let mut storage = self.open().await?;
         storage.select(Some(relay_id))?;
         let legacy = storage
             .state_path
             .file_name()
             .is_some_and(|name| name == STATE_FILE);
-        paired_connection(&storage)?;
-        Ok(legacy)
+        let (_, _, relay) = paired_connection(&storage)?;
+        Ok((legacy, relay.identity.public().id.clone()))
     }
 
     pub(crate) async fn connected_relays(

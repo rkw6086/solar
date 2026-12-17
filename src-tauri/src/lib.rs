@@ -53,6 +53,8 @@ mod relay_mobile;
 mod relay_remote;
 #[cfg(feature = "desktop")]
 mod relay_sharing;
+#[cfg(feature = "desktop")]
+mod relay_terminal;
 mod validation;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 pub use relay_mobile::run;

@@ -31,10 +31,11 @@ import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
 import { BrowserTakeover } from "./BrowserTakeover";
+import { TerminalButton } from "./TerminalButton";
 import { ThreadTasks } from "./ThreadTasks";
 import { DiffLineCounts } from "./DiffLineCounts";
 import { readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
-import { isTeamConversation } from "./conversationSidebar";
+import { isDirectThread, isTeamConversation } from "./conversationSidebar";
 import { TeamObjective } from "./TeamObjective";
 import { useTeamMentions } from "./TeamMentions";
 import "./chatDiffStats.css";
@@ -130,6 +131,9 @@ export function Chat({
     conversation.spriteIds.includes(item.id),
   );
   const teamChat = isTeamConversation(conversation);
+  const localTerminal = native && !compact && orbit && orbit.enabled !== false && isDirectThread(conversation, orbit.id, conversation.projectId)
+    && /Macintosh|Linux/i.test(navigator.userAgent) && !/Android|Mobile/i.test(navigator.userAgent)
+    && getCurrentWindow().label === "main";
   const mentions = useTeamMentions(textarea, teamChat ? team.filter(member => member.enabled) : [], setDraft);
   const running = data.tasks.filter(
     (task) => task.conversationId === conversation.id && activeTask(task),
@@ -452,6 +456,7 @@ export function Chat({
           onClick={() => setBrowser({ spriteId: orbit.id, approvalId: handoff(orbit.id)?.id })}>
           <Globe size={17} />
         </button>}
+        {localTerminal && <TerminalButton key={orbit.id} spriteId={orbit.id} name={orbit.name} />}
         <ThreadTasks key={conversation.id} conversationId={conversation.id} data={data} onOpenThread={onOpenThread}
           bannerSlot={goalSlot} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}

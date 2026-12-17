@@ -571,6 +571,16 @@ impl Store {
             .transpose()
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn document_ids(&self, kind: &str) -> Result<Vec<String>, String> {
+        let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
+        Ok(state
+            .documents(kind)?
+            .into_iter()
+            .map(|row| row.id)
+            .collect())
+    }
+
     pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         state

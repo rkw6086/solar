@@ -96,6 +96,7 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo test -p solar-tools --lib --locked account_ -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-account-tests.log"
+          cargo test -p solar-tools --lib --locked terminal:: -- --test-threads=1
       - name: Exercise Chrome and protected WebKit with live handoff
         if: ${{ inputs.account_tests_only }}
         shell: bash

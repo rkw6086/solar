@@ -186,6 +186,50 @@ pub struct RelayAttention {
     pub created_at: String,
 }
 
+/// A human-operated terminal only accepts these two host-side starting folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalDirectory {
+    Workspace,
+    Home,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum TerminalAction {
+    Open {
+        directory: TerminalDirectory,
+        cols: u16,
+        rows: u16,
+    },
+    Exchange {
+        session_id: String,
+        sequence: u64,
+        cursor: u64,
+        input: String,
+        cols: u16,
+        rows: u16,
+    },
+    Close {
+        session_id: String,
+    },
+}
+
+impl std::fmt::Debug for TerminalAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Open { .. } => "TerminalOpen",
+            Self::Exchange { .. } => "TerminalExchange",
+            Self::Close { .. } => "TerminalClose",
+        })
+    }
+}
+
 /// Endpoint-to-endpoint message. Serialize this only inside an encrypted envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -296,6 +340,10 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update: Option<Box<ContainerSettingsUpdate>>,
     },
+    Terminal {
+        expires_at: i64,
+        action: TerminalAction,
+    },
     ProjectDiff {
         project_id: String,
     },
@@ -358,6 +406,7 @@ impl Payload {
                 | Self::Threads { .. }
                 | Self::RoutineThreads { .. }
                 | Self::SpriteResources { .. }
+                | Self::Terminal { .. }
                 | Self::ProjectDiff { .. }
                 | Self::AttachmentRequest { .. }
                 | Self::FilePart { .. }
@@ -383,6 +432,7 @@ impl Payload {
                 payload,
                 Self::SpriteResources { .. }
                     | Self::RoutineThreads { .. }
+                    | Self::Terminal { .. }
                     | Self::ProjectDiff { .. }
             )
         {
@@ -415,4 +465,26 @@ fn valid_sprite_target(id: &str) -> bool {
         && !id.chars().any(char::is_control)
         && !id.contains(['/', '\\'])
         && !matches!(id, "." | "..")
+}
+
+#[test]
+fn terminal_input_uses_direct_encrypted_dispatch_only_and_debug_is_redacted() {
+    let action: TerminalAction = serde_json::from_value(serde_json::json!({
+        "kind":"exchange", "sessionId":"private-session", "cursor":0, "sequence":1,
+        "input":"private-input", "cols":80, "rows":24,
+    }))
+    .unwrap();
+    let request = Payload::Terminal {
+        expires_at: 123,
+        action,
+    };
+    assert!(!format!("{request:?}").contains("private-"));
+    assert!(Payload::for_team("team".into(), request.clone()).is_err());
+    assert!(Payload::for_sprite("alpha".into(), request).is_ok());
+    assert!(
+        serde_json::from_value::<TerminalAction>(serde_json::json!({
+            "kind":"open", "directory":"/other", "cols":80, "rows":24
+        }))
+        .is_err()
+    );
 }

@@ -26,6 +26,8 @@ const threadChoice = (title: string) => [...document.querySelectorAll<HTMLButton
 
 async function run() {
   const calls: {command:string;args:Record<string,unknown>}[] = [];
+  const terminal: { kind: string; sessionId: string; cursor: number; sequence: number; input: string; cols: number; rows: number; directory?: string }[] = [];
+  let continueRead: (() => void) | undefined;
   Object.defineProperty(navigator, "userAgent", { value: "Android Solar WebView" });
   let widgetTarget: Record<string, string> = {};
   let paired = false, online = true, approvals = true, serial = 0, threadWorking = true;
@@ -83,10 +85,25 @@ async function run() {
         return args.before === "day" ? {conversations:[{...thread,id:"night",title:"Nightly report",routineRun:true}],activeConversations}
           : {conversations:[{...thread,id:"main-thread",title:"Nova",mainThread:true},{...thread,id:"day",title:"Daily review"}],nextCursor:"day",activeConversations};
       }
+      if (command === "relay_remote_terminal") {
+        const action = args.action as typeof terminal[number];
+        terminal.push(action);
+        const reply = {sessionId:"shell", cursor:0, output:"", exited:false, truncated:false};
+        if (action.kind === "exchange") {
+          if (action.sequence === 1) {
+            const output = "\x1b[6n\x1b]2;UNTRUSTED\x07\x1b]8;;https://example.test\x07hello\x1b]8;;\x07";
+            return {...reply, cursor:output.length, output:btoa(output), truncated:true};
+          }
+          if (action.sequence === 2) await new Promise<void>(resolve => { continueRead = resolve; });
+          if (action.sequence === 3) throw new Error("PRIVATE_TERMINAL_FAILURE");
+        }
+        return {...reply, cursor:action.cursor ?? 0};
+      }
       if (command === "relay_remote_history") { const id = args.conversationId || "main-thread";
         return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
           attachments:[{id:"txt",name:"note.txt",kind:"text",size:20,mimeType:"text/plain"}]}],providerConnected:true,
           tasks: approvals ? [{id:"task",spriteId:"same/id",conversationId:id,status:"running",createdAt:at}] : [],
+          terminalEnabled: id === "main-thread",
           checklistItems: id === "main-thread" ? [{id:"step", spriteId:"same/id", title:"Review comments", priority:"normal", status:"pending",
             goal:{id:"draft", title:"Publish the draft", priority:"normal", status:"active", current:true, completed:1, total:2,
               conversationId:id, objective:"Publish after review", successCriteria:"", summary:"", createdAt:at, updatedAt:at}}] : [],
@@ -142,6 +159,46 @@ async function run() {
   await wait(()=>words().includes("Review comments"), "Mobile banner did not open the current task list");
   expect(!button("Pause goal") && !button("Make current"),"Mobile offered host-only actions");
   history.back(); await wait(()=>!find(".thread-tasks-popover") && button("Back to Sprite inbox"),"System Back did not close goals");
+  click(button("Terminal"));
+  expect(button("Sprite workspace")?.getAttribute("aria-pressed") === "true" && words().includes("remote host")
+    && !terminal.length, "Opening the chooser started a terminal or omitted its remote destination");
+  click(button("My home"));
+  click(button("Open terminal"));
+  const screen = await wait(()=>find(".terminal-screen .xterm-rows")?.textContent?.includes("hello") && find(".terminal-screen"),
+    "Remote terminal did not render host output");
+  expect(words().includes("Some output was skipped") && !document.title.includes("UNTRUSTED")
+    && !screen.querySelector("a"), "Output truncation or terminal escape handling failed");
+  await wait(()=>continueRead,"Terminal stopped polling");
+  expect(terminal[0].kind === "open" && terminal[0].directory === "home" && terminal[0].cols >= 20 && terminal[0].rows >= 5
+    && terminal[1].sequence === 1 && terminal[1].cursor === 0 && terminal[2].cursor > 0
+    && !terminal[1].input && !terminal[2].input, "Bad terminal sequencing or host output generated input");
+  const entry = screen.querySelector("textarea")!;
+  const paste = new DataTransfer();
+  paste.setData("text/plain", "a".repeat(8200));
+  entry.dispatchEvent(new ClipboardEvent("paste", {clipboardData: paste, bubbles:true,cancelable:true}));
+  await wait(()=>words().includes("Input buffer full"), "Oversized paste was not rejected");
+  const uppercase = new KeyboardEvent("keypress", {key:"A", charCode:65, which:65, bubbles:true, cancelable:true});
+  entry.dispatchEvent(uppercase);
+  expect(uppercase.defaultPrevented, "A physical key could be sent twice by a matching browser text input event");
+  entry.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:"hé",bubbles:true}));
+  click(button("Ctrl+C")); click(button("Tab")); click(button("Esc")); click(button("↑"));
+  await new Promise(resolve=>setTimeout(resolve,50));
+  expect(terminal.length === 3, "Overlapping terminal requests");
+  continueRead!();
+  await wait(()=>terminal.at(-1)?.kind === "close" && words().includes("Disconnected"), "An interrupted session was not closed");
+  const bytes = Uint8Array.from(atob(terminal[3].input), ch => ch.charCodeAt(0));
+  expect(new TextDecoder().decode(bytes) === "Ahé\x03\t\x1b\x1b[A" && terminal[3].cursor === terminal[2].cursor &&
+    terminal[3].sequence === 3 && terminal[3].sessionId === "shell", "Terminal input was replayed, corrupted or dropped");
+  expect(!words().includes("PRIVATE_TERMINAL_FAILURE") && !calls.some(c=>c.command==="report_frontend_event"
+    && JSON.stringify(c.args).includes("PRIVATE_TERMINAL_FAILURE")), "Sensitive failure leaked to diagnostics or the UI");
+  expect(!calls.some(c=>c.command==="relay_remote_send") && terminal.length === 5, "Terminal data was sent to chat or auto-replayed");
+  history.back(); await wait(()=>!find(".terminal-panel") && button("Terminal"), "System Back did not dismiss terminal");
+  click(button("Terminal"));
+  click(button("Open terminal"));
+  await wait(()=>terminal.length > 5 && button("Close terminal"), "Explicit second session did not open");
+  expect(terminal[5].directory === "workspace" && !calls.some(c=>c.command==="local_terminal"), "The next remote session lost its default workspace or used a local shell");
+  click(button("Close terminal"));
+  await wait(()=>!find(".terminal-panel") && terminal.at(-1)?.kind === "close", "Closing a connected terminal left the session running");
   click(button("Download note.txt")); await wait(()=>find(".mobile-file pre")?.textContent===code,"Plain file was not previewed verbatim");
   expect(!find(".mobile-file pre b"),"File preview rendered untrusted markup");
   history.back(); await wait(()=>!find(".mobile-file") && button("Back to Sprite inbox"),"System Back left the chat instead of closing its attachment");
@@ -183,7 +240,7 @@ async function run() {
   click(threadChoice("Nightly report"));
   await wait(()=>!dialog(),"Selecting a remote thread did not close the picker");
   await wait(()=>words().includes("Routine history"),"Remote thread history not loaded");
-  expect(!find(".thread-goal-banner"), "Previous remote goal followed the user into a routine thread");
+  expect(!find(".thread-goal-banner") && !button("Terminal"), "Previous remote goal or terminal grant followed the user into a routine thread");
   const input=document.querySelector("textarea")!;
   setInput(input,"Hi from mobile");
   const transfer=new DataTransfer();transfer.items.add(new File(["hello"],"upload.txt",{type:"text/plain"}));

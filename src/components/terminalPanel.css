@@ -1,0 +1,39 @@
+.terminal-backdrop { z-index: 125; }
+.terminal-panel {
+  display: flex; flex-direction: column; height: min(84dvh, 840px); width: min(95vw, 1130px);
+  overflow: hidden; color: #e2e9e6; background: #0e1418;
+}
+.terminal-panel > header {
+  display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #1b2329;
+}
+.terminal-panel > header > svg { color: #ffc877; }
+.terminal-panel > header > div { flex: 1; min-width: 0; }
+.terminal-panel > header :is(h2, p) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.terminal-panel > header h2 { font-size: 15px; font-weight: 600; }
+.terminal-panel > header p { margin-top: 3px; font-size: 12px; color: #acbabd; }
+.terminal-status, .terminal-warning {
+  display: flex; align-items: center; gap: 8px; background: #192a26; color: #accebe;
+  padding: 7px 16px; font-size: 12px; line-height: 1.4;
+}
+.terminal-status svg { flex-shrink: 0; }
+.terminal-status span + span { margin-left: auto; }
+.terminal-warning { background: #342a20; color: #ffce9d; justify-content: space-between; }
+.terminal-screen { flex: 1; min-height: 0; min-width: 0; margin: 12px 6px 8px 14px; overflow: hidden; }
+.terminal-screen .xterm { height: 100%; }
+.mobile-companion .terminal-backdrop {
+  height: var(--mobile-height, 100dvh);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.mobile-companion .terminal-panel { width: 100%; height: 100%; max-height: 100%; border: none; border-radius: 0; }
+.mobile-companion .terminal-panel .icon-button { width: 44px; height: 44px; }
+.mobile-companion .terminal-panel > header { padding: 6px 12px; }
+.mobile-companion .terminal-screen { margin: 7px 0 6px 8px; }
+.terminal-keys {
+  display: flex; gap: 4px; overflow-x: auto; flex: none; background: #192127;
+  padding: 6px; scrollbar-width: none; overscroll-behavior: contain;
+}
+.terminal-keys button {
+  min-width: 44px; flex: 1 0 auto; padding: 0 9px; height: 44px; font-size: 14px; border-radius: 6px;
+  color: #e2e9e6; background: #2c383f; touch-action: manipulation;
+}
+.terminal-keys button:active { background: #465c68; }

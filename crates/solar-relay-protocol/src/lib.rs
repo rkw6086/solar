@@ -30,7 +30,8 @@ pub use pairing::{
 };
 pub use payload::{
     Attachment, ContainerBusyMode, ContainerSettings, ContainerSettingsUpdate, DISCOVERY_TTL_SECS,
-    HostedSprite, HostedTeam, Payload, RelayAttention, ResourceKind, TaskAction,
+    HostedSprite, HostedTeam, Payload, RelayAttention, ResourceKind, TaskAction, TerminalAction,
+    TerminalDirectory,
 };
 
 mod pairing;

@@ -20,6 +20,7 @@ import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import { ContainerSettingsButton } from "./ContainerSpriteSettings";
+import { TerminalButton } from "./TerminalButton";
 import "./remoteSprites.css";
 
 const MobileAttachment = lazy(() => import("./MobileAttachment").then(module => ({ default: module.MobileAttachment })));
@@ -47,7 +48,9 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
   const [desktopThread, setSelectedThread] = useState(initialThreadId);
   const selectedThread = mobile ? mobile.threadId : desktopThread;
   const [goalSlot, setGoalSlot] = useState<HTMLDivElement | null>(null);
-  const [checklist, setChecklist] = useState<{ threadId?: string; items: ThreadTask[]; itemsJson: string; truncated?: boolean }>();
+  const [checklist, setChecklist] = useState<{
+    threadId?: string; items: ThreadTask[]; itemsJson: string; truncated?: boolean; terminalEnabled?: boolean;
+  }>();
   const [browsing, setBrowsing] = useState(false);
   const desktop = !mobile;
   useEffect(() => {
@@ -62,10 +65,11 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
   const isTeam = sprite.kind === "team";
   const title = thread?.title || (selectedThread && mobile ? `${sprite.name} thread` : sprite.name);
   const checklistItems = checklist?.threadId === selectedThread ? checklist?.items : undefined;
-  const updateChecklist = useCallback((threadId: string | undefined, items: ThreadTask[], truncated?: boolean) => {
+  const updateThreadState = useCallback((threadId: string | undefined, snapshot: RemoteHistory) => {
+    const { checklistItems: items = noChecklistItems, checklistTruncated: truncated, terminalEnabled } = snapshot;
     const itemsJson = JSON.stringify(items);
     setChecklist(current => current && current.threadId === threadId && current.itemsJson === itemsJson && current.truncated === truncated
-      ? current : { threadId, items, itemsJson, truncated });
+      && current.terminalEnabled === terminalEnabled ? current : { threadId, items, itemsJson, truncated, terminalEnabled });
   }, []);
   function selectThread(id?: string) {
     if (mobile) mobile.onThread(id); else setSelectedThread(id);
@@ -105,6 +109,10 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>{sprite.container ? "Docker" : "Remote"}</span>
       <ContainerSettingsButton sprite={sprite} mobile={!!mobile} />
+      {!isTeam && sprite.hostId && <TerminalButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
+        spriteId={sprite.spriteId} name={sprite.name} hostId={sprite.hostId} hostName={sprite.hostName} relayName={sprite.relayName}
+        enabled={checklist?.threadId === selectedThread && checklist?.terminalEnabled === true}
+        online={sprite.online && mobile?.relayOnline !== false} mobile={!!mobile} />}
       {onOpenDiffs && <button type="button" className="button button-quiet chat-threads-button"
         title="Review remote project changes" aria-label="Review remote project changes" onClick={onOpenDiffs}>
         <GitCompareArrows size={16} aria-hidden="true" /><span>Diffs</span>
@@ -130,18 +138,18 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       onOpen={row => closePicker(() => selectThread(row.mainThread ? undefined : row.id))} />}
     <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread}
       enterToSend={mobile?.enterToSend ?? true} mobile={!!mobile} relayOffline={mobile?.relayOnline === false}
-      onChecklist={updateChecklist} />
+      onThreadState={updateThreadState} />
   </section>;
 }
 
-function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, onChecklist }: {
+function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, onThreadState }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   requestedThread?: string;
   enterToSend: boolean;
   mobile: boolean;
   relayOffline: boolean;
-  onChecklist: (threadId: string | undefined, items: ThreadTask[], truncated?: boolean) => void;
+  onThreadState: (threadId: string | undefined, snapshot: RemoteHistory) => void;
 }) {
   const [snapshot, setSnapshot] = useState<RemoteHistory>();
   const [older, setOlder] = useState<Message[]>([]);
@@ -231,7 +239,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         }
         lastSnapshot.current = next;
         setSnapshot(next);
-        onChecklist(requestedThread, next.checklistItems ?? noChecklistItems, next.checklistTruncated);
+        onThreadState(requestedThread, next);
         setReadError("");
       }
     } catch (failure) {
@@ -240,7 +248,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       read.current = false;
       if (refreshNeeded.current && !olderReading.current) void refreshLatest();
     }
-  }, [onChecklist, requestedThread, target]);
+  }, [onThreadState, requestedThread, target]);
 
   const scheduleRefresh = useCallback((delay = 250) => {
     if (!readingEnabled.current) return;

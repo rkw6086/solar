@@ -844,6 +844,7 @@ pub(crate) async fn save_vault_secret(
         let _tools = engine.vault.tool_gate.blocking_write();
         engine.ensure_running()?;
         if first_entry {
+            engine.terminals.clear();
             // Drain cached host processes while new tool calls are blocked.
             // These sessions may have started with unrestricted account access.
             tokio::runtime::Handle::current()

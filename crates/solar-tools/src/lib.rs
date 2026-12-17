@@ -14,6 +14,8 @@ mod native;
 mod shell;
 mod shell_scope;
 mod shell_session;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod terminal;
 
 pub use home_import::{HomeImportPlan, search_user_home};
 #[cfg(target_os = "macos")]

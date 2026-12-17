@@ -57,6 +57,12 @@ Update Relay and the Solar apps to approve requests from any paired device. Olde
 
 Back up the owner’s Solar data before resetting or deleting that installation. The original owner can revoke or restore user device access and enroll headless Sprites. Revocation also disables devices whose approvals depend on that grant. The owner can restore those devices individually.
 
+### Terminal access
+
+Sharing a Sprite leaves terminal access off. A Mac or Linux host can [allow a terminal for an individual Sprite and Relay](user-guide.md#open-a-terminal). This grants shell access under the host account to all paired user devices on that Relay. Only enable it on a Relay whose current and future user devices you trust with that access.
+
+The client sends terminal requests over the existing encrypted mailbox. The host checks the pairing, shared Sprite, request expiry, session owner, input sequence, and output cursor. A new pairing on the same host requires fresh consent. Each device has a separate shell. Docker workers, Teams, and model tools cannot open a terminal through this interface.
+
 ### Use Sprites from another computer
 
 Install a Solar build with remote Sprite sharing on both computers and pair them with the same Relay. In a Sprite’s settings, use **Relay sharing** to choose which Relays can open its direct chats. New Relay connections start with private Sprites. Solar preserves access for existing enabled Sprites when upgrading a previously paired desktop. Shared Sprites appear in **Solar system**, **Direct messages** and **Your Sprites**, labeled with their Relay. Open one to chat, attach or download files, browse its threads, stop or resume work, and respond to tool approval requests.

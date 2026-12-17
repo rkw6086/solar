@@ -88,6 +88,12 @@ impl RelayHost {
         }
     }
 
+    pub(crate) fn retain_terminal_peers(&self, peers: &[String]) {
+        if let Some((relay, _)) = &self.connection {
+            self.engine.terminals.retain_peers(relay, peers);
+        }
+    }
+
     fn scope(&self) -> Result<RelayShareScope, String> {
         let (relay_id, legacy) = self
             .connection
@@ -147,21 +153,53 @@ impl RelayHost {
                         .sprite_resources(&sprite_id, request_id, *kind, before.as_deref())
                         .map(Some);
                 }
-                if !self.scope()?.permits_sprite(&sprite_id) {
+                if let Payload::Terminal { expires_at, action } = *payload {
+                    let (_, legacy) = self.connection.as_ref().ok_or("No Relay connection.")?;
+                    let access = crate::relay_terminal::Access::Paired {
+                        relay: &relay.audience,
+                        legacy: *legacy,
+                        host: &host.id,
+                        device: &sender.id,
+                        expires_at,
+                    };
+                    let details = self
+                        .engine
+                        .terminal_action(&sprite_id, access, action)
+                        .await?;
+                    let sprite = self.engine.orbit(&sprite_id)?;
+                    return Ok(Some(state(
+                        Target {
+                            sprite: &sprite,
+                            team: None,
+                        },
+                        request_id,
+                        details,
+                    )));
+                }
+                let scope = self.scope()?;
+                if !scope.permits_sprite(&sprite_id) {
                     return Err("This Sprite is unavailable on this Relay.".into());
                 }
                 let sprite = self.engine.orbit(&sprite_id)?;
-                self.handle_target(
-                    Target {
-                        sprite: &sprite,
-                        team: None,
-                    },
-                    sender,
-                    request_id,
-                    *payload,
-                    journal,
-                )
-                .await
+                let mut reply = self
+                    .handle_target(
+                        Target {
+                            sprite: &sprite,
+                            team: None,
+                        },
+                        sender,
+                        request_id,
+                        *payload,
+                        journal,
+                    )
+                    .await?;
+                if let Some(Payload::State { details, .. }) = &mut reply
+                    && details["kind"] == "status"
+                {
+                    details["terminalEnabled"] =
+                        json!(scope.permits_terminal(&sprite_id, &host.id));
+                }
+                Ok(reply)
             }
             Payload::ForTeam { team_id, payload } if payload.is_sprite_request() => {
                 if matches!(
@@ -169,6 +207,7 @@ impl RelayHost {
                     Payload::SpriteResources { .. }
                         | Payload::RoutineThreads { .. }
                         | Payload::ProjectDiff { .. }
+                        | Payload::Terminal { .. }
                 ) {
                     return Err("Open the shared Sprite to view its resources.".into());
                 }

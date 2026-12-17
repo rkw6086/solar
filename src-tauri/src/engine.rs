@@ -19,6 +19,8 @@ pub struct Engine {
     pub(crate) project_diff_observations: crate::tool_diffs::ProjectDiffObservations,
     pub(crate) project_observation_tracker: crate::project_observation::ProjectObservationTracker,
     pub(crate) memory_index: Arc<crate::memory_index::MemoryIndex>,
+    #[cfg(feature = "desktop")]
+    pub(crate) terminals: crate::relay_terminal::Terminals,
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
@@ -184,6 +186,8 @@ impl Engine {
             project_diff_observations: Default::default(),
             project_observation_tracker: Default::default(),
             memory_index: Arc::new(crate::memory_index::MemoryIndex::new(&data_dir)),
+            #[cfg(feature = "desktop")]
+            terminals: Default::default(),
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
             events,
@@ -308,6 +312,8 @@ impl Engine {
     }
 
     pub(crate) fn invalidate_workspace_sessions(&self) {
+        #[cfg(feature = "desktop")]
+        self.terminals.clear();
         let cleanup = self.tools.invalidate_workspace_sessions();
         if let Ok(runtime) = background_runtime() {
             runtime.spawn(cleanup);
@@ -622,6 +628,8 @@ impl Engine {
                 self.stop_task(&task.id)?;
             }
         }
+        #[cfg(feature = "desktop")]
+        crate::relay_sharing::forget_sprite(self, sprite_id)?;
         self.store.remove("orbits", sprite_id)?;
         for conversation_id in private_chats {
             self.clear_conversation_attachments(&conversation_id)?;
@@ -1782,6 +1790,8 @@ impl Engine {
             }
         }
         let _sharing = self.screen_share_gate.lock().await;
+        #[cfg(feature = "desktop")]
+        self.terminals.clear();
         self.tools.shutdown().await;
         if let Ok(mut share) = self.sharing.lock() {
             *share = None;

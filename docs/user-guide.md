@@ -107,6 +107,21 @@ Open **Connections → Solar Relay** to pair this device. Once connected, shared
 
 For a **Docker** Sprite, use the settings icon in its chat on any paired phone or desktop. **Profile** controls its identity, instructions, tool approvals, and how it handles messages while busy. **AI connection** holds its own provider URL, model ID, and API key. Use a URL the container can reach. A Sprite shared from another desktop still uses that computer’s settings.
 
+### Open a terminal
+
+In the main window on macOS or Linux, open a Sprite’s direct chat and select the **Terminal** icon. Pick **Sprite workspace** (the default) to keep new files with the Sprite, or **My home** to start in the host user’s home directory. Select **Open terminal**. Both choices use the same host login shell, home folder, and CLI settings. The choice affects the starting directory only. Team chats and Docker Sprites do not host terminals.
+
+To connect from another desktop or phone, update both devices, pair them to the same Relay, and follow these steps.
+
+1. On the host computer, open the Sprite’s settings and find **Relay sharing**. Share the Sprite with the intended Relay.
+2. Select **Enable terminal…** beside that Relay. Confirm **Allow terminal access** only if you trust everyone with a paired user device on that Relay. This lets them type real commands as the host user, including commands that edit files and use signed-in tools. Sprite tool approval prompts do not apply to commands you type yourself. Project blocks and vault file protections still apply.
+3. On the paired device, open the shared Sprite’s direct chat and select **Terminal**. **My home** always means the account on the host computer. A phone includes extra keys for Ctrl+C, Esc, Tab, and arrows.
+4. To revoke access, use **Disable terminal** on the host. Stopping Sprite sharing also closes its remote terminals on that Relay and clears consent. Sharing it again requires another opt-in.
+
+The host needs to stay awake, online, and running Solar. Before relying on a remote connection, try opening the terminal over mobile data and run `pwd` in each starting folder. Linux hosts need Bubblewrap and `/usr/bin/setsid` for protected sessions. An unavailable sandbox prevents a protected session from opening.
+
+Solar encrypts terminal traffic between paired devices and keeps it separate from chat, model requests, and diagnostics. The shell or programs you run can still keep their own history. Closing the panel ends the shell. The host also ends sessions after ten minutes without input or about 90 seconds without contact. If the connection drops, check what ran before repeating a command. Solar will not resend it automatically.
+
 ### Deploy or upgrade with kubectl
 
 1. On the Relay owner’s desktop, open **Connections → Kubernetes Sprites**. This section appears when Solar finds kubectl and a configured context. Install a release or beta build for deployment controls.

@@ -17,6 +17,8 @@ struct Scope {
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     readonly: Vec<PathBuf>,
     denied: Vec<PathBuf>,
+    #[cfg(any(target_os = "macos", test))]
+    tty: Option<PathBuf>,
 }
 
 pub(crate) fn fingerprint(context: &ToolContext) -> Result<String, String> {
@@ -42,10 +44,23 @@ pub(crate) fn command(
     context: &ToolContext,
     extra_writable: &[PathBuf],
 ) -> Result<tokio::process::Command, String> {
+    command_with_tty(executable, arguments, context, extra_writable, None)
+}
+
+pub(crate) fn command_with_tty(
+    executable: &Path,
+    arguments: &[OsString],
+    context: &ToolContext,
+    extra_writable: &[PathBuf],
+    tty: Option<&std::fs::File>,
+) -> Result<tokio::process::Command, String> {
     if context.local_access == crate::LocalAccess::UserAccount {
         let mut command = tokio::process::Command::new(executable);
         command.args(arguments).current_dir(&context.workspace);
         return Ok(command);
+    }
+    if tty.is_some() && context.local_access != crate::LocalAccess::GuardedAccount {
+        return Err("Interactive sessions require desktop account access".into());
     }
     let executable = resolve_executable(executable)?;
     if files::denied(
@@ -57,10 +72,31 @@ pub(crate) fn command(
         return Err("The executable is inside an unassigned project".into());
     }
     let scope = scope(context, &executable, extra_writable)?;
+    #[cfg(target_os = "macos")]
+    let scope = Scope {
+        tty: tty.map(terminal_path).transpose()?,
+        ..scope
+    };
     if context.local_access == crate::LocalAccess::Container {
         return container_command(&executable, arguments, &scope);
     }
     scoped_command(&executable, arguments, &scope, false, &[])
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn terminal_path(slave: &std::fs::File) -> Result<PathBuf, String> {
+    use std::{ffi::CStr, os::fd::AsRawFd};
+    let mut name = [0u8; 128];
+    // SAFETY: the live slave descriptor and writable buffer are held until
+    // ttyname_r returns. The path comes from the kernel, never the client.
+    if unsafe { libc::ttyname_r(slave.as_raw_fd(), name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return Err("Cannot identify the terminal device".into());
+    }
+    let path = CStr::from_bytes_until_nul(&name)
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        .ok_or("Invalid terminal device")?;
+    Ok(PathBuf::from(path))
 }
 
 /// Preserve the tool pipes before the user's interactive startup files run.
@@ -556,6 +592,8 @@ fn scope(
         writes,
         readonly,
         denied,
+        #[cfg(any(target_os = "macos", test))]
+        tty: None,
     })
 }
 
@@ -924,6 +962,22 @@ fn macos_profile_with_files(
     for path in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"] {
         profile.push_str(&format!(
             "(allow file-read* file-write-data file-ioctl (literal \"{path}\"))\n"
+        ));
+    }
+    if let Some(tty) = &scope.tty {
+        // Only the already-attached slave and its controlling-terminal alias
+        // need job control and terminal modes. Do not grant PTY allocation.
+        if !tty
+            .to_str()
+            .and_then(|name| name.strip_prefix("/dev/ttys"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err("Invalid terminal device".into());
+        }
+        profile.push_str("(deny file-read-data file-write-data (regex #\"^/dev/ttys[0-9]+$\"))\n");
+        profile.push_str(&format!(
+            "(allow file-read-data file-write-data file-ioctl (literal {}) (literal \"/dev/tty\"))\n",
+            profile_path(tty)?
         ));
     }
     for path in ancestors {
@@ -1370,6 +1424,40 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
     }
 
     #[test]
+    fn macos_terminal_ioctls_are_limited_to_its_own_slave() {
+        let mut scope = Scope {
+            working_directory: PathBuf::from("/Users/me"),
+            reads: vec![PathBuf::from("/")],
+            writes: vec![PathBuf::from("/")],
+            readonly: vec![],
+            denied: vec![PathBuf::from("/Users/me/private")],
+            tty: None,
+        };
+        assert!(!macos_profile(&scope).unwrap().contains("/dev/tty"));
+        scope.tty = Some(PathBuf::from("/dev/ttys004"));
+        let profile = macos_profile(&scope).unwrap();
+        assert!(profile.contains(
+            "(allow file-read-data file-write-data file-ioctl (literal \"/dev/ttys004\") (literal \"/dev/tty\"))"
+        ));
+        assert!(
+            profile
+                .contains("(deny file-read-data file-write-data (regex #\"^/dev/ttys[0-9]+$\"))")
+        );
+        assert!(profile.contains("(deny file-read* file-write* file-map-executable process-exec (subpath \"/Users/me/private\"))"));
+        assert!(!profile.contains("(allow pseudo-tty"));
+        assert!(!profile.contains("(allow file-ioctl)"));
+        for path in [
+            "/dev/ttys",
+            "/dev/ttys002/../other",
+            "/dev/ptmx",
+            "/dev/disk0",
+        ] {
+            scope.tty = Some(PathBuf::from(path));
+            assert!(macos_profile(&scope).is_err());
+        }
+    }
+
+    #[test]
     fn macos_is_default_deny_with_scoped_writes_and_no_automation_escape() {
         let scope = Scope {
             working_directory: PathBuf::from("/Users/me/sprite"),
@@ -1377,6 +1465,7 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
             writes: vec![PathBuf::from("/Users/me/sprite")],
             readonly: vec![PathBuf::from("/Users/me/sprite/reference")],
             denied: vec![PathBuf::from("/Users/me/sprite/private\"project")],
+            tty: None,
         };
         let profile = macos_profile(&scope).unwrap();
         assert!(profile.contains("(deny default)"));

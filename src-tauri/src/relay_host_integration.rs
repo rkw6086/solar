@@ -279,6 +279,8 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
         engine.save_orbit(alpha).unwrap();
         engine.save_orbit(super::tests::sprite("beta")).unwrap();
         let mut fixture = pair_fixture(root.path(), engine.clone()).await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        exercise_terminal(&mut fixture, &engine).await;
 
         let Some(Payload::HostInventory { sprites, .. }) = fixture
             .round_trip(Payload::Discover {
@@ -410,4 +412,137 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
     })
     .await
     .expect("the isolated desktop Relay round trip should finish");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn exercise_terminal(fixture: &mut Fixture, engine: &Arc<Engine>) {
+    use crate::relay_sharing::set_terminal_access;
+    use solar_relay_protocol::{TerminalAction, TerminalDirectory};
+
+    let relay = fixture.owner.audience.clone();
+    let host = fixture.owner.identity.public().id.clone();
+    let send = |action| {
+        target(
+            "alpha",
+            Payload::Terminal {
+                expires_at: chrono::Utc::now().timestamp() + 25,
+                action,
+            },
+        )
+    };
+    let open = TerminalAction::Open {
+        cols: 80,
+        rows: 24,
+        directory: TerminalDirectory::Workspace,
+    };
+    let initial = fixture.status("alpha").await;
+    assert_eq!(initial["terminalEnabled"], false);
+    assert!(matches!(
+        fixture.round_trip(send(open.clone())).await,
+        Some(Payload::ChatResult { error: Some(_), .. })
+    ));
+    set_terminal_access(engine, &relay, true, &host, "alpha", true).unwrap();
+    assert_eq!(fixture.status("alpha").await["terminalEnabled"], true);
+    assert_eq!(fixture.status("beta").await["terminalEnabled"], false);
+    let Some(Payload::State { details, .. }) = fixture.round_trip(send(open)).await else {
+        panic!("terminal did not open")
+    };
+    assert_eq!(details["kind"], "terminal");
+    let id = details["sessionId"].as_str().unwrap();
+    use crate::relay_terminal::Access;
+    let local = engine
+        .terminal_action(
+            "alpha",
+            Access::Local,
+            TerminalAction::Open {
+                cols: 80,
+                rows: 24,
+                directory: TerminalDirectory::Home,
+            },
+        )
+        .await
+        .unwrap();
+    let local_id = local["sessionId"].as_str().unwrap();
+    let end_local = TerminalAction::Close {
+        session_id: local_id.into(),
+    };
+    assert_ne!(local_id, id);
+    assert!(matches!(
+        fixture.round_trip(send(end_local.clone())).await,
+        Some(Payload::ChatResult { error: Some(_), .. })
+    ));
+    engine
+        .terminal_action("alpha", Access::Local, end_local)
+        .await
+        .unwrap();
+    let mut cursor = 0;
+    let mut output = Vec::new();
+    for sequence in 1..=20 {
+        let action = TerminalAction::Exchange {
+            session_id: id.into(),
+            cursor,
+            sequence,
+            cols: 80,
+            rows: 24,
+            input: if sequence == 1 {
+                BASE64_STANDARD.encode(b"printf 'solar-%s-ok\\n' terminal\r")
+            } else {
+                String::new()
+            },
+        };
+        let Some(Payload::State { details, .. }) = fixture.round_trip(send(action.clone())).await
+        else {
+            panic!("terminal exchange failed")
+        };
+        if sequence == 1 {
+            assert!(matches!(
+                fixture.round_trip(send(action)).await,
+                Some(Payload::ChatResult { error: Some(_), .. })
+            ));
+        }
+        cursor = details["cursor"].as_u64().unwrap();
+        output.extend(
+            BASE64_STANDARD
+                .decode(details["output"].as_str().unwrap())
+                .unwrap(),
+        );
+        if String::from_utf8_lossy(&output).contains("solar-terminal-ok") {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(String::from_utf8_lossy(&output).contains("solar-terminal-ok"));
+    let close = TerminalAction::Close {
+        session_id: id.into(),
+    };
+    // Neither a local caller nor a different verified device may take over the session.
+
+    for access in [
+        Access::Local,
+        Access::Paired {
+            relay: &relay,
+            legacy: true,
+            host: &host,
+            device: "other",
+            expires_at: chrono::Utc::now().timestamp() + 25,
+        },
+    ] {
+        assert!(
+            engine
+                .terminal_action("alpha", access, close.clone())
+                .await
+                .is_err()
+        );
+    }
+    set_terminal_access(engine, &relay, true, &host, "alpha", false).unwrap();
+    set_terminal_access(engine, &relay, true, &host, "alpha", true).unwrap();
+    assert!(matches!(
+        fixture.round_trip(send(close)).await,
+        Some(Payload::ChatResult { error: Some(_), .. })
+    ));
+    set_terminal_access(engine, &relay, true, &host, "alpha", false).unwrap();
+    assert_eq!(
+        fixture.status("alpha").await["messages"],
+        initial["messages"]
+    );
 }

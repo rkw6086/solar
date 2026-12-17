@@ -29,7 +29,14 @@
 .orbit-avatar-status { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
 
 .sprite-relay-sharing ul { width: 100%; list-style: none; padding: 0; margin: 0; }
-.sprite-relay-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.sprite-relay-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.sprite-relay-row > div:first-child { flex: 1; }
+.sprite-terminal-access {
+  display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; border-radius: 8px; background: #161d21; font-size: 13px;
+}
+.sprite-terminal-consent { flex: 1 0 100%; }
+.sprite-terminal-consent .button-row { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
 .sprite-relay-row > div { min-width: 0; overflow-wrap: anywhere; }
 .sprite-relay-row small { display: block; color: var(--muted); margin-top: 3px; }
 .sprite-relay-row button { flex-shrink: 0; }

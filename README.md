@@ -239,6 +239,8 @@ Source and downloads are available on [GitHub](https://github.com/rkw6086/solar)
 
 ## Architecture and license
 
+Mac and Linux desktop Sprites offer an [interactive terminal](docs/user-guide.md#open-a-terminal) in direct chats. You can also enable it for paired phones and desktops separately for each Sprite and Relay.
+
 Remote Sprites run in Docker or on a paired desktop and connect to Solar Relay for encrypted messaging. See the [Solar Relay and Sprite guide](docs/relay.md) for Docker Compose, Helm, pairing, and provider setup. The [mobile guide](docs/mobile.md) covers Android and iOS companion builds.
 
 - `crates/solar-agent-core` contains Galaxy-derived, UI-independent runtime contracts. Its old provider-run format remains readable for interrupted-task recovery; new Sprite tasks use Rig’s agent state machine.
