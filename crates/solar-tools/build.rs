@@ -3,6 +3,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=native/main.swift");
+    println!("cargo:rerun-if-changed=native/ProtectedBrowser.swift");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -27,7 +28,10 @@ fn main() {
             "ScreenCaptureKit",
             "-framework",
             "ApplicationServices",
+            "-framework",
+            "WebKit",
             "native/main.swift",
+            "native/ProtectedBrowser.swift",
             "-o",
         ])
         .arg(&binary)

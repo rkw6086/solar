@@ -1,6 +1,22 @@
 use crate::{ToolContext, ToolDefinition, ToolOutput, definition};
 use serde_json::{Value, json};
 
+#[cfg(target_os = "macos")]
+pub(crate) fn helper_executable() -> Result<std::path::PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|_| "Native helper unavailable")?;
+    let bundled = executable
+        .parent()
+        .ok_or("Application executable has no directory")?
+        .join("solar-native-helper");
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
+    if cfg!(any(debug_assertions, test)) {
+        return Ok(std::path::PathBuf::from(env!("SOLAR_NATIVE_HELPER_BUILT")));
+    }
+    Err("Solar's native helper is missing. Reinstall the signed app.".into())
+}
+
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         definition(
@@ -246,16 +262,7 @@ impl NativeBridge {
             self.owner = None;
         }
         if self.child.is_none() {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            let bundled = executable
-                .parent()
-                .ok_or("Application executable has no directory")?
-                .join("solar-native-helper");
-            let path = if bundled.is_file() {
-                bundled
-            } else {
-                std::path::PathBuf::from(env!("SOLAR_NATIVE_HELPER_BUILT"))
-            };
+            let path = helper_executable()?;
             let mut child = tokio::process::Command::new(path)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())

@@ -234,6 +234,19 @@ struct SolarNativeMain {
     static func main() {
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
+        if CommandLine.arguments.dropFirst().elementsEqual(["--protected-browser"]) {
+            // A browser process never creates the screen capture or desktop service.
+            let browser = ProtectedBrowser()
+            Task.detached {
+                while let line = readLine() {
+                    let reply = await browser.reply(to: line)
+                    FileHandle.standardOutput.write(reply)
+                }
+                await MainActor.run { NSApplication.shared.terminate(nil) }
+            }
+            application.run()
+            return
+        }
         let service = NativeService()
         Task.detached {
             while let line = readLine() {

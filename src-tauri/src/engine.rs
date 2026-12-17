@@ -1432,10 +1432,16 @@ impl Engine {
         if self.screen_share_matches(None, None)? {
             return Err("Stop screen sharing before opening a Sprite’s browser.".into());
         }
-        if !self.browser_available(&[sprite_id.to_owned()])? {
-            return Err("This Sprite has extra file protection. On macOS it can read public pages with web_fetch, but it can’t open an interactive Chrome tab.".into());
+        if self.headless {
+            return Err("Browser takeover requires a desktop Sprite.".into());
         }
-        self.tools.browser_take_over(sprite_id).await
+        let protected = cfg!(target_os = "macos")
+            && !self
+                .protected_roots_for(&[sprite_id.to_owned()])?
+                .is_empty();
+        self.tools
+            .browser_take_over_scoped(sprite_id, protected)
+            .await
     }
 
     pub async fn start_screen_share(

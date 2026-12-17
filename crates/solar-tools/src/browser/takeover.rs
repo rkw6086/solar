@@ -103,8 +103,22 @@ impl ToolBroker {
     }
 
     pub async fn browser_take_over(&self, sprite: &str) -> Result<BrowserTakeover, String> {
+        self.browser_take_over_scoped(sprite, false).await
+    }
+
+    pub async fn browser_take_over_scoped(
+        &self,
+        sprite: &str,
+        protected: bool,
+    ) -> Result<BrowserTakeover, String> {
         let mut slot = self.browser.existing(sprite).await?;
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
+        if cfg!(target_os = "macos") && protected && !session.session_id.is_empty() {
+            return Err(
+                "File access changed. Ask the Sprite to reopen this page in its protected browser."
+                    .into(),
+            );
+        }
         let mut current = self.browser.manual.lock().await;
         if current
             .as_ref()
@@ -148,7 +162,11 @@ impl ToolBroker {
                 return Err(CHANGED.to_owned());
             }
             self.browser.check_session(session)?;
-            for (method, params) in messages {
+            for (method, mut params) in messages {
+                if cfg!(target_os = "macos") && session.session_id.is_empty() {
+                    // Check again in WebKit before delivering each input event.
+                    params["documentId"] = json!(document_id);
+                }
                 session.call(method, params).await.map_err(|_| OFFLINE)?;
             }
             Ok(())
@@ -387,32 +405,6 @@ mod tests {
         let broker = ToolBroker::new(root.path().into()).unwrap();
         let id = ctx.sprite_id.as_str();
         assert!(broker.browser_take_over(id).await.is_err());
-        if cfg!(target_os = "macos") && access == LocalAccess::GuardedAccount {
-            let error = broker
-                .execute("browser_open", json!({"url":origin}), &ctx)
-                .await
-                .expect_err("macOS cannot nest Chrome's sandbox");
-            assert!(error.contains("web_fetch"), "{error}");
-            assert!(!ctx.data_directory.join("browser").exists());
-            let page = broker
-                .execute("web_fetch", json!({"url":origin}), &ctx)
-                .await
-                .unwrap();
-            assert!(page.content.contains("Solar browser test"));
-            assert!(
-                broker
-                    .execute(
-                        "files_read",
-                        json!({"path":private.join("private.txt")}),
-                        &ctx
-                    )
-                    .await
-                    .is_err()
-            );
-            broker.shutdown().await;
-            server.abort();
-            return;
-        }
         let opened = broker
             .execute(
                 "browser_open",
@@ -547,12 +539,15 @@ mod tests {
             let url = url::Url::from_file_path(private.join("private.txt")).unwrap();
             let nav = session
                 .call("Page.navigate", json!({"url":url.as_str()}))
-                .await
-                .unwrap();
-            session
-                .wait_for_document(nav["loaderId"].as_str())
-                .await
-                .unwrap();
+                .await;
+            if cfg!(target_os = "macos") {
+                assert!(nav.is_err());
+            } else {
+                session
+                    .wait_for_document(nav.unwrap()["loaderId"].as_str())
+                    .await
+                    .unwrap();
+            }
             assert!(
                 !session
                     .evaluate("document.body?.innerText || ''")

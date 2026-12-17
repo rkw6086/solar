@@ -25,7 +25,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         definition(
             "browser_open",
-            "Open an HTTP(S) page in this Sprite's built-in background Chrome browser. The same tab stays open between tools.",
+            "Open an HTTP(S) page in this Sprite's built-in background browser. The same tab stays open between tools.",
             json!({"url":{"type":"string"}}),
             &["url"],
         ),
@@ -76,6 +76,8 @@ const IN_USE: &str =
 
 #[cfg(unix)]
 mod pipe;
+#[cfg(all(test, target_os = "macos"))]
+mod protected_test;
 mod takeover;
 pub use takeover::{BrowserFrame, BrowserInput, BrowserTakeover};
 
@@ -176,11 +178,6 @@ impl BrowserManager {
         if !context.allow_host_execution {
             return Err("Browser automation launches a host browser and requires this Sprite's explicit host-execution grant".into());
         }
-        // macOS terminates Chrome when it tries to initialize its own sandbox
-        // inside sandbox-exec. Don't trigger a crash report or retry unguarded.
-        if cfg!(target_os = "macos") && context.local_access != crate::LocalAccess::UserAccount {
-            return Err("Chrome cannot start inside this Sprite’s additional macOS file sandbox. Use web_fetch for public web pages.".into());
-        }
         let slot = self
             .sessions
             .lock()
@@ -198,7 +195,12 @@ impl BrowserManager {
         }
         let generation = self.generation.load(Ordering::SeqCst);
         let scope = crate::shell_scope::fingerprint(context)?;
-        let directory = profile_directory(context)?;
+        let directory = if protected_webkit(context) {
+            // A session identity only. WebKit never opens a Chrome profile.
+            context.data_directory.clone()
+        } else {
+            profile_directory(context)?
+        };
         if slot.session.as_mut().is_some_and(|session| {
             session.directory != directory
                 || session.scope != scope
@@ -309,6 +311,12 @@ impl BrowserManager {
         }
         result
     }
+}
+
+fn protected_webkit(context: &ToolContext) -> bool {
+    cfg!(target_os = "macos")
+        && (context.local_access != crate::LocalAccess::UserAccount
+            || !context.denied_roots.is_empty())
 }
 
 fn profile_directory(context: &ToolContext) -> Result<PathBuf, String> {
@@ -521,8 +529,47 @@ impl BrowserSession {
         scope: String,
         generation: u64,
     ) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        if protected_webkit(context) {
+            return Self::launch_protected(directory, scope, generation);
+        }
         let executable = browser_executable()?;
         Self::launch_executable(directory, context, scope, generation, &executable).await
+    }
+
+    // Chromium cannot initialize its own sandbox under sandbox-exec on
+    // macOS. Use a dedicated, nonpersistent WebKit renderer for protected
+    // sessions. Never fall back to unsandboxed Chrome on failure.
+    #[cfg(target_os = "macos")]
+    fn launch_protected(directory: &Path, scope: String, generation: u64) -> Result<Self, String> {
+        let mut command = tokio::process::Command::new(crate::native::helper_executable()?);
+        command
+            .arg("--protected-browser")
+            .env_clear()
+            .current_dir("/")
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
+        for key in [
+            "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let (child, socket) = pipe::BrowserPipe::webkit(command)
+            .map_err(|_| "Could not start Solar's protected web view.")?;
+        Ok(Self {
+            directory: directory.to_owned(),
+            scope,
+            generation,
+            socket,
+            session_id: String::new(),
+            next_id: 0,
+            loaded_documents: Vec::new(),
+            _process_group: ProcessGroup(child.id()),
+            _child: child,
+        })
     }
 
     async fn launch_executable(
@@ -532,6 +579,9 @@ impl BrowserSession {
         generation: u64,
         executable: &Path,
     ) -> Result<Self, String> {
+        if protected_webkit(context) {
+            return Err("Chrome cannot run inside this protected workspace.".into());
+        }
         prepare_browser_preferences(directory, &context.workspace, true)?;
         #[cfg(not(unix))]
         let active_port = directory.join("DevToolsActivePort");

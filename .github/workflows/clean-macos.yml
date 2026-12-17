@@ -96,13 +96,14 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo test -p solar-tools --lib --locked account_ -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-account-tests.log"
-      - name: Exercise background Chrome and live handoff in both desktop access modes
+      - name: Exercise Chrome and protected WebKit with live handoff
         if: ${{ inputs.account_tests_only }}
         shell: bash
         timeout-minutes: 5
         run: |
           set -euo pipefail
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+          cargo test -p solar-tools --lib --locked protected_browser_keeps_file_boundaries -- --test-threads=1
           cargo test -p solar-tools --lib --locked chrome_handoff_ -- --ignored --test-threads=1
       - name: Report shell crash summaries
         if: ${{ failure() }}
