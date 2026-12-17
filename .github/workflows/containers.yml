@@ -104,11 +104,7 @@ jobs:
 
           for target in relay sprite; do
             image="$namespace/solar-$target"
-            tags=(--tag "$image:$image_tag")
-            if [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == main ]]; then
-              tags+=(--tag "$image:beta")
-            fi
-            docker buildx imagetools create "${tags[@]}" \
+            docker buildx imagetools create --tag "$image:$image_tag" \
               "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
             docker buildx imagetools inspect "$image:$image_tag"
           done
@@ -120,7 +116,30 @@ jobs:
             -e "s|image: solar-sprite:local|image: $namespace/solar-sprite:$image_tag|" "$release_dir/values.yaml"
           helm lint --strict "$release_dir"
           helm package "$release_dir" --version "$chart_version" --app-version "$app_version" --destination "$RUNNER_TEMP"
-          helm push "$RUNNER_TEMP/solar-$chart_version.tgz" "oci://$namespace/charts"
+          # A registry can accept a digest and briefly fail when tagging it.
+          # Retry the exact package and check what clients can download by version.
+          package="$RUNNER_TEMP/solar-$chart_version.tgz"
+          for delay in 0 5 15 30; do
+            sleep "$delay"
+            verify_dir="$(mktemp -d)"
+            helm push "$package" "oci://$namespace/charts" || echo "Checking whether the chart tag was published"
+            if helm pull "oci://$namespace/charts/solar" --version "$chart_version" --destination "$verify_dir"; then
+              cmp "$package" "$verify_dir/solar-$chart_version.tgz"
+              break
+            fi
+            if [[ "$delay" == 30 ]]; then
+              echo "::error::Could not verify chart $chart_version by version"
+              exit 1
+            fi
+          done
+
+          if [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == main ]]; then
+            for target in relay sprite; do
+              image="$namespace/solar-$target"
+              docker buildx imagetools create --tag "$image:beta" "$image:$image_tag"
+              docker buildx imagetools inspect "$image:beta"
+            done
+          fi
 
           {
             echo "### Solar container release"
