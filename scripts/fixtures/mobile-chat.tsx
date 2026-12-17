@@ -87,6 +87,9 @@ async function run() {
         return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
           attachments:[{id:"txt",name:"note.txt",kind:"text",size:20,mimeType:"text/plain"}]}],providerConnected:true,
           tasks: approvals ? [{id:"task",spriteId:"same/id",conversationId:id,status:"running",createdAt:at}] : [],
+          checklistItems: id === "main-thread" ? [{id:"step", spriteId:"same/id", title:"Review comments", priority:"normal", status:"pending",
+            goal:{id:"draft", title:"Publish the draft", priority:"normal", status:"active", current:true, completed:1, total:2,
+              conversationId:id, objective:"Publish after review", successCriteria:"", summary:"", createdAt:at, updatedAt:at}}] : [],
           approvals: approvals ? [{id:"approval",taskId:"task",spriteId:"same/id",tool:"shell_run",arguments:{command:"pwd"}}] : []};
       }
       if (command === "relay_remote_send") return {submission:{delivery:"started",taskId:"sent"}};
@@ -132,6 +135,13 @@ async function run() {
   click(inboxRow("Nova")); await wait(()=>words().includes("Hi from Office") && button("Allow once"),"Main chat, transcript, or approvals missing");
   expect(location.hash.includes("office/same%2Fid") && find(".large-chat-text"),"Host selection or saved chat size lost");
   click(button("Allow once")); await wait(()=>!button("Allow once"),"Approval did not refresh");
+  const banner = await wait(()=>find(".chat-header + .thread-goal-slot .thread-goal-banner"),"Missing goal below the chat header");
+  expect(banner.textContent?.includes("Publish the draft") && banner.textContent.includes("1/2")
+    && banner.scrollWidth <= banner.clientWidth, "Remote goal title or count was missing or overflowed");
+  click(banner);
+  await wait(()=>words().includes("Review comments"), "Mobile banner did not open the current task list");
+  expect(!button("Pause goal") && !button("Make current"),"Mobile offered host-only actions");
+  history.back(); await wait(()=>!find(".thread-tasks-popover") && button("Back to Sprite inbox"),"System Back did not close goals");
   click(button("Download note.txt")); await wait(()=>find(".mobile-file pre")?.textContent===code,"Plain file was not previewed verbatim");
   expect(!find(".mobile-file pre b"),"File preview rendered untrusted markup");
   history.back(); await wait(()=>!find(".mobile-file") && button("Back to Sprite inbox"),"System Back left the chat instead of closing its attachment");
@@ -173,6 +183,7 @@ async function run() {
   click(threadChoice("Nightly report"));
   await wait(()=>!dialog(),"Selecting a remote thread did not close the picker");
   await wait(()=>words().includes("Routine history"),"Remote thread history not loaded");
+  expect(!find(".thread-goal-banner"), "Previous remote goal followed the user into a routine thread");
   const input=document.querySelector("textarea")!;
   setInput(input,"Hi from mobile");
   const transfer=new DataTransfer();transfer.items.add(new File(["hello"],"upload.txt",{type:"text/plain"}));

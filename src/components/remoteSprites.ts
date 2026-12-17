@@ -35,6 +35,7 @@ export interface RemoteHistory {
   tasks: Task[];
   approvals: Approval[];
   checklistItems?: ThreadTask[];
+  checklistTruncated?: boolean;
   nextBefore?: string;
   providerConnected?: boolean;
 }

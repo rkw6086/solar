@@ -168,12 +168,20 @@ pub(super) fn save_input(db: &Connection, message: &Message, data: &str) -> Resu
 pub(super) fn clear_private(db: &Connection) -> Result<(), String> {
     db.execute_batch(
         "DELETE FROM model_contexts; DELETE FROM model_inputs; DELETE FROM thread_checklists;
+        DELETE FROM task_goals;
         DELETE FROM documents WHERE kind IN ('runs','history','history_origin','last_user')",
     )
     .map_err(|e| e.to_string())
 }
 
 pub(super) fn clear_group_inputs(db: &Connection, sprite_id: &str) -> Result<(), String> {
+    // Team conversations survive a reset, but the reset Sprite's goals do not.
+    db.execute(
+        "DELETE FROM documents WHERE (kind='task_goal_focus' AND json_extract(data,'$.sprite')=?1)
+            OR (kind='task_jobs' AND json_extract(data,'$.spriteId')=?1)",
+        [sprite_id],
+    )
+    .map_err(|e| e.to_string())?;
     // Visible group messages survive Sprite reset. Previously accepted prompts cannot be replayed into a fresh model context.
     db.execute(
         "UPDATE model_inputs SET payload=NULL WHERE payload IS NOT NULL AND conversation_id IN
@@ -1031,7 +1039,23 @@ mod tests {
         );
         let pending = input("pending", &group.id);
         engine.store.save_user_input(&pending).unwrap();
+        engine
+            .execute_checklist(
+                &group.id,
+                "assistant",
+                &json!({
+                    "goal":{"title":"First release"},"steps":[{"title":"Verify the build"}]
+                }),
+            )
+            .unwrap();
         engine.store.reset_orbit_data("peer").unwrap();
+        assert!(
+            engine
+                .store
+                .get::<serde_json::Value>("task_goal_focus", &group.id)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
             engine
                 .store
@@ -1041,6 +1065,14 @@ mod tests {
             1
         );
         engine.store.reset_orbit_data("assistant").unwrap();
+        assert!(
+            engine
+                .store
+                .get::<serde_json::Value>("task_goal_focus", &group.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(engine.get_thread_tasks(&group.id).unwrap().is_empty());
         assert!(
             engine
                 .store

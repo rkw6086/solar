@@ -786,14 +786,14 @@ impl RelayHost {
             before,
             limit.unwrap_or(DEFAULT_HISTORY_PAGE),
         )?;
-        let checklist = if before.is_none() {
+        let (checklist, checklist_truncated) = if before.is_none() {
             self.engine.relay_checklist(
                 &conversation.id,
                 |id| target.contains(id),
                 |id| self.conversation(target, Some(id)).is_ok(),
             )?
         } else {
-            json!([])
+            (Vec::new(), false)
         };
         let provider_connected = target.team.map_or_else(
             || self.engine.sprite_has_model(sprite),
@@ -814,6 +814,7 @@ impl RelayHost {
                 "messages": messages,
                 "tasks": tasks,
                 "checklistItems": checklist,
+                "checklistTruncated": checklist_truncated,
                 "approvals": approvals,
             }),
         ))

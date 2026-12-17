@@ -86,6 +86,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             &routine_thread.id,
             "assistant",
             &serde_json::json!({
+                "goal": {"title": "Prepare a report"},
                 "steps": [{"title": "Review the recap"}],
             }),
         )
@@ -225,7 +226,11 @@ pub(crate) async fn verify_pairing_mailboxes(
         .await
         .unwrap();
         assert!(matches!(run, Payload::State { details, .. }
-            if details["checklistItems"][0]["title"] == "Review the recap"));
+            if details["checklistItems"][0]["title"] == "Review the recap"
+                && details["checklistItems"][0]["goal"]["title"] == "Prepare a report"
+                && details["checklistItems"][0]["goal"]["conversationId"] == routine_thread.id
+                && details["checklistItems"][0]["goal"]["current"] == true
+                && details["checklistTruncated"] == false));
 
         stage.set("shared project catalog and scoped diff requests");
         let (projects, diff) = tokio::try_join!(

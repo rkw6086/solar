@@ -233,6 +233,8 @@ async fn startup_resumes_authorized_jobs_but_preserves_an_explicit_pause() {
                 1,
                 "Restart undid the pause"
             );
+            let error = engine.resume_task(&job.id).unwrap_err();
+            assert!(error.contains("goal is paused"), "{error}");
             engine
                 .set_task_autonomy_paused(&job.conversation_id, false)
                 .unwrap();

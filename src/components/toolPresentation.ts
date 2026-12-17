@@ -137,6 +137,14 @@ function taskFailure(name: string, output: string): string {
       case "needs a priority": return `Choose Normal or High priority for step ${step[1]}.`;
     }
   }
+  if (detail.startsWith("Invalid task checklist: this goal is paused.") || detail.startsWith("Resume this goal before delegating"))
+    return "This goal is paused. Resume it from Tasks on the host desktop.";
+  if (detail.startsWith("Invalid task checklist: this goal is being worked on"))
+    return "This goal is already in progress in another thread. Open Tasks to see its progress.";
+  if (detail.startsWith("Invalid task checklist: goal unavailable"))
+    return "This goal is unavailable here. Open Tasks to check which goals this Sprite can use.";
+  if (detail.startsWith("Invalid task checklist: finish or block the active steps"))
+    return "Finish the current steps or work on the other goal in a separate thread.";
   if (detail.startsWith("Invalid task checklist:") || detail.startsWith("Supply a title for a new task"))
     return "Check the checklist request. A new task needs a title. An edit needs the ID from the current checklist.";
   if (detail.startsWith("Invalid checklist delegation:")) return "Read the checklist and use a task ID from this thread to start the linked work.";
@@ -347,9 +355,15 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
       return title && Object.hasOwn(labels, status) ? [{ title, status: labels[status] }] : [];
     }) : undefined;
     const action = args.action === "update" || Array.isArray(args.steps) ? "update" : args.action === "read" ? "read" : undefined;
-    const summary = steps?.length
+    const goalTitle = activity.status === "completed" ? compact(record(result.goal).title, 160) : "";
+    if (activity.status === "completed" && Array.isArray(result.goals)) {
+      const total = Number.isSafeInteger(result.total) ? Number(result.total) : result.goals.length;
+      return { ...base, category: "checklist", title: "Find goals", summary: total === 1 ? "1 goal" : `${total} goals` };
+    }
+    const progress = steps?.length
       ? `${steps.filter(step => step.status === "Done").length} of ${steps.length} steps done`
       : steps ? "No steps" : "This Sprite’s checklist for this thread";
+    const summary = goalTitle ? `${goalTitle} · ${progress}` : progress;
     return { ...base, category: "checklist", title: action === "update" ? "Update task checklist" : action === "read" ? "Read task checklist" : "Task checklist", summary, steps };
   }
   if (name === "orbit_delegate") return { ...base, category: "team", title: "Ask a teammate", summary: compact(args.task, 240) || "Delegating a focused task" };

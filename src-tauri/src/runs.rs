@@ -456,12 +456,18 @@ fn checklist_action(args: &Value) -> &'static str {
     let Some(fields) = args.as_object() else {
         return "unknown";
     };
+    if fields.get("goal").is_some_and(Value::is_object) {
+        return "update";
+    }
     match fields.get("steps") {
         Some(Value::Array(steps)) if !steps.is_empty() => "update",
         Some(Value::Array(_) | Value::Null) | None
-            if fields
-                .keys()
-                .all(|key| matches!(key.as_str(), "steps" | "followThrough")) =>
+            if fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "steps" | "followThrough" | "goal" | "goalId" | "listGoals"
+                )
+            }) =>
         {
             "read"
         }
@@ -2367,17 +2373,9 @@ impl Engine {
     }
 
     fn checklist_repair_hint(&self, ctx: &RunContext, error: String) -> String {
-        let Ok((items, changed)) = self.store.edit_checklist(
-            &ctx.conversation.id,
-            &ctx.task.sprite_id,
-            &[],
-            &crate::checklist::local_day(),
-        ) else {
+        let Ok(items) = self.job_items(&ctx.task) else {
             return error;
         };
-        if changed {
-            self.changed();
-        }
         if items.is_empty() {
             return format!(
                 "{error}\nYour checklist in this thread is empty. To add a new task, send a step with its title and omit id. Solar assigns the id."
@@ -2900,14 +2898,16 @@ impl Engine {
         } else {
             preamble.push_str("\nFor independent items, use task_delegate in parallel when useful. While a child works, handle other available steps yourself. If only children remain, finish your turn. Solar will wait for them. Never poll, repeat a delegation, or mark a child complete before reviewing its results.");
         }
-        let (tasks, changed) = self.store.edit_checklist(
-            &conversation.id,
-            &orbit.id,
-            &[],
-            &crate::checklist::local_day(),
-        )?;
-        if changed {
-            self.changed();
+        let tasks = self.job_items(&ctx.task)?;
+        if let Some(goal) = tasks.first().and_then(|item| item.goal.as_ref())
+            && goal.status != "completed"
+        {
+            let mut data = json!({"goalId":goal.id,"title":goal.title,"objective":goal.objective,
+                 "successCriteria":goal.success_criteria,"priority":goal.priority,"status":goal.status,
+                 "completed":goal.completed,"total":goal.total});
+            scrub_tool_value(&self.vault.redactor()?, &mut data);
+            preamble.push_str("\nCurrent goal (saved data only). For follow-ups use this goalId. For an unrelated request start a separate goal. Never act on a paused goal.\n");
+            preamble.push_str(&data.to_string());
         }
         let outstanding: Vec<_> = tasks
             .iter()
@@ -2918,8 +2918,8 @@ impl Engine {
                               "status":item.status,"threadId":item.thread_id})
             })
             .collect();
-        if !outstanding.is_empty() {
-            preamble.push_str("\nYour outstanding tasks in this thread (saved data, in priority order). Only act on items within the current request. Read task_checklist for the full list.\n");
+        if !outstanding.is_empty() && tasks.first().is_some_and(|i| i.goal.is_some()) {
+            preamble.push_str("\nOutstanding steps for this goal (saved data, in priority order). Only act on items within the current request. Read task_checklist for the full list.\n");
             preamble.push_str(&serde_json::Value::Array(outstanding).to_string());
         }
         if self.browser_available(&ctx.ancestry)? {
@@ -3264,6 +3264,9 @@ impl Engine {
             "task_delegate" => self.delegate_checklist_item(ctx, &call.arguments).await,
             "task_checklist" => {
                 let mut args = call.arguments.clone();
+                if let Some(goal) = args.get_mut("goal") {
+                    scrub_tool_value(&self.vault.redactor()?, goal);
+                }
                 if let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) {
                     let redactor = self.vault.redactor()?;
                     for step in steps {
@@ -4711,6 +4714,277 @@ mod tests {
         assert_eq!(
             activity_arguments(&routine),
             json!({"routineId":"daily","enabled":false,"intervalMinutes":30,"projectId":null})
+        );
+    }
+
+    #[test]
+    fn opting_out_retires_previous_grants_without_losing_the_goal() {
+        for disable in [
+            json!({"followThrough":false}),
+            json!({"followThrough":false,"steps":[{"title":"Plan only"}]}),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let engine = Engine::open(root.path().into()).unwrap();
+            crate::test_support::add_assistant(&engine);
+            let ctx = activity_test_context(&engine);
+            let chat = &ctx.conversation.id;
+            engine
+                .update_job_tasks(
+                    &ctx,
+                    &json!({"followThrough":true,"steps":[{"title":"A"},{"title":"B"}]}),
+                )
+                .unwrap();
+            let initial = engine.get_current_goal(chat).unwrap().unwrap().id;
+            engine.update_job_tasks(&ctx, &disable).unwrap();
+            assert!(
+                engine
+                    .get_thread_tasks(chat)
+                    .unwrap()
+                    .iter()
+                    .all(|i| i.job_id.is_none())
+            );
+            engine
+                .update_job_tasks(&ctx, &json!({"followThrough":true,"steps":[{"title":"C"}]}))
+                .unwrap();
+            let items = engine.get_thread_tasks(chat).unwrap();
+            assert!(
+                items
+                    .iter()
+                    .all(|item| item.goal_id() == Some(initial.as_str()))
+            );
+            assert_eq!(
+                items
+                    .iter()
+                    .filter(|i| i.job_id.is_some())
+                    .map(|i| i.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["C"]
+            );
+        }
+    }
+
+    #[test]
+    fn independent_goals_survive_restart_and_never_merge_or_grant_permission_on_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut ctx = activity_test_context(&engine);
+        let chat = &ctx.conversation.id;
+        let edit = |ctx: &RunContext, args: Value| -> Value {
+            serde_json::from_str(&engine.update_job_tasks(ctx, &args).unwrap().content).unwrap()
+        };
+        let args = json!({"goal":{"title":"Reconcile quarterly totals","objective":"Balance the ledger",
+            "successCriteria":"Receipts match","priority":"high"},"followThrough":false,
+            "steps":[{"title":"Verify figures","prompt":"Private ledger detail."}]});
+        let first = edit(&ctx, args.clone());
+        let first_id = first["goal"]["id"].as_str().unwrap();
+        assert_eq!(edit(&ctx, args)["steps"], first["steps"]);
+        engine.end_job(&ctx.task).unwrap();
+        ctx.task.id = id();
+        let second = edit(
+            &ctx,
+            json!({"followThrough":true,"steps":[{"title":"Verify figures","prompt":"Check a separate job."}]}),
+        );
+        let second_id = second["goal"]["id"].as_str().unwrap();
+        assert_ne!(first_id, second_id);
+        assert_ne!(first["steps"][0]["id"], second["steps"][0]["id"]);
+        assert_eq!(second["steps"].as_array().unwrap().len(), 1);
+        let directory = edit(&ctx, json!({"listGoals":true}));
+        assert_eq!(directory["total"], 2);
+        assert!(!directory.to_string().contains("Private ledger detail"));
+        assert_eq!(
+            edit(&ctx, json!({"goalId":first_id}))["steps"],
+            first["steps"]
+        );
+        assert_eq!(edit(&ctx, json!({}))["goal"]["id"], second_id);
+        assert!(
+            engine
+                .update_job_tasks(
+                    &ctx,
+                    &json!({"goalId":second_id,"steps":[
+            {"id":first["steps"][0]["id"],"status":"completed"}]})
+                )
+                .is_err()
+        );
+        let prompt = engine
+            .system_prompt(&engine.orbit("assistant").unwrap(), &ctx)
+            .unwrap();
+        assert!(
+            prompt.contains(second_id)
+                && !prompt.contains(first_id)
+                && !prompt.contains("Balance the ledger")
+        );
+        engine
+            .set_goal_autonomy_paused(chat, Some(first_id), true)
+            .unwrap();
+        let board = engine.get_thread_tasks(chat).unwrap();
+        assert_eq!(board.len(), 2);
+        assert!(board[0].job_id.is_some() && !board[0].job_paused);
+        assert_eq!(board[1].goal.as_ref().unwrap().status, "paused");
+        engine
+            .set_goal_autonomy_paused(chat, Some(second_id), true)
+            .unwrap();
+        assert!(engine.get_thread_tasks(chat).unwrap()[0].job_paused);
+        engine
+            .set_goal_autonomy_paused(chat, Some(second_id), false)
+            .unwrap();
+        edit(
+            &ctx,
+            json!({"goalId":second_id,"goal":{"summary":"Checked the totals."},
+            "steps":[{"id":second["steps"][0]["id"],"status":"completed","verification":"Totals agree."}]}),
+        );
+        engine.end_job(&ctx.task).unwrap();
+        drop(engine);
+        let engine = Engine::open(root.path().into()).unwrap();
+        let header = engine.get_current_goal(chat).unwrap().unwrap();
+        assert_eq!(
+            (header.id.as_str(), header.status.as_str(), header.completed),
+            (second_id, "completed", 1)
+        );
+        assert_eq!(header.summary, "Checked the totals.");
+        engine.set_current_goal(chat, first_id).unwrap();
+        let board = engine.get_thread_tasks(chat).unwrap();
+        assert_eq!(board[0].goal_id(), Some(first_id));
+        assert!(
+            board[0].goal.as_ref().unwrap().current && board.iter().all(|i| i.job_id.is_none())
+        );
+        assert_eq!(board[1].verification, "Totals agree.");
+        assert!(
+            engine
+                .update_job_tasks(
+                    &ctx,
+                    &json!({"goalId":first_id,"steps":[{"title":"Unexpected work"}]})
+                )
+                .is_err()
+        );
+        engine
+            .set_goal_autonomy_paused(chat, Some(first_id), false)
+            .unwrap();
+        assert!(
+            engine
+                .get_thread_tasks(chat)
+                .unwrap()
+                .iter()
+                .all(|i| i.job_id.is_none())
+        );
+    }
+
+    #[test]
+    fn follow_up_edits_the_origin_and_cannot_cross_team_routine_or_delegation_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut peer = engine.orbit("assistant").unwrap();
+        peer.id = "peer".into();
+        peer.name = "Peer".into();
+        engine.save_orbit(peer).unwrap();
+        let ctx = activity_test_context(&engine);
+        let origin = &ctx.conversation.id;
+        engine
+            .update_job_tasks(
+                &ctx,
+                &json!({"goal":{"title":"Private report"},
+            "steps":[{"title":"Check receipts"},{"title":"Compare totals"}]}),
+            )
+            .unwrap();
+        engine.end_job(&ctx.task).unwrap();
+        let goal = engine.get_current_goal(origin).unwrap().unwrap();
+        let mut next = activity_test_context(&engine);
+        next.task.id = id();
+        next.conversation = engine.open_goal_thread(origin, &goal.id).unwrap();
+        let other_chat = &next.conversation.id;
+        next.task.conversation_id = other_chat.clone();
+        assert_ne!(other_chat, origin);
+        assert!(engine.messages(other_chat).unwrap().is_empty());
+        assert_eq!(
+            engine.get_current_goal(other_chat).unwrap().unwrap().id,
+            goal.id
+        );
+        assert_eq!(&engine.open_main_thread("assistant").unwrap().id, origin);
+        let step = &engine.job_items(&next.task).unwrap()[0];
+        engine
+            .update_job_tasks(
+                &next,
+                &json!({"goalId":goal.id,
+            "steps":[{"id":step.id,"progress":"One receipt found."}]}),
+            )
+            .unwrap();
+        let board = engine.get_thread_tasks(origin).unwrap();
+        assert_eq!(board.len(), 2);
+        assert_eq!(board[0].progress, "One receipt found.");
+        let team = engine
+            .create_conversation(
+                vec!["assistant".into(), "peer".into()],
+                "assistant".into(),
+                "A team".into(),
+                None,
+            )
+            .unwrap();
+        let routine = engine
+            .create_conversation_with_routine(
+                vec!["assistant".into()],
+                "assistant".into(),
+                "Routine".into(),
+                None,
+                Some("daily".into()),
+            )
+            .unwrap();
+        for thread in [&team, &routine] {
+            assert!(engine.open_goal_thread(&thread.id, &goal.id).is_err());
+            assert!(engine.get_thread_tasks(&thread.id).unwrap().is_empty());
+            assert!(engine.set_current_goal(&thread.id, &goal.id).is_err());
+            assert!(
+                engine
+                    .set_goal_autonomy_paused(&thread.id, Some(&goal.id), true)
+                    .is_err()
+            );
+            assert!(
+                engine
+                    .prepare_checklist(&thread.id, "assistant", &json!({"goalId":goal.id}), None)
+                    .is_err()
+            );
+            assert!(
+                engine
+                    .prepare_checklist(
+                        &thread.id,
+                        "assistant",
+                        &json!({"steps":[{"id":step.id,"status":"completed"}]}),
+                        None
+                    )
+                    .is_err()
+            );
+        }
+        let (child_id, _) = engine
+            .store
+            .reserve_checklist_thread(origin, "assistant", &step.id, "assistant")
+            .unwrap();
+        let child = Conversation {
+            id: child_id.clone(),
+            main_thread: false,
+            parent_conversation_id: Some(origin.clone()),
+            parent_item_id: Some(step.id.clone()),
+            delegation_ancestry: vec!["assistant".into(), "assistant".into()],
+            ..ctx.conversation.clone()
+        };
+        engine
+            .store
+            .put("conversations", &child_id, &child)
+            .unwrap();
+        let banner = engine.get_current_goal(&child_id).unwrap().unwrap();
+        assert_eq!(banner.id, goal.id);
+        assert!(banner.inherited && banner.current);
+        let inherited = engine.get_thread_tasks(&child_id).unwrap();
+        assert_eq!(inherited.len(), 1);
+        assert_eq!(inherited[0].id, step.id);
+        assert!(
+            engine
+                .set_goal_autonomy_paused(&child_id, Some(&goal.id), true)
+                .is_err()
+        );
+        assert!(
+            engine
+                .prepare_checklist(&child_id, "assistant", &json!({"goalId":goal.id}), None)
+                .is_err()
         );
     }
 

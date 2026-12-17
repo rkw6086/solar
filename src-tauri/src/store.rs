@@ -92,10 +92,21 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
              carryover INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_day TEXT NOT NULL,
              completed_day TEXT, thread_id TEXT UNIQUE, assigned_sprite_id TEXT);
          CREATE INDEX IF NOT EXISTS checklist_by_thread ON thread_checklists(conversation_id,sprite_id);
-         CREATE INDEX IF NOT EXISTS checklist_pending_rollover ON thread_checklists(created_day)
-             WHERE status!='completed' AND carryover=0;
-         CREATE INDEX IF NOT EXISTS checklist_completed_rollover ON thread_checklists(completed_day)
-             WHERE status='completed';
+         CREATE TABLE IF NOT EXISTS task_goals (
+             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, sprite_id TEXT NOT NULL,
+             title TEXT NOT NULL, objective TEXT NOT NULL, success_criteria TEXT NOT NULL,
+             priority TEXT NOT NULL, summary TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS goals_by_thread ON task_goals(conversation_id,sprite_id);
+         CREATE TABLE IF NOT EXISTS task_goal_items (
+             item_id TEXT PRIMARY KEY REFERENCES thread_checklists(id) ON DELETE CASCADE,
+             goal_id TEXT NOT NULL REFERENCES task_goals(id) ON DELETE CASCADE);
+         CREATE INDEX IF NOT EXISTS items_by_goal ON task_goal_items(goal_id);
+         CREATE TRIGGER IF NOT EXISTS touch_task_goal AFTER UPDATE ON thread_checklists
+         BEGIN
+             UPDATE task_goals SET updated_at=max(updated_at,strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+             WHERE id=(SELECT goal_id FROM task_goal_items WHERE item_id=NEW.id);
+         END;
          CREATE TABLE IF NOT EXISTS thread_checklist_details (
              item_id TEXT PRIMARY KEY REFERENCES thread_checklists(id) ON DELETE CASCADE,
              prompt TEXT, success_criteria TEXT, progress TEXT, verification TEXT, job_id TEXT);
@@ -960,7 +971,7 @@ impl Store {
         context::clear_group_inputs(&tx, sprite_id)?;
         for conversation_id in private_chats {
             tx.execute(
-                "DELETE FROM documents WHERE kind='conversations' AND id=?1",
+                "DELETE FROM documents WHERE kind IN ('conversations','task_goal_focus') AND id=?1",
                 [&conversation_id],
             )
             .map_err(|error| error.to_string())?;

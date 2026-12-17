@@ -1,10 +1,39 @@
 .chat-header { position: relative; }
+.thread-goal-slot { container-type: inline-size; flex: none; min-width: 0; }
+.thread-goal-slot:empty { display: none; }
+.thread-goal-banner {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 39px;
+  padding: 8px 30px; color: #bbccc7; border-bottom: 1px solid #303b3c;
+  background: linear-gradient(90deg, #25342f, #192327);
+  font-size: 12px; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.thread-goal-banner:hover { background: #263734; }
+.thread-goal-banner svg { flex: none; }
+.thread-goal-banner svg:first-child, .goal-current-label { color: #a1d6b4; }
+.thread-goal-banner strong {
+  flex: 1; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 550; color: #edf2ef;
+}
+.thread-goal-banner .goal-state { font-size: 11px; color: var(--accent); }
+.thread-goal-banner progress, .thread-goal-group progress {
+  display: block; width: 100%; height: 4px; border: 0; border-radius: 4px;
+  overflow: hidden; appearance: none; background: #435350; accent-color: #a1d6b4;
+}
+.thread-goal-banner progress { width: 74px; }
+.thread-goal-banner progress::-webkit-progress-bar, .thread-goal-group progress::-webkit-progress-bar { background: #435350; }
+.thread-goal-banner progress::-webkit-progress-value, .thread-goal-group progress::-webkit-progress-value { background: #a1d6b4; }
+@container (max-width: 550px) {
+  .thread-goal-banner { padding-inline: 13px; gap: 7px; }
+  .thread-goal-banner progress { display: none; }
+}
+@container (max-width: 320px) {
+  .thread-goal-banner .goal-current-label { display: none; }
+}
 .chat-tasks-button { flex-shrink: 0; }
 .thread-tasks-backdrop { position: fixed; inset: 0; z-index: 4; }
 .thread-tasks-popover {
   position: absolute; z-index: 5; top: calc(100% - 3px); right: 8px;
-  display: flex; flex-direction: column; width: min(380px, calc(100% - 16px));
-  max-height: min(64vh, 490px); overflow: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; width: min(446px, calc(100% - 16px));
+  max-height: min(70dvh, 610px); overflow: auto; overscroll-behavior: contain;
   color: #e0e5e3; background: #1b2126; border: 1px solid #414a50;
   border-radius: 9px; padding: 10px 13px; box-shadow: 0 8px 25px #0007; text-align: left;
 }
@@ -12,14 +41,34 @@
 .thread-tasks-heading h3 { margin: 0; font-size: 14px; }
 .thread-tasks-heading .remote-sprite-badge { margin-inline-end: auto; }
 .thread-tasks-popover p { font-size: 12px; margin: 10px 0; }
+.thread-goal-views { display: flex; flex: none; gap: 3px; padding: 3px; border-radius: 7px; background: #11181c; margin-block: 8px; }
+.thread-goal-views button { flex: 1; border-radius: 5px; font-size: 12px; min-height: 30px; color: #b2bfc6; background: transparent; }
+.thread-goal-views button:hover { color: #fff; }
+.thread-goal-views button[aria-pressed="true"] { background: #323d43; color: #f3f3ee; font-weight: 600; }
+.thread-goal-groups { overflow-y: auto; overscroll-behavior: contain; margin-inline: -4px; padding-inline: 4px; }
+.thread-goal-group { overflow-wrap: anywhere; padding: 0 11px; border: 1px solid #364248; border-radius: 8px; }
+.thread-goal-group + .thread-goal-group { margin-top: 7px; }
+.thread-goal-group.is-current { border-color: #466556; background: #1e2a29; }
+.thread-goal-group progress { margin-bottom: 10px; }
+.thread-goal-group .goal-details { margin: 0 0 9px; }
+.thread-goal-group .goal-details:empty { display: none; }
+.thread-goal-toggle {
+  display: flex; text-align: left; align-items: center; gap: 6px; padding: 11px 0;
+  background: none; width: 100%; font-size: 13px;
+}
+.thread-goal-toggle > svg { flex: none; color: #a5b6bc; }
+.thread-goal-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.thread-goal-toggle:hover > svg { color: var(--accent); }
+.thread-goal-toggle strong { font-weight: 600; }
+.thread-goal-group .thread-pages { padding-bottom: 8px; }
+.thread-goal-group .thread-pages .button { padding: 5px; }
 .thread-task-autonomy {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   color: #b2c9c3; font-size: 12px; padding: 3px 0 9px;
 }
 .thread-task-autonomy .button { padding: 5px 9px; min-height: 30px; }
 .thread-tasks-list {
-  list-style: none; margin: 0 -4px; padding: 0 4px; overflow-y: auto; overscroll-behavior: contain;
-  scroll-padding-block: 6px; min-height: min(75px, 23vh);
+  list-style: none; margin: 0; padding: 0;
 }
 .thread-tasks-list li { padding: 9px 0; border-top: 1px solid #343e44; overflow-wrap: anywhere; }
 .thread-task-heading { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
@@ -53,3 +102,5 @@
 .mobile-companion .thread-tasks-heading .remote-sprite-badge { display: inline-block; }
 .mobile-companion .thread-task-toggle, .mobile-companion .thread-task-title { min-height: 44px; min-width: 44px; }
 .mobile-companion .thread-task-details { font-size: .9rem; }
+.mobile-companion .thread-goal-banner, .mobile-companion .thread-goal-views button,
+.mobile-companion .thread-goal-group .thread-pages .button { min-height: 44px; }

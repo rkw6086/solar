@@ -1,6 +1,6 @@
 use super::RunContext;
 use crate::{
-    checklist::{Item, local_day},
+    checklist::Item,
     engine::{Engine, validate_text},
     model::{AppEvent, Conversation, Message, Task, now},
 };
@@ -118,14 +118,27 @@ impl Engine {
             return Err("Supply a saved itemId from task_checklist to delegate a task.".into());
         };
         let owner = &ctx.task.sprite_id;
+        let items = self.job_items(&ctx.task)?;
+        let item = items
+            .iter()
+            .find(|item| item.id == item_id)
+            .ok_or("Task not found in this checklist. Read the list to find its id.")?;
+        let origin = if let Some(goal) = &item.goal {
+            self.ensure_goal_available(&ctx.task, &goal.id)?;
+            if goal.status == "paused" {
+                return Err("Resume this goal before delegating work.".into());
+            }
+            &goal.conversation_id
+        } else {
+            &ctx.conversation.id
+        };
         let requested_target = args
             .sprite_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let saved_target = if requested_target.is_none() {
-            self.store
-                .checklist_assignee(&ctx.conversation.id, owner, item_id)?
+            self.store.checklist_assignee(origin, owner, item_id)?
         } else {
             None
         };
@@ -164,16 +177,6 @@ impl Engine {
         if ctx.token.is_cancelled() {
             return Err("Cancelled".into());
         }
-        let (items, changed) =
-            self.store
-                .edit_checklist(&ctx.conversation.id, owner, &[], &local_day())?;
-        if changed {
-            self.changed();
-        }
-        let item = items
-            .iter()
-            .find(|item| item.id == item_id)
-            .ok_or("Task not found in this checklist. Read the list to find its id.")?;
         // Replays must return the original receipt even when the pool is full.
         // A reserved UUID without a committed child still needs a free slot.
         let claimed = match &item.thread_id {
@@ -204,9 +207,9 @@ impl Engine {
         let source = scope.last().ok_or("Delegating Sprite is unavailable")?;
         let mut content = delegation_brief(&source.name, item, brief);
         self.vault.redactor()?.scrub(&mut content);
-        let (child_id, title) =
-            self.store
-                .reserve_checklist_thread(&ctx.conversation.id, owner, item_id, target)?;
+        let (child_id, title) = self
+            .store
+            .reserve_checklist_thread(origin, owner, item_id, target)?;
         let created_at = now();
         let mut ancestry = ctx.ancestry.clone();
         ancestry.push(target.into());
@@ -220,7 +223,7 @@ impl Engine {
             project_id: ctx.conversation.project_id.clone(),
             created_at: created_at.clone(),
             main_thread: false,
-            parent_conversation_id: Some(ctx.conversation.id.clone()),
+            parent_conversation_id: Some(origin.clone()),
             parent_item_id: Some(item_id.to_owned()),
             delegation_ancestry: ancestry.clone(),
             routine_id: None,

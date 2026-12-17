@@ -53,6 +53,17 @@ test("a checklist card reports completed steps and keeps the saved order", () =>
   assert.equal(presentTool(message("task_checklist", {}, '{"steps":[]}')).summary, "No steps");
 });
 
+test("goal cards show saved titles and counts without exposing objectives or the directory", () => {
+  const card = result => presentTool(message("task_checklist", { action: "read" }, JSON.stringify(result)));
+  const goal = { title: "Reconcile totals", objective: "Sensitive context" };
+  const current = card({ goal, steps: [{ title: "Compare totals", status: "completed" }] });
+  assert.equal(current.summary, "Reconcile totals · 1 of 1 steps done");
+  const directory = card({ goals: [goal], total: 1 });
+  assert.equal(directory.title, "Find goals");
+  assert.equal(directory.summary, "1 goal");
+  assert.doesNotMatch(JSON.stringify([current, directory]), /Sensitive context/);
+});
+
 test("checklist card labels only claim a known operation and show saved steps only", () => {
   for (const [args, label] of [
     [{ action: "read" }, "Read task checklist"], [{ action: "update" }, "Update task checklist"],

@@ -234,9 +234,6 @@ impl Engine {
         if let Err(error) = engine.prune_routine_threads() {
             eprintln!("Solar routine history cleanup: {error}");
         }
-        if let Err(error) = engine.rollover_daily_checklists(chrono::Local::now().date_naive()) {
-            eprintln!("Solar daily task rollover: {error}");
-        }
         Ok(engine)
     }
 
@@ -1010,7 +1007,7 @@ impl Engine {
         )
     }
 
-    fn validate_conversation_members(
+    pub(crate) fn validate_conversation_members(
         &self,
         sprite_ids: &[String],
         lead_sprite_id: &str,

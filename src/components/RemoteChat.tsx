@@ -46,7 +46,8 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
 }) {
   const [desktopThread, setSelectedThread] = useState(initialThreadId);
   const selectedThread = mobile ? mobile.threadId : desktopThread;
-  const [checklist, setChecklist] = useState<{ threadId?: string; items: ThreadTask[]; itemsJson: string }>();
+  const [goalSlot, setGoalSlot] = useState<HTMLDivElement | null>(null);
+  const [checklist, setChecklist] = useState<{ threadId?: string; items: ThreadTask[]; itemsJson: string; truncated?: boolean }>();
   const [browsing, setBrowsing] = useState(false);
   const desktop = !mobile;
   useEffect(() => {
@@ -61,10 +62,10 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
   const isTeam = sprite.kind === "team";
   const title = thread?.title || (selectedThread && mobile ? `${sprite.name} thread` : sprite.name);
   const checklistItems = checklist?.threadId === selectedThread ? checklist?.items : undefined;
-  const updateChecklist = useCallback((threadId: string | undefined, items: ThreadTask[]) => {
+  const updateChecklist = useCallback((threadId: string | undefined, items: ThreadTask[], truncated?: boolean) => {
     const itemsJson = JSON.stringify(items);
-    setChecklist(current => current && current.threadId === threadId && current.itemsJson === itemsJson
-      ? current : { threadId, items, itemsJson });
+    setChecklist(current => current && current.threadId === threadId && current.itemsJson === itemsJson && current.truncated === truncated
+      ? current : { threadId, items, itemsJson, truncated });
   }, []);
   function selectThread(id?: string) {
     if (mobile) mobile.onThread(id); else setSelectedThread(id);
@@ -109,11 +110,9 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
         <GitCompareArrows size={16} aria-hidden="true" /><span>Diffs</span>
       </button>}
       <ThreadTasksPopover key={selectedThread ?? "main"} items={checklistItems ?? null} disabled={!checklistItems} remote mobile={!!mobile}
+        bannerSlot={goalSlot} truncated={checklist?.truncated}
         ownerName={task => task.spriteId === sprite.spriteId ? sprite.name : hostSprites.find(member => member.spriteId === task.spriteId)?.name}
-        taskLink={task => {
-          const id = task.threadId;
-          return id && sprite.online && !isTeam ? () => selectThread(id) : undefined;
-        }} />
+        threadLink={id => id !== (selectedThread ?? pinned?.id) && sprite.online && !isTeam ? () => selectThread(id) : undefined} />
       <button type="button" className="button button-quiet chat-threads-button" aria-haspopup="dialog"
         title="Browse threads" aria-label="Browse threads" disabled={!sprite.online} onClick={() => {
           setBrowsing(true);
@@ -121,6 +120,7 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
         }}><History size={16} /><span>Threads</span></button>
       <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
+    <div className="thread-goal-slot" ref={setGoalSlot} />
     {isTeam && <TeamObjective objective={sprite.objective} />}
     {browsing && <ThreadPicker remote={sprite} title={`${sprite.name}’s threads`}
       threads={pinned ? threads : [defaultThread, ...threads.filter(row => row.id !== defaultThread.id)]}
@@ -141,7 +141,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   enterToSend: boolean;
   mobile: boolean;
   relayOffline: boolean;
-  onChecklist: (threadId: string | undefined, items: ThreadTask[]) => void;
+  onChecklist: (threadId: string | undefined, items: ThreadTask[], truncated?: boolean) => void;
 }) {
   const [snapshot, setSnapshot] = useState<RemoteHistory>();
   const [older, setOlder] = useState<Message[]>([]);
@@ -231,7 +231,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         }
         lastSnapshot.current = next;
         setSnapshot(next);
-        onChecklist(requestedThread, next.checklistItems ?? noChecklistItems);
+        onChecklist(requestedThread, next.checklistItems ?? noChecklistItems, next.checklistTruncated);
         setReadError("");
       }
     } catch (failure) {

@@ -49,6 +49,7 @@ async function check() {
         case "get_bootstrap": return { ...emptyBootstrap, orbits, conversations: conversation ? [conversation] : [],
           settings: { ...emptyBootstrap.settings, onboardingComplete: true, desktopEnabled: false, reducedMotion: true } };
         case "get_update_state": return { status: "idle", channel: "development", currentVersion: "1.0.9" };
+        case "get_current_goal": return null;
         case "relay_remote_sprites": case "get_remote_attention": case "get_messages": case "get_thread_tasks": return [];
         case "relay_connections": return relays;
         case "relay_sprite_sharing": return sharedSprites.has(JSON.stringify([args.spriteId, args.relayId]));

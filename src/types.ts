@@ -147,9 +147,28 @@ export interface SendMessageReceipt {
   taskId: string;
 }
 
+export interface ThreadGoal {
+  id: string;
+  conversationId: string;
+  title: string;
+  objective: string;
+  successCriteria: string;
+  summary: string;
+  priority: "normal" | "high";
+  status: "active" | "paused" | "blocked" | "completed";
+  createdAt: string;
+  updatedAt: string;
+  current: boolean;
+  inherited?: boolean;
+  completed: number;
+  total: number;
+}
+
 export interface ThreadTask {
   id: string;
   title: string;
+  goal?: ThreadGoal;
+  completedDay?: string;
   prompt?: string;
   successCriteria?: string;
   progress?: string;

@@ -140,17 +140,33 @@ Sprites are instructed to identify assumptions, say what they could verify, and 
 
 Open **Threads** to revisit a conversation. Use the pencil beside a secondary thread to rename it, or ask your Sprite from a chat with the same participants. Renaming a Sprite also renames its main chat.
 
-### Keep a Sprite working through a checklist
+### Track work by goal
 
-Try “Check the three reports, compare their totals, and give me a list of differences. Track the steps and work through them.” Open **Tasks** at the top of the chat. Expand an item to see its instructions, success criteria, prerequisites, progress, and verification. Select a linked task name to open its work thread. The back control returns you to the parent chat.
+Try “Compare the totals in these three reports and list the differences. Track this as a goal called Report review and work through the steps.” A separate request, such as preparing a presentation, can have its own goal and task list.
 
-When a Sprite finishes a reply with work still pending, Solar checks the current job for a step it can take. Independent steps can run in linked threads. Solar waits for delegated results and asks the parent Sprite to verify them. A blocked step leaves unrelated work free to continue. Asking for a plan or viewing an old list does not start that work.
+The banner under the chat header shows the thread’s current goal and how many tasks are complete. Select the banner or **Tasks** to open **Goals & tasks**. Expand a goal to see its objective, success criteria, summary, and steps. Expand a step to review instructions, prerequisites, progress, and verification.
 
-In **Tasks** on the host desktop, choose **Pause autonomy** to pause the parent between tools or model turns, then **Resume autonomy** to continue. Work already running in a linked thread can still finish. **Stop** cancels the run and its active sub-agents. Remote clients can review task details.
+- **Goals** shows unfinished goals, including paused and blocked work. The current goal comes first.
+- **Today** shows unfinished steps and steps completed today. The goal’s progress count covers its entire list.
+- **Archive** shows completed goals and their steps. A goal moves here when all its steps are complete. Selecting a **Completed goal** banner opens its archive entry.
+
+Yesterday’s completed steps leave **Today** but stay in their goal. Unfinished steps keep their priority. Tasks saved before goals were introduced remain under **Earlier tasks**. Routine threads still follow your [routine history settings](#routines).
+
+#### Where goals appear
+
+Direct chats with the same Sprite in the same project can see the same goals. Chats with that Sprite outside a project share a separate list. Each thread can focus on a different goal. Use **Open original thread** to revisit the conversation where a goal started. On the host desktop, choose **Open in new thread** to give an unfinished goal its own chat. The new thread shares the goal’s tasks and progress. It starts with an empty chat history and waits for your instructions, so you can pursue two different goals at once.
+
+Each Team and each routine run keeps its own goals. In a Team, check the Sprite name beside each step to see who owns it. A delegated thread has its own task list and can show the **Parent goal** for reference. Select a linked task name to open its work thread. Use the back control to return to the parent chat.
+
+#### Choosing and running a goal
+
+On the host desktop, expand an unfinished goal and choose **Make current** to focus the thread on it. Selecting a goal, opening a plan, or asking for a status update leaves execution permissions unchanged. To start a saved plan, say “Go ahead and carry out Report review.” Your tool approvals still apply.
+
+When a Sprite finishes a reply with work still pending, Solar checks the authorized job for a step it can take. Independent steps can run in linked threads. Solar waits for delegated results and asks the parent Sprite to verify them. A blocked step leaves unrelated work free to continue.
+
+With task autonomy enabled, use **Pause goal** and **Resume goal** on the host desktop to control follow-through for that goal. Work already running in a linked thread can still finish. **Stop** cancels the run and its active sub-agents. Parent goals in delegated threads and goals viewed [over a Relay](relay.md#use-sprites-from-another-computer) are read-only.
 
 Under **Settings → Task autonomy**, follow-through, automatic delegation, startup recovery, and completion notifications are on by default. Each job can run up to three sub-agents at once. After three follow-ups without recorded progress, Solar marks the step blocked and looks for other work. Both limits can be set from 1 to 8. Your model turn limits, concurrency limits, and tool approvals still apply. Eligible jobs can resume when Solar restarts. Paused or deliberately stopped jobs wait for you.
-
-When the local date changes, Solar removes tasks completed on earlier days. Unfinished tasks carry over at high priority and appear above new tasks. Solar catches up after sleep or restart.
 
 ### Chat history
 

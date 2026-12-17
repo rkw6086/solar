@@ -2,16 +2,20 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { TaskAutonomySettings } from "../../src/components/TaskAutonomySettings";
 import { previewKey, previewSchemaVersion } from "../../src/previewStorage";
-import type { Bootstrap, Settings, ThreadTask } from "../../src/types";
+import type { Bootstrap, Conversation, Settings, ThreadGoal, ThreadTask } from "../../src/types";
 
 async function check() {
   localStorage.setItem(previewKey, JSON.stringify({
     schemaVersion: previewSchemaVersion,
     settings: { unlimitedModelTurns: true, autoResumeCancelled: false },
-    conversations: [{ id: "first" }, { id: "second" }],
+    conversations: [{ id: "first" }, { id: "second" }, { id: "goals", spriteIds: ["halo"], leadSpriteId: "halo", projectId: "docs" }],
     threadTasks: {
       first: [{ jobId: "active", status: "pending" }, { status: "pending" }, { jobId: "done", status: "completed" }],
       second: [{ jobId: "other", status: "pending" }],
+      goals: [
+        { goal: { id: "a", title: "Write the docs", status: "active", current: true }, jobId: "one", status: "pending" },
+        { goal: { id: "b", status: "active" }, status: "pending" },
+      ],
     },
   }));
   const { api } = await import("../../src/api");
@@ -68,6 +72,20 @@ async function check() {
         tasks[2].jobPaused !== undefined || other.jobPaused !== undefined)
       throw new Error("Pause must affect only unfinished jobs in the selected thread");
   }
+  const selection = { conversationId: "goals", goalId: "b" };
+  await api("set_current_goal", selection);
+  await api("set_task_autonomy_paused", { ...selection, paused: true });
+  const goal = await api<ThreadGoal>("get_current_goal", { conversationId: selection.conversationId });
+  const [previous, selected] = await api<ThreadTask[]>("get_thread_tasks", { conversationId: selection.conversationId });
+  if (goal.id !== selection.goalId || goal.status !== "paused" || previous.goal?.current || previous.jobPaused ||
+      !selected.goal?.current || selected.jobId)
+    throw new Error("Choosing and pausing a goal should neither start a plan nor pause another goal");
+  const fresh = await api<Conversation>("open_goal_thread", { conversationId: "goals", goalId: "a" });
+  const focused = await api<ThreadGoal>("get_current_goal", { conversationId: fresh.id });
+  const original = await api<ThreadGoal>("get_current_goal", { conversationId: "goals" });
+  if (fresh.id === "goals" || fresh.projectId !== "docs" || fresh.title !== "Write the docs" || focused.id !== "a" ||
+      original.id !== "b" || fresh.mainThread || (await api<Bootstrap>("get_bootstrap")).tasks.length)
+    throw new Error("Opening a goal in parallel should preserve the project and original focus without starting work");
 }
 
 void check().then(

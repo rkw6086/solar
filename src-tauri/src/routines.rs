@@ -34,18 +34,6 @@ fn cron_due(
 }
 
 impl Engine {
-    pub(crate) fn rollover_daily_checklists(&self, today: chrono::NaiveDate) -> Result<(), String> {
-        let _operation = self
-            .reset_operations
-            .try_read()
-            .map_err(|_| "Solar is busy")?;
-        self.ensure_running()?;
-        if self.store.rollover_checklists(&today.to_string())? {
-            self.changed();
-        }
-        Ok(())
-    }
-
     pub(crate) fn prune_routine_threads(&self) -> Result<(), String> {
         let _settings = self
             .settings_write
@@ -226,25 +214,11 @@ impl Engine {
         runtime.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut checklist_day = None;
             loop {
                 interval.tick().await;
                 let Some(engine) = engine.upgrade() else {
                     break;
                 };
-                let today = Local::now().date_naive();
-                if checklist_day != Some(today) && engine.ensure_running().is_ok() {
-                    let checker = Arc::clone(&engine);
-                    match tokio::task::spawn_blocking(move || {
-                        checker.rollover_daily_checklists(today)
-                    })
-                    .await
-                    {
-                        Ok(Ok(())) => checklist_day = Some(today),
-                        Ok(Err(error)) => eprintln!("Solar daily task rollover: {error}"),
-                        Err(error) => eprintln!("Solar daily task rollover interrupted: {error}"),
-                    }
-                }
                 if let Err(error) = engine.tick_routines() {
                     eprintln!("Solar routine scheduler: {error}");
                 }

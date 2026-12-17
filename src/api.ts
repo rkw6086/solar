@@ -307,17 +307,54 @@ async function previewCommand(
       return preview.messages.filter(
         (message) => message.conversationId === args.conversationId,
       );
+    case "get_current_goal":
     case "get_thread_tasks": {
       const id = requiredString(args, "conversationId");
       if (!preview.conversations.some(thread => thread.id === id)) throw new Error("This thread is no longer available.");
-      return structuredClone(preview.threadTasks?.[id] ?? []);
+      const items = preview.threadTasks?.[id] ?? [];
+      if (command === "get_current_goal") return structuredClone(items.find(task => task.goal?.current)?.goal ?? null);
+      return structuredClone(items);
     }
+    case "open_goal_thread": {
+      const id = requiredString(args, "conversationId");
+      const goalId = requiredString(args, "goalId");
+      const source = preview.conversations.find(thread => thread.id === id);
+      const items = preview.threadTasks?.[id] ?? [];
+      const goal = items.find(task => task.goal?.id === goalId)?.goal;
+      if (!source || !isDirectThread(source, source.leadSpriteId, source.projectId)
+        || !goal || goal.inherited || goal.status === "completed")
+        throw new Error("This goal cannot be opened in a new thread.");
+      const thread: Conversation = {
+        id: crypto.randomUUID(), title: goal.title, createdAt: now(), projectId: source.projectId,
+        spriteIds: [...source.spriteIds], leadSpriteId: source.leadSpriteId,
+      };
+      preview.conversations.unshift(thread);
+      preview.threadTasks ??= {};
+      preview.threadTasks[thread.id] = items.flatMap(task => task.goal && !task.goal.inherited
+        ? [{ ...task, goal: { ...task.goal, current: task.goal.id === goalId } }] : []);
+      savePreview();
+      return thread;
+    }
+    case "set_current_goal":
     case "set_task_autonomy_paused": {
       const id = requiredString(args, "conversationId");
       if (!preview.conversations.some(thread => thread.id === id)) throw new Error("This thread is no longer available.");
-      if (typeof args.paused !== "boolean") throw new Error("Choose whether to pause task autonomy.");
-      for (const item of preview.threadTasks?.[id] ?? []) {
-        if (item.jobId && item.status !== "completed") item.jobPaused = args.paused;
+      const items = preview.threadTasks?.[id] ?? [];
+      const selecting = command === "set_current_goal";
+      const goalId = selecting ? requiredString(args, "goalId") : args.goalId;
+      if (goalId && !items.some(task => task.goal?.id === goalId && !task.goal?.inherited && task.goal?.status !== "completed"))
+        throw new Error("This goal is no longer available.");
+      if (selecting) {
+        for (const task of items) {
+          if (task.goal) task.goal.current = task.goal.id === goalId;
+        }
+      } else {
+        if (typeof args.paused !== "boolean") throw new Error("Choose whether to pause task autonomy.");
+        for (const task of items) {
+          if (task.goal?.id !== goalId) continue;
+          if (task.goal) task.goal.status = args.paused ? "paused" : "active";
+          if (task.jobId && task.status !== "completed") task.jobPaused = args.paused;
+        }
       }
       savePreview();
       return;

@@ -2,7 +2,7 @@
 //! chooses the next item. A historical plan is never itself permission to act.
 use super::RunContext;
 use crate::{
-    checklist::{Item, local_day},
+    checklist::Item,
     engine::Engine,
     model::{Task, id},
 };
@@ -23,6 +23,8 @@ struct Job {
     task_id: String,
     conversation_id: String,
     sprite_id: String,
+    #[serde(default)]
+    goal_id: Option<String>,
     authorized: bool,
     paused: bool,
     attempts: BTreeMap<String, Attempt>,
@@ -41,6 +43,7 @@ impl Job {
             task_id: task.id.clone(),
             conversation_id: task.conversation_id.clone(),
             sprite_id: task.sprite_id.clone(),
+            goal_id: None,
             authorized: false,
             paused: false,
             attempts: Default::default(),
@@ -48,7 +51,9 @@ impl Job {
     }
 
     fn owns(&self, item: &Item) -> bool {
-        item.sprite_id == self.sprite_id && item.job_id.as_deref() == Some(&self.id)
+        item.sprite_id == self.sprite_id
+            && item.job_id.as_deref() == Some(&self.id)
+            && item.goal_id() == self.goal_id.as_deref()
     }
 
     fn record_attempt(&mut self, item: &Item, limit: usize) -> bool {
@@ -138,14 +143,39 @@ impl Engine {
         Ok(())
     }
 
-    fn job_items(&self, task: &Task) -> Result<Vec<Item>, String> {
-        let (items, changed) =
-            self.store
-                .edit_checklist(&task.conversation_id, &task.sprite_id, &[], &local_day())?;
-        if changed {
-            self.changed();
+    pub(super) fn job_items(&self, task: &Task) -> Result<Vec<Item>, String> {
+        let job = self.saved_job(task)?;
+        if job.as_ref().is_some_and(|j| j.goal_id.is_none()) {
+            // A live job from before goals may still reference legacy item IDs.
+            let (mut items, _) = self.store.edit_checklist(
+                &task.conversation_id,
+                &task.sprite_id,
+                &[],
+                &crate::checklist::local_day(),
+            )?;
+            items.retain(|item| item.goal.is_none());
+            return Ok(items);
         }
-        Ok(items)
+        let current = job.as_ref().and_then(|j| j.goal_id.as_deref());
+        Ok(self
+            .prepare_checklist(&task.conversation_id, &task.sprite_id, &json!({}), current)?
+            .items)
+    }
+
+    pub(super) fn ensure_goal_available(&self, task: &Task, goal_id: &str) -> Result<(), String> {
+        for job in self.store.list::<Job>(JOBS)? {
+            if job.task_id != task.id
+                && job.sprite_id == task.sprite_id
+                && job.goal_id.as_deref() == Some(goal_id)
+                && job.authorized
+                && self
+                    .task(&job.task_id)?
+                    .is_some_and(|t| matches!(t.status.as_str(), "queued" | "running" | "waiting"))
+            {
+                return Err("Invalid task checklist: this goal is being worked on in another thread. Follow that thread or choose a different goal.".into());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn job_outcome(&self, task: &Task) -> Result<JobOutcome, String> {
@@ -177,64 +207,78 @@ impl Engine {
         let task = &ctx.task;
         let flag = args["followThrough"].as_bool();
         let enabled = self.settings()?.autonomous_tasks && flag != Some(false);
-        // A Sprite may plan first and opt in on a later tool call. Remember
-        // only the edits in this request. Reading a list never adopts it.
-        let edited = args["steps"].as_array().filter(|steps| !steps.is_empty());
-        let starts_work =
-            edited.is_some_and(|steps| steps.iter().any(|step| step["status"] == "in_progress"));
-        let mut job = self.saved_job(task)?;
-        let create = job.is_none() && enabled && (edited.is_some() || flag == Some(true));
-        if create {
-            job = Some(Job::new(task));
+        let saved = self.saved_job(task)?;
+        let previous_goal = saved.as_ref().and_then(|j| j.goal_id.as_deref());
+        let request =
+            self.prepare_checklist(&task.conversation_id, &task.sprite_id, args, previous_goal)?;
+        // Browsing a goal never adopts it, grants authority or displaces a job.
+        if !request.write {
+            if flag == Some(false)
+                && let Some(previous) = &saved
+                && previous_goal == request.goal.as_ref().map(|g| g.id.as_str())
+            {
+                // Opting out retires every prior step's execution grant. A later
+                // opt-in gets a new ID and only the steps named in that request.
+                let mut plan = Job::new(task);
+                plan.goal_id = previous.goal_id.clone();
+                self.store.put(JOBS, &task.id, &plan)?;
+                self.changed();
+            }
+            return self.save_checklist(&task.conversation_id, &task.sprite_id, request, None);
         }
-        if let Some(steps) = edited
-            && steps.iter().any(|step| step["status"] == "completed")
+        let next_goal = request.goal.as_ref().map(|g| g.id.as_str());
+        if let Some(id) = next_goal {
+            self.ensure_goal_available(task, id)?;
+        }
+        let switching = previous_goal != next_goal;
+        if switching
+            && let Some(active) = saved.as_ref().filter(|j| j.authorized)
+            && self
+                .job_items(task)?
+                .iter()
+                .any(|i| active.owns(i) && matches!(i.status.as_str(), "pending" | "in_progress"))
         {
-            // Accept results only after the linked run has finished. A receipt
-            // acknowledges a delegation, it is not proof of completion.
-            let scope = job.as_ref().filter(|_| enabled).map(|j| j.id.as_str());
-            for item in self.job_items(task)? {
-                let Some(thread) = item.thread_id.as_ref() else {
-                    continue;
-                };
-                if steps.iter().any(|step| {
-                    step["status"] == "completed"
-                        && match step["id"]
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|id| !id.is_empty())
-                        {
-                            Some(id) => id == item.id,
-                            None => {
-                                item.job_id.as_deref() == scope
-                                    && step["title"].as_str().map(str::trim)
-                                        == Some(item.title.as_str())
-                            }
-                        }
-                }) && self
-                    .task(&format!("item-{thread}"))?
-                    .is_some_and(|t| matches!(t.status.as_str(), "queued" | "running" | "waiting"))
+            return Err("Invalid task checklist: finish or block the active steps first, or work on a different goal in another thread.".into());
+        }
+        let mut job = saved
+            .filter(|_| !switching && enabled)
+            .unwrap_or_else(|| Job::new(task));
+        job.goal_id = next_goal.map(str::to_owned);
+        let starts_work = request
+            .edits
+            .iter()
+            .any(|e| e.status.as_deref() == Some("in_progress"));
+        // A receipt acknowledges a delegation, it is not proof of completion.
+        for step in request
+            .edits
+            .iter()
+            .filter(|e| e.status.as_deref() == Some("completed"))
+        {
+            for item in &request.items {
+                if let Some(thread) = item.thread_id.as_ref()
+                    && step.id.as_ref().map_or_else(
+                        || step.title.as_ref() == Some(&item.title),
+                        |id| id == &item.id,
+                    )
+                    && self.task(&format!("item-{thread}"))?.is_some_and(|t| {
+                        matches!(t.status.as_str(), "queued" | "running" | "waiting")
+                    })
                 {
                     return Err("Invalid task checklist: delegated work is still running. Verify its result before marking it complete.".into());
                 }
             }
         }
-        let output = self.execute_job_checklist(
+        let output = self.save_checklist(
             &task.conversation_id,
             &task.sprite_id,
-            args,
-            job.as_ref().filter(|_| enabled).map(|j| j.id.as_str()),
+            request,
+            enabled.then_some(job.id.as_str()),
         )?;
-        if let Some(mut job) = job {
-            if !enabled {
-                self.store.remove(JOBS, &task.id)?;
-                self.changed();
-            } else if create || (!job.authorized && (flag == Some(true) || starts_work)) {
-                job.authorized = flag == Some(true) || starts_work;
-                self.store.put(JOBS, &task.id, &job)?;
-                self.changed();
-            }
-        }
+        // Remember the working goal for subsequent calls, even for planning.
+        // Only items actually edited in this request can join automatic work.
+        job.authorized = enabled && (job.authorized || flag == Some(true) || starts_work);
+        self.store.put(JOBS, &task.id, &job)?;
+        self.changed();
         Ok(output)
     }
 
@@ -304,10 +348,11 @@ impl Engine {
         }
         let jobs = self.store.list::<Job>(JOBS)?;
         for item in items {
-            if let Some(job) = jobs
-                .iter()
-                .find(|job| job.authorized && job.conversation_id == conversation && job.owns(item))
-            {
+            if let Some(job) = jobs.iter().find(|job| {
+                job.authorized
+                    && (job.conversation_id == conversation || item.goal.is_some())
+                    && job.owns(item)
+            }) {
                 item.job_paused = job.paused;
             } else {
                 item.job_id = None;
@@ -322,6 +367,22 @@ impl Engine {
         conversation: &str,
         paused: bool,
     ) -> Result<(), String> {
+        let current = self
+            .store
+            .list::<Job>(JOBS)?
+            .into_iter()
+            .find(|j| j.conversation_id == conversation && j.authorized)
+            .and_then(|job| job.goal_id);
+        self.set_goal_autonomy_paused(conversation, current.as_deref(), paused)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn set_goal_autonomy_paused(
+        self: &std::sync::Arc<Self>,
+        conversation: &str,
+        goal_id: Option<&str>,
+        paused: bool,
+    ) -> Result<(), String> {
         self.ensure_running()?;
         let mut resume = vec![];
         {
@@ -329,17 +390,31 @@ impl Engine {
                 .autonomy_write
                 .lock()
                 .map_err(|_| "Task controls unavailable")?;
+            if let Some(id) = goal_id {
+                let (sprite, goal) = self.selected_goal(conversation, id)?;
+                self.store
+                    .set_goal_paused(&goal.conversation_id, &sprite, id, paused)?;
+            }
             for mut job in self.store.list::<Job>(JOBS)? {
-                if !job.authorized || job.conversation_id != conversation || job.paused == paused {
+                let matches = goal_id.map_or_else(
+                    || job.conversation_id == conversation && job.goal_id.is_none(),
+                    |id| job.goal_id.as_deref() == Some(id),
+                );
+                if !matches || !job.authorized || job.paused == paused {
                     continue;
                 }
                 if !paused
-                    && self
-                        .task(&job.task_id)?
-                        .is_some_and(|t| t.status == "interrupted")
+                    && let Some(task) = self.task(&job.task_id)?
+                    && task.status == "interrupted"
                 {
-                    resume.push(job.task_id);
-                    continue;
+                    if self.store.resume_superseded(&task)? {
+                        self.store.remove(JOBS, &job.task_id)?;
+                        continue;
+                    }
+                    if self.settings()?.autonomous_tasks {
+                        resume.push(job.task_id);
+                        continue;
+                    }
                 }
                 job.paused = paused;
                 self.store.put(JOBS, &job.task_id, &job)?;
@@ -402,8 +477,22 @@ impl Engine {
             && job.authorized
             && job.sprite_id == task.sprite_id
             && job.conversation_id == task.conversation_id
-            && self.settings()?.autonomous_tasks
         {
+            if let Some(goal_id) = &job.goal_id {
+                self.ensure_goal_available(task, goal_id)?;
+                let request = self.prepare_checklist(
+                    &task.conversation_id,
+                    &task.sprite_id,
+                    &json!({}),
+                    Some(goal_id),
+                )?;
+                if request.goal.is_some_and(|g| g.status == "paused") {
+                    return Err("This goal is paused. Resume the goal in Tasks first.".into());
+                }
+            }
+            if !self.settings()?.autonomous_tasks {
+                return Ok(());
+            }
             job.task_id = task.id.clone();
             job.paused = false;
             self.store.put(JOBS, &task.id, &job)?;
@@ -485,7 +574,9 @@ impl Engine {
                         }
                         if child.status != "completed" {
                             self.store.block_checklist_thread(
-                                &ctx.task.conversation_id,
+                                item.goal
+                                    .as_ref()
+                                    .map_or(&ctx.task.conversation_id, |g| &g.conversation_id),
                                 &ctx.task.sprite_id,
                                 &item.id,
                                 &child.conversation_id,
@@ -510,7 +601,9 @@ impl Engine {
                             settings.max_stalled_attempts
                         );
                         self.execute_job_checklist(
-                            &ctx.task.conversation_id,
+                            item.goal
+                                .as_ref()
+                                .map_or(&ctx.task.conversation_id, |g| &g.conversation_id),
                             &ctx.task.sprite_id,
                             &json!({"steps":[{"id":item.id,"status":"blocked"}]}),
                             Some(&current.id),

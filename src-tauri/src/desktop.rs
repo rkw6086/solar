@@ -498,10 +498,53 @@ async fn set_task_autonomy_paused(
     engine: AppState<'_>,
     conversation_id: String,
     paused: bool,
+    goal_id: Option<String>,
 ) -> Result<(), String> {
-    engine
-        .inner()
-        .set_task_autonomy_paused(&conversation_id, paused)
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.set_goal_autonomy_paused(&conversation_id, goal_id.as_deref(), paused)
+    })
+    .await
+    .map_err(|_| "Could not change task status".to_string())?
+}
+
+#[tauri::command]
+async fn open_goal_thread(
+    engine: AppState<'_>,
+    conversation_id: String,
+    goal_id: String,
+) -> Result<Conversation, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.open_goal_thread(&conversation_id, &goal_id)
+    })
+    .await
+    .map_err(|_| "Could not open a goal thread".to_string())?
+}
+
+#[tauri::command]
+async fn set_current_goal(
+    engine: AppState<'_>,
+    conversation_id: String,
+    goal_id: String,
+) -> Result<(), String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.set_current_goal(&conversation_id, &goal_id)
+    })
+    .await
+    .map_err(|_| "Could not select goal".to_string())?
+}
+
+#[tauri::command]
+async fn get_current_goal(
+    engine: AppState<'_>,
+    conversation_id: String,
+) -> Result<Option<crate::checklist::Goal>, String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_current_goal(&conversation_id))
+        .await
+        .map_err(|_| "Could not load current goal".to_string())?
 }
 
 #[tauri::command]
@@ -1986,7 +2029,10 @@ pub fn run() {
             open_main_thread,
             rename_thread,
             get_messages,
+            get_current_goal,
             get_thread_tasks,
+            set_current_goal,
+            open_goal_thread,
             set_task_autonomy_paused,
             send_message,
             crate::chat_attachments::stage_chat_attachments,

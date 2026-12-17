@@ -1,11 +1,16 @@
 //! Pages of Sprite-scoped data for an authenticated Relay request.
 use crate::{
-    engine::Engine, model::Routine, secret_vault::VaultKind, skills::Skill, validation::validate_id,
+    checklist::Item, engine::Engine, model::Routine, secret_vault::VaultKind, skills::Skill,
+    validation::validate_id,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 const PAGE_SIZE: usize = 20;
+// The checklist travels with the newest history page. Reducing the message
+// count on retry cannot help if the goal archive alone fills the envelope.
+const MAX_CHECKLIST_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,27 +116,57 @@ impl Engine {
         conversation_id: &str,
         permits_sprite: impl Fn(&str) -> bool,
         permits_thread: impl Fn(&str) -> bool,
-    ) -> Result<Value, String> {
-        let items: Vec<_> = self
-            .get_thread_tasks(conversation_id)?
-            .into_iter()
-            .filter(|item| permits_sprite(&item.sprite_id))
-            .map(|mut item| {
-                // Job control is local to the desktop hosting this run.
-                item.job_id = None;
-                item.job_paused = false;
-                if item
-                    .thread_id
-                    .as_deref()
-                    .is_some_and(|id| !permits_thread(id))
-                {
-                    item.thread_id = None;
-                }
-                item
-            })
-            .collect();
-        serde_json::to_value(items).map_err(|error| error.to_string())
+    ) -> Result<(Vec<Value>, bool), String> {
+        checklist_snapshot(
+            self.get_thread_tasks(conversation_id)?,
+            permits_sprite,
+            permits_thread,
+        )
     }
+}
+
+fn checklist_snapshot(
+    items: Vec<Item>,
+    permits_sprite: impl Fn(&str) -> bool,
+    permits_thread: impl Fn(&str) -> bool,
+) -> Result<(Vec<Value>, bool), String> {
+    // A delegated thread can inherit a goal. Authorize its source separately
+    // from the task owner and the optional link to its working thread.
+    let mut permissions = HashMap::new();
+    let mut allowed = |id: &str| {
+        *permissions
+            .entry(id.to_owned())
+            .or_insert_with(|| permits_thread(id))
+    };
+    // Keep the board's current-first ordering when an archive must be trimmed.
+    let mut snapshot = Vec::new();
+    let mut encoded = Vec::new();
+    let mut bytes = 2; // JSON array brackets
+    for mut item in items {
+        if !permits_sprite(&item.sprite_id)
+            || item
+                .goal
+                .as_ref()
+                .is_some_and(|goal| !allowed(&goal.conversation_id))
+        {
+            continue;
+        }
+        // Job control is local to the desktop hosting this run.
+        item.job_id = None;
+        item.job_paused = false;
+        if item.thread_id.as_deref().is_some_and(|id| !allowed(id)) {
+            item.thread_id = None;
+        }
+        let row = serde_json::to_value(item).map_err(|error| error.to_string())?;
+        encoded.clear();
+        serde_json::to_writer(&mut encoded, &row).map_err(|error| error.to_string())?;
+        bytes += usize::from(!snapshot.is_empty()) + encoded.len();
+        if bytes > MAX_CHECKLIST_BYTES {
+            return Ok((snapshot, true));
+        }
+        snapshot.push(row);
+    }
+    Ok((snapshot, false))
 }
 
 fn shared_audience(audience: &[String], sprite_id: &str, shared: &impl Fn(&str) -> bool) -> bool {
@@ -169,6 +204,68 @@ pub(crate) fn page_items<T>(
 mod tests {
     use super::*;
     use crate::{model::Memory, test_support::add_assistant};
+
+    fn goal_item() -> Item {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(data.path().into()).unwrap();
+        add_assistant(&engine);
+        let thread = engine.open_main_thread("assistant").unwrap();
+        engine
+            .execute_checklist(
+                &thread.id,
+                "assistant",
+                &json!({"goal":{"title":"Review report"},"steps":[{"title":"Review dates"}]}),
+            )
+            .unwrap();
+        engine.get_thread_tasks(&thread.id).unwrap().remove(0)
+    }
+
+    #[test]
+    fn relay_goals_require_a_shared_origin_and_strip_host_controls_and_private_links() {
+        let mut item = goal_item();
+        let origin = item.goal.as_ref().unwrap().conversation_id.clone();
+        item.goal.as_mut().unwrap().inherited = true;
+        item.job_id = Some("host-job".into());
+        item.job_paused = true;
+        item.thread_id = Some("private-link".into());
+        let mut private = item.clone();
+        private.goal.as_mut().unwrap().conversation_id = "private-origin".into();
+        let mut other = item.clone();
+        other.sprite_id = "other".into();
+        let (rows, truncated) = checklist_snapshot(
+            vec![private, other, item],
+            |id| id == "assistant",
+            |id| id == origin,
+        )
+        .unwrap();
+        assert!(!truncated);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["goal"]["title"], "Review report");
+        assert_eq!(rows[0]["goal"]["conversationId"], origin);
+        assert_eq!(rows[0]["goal"]["inherited"], true);
+        for key in ["threadId", "jobId", "jobPaused"] {
+            assert!(rows[0][key].is_null());
+        }
+    }
+
+    #[test]
+    fn relay_limits_the_encoded_archive_while_retaining_the_current_goal() {
+        let current = goal_item();
+        let mut archived = current.clone();
+        let goal = archived.goal.as_mut().unwrap();
+        goal.current = false;
+        goal.status = "completed".into();
+        goal.id = "previous".into();
+        // Escaped newlines take twice the original byte count on the wire.
+        archived.prompt = "\n".repeat(16_000);
+        let mut items = vec![archived; 80];
+        items.insert(0, current);
+        let (rows, truncated) = checklist_snapshot(items, |_| true, |_| true).unwrap();
+        assert!(truncated);
+        assert_eq!(rows[0]["goal"]["current"], true);
+        assert!(rows.len() > 1);
+        assert!(serde_json::to_vec(&rows).unwrap().len() <= MAX_CHECKLIST_BYTES);
+    }
 
     #[test]
     fn relay_routine_pages_require_the_owner_and_strip_host_metadata() {

@@ -587,7 +587,7 @@ impl Worker {
                     }
                 }
                 let mut conversations = ordered_threads(state.conversations);
-                let checklist = if before.is_none() {
+                let (checklist, checklist_truncated) = if before.is_none() {
                     self.engine
                         .relay_checklist(
                             &conversation_id,
@@ -596,7 +596,7 @@ impl Worker {
                         )
                         .map_err(as_error)?
                 } else {
-                    json!([])
+                    (Vec::new(), false)
                 };
                 conversations.truncate(64);
                 let messages = self
@@ -622,6 +622,7 @@ impl Worker {
                     "messages": messages,
                     "tasks": state.tasks,
                     "checklistItems": checklist,
+                    "checklistTruncated": checklist_truncated,
                     "approvals": state.approvals,
                     "routines": state.routines,
                     "attentionItems": state.attention_items,

@@ -653,6 +653,8 @@ pub(crate) struct RemoteHistory {
     approvals: Vec<Approval>,
     #[serde(default)]
     checklist_items: Vec<Value>,
+    #[serde(default)]
+    checklist_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<String>,
     #[serde(default = "default_provider_connected")]

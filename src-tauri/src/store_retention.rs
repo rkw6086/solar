@@ -260,6 +260,7 @@ fn remove_transcript<'a>(
         "DELETE FROM model_inputs WHERE conversation_id=?1",
         "DELETE FROM model_contexts WHERE conversation_id=?1",
         "DELETE FROM thread_checklists WHERE conversation_id=?1",
+        "DELETE FROM task_goals WHERE conversation_id=?1",
         "DELETE FROM documents WHERE kind='task_jobs' AND json_extract(data,'$.conversationId')=?1",
         "UPDATE thread_checklists SET thread_id=NULL,assigned_sprite_id=NULL WHERE thread_id=?1",
     ] {
@@ -283,7 +284,8 @@ fn remove_thread_documents(db: &Connection, id: &str) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     db.execute(
-        "DELETE FROM documents WHERE kind='conversations' AND id=?1",
+        "DELETE FROM documents WHERE (kind='conversations' AND id=?1)
+         OR (kind='task_goal_focus' AND (id=?1 OR json_extract(data,'$.origin')=?1))",
         [id],
     )
     .map_err(|e| e.to_string())?;
@@ -502,26 +504,23 @@ mod tests {
     }
 
     #[test]
-    fn local_day_rollover_refreshes_the_ui_once_when_checklists_change() {
-        use crate::model::AppEvent;
+    fn reading_old_lists_keeps_history_and_respects_priorities() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
         test_support::add_assistant(&engine);
         seed_chat(&engine, "dm", false, false);
         engine.store.0.lock().unwrap().connection(Some("assistant")).unwrap().execute(
-            "INSERT INTO thread_checklists(id,conversation_id,sprite_id,title,status,created_at,created_day)
-             VALUES('due','dm','assistant','Open item','pending','2025-05-05T22:00:00Z','2025-05-05')",
+            "INSERT INTO thread_checklists(id,conversation_id,sprite_id,title,status,created_at,created_day,completed_day)
+             VALUES('due','dm','assistant','Open item','pending','2025-05-05T22:00:00Z','2025-05-05',NULL),
+                   ('done','dm','assistant','Earlier item','completed','2025-05-05T21:00:00Z','2025-05-05','2025-05-05')",
             [],
         ).unwrap();
-        let mut events = engine.subscribe();
-        let next_day = chrono::NaiveDate::from_ymd_opt(2025, 5, 6).unwrap();
-        engine.rollover_daily_checklists(next_day).unwrap();
-        assert!(matches!(events.try_recv(), Ok(AppEvent::State)));
-        engine.rollover_daily_checklists(next_day).unwrap();
-        assert!(matches!(
-            events.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
+        let (items, changed) = engine.store.visible_checklist("dm", "2025-05-06").unwrap();
+        assert!(!changed);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].completed_day.as_deref(), Some("2025-05-05"));
+        assert_eq!(items[1].priority, "normal");
+        assert!(!items[1].carryover);
     }
 
     #[cfg(unix)]
@@ -658,6 +657,16 @@ mod tests {
             .insert("task-active".into(), Default::default());
         let attachment_root = root.path().join("attachments");
         for id in ["private-old", "group-old", "dm"] {
+            engine
+                .store
+                .put(
+                    "task_goal_focus",
+                    id,
+                    &json!({
+                        "id":format!("goal-{id}-assistant"),"sprite":"assistant","origin":id
+                    }),
+                )
+                .unwrap();
             fs::create_dir_all(attachment_root.join(id)).unwrap();
             fs::write(attachment_root.join(id).join("sample"), "payload").unwrap();
             engine
@@ -677,6 +686,17 @@ mod tests {
                 db.execute("INSERT INTO thread_checklists(id,conversation_id,sprite_id,title,status,created_at,created_day)
                     VALUES(?1,?2,?3,'Check project','completed',?4,'2026-01-01')",
                     params![format!("check-{id}-{sprite}"), id,sprite,hours_ago(96)]).unwrap();
+                db.execute("INSERT INTO task_goals(id,conversation_id,sprite_id,title,objective,success_criteria,priority,summary,created_at,updated_at)
+                    VALUES(?1,?2,?3,'Goal','','','normal','',?4,?4)",
+                    params![format!("goal-{id}-{sprite}"), id,sprite,hours_ago(96)]).unwrap();
+                db.execute(
+                    "INSERT INTO task_goal_items(item_id,goal_id) VALUES(?1,?2)",
+                    params![
+                        format!("check-{id}-{sprite}"),
+                        format!("goal-{id}-{sprite}")
+                    ],
+                )
+                .unwrap();
                 db.execute("INSERT INTO documents(kind,id,data,updated_at) VALUES('last_user',?1,'null',?2)",
                     params![format!("{id}_{sprite}"),hours_ago(96)]).unwrap();
             }
@@ -730,6 +750,7 @@ mod tests {
                     "model_inputs",
                     "model_contexts",
                     "thread_checklists",
+                    "task_goals",
                 ] {
                     let query = format!("SELECT COUNT(*) FROM {table} WHERE conversation_id=?1");
                     assert_eq!(
@@ -738,6 +759,15 @@ mod tests {
                         "{table} retained {id}"
                     );
                 }
+                assert_eq!(
+                    db.query_row(
+                        "SELECT COUNT(*) FROM task_goal_items WHERE goal_id LIKE ?1",
+                        [format!("goal-{id}-%")],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                    0
+                );
                 let count: i64 = db
                     .query_row(
                         "SELECT COUNT(*) FROM documents WHERE id IN (?1,?2,?3,?4)",

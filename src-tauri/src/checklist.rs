@@ -1,4 +1,6 @@
-//! Task planning for one Sprite in one conversation. Solar assigns item IDs and dates.
+//! Goal-scoped planning. Solar assigns goal, item and execution IDs independently.
+#[path = "goals.rs"]
+mod goals;
 use crate::{
     engine::{Engine, validate_text},
     store::Store,
@@ -8,6 +10,7 @@ use serde_json::{Value, json};
 use solar_agent_core::ToolDefinition;
 use solar_tools::ToolOutput;
 
+pub(crate) const MISSING_ITEM: &str = "Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use an id from the same goal. To create a task, send a title and omit id.";
 const MAX_BATCH: usize = 32;
 const MAX_PROMPT_BYTES: usize = 16_000;
 const MAX_NOTE_BYTES: usize = 4_000;
@@ -15,6 +18,35 @@ const MAX_DEPENDENCIES: usize = 32;
 
 pub(crate) fn local_day() -> String {
     chrono::Local::now().date_naive().to_string()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Goal {
+    pub id: String,
+    pub title: String,
+    pub objective: String,
+    pub success_criteria: String,
+    pub priority: String,
+    pub status: String,
+    pub summary: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub conversation_id: String,
+    pub completed: usize,
+    pub total: usize,
+    pub current: bool,
+    pub inherited: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GoalEdit {
+    title: Option<String>,
+    objective: Option<String>,
+    success_criteria: Option<String>,
+    priority: Option<String>,
+    summary: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -37,6 +69,10 @@ pub(crate) struct Item {
     pub carryover: bool,
     pub created_at: String,
     pub thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_day: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +94,8 @@ pub(crate) struct Edit {
     _carryover: Option<IgnoredAny>,
     #[serde(rename = "createdAt")]
     _created_at: Option<IgnoredAny>,
+    #[serde(rename = "completedDay")]
+    _completed_day: Option<IgnoredAny>,
     #[serde(rename = "threadId")]
     _thread_id: Option<IgnoredAny>,
 }
@@ -65,6 +103,11 @@ pub(crate) struct Edit {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
+    #[serde(rename = "goalId")]
+    goal_id: Option<String>,
+    goal: Option<GoalEdit>,
+    #[serde(rename = "listGoals")]
+    list_goals: Option<bool>,
     steps: Option<Vec<Edit>>,
     #[serde(rename = "followThrough")]
     _follow_through: Option<bool>,
@@ -73,9 +116,18 @@ struct Args {
 pub(crate) fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "task_checklist".into(),
-        description: "Read your tasks in this conversation with {}. To add a task, send its title, prompt and successCriteria and omit id or set id to null. Solar assigns the id. To update a task, use an id from this Sprite’s current checklist and send only the changed fields. Omitted tasks and null fields are preserved. Save concise progress and verification so work can resume without repeating completed actions. Use completed for verified work and blocked when missing information or access prevents progress. At the next local day Solar clears completed tasks and promotes unfinished ones to high priority. Use task_delegate with an item's id to work in a linked sub-thread.".into(),
+        description: "Use a separate goal for each multi-step request. Read the current goal with {}, find past goals with listGoals:true, or read/continue one with goalId. Start a new goal with goal and steps, omitting goalId. Include goalId for edits to an existing goal. Add steps with a title, prompt and successCriteria, omitting id. Update by exact step id. Null and omitted fields are preserved. Record progress and verification. Mark verified work completed, or use blocked when missing access or information. Use task_delegate with a step id for linked work.".into(),
         input_schema: json!({
             "type":"object", "properties":{
+              "listGoals":{"type":["boolean","null"],"description":"Read the goal directory, including archived goals. Do not include edits."},
+              "goalId":{"type":["string","null"],"description":"Saved goal ID for a follow-up. Never invent IDs."},
+              "goal":{"type":["object","null"],"additionalProperties":false,"properties":{
+                  "title":{"type":["string","null"],"maxLength":160,"description":"Short name of the outcome."},
+                  "objective":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES},
+                  "successCriteria":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES},
+                  "priority":{"type":["string","null"],"enum":["normal","high",null]},
+                  "summary":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES,"description":"Completion summary with evidence, limitations and outcome."}
+              }},
               "followThrough":{"type":["boolean","null"],"description":"Set true only for a job the user authorized Solar to carry through, including after an interruption. Include only steps that belong to that job. Set false for planning only. Omit or use null to read or update the current list."},
               "steps":{
                 "type":["array","null"], "maxItems":MAX_BATCH, "items":{
@@ -137,10 +189,20 @@ fn apply_job(
     day: &str,
     job_id: Option<&str>,
 ) -> Result<(Vec<Item>, bool), String> {
-    let mut edits = Args::deserialize(args)
-        .map_err(|error| format!("Invalid task checklist: {error}"))?
-        .steps
-        .unwrap_or_default();
+    let args = parse_args(args)?;
+    store.edit_job_checklist(
+        conversation,
+        sprite,
+        &args.steps.unwrap_or_default(),
+        day,
+        job_id,
+    )
+}
+
+fn parse_args(args: &Value) -> Result<Args, String> {
+    let mut args =
+        Args::deserialize(args).map_err(|error| format!("Invalid task checklist: {error}"))?;
+    let edits = args.steps.get_or_insert_with(Vec::new);
     if edits.len() > MAX_BATCH {
         return Err(format!("Update at most {MAX_BATCH} tasks per call."));
     }
@@ -216,7 +278,7 @@ fn apply_job(
             ));
         }
     }
-    store.edit_job_checklist(conversation, sprite, &edits, day, job_id)
+    Ok(args)
 }
 
 impl Engine {
@@ -227,6 +289,10 @@ impl Engine {
         sprite: &str,
         arguments: &Value,
     ) -> Result<ToolOutput, String> {
+        if arguments.get("goal").is_some() || arguments.get("goalId").is_some() {
+            let request = self.prepare_checklist(conversation, sprite, arguments, None)?;
+            return self.save_checklist(conversation, sprite, request, None);
+        }
         self.execute_job_checklist(conversation, sprite, arguments, None)
     }
 
@@ -254,15 +320,6 @@ impl Engine {
             item.job_paused = false;
         }
         Ok(ToolOutput::json(json!({"steps":items})))
-    }
-
-    pub(crate) fn get_thread_tasks(&self, conversation: &str) -> Result<Vec<Item>, String> {
-        let (mut items, changed) = self.store.visible_checklist(conversation, &local_day())?;
-        if changed {
-            self.changed();
-        }
-        self.decorate_task_jobs(conversation, &mut items)?;
-        Ok(items)
     }
 }
 
@@ -307,6 +364,7 @@ mod tests {
         echoed["steps"][0]["status"] = json!("completed");
         echoed["steps"][0]["priority"] = json!("high");
         let saved = call(echoed.clone()).unwrap();
+        echoed["steps"][0]["completedDay"] = json!(local_day());
         assert_eq!(saved, echoed);
 
         echoed["steps"][0]["spriteId"] = json!("outsider");
@@ -408,6 +466,9 @@ mod tests {
         let fields = &properties["steps"]["items"]["properties"];
         for schema in [
             &properties["steps"],
+            &properties["goal"],
+            &properties["goalId"],
+            &properties["listGoals"],
             &properties["followThrough"],
             &fields["id"],
             &fields["title"],
@@ -535,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn dependencies_are_scoped_acyclic_and_released_by_completed_rollover() {
+    fn dependencies_are_scoped_acyclic_and_keep_completed_prerequisites() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
         for id in ["one", "two"] {
@@ -581,23 +642,17 @@ mod tests {
                 .reserve_checklist_thread("one", "first", b, "first")
                 .is_ok()
         );
-        let next = chrono::Local::now()
-            .date_naive()
-            .succ_opt()
-            .unwrap()
-            .to_string();
-        store.rollover_checklists(&next).unwrap();
         let items = edit(json!([])).unwrap().0;
-        assert_eq!(items.len(), 2);
-        assert!(items[0].depends_on.is_empty());
-        assert_eq!(items[1].depends_on, std::slice::from_ref(b));
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[1].depends_on, std::slice::from_ref(a));
+        assert_eq!(items[2].depends_on, [a.clone(), b.clone()]);
         let (items, _) = edit(json!([{"id":b,"dependsOn":[c]}, {"id":c,"dependsOn":[]}])).unwrap();
-        assert_eq!(items[0].depends_on, std::slice::from_ref(c));
-        assert!(items[1].depends_on.is_empty());
+        assert_eq!(items[1].depends_on, std::slice::from_ref(c));
+        assert!(items[2].depends_on.is_empty());
     }
 
     #[test]
-    fn local_date_rollover_preserves_ids_links_and_only_unfinished_tasks() {
+    fn day_change_preserves_legacy_history_priorities_and_links() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path().into()).unwrap();
         add_assistant(&engine);
@@ -662,8 +717,6 @@ mod tests {
                 .is_empty()
         );
 
-        assert!(store.rollover_checklists(&next).unwrap());
-        assert!(!store.rollover_checklists(&next).unwrap());
         let (tasks, _) = apply(
             store,
             &group.id,
@@ -672,27 +725,16 @@ mod tests {
             &next,
         )
         .unwrap();
-        assert_eq!(
-            tasks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
-            ["Research part A", "Check with owner", "Today's work"]
-        );
-        assert_eq!(tasks[0].thread_id.as_deref(), Some(child.as_str()));
+        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks[0].title, "Today's work");
+        let original = tasks.iter().find(|item| &item.id == first).unwrap();
+        assert_eq!(original.thread_id.as_deref(), Some(child.as_str()));
+        assert_eq!(original.priority, "normal");
+        assert!(!original.carryover);
         assert!(
-            tasks[..2]
+            tasks
                 .iter()
-                .all(|t| t.priority == "high" && t.carryover)
-        );
-        assert!(!tasks[2].carryover);
-        assert_eq!(&tasks[0].id, first);
-        let rejected =
-            json!({"steps":[{"title":"Rolled back too"},{"id":saved[1].id,"status":"pending"}]});
-        assert!(apply(store, &group.id, "assistant", &rejected, &next).is_err());
-        assert_eq!(
-            apply(store, &group.id, "assistant", &json!({}), &next)
-                .unwrap()
-                .0
-                .len(),
-            3
+                .any(|item| item.id == saved[1].id && item.completed_day.as_ref() == Some(&day))
         );
         assert!(
             apply(
@@ -712,8 +754,9 @@ mod tests {
             &next,
         )
         .unwrap();
-        assert_eq!(items[0].status, "completed");
-        assert_eq!(items[0].priority, "high");
+        let original = items.iter().find(|item| &item.id == first).unwrap();
+        assert_eq!(original.status, "completed");
+        assert_eq!(original.priority, "normal");
         let (items, _) = apply(
             store,
             &group.id,
@@ -722,6 +765,6 @@ mod tests {
             &next,
         )
         .unwrap();
-        assert_eq!(items.len(), 3, "a retried addition must reuse its item ID");
+        assert_eq!(items.len(), 4, "a retried addition must reuse its item ID");
     }
 }

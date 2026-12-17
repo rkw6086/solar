@@ -3472,7 +3472,8 @@ async fn autonomous_job_uses_a_saved_prompt_and_leaves_an_older_plan_alone() {
     let (socket, done) = checklist_turn(&listener, socket, "checked", json!({
         "steps":[{"id":report["id"],"status":"completed","verification":"Both sheets total 300."}]
     })).await;
-    assert_eq!(saved_step(&done, "Review the archive")["status"], "pending");
+    assert!(!done.to_string().contains("Review the archive"));
+    assert_eq!(done["goal"]["status"], "completed");
     assert_eq!(
         saved_step(&done, "Verify report totals")["status"],
         "completed"

@@ -96,6 +96,7 @@ export function Chat({
     ? data.conversations.find(thread => thread.id === conversation.parentConversationId)
     : undefined;
   const [hasDraft, setHasDraft] = useState(false);
+  const [goalSlot, setGoalSlot] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
   const [dismissedRecoveryIds, setDismissedRecoveryIds] = useState(() => new Set<string>());
@@ -451,7 +452,8 @@ export function Chat({
           onClick={() => setBrowser({ spriteId: orbit.id, approvalId: handoff(orbit.id)?.id })}>
           <Globe size={17} />
         </button>}
-        <ThreadTasks conversationId={conversation.id} data={data} onOpenThread={onOpenThread} />
+        <ThreadTasks key={conversation.id} conversationId={conversation.id} data={data} onOpenThread={onOpenThread}
+          bannerSlot={goalSlot} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
           title="Browse threads" aria-label="Browse threads"><History size={16} /><span>Threads</span></button>}
         {teamChat && onShareTeam && <button type="button" className="icon-button"
@@ -479,6 +481,7 @@ export function Chat({
           title={connected ? "Model connected" : "Model connection needed"}
         />
       </header>
+      <div className="thread-goal-slot" ref={setGoalSlot} />
       {teamChat && <TeamObjective objective={conversation.objective} />}
       <div
         className="chat-messages"
