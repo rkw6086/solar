@@ -633,7 +633,10 @@ impl BrowserSession {
             .await
             .map_err(preview_error)?;
         let frame = &tree["frameTree"]["frame"];
-        let raw = frame["url"].as_str().ok_or(OFFLINE)?;
+        let raw = frame["url"]
+            .as_str()
+            .filter(|raw| !raw.is_empty())
+            .ok_or_else(|| failure("no_document"))?;
         let (origin, address) = if raw == "about:blank" {
             ("null".into(), raw.to_owned())
         } else {
@@ -651,7 +654,7 @@ impl BrowserSession {
         let id = frame["loaderId"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or(OFFLINE)?;
+            .ok_or_else(|| failure("no_document"))?;
         Ok((id.to_owned(), origin, address))
     }
 
@@ -718,18 +721,27 @@ impl BrowserSession {
         let jpeg = if paused {
             String::new()
         } else {
-            let mut result = self
-                .call(
-                    "Page.captureScreenshot",
-                    json!({"format":"jpeg","quality":77,"captureBeyondViewport":false}),
-                )
-                .await
-                .map_err(preview_error)?;
+            // Chrome can drop the compositor callback when a popup closes
+            // or a redirect replaces a surface. Reserve time in the frame
+            // budget to discover the current tab and request fresh pixels.
+            let chrome = !self.session_id.is_empty();
+            let capture = self.call(
+                "Page.captureScreenshot",
+                json!({"format":"jpeg","quality":77,"captureBeyondViewport":false}),
+            );
+            let mut result = if chrome {
+                timeout(Duration::from_secs(2), capture)
+                    .await
+                    .map_err(|_| failure("snapshot_failed"))?
+            } else {
+                capture.await
+            }
+            .map_err(preview_error)?;
             let Value::String(jpeg) = result["data"].take() else {
-                return Err(OFFLINE.into());
+                return Err(failure("snapshot_failed"));
             };
             if jpeg.is_empty() || jpeg.len() > 4_194_304 {
-                return Err(OFFLINE.into());
+                return Err(failure("snapshot_failed"));
             }
             jpeg
         };
@@ -1264,7 +1276,9 @@ mod tests {
         let until = async |path: &str, count: usize| {
             timeout(Duration::from_secs(8), async {
                 loop {
-                    let page = broker.browser_frame(id, &lease).await.unwrap();
+                    let page = broker.browser_frame(id, &lease).await.unwrap_or_else(|error| {
+                        panic!("Waiting for {path} with {count} tabs (foreground={foreground}): {error}")
+                    });
                     let tabs = serde_json::to_value(&page.controls).unwrap()["tabs"].clone();
                     if page.url == format!("{origin}/{path}")
                         && tabs.as_array().unwrap().len() == count

@@ -515,6 +515,18 @@ fn prepare_browser_preferences(
     result
 }
 
+// A script-closed window may detach without answering the outstanding CDP
+// command. Only invalidate requests to that session, never other tabs or
+// browser-level discovery. Command IDs keep late responses out of later calls.
+fn detached_session(message: &Value, session: &str) -> bool {
+    !session.is_empty()
+        && match message["method"].as_str() {
+            Some("Target.detachedFromTarget") => message["params"]["sessionId"] == session,
+            Some("Inspector.detached") => message["sessionId"] == session,
+            _ => false,
+        }
+}
+
 struct BrowserSession {
     width: u32,
     height: u32,
@@ -871,6 +883,9 @@ impl BrowserSession {
                     };
                     serde_json::from_str(&text).map_err(|e| e.to_string())?
                 };
+                if detached_session(&value, session) {
+                    return Err(failure("document_changed"));
+                }
                 if value.get("method").and_then(Value::as_str) == Some("Page.lifecycleEvent")
                     && matches!(
                         value["params"]["name"].as_str(),
@@ -1159,6 +1174,22 @@ fn find_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_popup_detach_only_interrupts_the_matching_session() {
+        for event in [
+            json!({"method":"Target.detachedFromTarget","params":{"sessionId":"child"}}),
+            json!({"method":"Inspector.detached","sessionId":"child"}),
+        ] {
+            assert!(detached_session(&event, "child"));
+            assert!(!detached_session(&event, "opener"));
+            assert!(!detached_session(&event, ""));
+        }
+        assert!(!detached_session(
+            &json!({"id":42,"sessionId":"child"}),
+            "child"
+        ));
+    }
 
     #[test]
     fn review_only_uses_browser_evidence_and_the_verified_secure_origin() {
