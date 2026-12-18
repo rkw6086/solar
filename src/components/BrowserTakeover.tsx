@@ -3,7 +3,7 @@ import type { DragEvent, KeyboardEvent, PointerEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, CircleUserRound, ClipboardPaste, Copy, CornerDownLeft,
-  Delete, FileUp, Globe, LoaderCircle, Maximize2, Minimize2, Monitor, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
+  Delete, ExternalLink, FileUp, Globe, Link, LoaderCircle, Maximize2, Minimize2, Monitor, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { api } from "../api";
 import { browserFileTypes, ClipboardProblem, readBrowserClipboard, writeBrowserClipboard,
@@ -36,6 +36,7 @@ interface Page {
   canGoBack?: boolean;
   canGoForward?: boolean;
   clipboardEnabled?: boolean;
+  contextMenuEnabled?: boolean;
 }
 interface Frame extends Omit<Page, "aspectRatio"> {
   frameId?: string;
@@ -47,18 +48,20 @@ type Navigation =
   | { kind: "resize"; width: number; height: number }
   | { kind: "setForeground"; enabled: boolean }
   | { kind: "navigate"; url: string }
+  | { kind: "openLink"; x: number; y: number }
   | { kind: "back" | "forward" | "reload" | "newTab" }
   | { kind: "newProfile"; name: string }
   | { kind: "selectTab" | "closeTab" | "selectProfile" | "closeProfile"; id: string };
 type Input =
-  | { kind: "click" | "hover" | "copyAt"; x: number; y: number }
+  | { kind: "click" | "hover" | "copyAt" | "copyLink" | "contextMenu"; x: number; y: number }
   | { kind: "select"; x: number; y: number; endX: number; endY: number }
   | { kind: "copy" }
   | { kind: "paste"; items: BrowserClipboardItem[] }
   | { kind: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: number };
-type InputResult = { cursor: string } | { items: BrowserClipboardItem[] } | null;
+type ContextTarget = { handled: boolean; link: boolean; media: boolean; selection: boolean; editable: boolean };
+type InputResult = { cursor: string } | { items: BrowserClipboardItem[] } | ContextTarget | null;
 type Point = { x: number; y: number };
 const cursors = new Set(["default", "pointer", "text", "vertical-text", "crosshair", "help", "move", "wait",
   "progress", "not-allowed", "grab", "grabbing", "copy", "alias", "cell", "context-menu", "zoom-in", "zoom-out",
@@ -84,7 +87,15 @@ function pageInfo(frame: Frame): Page {
     profiles: frame.profiles, engine: frame.engine, ephemeral: frame.ephemeral,
     browserVersion: frame.browserVersion, foreground: typeof frame.foreground === "boolean" ? frame.foreground : undefined,
     resizable: frame.resizable === true, streamEnabled: frame.streamEnabled === true,
-    canGoBack: frame.canGoBack, canGoForward: frame.canGoForward, clipboardEnabled: frame.clipboardEnabled === true };
+    canGoBack: frame.canGoBack, canGoForward: frame.canGoForward, clipboardEnabled: frame.clipboardEnabled === true,
+    contextMenuEnabled: frame.contextMenuEnabled === true };
+}
+
+function pageChanged(error: unknown) {
+  const message = error instanceof Error ? error.message : error;
+  return typeof message === "string" && (message.startsWith("Browser [document_changed]")
+    || message === "The page changed. Check the new page before entering more information."
+    || message === browserFailureMessage("Browser [document_changed]"));
 }
 
 function webAddress(raw: string) {
@@ -134,6 +145,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   let visibility = 0;
   let navigating = false;
   let inputRevision = 0;
+  let frameChanges = 0;
   let displayedUrl: string | undefined;
   let displayedPage: string | undefined;
   let pageKey = "";
@@ -246,7 +258,11 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
       if (stopping || document.hidden || version !== visibility) return;
     }
     const page = pageInfo(frame);
-    if (documentId && (paused !== !!page.paused || displayedPage !== page.pageId || displayedUrl !== page.url)) {
+    // Different tabs can share a URL. Keep drafts across a resize, never a
+    // popup, profile switch, or a new document at the same address.
+    const identity = JSON.stringify([page.pageId, page.tabs?.find(tab => tab.active)?.id,
+      page.profiles?.find(profile => profile.active)?.id]);
+    if (documentId && (paused !== !!page.paused || displayedPage !== identity || displayedUrl !== page.url)) {
       inputRevision++;
       stopHover();
       clearDraft();
@@ -262,7 +278,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
       canvas.height = 0;
     }
     documentId = frame.documentId;
-    displayedPage = page.pageId;
+    displayedPage = identity;
     displayedUrl = page.url;
     previous = page.streamEnabled && frame.frameId ? frame.frameId : undefined;
     delay = previous ? activeDelay : idleDelay;
@@ -274,9 +290,22 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   async function refresh(version: number) {
     if (stopping || document.hidden || version !== visibility) return;
     const options = previous ? { lease, previous } : { lease };
-    const frame = hostId ? await remote<Frame | null>({ kind: "frame", ...options })
-      : await api<Frame | null>("browser_frame", { spriteId, ...options });
+    let frame: Frame | null;
+    try {
+      frame = hostId ? await remote<Frame | null>({ kind: "frame", ...options })
+        : await api<Frame | null>("browser_frame", { spriteId, ...options });
+    } catch (error) {
+      if (stopping || document.hidden || version !== visibility) return;
+      if (!pageChanged(error) || ++frameChanges > 8) throw error;
+      // The host saw a redirect mid-capture. Drop the pixels and any input
+      // aimed at them. Only the normal read-only frame loop may retry.
+      inputRevision++;
+      clear();
+      delay = Math.min(idleDelay, activeDelay * 2 ** (frameChanges - 1));
+      return;
+    }
     if (stopping || document.hidden || version !== visibility) return;
+    frameChanges = 0;
     if (frame === null && previous) {
       // The entire frame (including its navigation controls) is unchanged.
       delay = Math.min(idleDelay, Math.ceil(delay * 1.7));
@@ -307,6 +336,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
 
   function onVisibility() {
     visibility++;
+    frameChanges = 0;
     if (document.hidden) {
       window.clearTimeout(timer);
       timer = undefined;
@@ -332,7 +362,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     }
     if (event.kind !== "hover") {
       stopHover();
-      if (event.kind !== "copy" && event.kind !== "copyAt") interaction++;
+      if (event.kind !== "copy" && event.kind !== "copyAt" && event.kind !== "copyLink") interaction++;
     }
     if (navigation) {
       navigating = true;
@@ -341,9 +371,18 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
       clearDraft();
     }
     let result: InputResult | undefined;
+    function notifyDroppedInput() {
+      if (event.kind === "text" || event.kind === "paste") {
+        warn("The page changed. Check the field before entering that content again.");
+      }
+    }
     await enqueue(async () => {
       try {
-        if (!documentId || version !== visibility || revision !== inputRevision || document.hidden) return;
+        if (version !== visibility || document.hidden) return;
+        if (!documentId || revision !== inputRevision) {
+          notifyDroppedInput();
+          return;
+        }
         // A keyboard opening on a phone can resize the viewer mid-word. Only
         // plain typing on the very same page can cross a geometry change.
         if (page !== displayedPage || url !== displayedUrl) return;
@@ -355,6 +394,14 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
           } else result = await api<InputResult>("browser_input", { spriteId, lease, documentId, event });
           result ??= null;
         } catch (error) {
+          if (!stopping && pageChanged(error)) {
+            if (version !== visibility || document.hidden) return;
+            inputRevision++;
+            clear();
+            notifyDroppedInput();
+            await refresh(version);
+            return;
+          }
           const message = browserFailureMessage(error);
           if (!message || stopping) throw error;
           // A classified rejection consumes its sequence. Preserve the lease,
@@ -366,7 +413,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
           await refresh(version);
           return;
         }
-        if (navigation || event.kind === "resize") await refresh(version);
+        if (navigation || event.kind === "resize" || (result && "handled" in result && result.handled)) await refresh(version);
       } finally {
         if (navigation) {
           navigating = false;
@@ -449,27 +496,74 @@ function useBrowserFit(controller: RefObject<Controller | null>, canvas: RefObje
   }, [controller, canvas, documentId]);
 }
 
-function MediaMenu({ copy, dismiss }: { copy: () => void; dismiss: () => void }) {
+type ContextAction = "openLink" | "copyLink" | "copyAt" | "copy" | "paste" | "selectAll" | "back" | "forward" | "reload";
+type ContextMenu = { at: Point; client: Point; page: Capture; target?: ContextTarget };
+
+function PageMenu({ menu: { client, target }, page, choose, dismiss }: {
+  menu: ContextMenu; page: Page; choose: (action: ContextAction) => void; dismiss: () => void;
+}) {
   const panel = useRef<HTMLDivElement>(null);
   useDialogFocus(panel, dismiss);
-  return <div className="browser-media-shade" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
-    <div className="browser-media-menu" ref={panel} role="dialog" aria-modal="true" aria-label="Copy from page">
-      <button type="button" className="button button-secondary" onClick={event => { if (event.isTrusted) copy(); }}>
-        <Copy size={16} />Copy media or link
-      </button>
-      <button type="button" className="button button-quiet" onClick={dismiss}>Cancel</button>
+  useLayoutEffect(() => {
+    const menu = panel.current!;
+    const viewer = menu.parentElement!;
+    function place() {
+      const { left, top, width, height } = viewer.getBoundingClientRect();
+      const align = (at: number, size: number, available: number) =>
+        Math.max(8, Math.min(available - size - 8, at + size + 12 <= available ? at + 4 : at - size - 4));
+      menu.style.left = align(client.x - left, menu.offsetWidth, width) + "px";
+      menu.style.top = align(client.y - top, menu.offsetHeight, height) + "px";
+    }
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(viewer);
+    observer.observe(menu);
+    return () => observer.disconnect();
+  }, [client]);
+  function move(event: KeyboardEvent<HTMLDivElement>) {
+    const buttons = [...event.currentTarget.querySelectorAll("button")];
+    const index = buttons.findIndex(button => button === document.activeElement);
+    const next = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1
+      : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    buttons[(next + buttons.length) % buttons.length]?.focus();
+  }
+  function action(kind: ContextAction, label: string, Icon: typeof Copy) {
+    return <button type="button" role="menuitem" onClick={event => {
+      if (event.isTrusted) choose(kind);
+    }}><Icon size={15} aria-hidden="true" />{label}</button>;
+  }
+  return <div className="browser-menu-shade" onContextMenu={event => { event.preventDefault(); dismiss(); }}
+    onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+    <div className="browser-page-menu" ref={panel} role="dialog" aria-modal="true" aria-label="Page actions">
+      <div role="menu" aria-label="Page actions" onKeyDown={move}>
+        {target?.link && action("openLink", "Open link in new tab", ExternalLink)}
+        {target?.link && action("copyLink", "Copy link address", Link)}
+        {target?.media && action("copyAt", "Copy media", Copy)}
+        {!target && action("copyAt", "Copy media or link", Copy)}
+        {target?.selection && action("copy", "Copy selection", Copy)}
+        {target?.editable && action("paste", "Paste", ClipboardPaste)}
+        {target && action("selectAll", "Select all", TextSelect)}
+        {target && <hr />}
+        {target && page.canGoBack && action("back", "Back", ArrowLeft)}
+        {target && page.canGoForward && action("forward", "Forward", ArrowRight)}
+        {target && action("reload", "Reload", RotateCw)}
+      </div>
     </div>
   </div>;
 }
 
 function useBrowserEditing(controller: RefObject<Controller | null>, canvas: RefObject<HTMLCanvasElement | null>,
-  enabled: boolean, mobile: boolean, warn: (message: string) => void) {
+  preview: Page | undefined, mobile: boolean, warn: (message: string) => void) {
+  const enabled = !!preview?.clipboardEnabled;
   const picker = useRef<HTMLInputElement>(null);
   const pickerPage = useRef<Capture | undefined>(undefined);
   const picked = useRef<{ files: File[]; page: Capture } | undefined>(undefined);
   const pointer = useRef<{ id: number; start: Point; client: Point; page: Capture; timer?: number } | undefined>(undefined);
   const suppressClick = useRef(false);
-  const [media, setMedia] = useState<{ at: Point; page: Capture }>();
+  const longPress = useRef(false);
+  const [menu, setMenu] = useState<ContextMenu>();
   const [selecting, setSelecting] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
@@ -495,13 +589,14 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
   function reset() {
     discard();
     setSelecting(false);
-    setMedia(undefined);
+    setMenu(undefined);
     setFeedback("");
     setBusy(false);
   }
   useEffect(() => discard, []);
+  useEffect(() => { setMenu(undefined); }, [preview?.documentId]);
 
-  async function transfer(action: "copy" | "paste" | "finish" | Point, source?: DataTransfer | File[]) {
+  async function transfer(action: "copy" | "paste" | "finish" | (Point & { kind: "copyAt" | "copyLink" }), source?: DataTransfer | File[]) {
     const session = controller.current;
     const page = session?.capture();
     if (!enabled || !session || !page || busy) return;
@@ -522,7 +617,7 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
       } else if (action === "finish" && next) {
         message = await next.run();
       } else if (action !== "finish") {
-        const result = await session.send(action === "copy" ? { kind: "copy" } : { kind: "copyAt", ...action });
+        const result = await session.send(action === "copy" ? { kind: "copy" } : action);
         if (!page.active() || id !== request.current || result === undefined) return;
         if (!result || !("items" in result)) throw new ClipboardProblem("Select text or choose an image or link first.");
         const copied = await writeBrowserClipboard(page.lease, mobile, result.items);
@@ -548,12 +643,34 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
     }
   }
 
-  function context(at: Point) {
-    const page = controller.current?.capture();
-    if (!enabled || !page) return;
+  async function context(at: Point, client: Point) {
+    const session = controller.current;
+    if (!enabled || !session || busy) return;
     cancelPointer();
-    controller.current?.stopHover();
-    setMedia({ at, page });
+    session.stopHover();
+    // Older hosts cannot consume an unknown input sequence. Offer the
+    // existing clipboard action without probing for unsupported commands.
+    const result = preview?.contextMenuEnabled ? session.send({ kind: "contextMenu", ...at }) : undefined;
+    const page = session.capture();
+    if (!page) return;
+    if (!result) { setMenu({ at, client, page }); return; }
+    const target = await result;
+    if (target && "handled" in target && !target.handled && page.active()) setMenu({ at, client, page, target });
+  }
+
+  function choose(action: ContextAction) {
+    setMenu(undefined);
+    if (!menu?.page.active()) return;
+    if (action === "copyAt" || action === "copyLink") void transfer({ kind: action, ...menu.at });
+    else if (action === "copy" || action === "paste") void transfer(action);
+    else if (action === "selectAll") selectAll();
+    else if (action === "openLink") void controller.current?.navigate({ kind: action, ...menu.at });
+    else void controller.current?.navigate({ kind: action });
+  }
+
+  function selectAll() {
+    canvas.current?.focus({ preventScroll: true });
+    void controller.current?.send({ kind: "key", key: "a", modifiers: 2 });
   }
 
   // The native picker can background a phone, clearing the canvas. Keep the
@@ -573,13 +690,19 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
 
   function pointerDown(event: PointerEvent<HTMLCanvasElement>) {
     suppressClick.current = false;
+    longPress.current = false;
     const page = controller.current?.capture();
     if (!enabled || !page || event.button !== 0 || !event.isPrimary) return;
     const start = point(event.currentTarget, event.clientX, event.clientY);
     controller.current?.stopHover();
-    pointer.current = { id: event.pointerId, start, page, client: { x: event.clientX, y: event.clientY } };
+    const client = { x: event.clientX, y: event.clientY };
+    pointer.current = { id: event.pointerId, start, page, client };
     if (event.pointerType === "touch") {
-      pointer.current.timer = window.setTimeout(() => { if (page.active()) context(start); }, 550);
+      pointer.current.timer = window.setTimeout(() => {
+        if (!page.active()) return;
+        longPress.current = true;
+        void context(start, client);
+      }, 550);
     }
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* The pointer may already be up. */ }
   }
@@ -616,7 +739,8 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
     onPointerLeave: () => controller.current?.stopHover(),
     onContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => {
       event.preventDefault();
-      context(point(event.currentTarget, event.clientX, event.clientY));
+      if (!longPress.current) void context(point(event.currentTarget, event.clientX, event.clientY),
+        { x: event.clientX, y: event.clientY });
     },
     onClick: (event: React.MouseEvent<HTMLCanvasElement>) => {
       if (suppressClick.current) { suppressClick.current = false; return; }
@@ -644,10 +768,7 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
     if (!enabled) return null;
     return <>
       <fieldset className="browser-edit" disabled={disabled || busy} aria-label="Page selection and clipboard">
-        <button type="button" title="Select all" onClick={() => {
-          canvas.current?.focus({ preventScroll: true });
-          void controller.current?.send({ kind: "key", key: "a", modifiers: 2 });
-        }}><TextSelect size={15} />Select all</button>
+        <button type="button" title="Select all" onClick={selectAll}><TextSelect size={15} />Select all</button>
         <button type="button" title="Copy selection" onClick={event => { if (event.isTrusted) void transfer("copy"); }}><Copy size={15} />Copy</button>
         <button type="button" title="Paste from this device" onClick={event => { if (event.isTrusted) void transfer("paste"); }}><ClipboardPaste size={15} />Paste</button>
         <button type="button" title="Paste files into this page" onClick={event => {
@@ -657,7 +778,7 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
         }}><FileUp size={15} />Files</button>
         {zoom && <button type="button" aria-label="Drag to select" aria-pressed={selecting}
           onClick={() => setSelecting(value => !value)}>Drag</button>}
-        <span>{mobile ? "Hold to copy media" : "Drag to select · Right-click to copy media or a link"}</span>
+        <span>{mobile ? "Hold for options" : "Drag to select · Right-click for options"}</span>
       </fieldset>
       {feedback && <div className="browser-clipboard-feedback" role="status">
         {picked.current || fallback.current ? <button type="button" className="button button-primary" disabled={disabled}
@@ -671,10 +792,7 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
           {feedback}
         </button> : feedback}
       </div>}
-      {media && <MediaMenu dismiss={() => setMedia(undefined)} copy={() => {
-        setMedia(undefined);
-        if (media.page.active()) void transfer(media.at);
-      }} />}
+      {menu && preview && <PageMenu menu={menu} page={preview} choose={choose} dismiss={() => setMenu(undefined)} />}
     </>;
   }
 
@@ -879,7 +997,7 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
   const [confirmWindow, setConfirmWindow] = useState(false);
   const host = hostId ? hostName || "Remote host" : "This computer";
   const location = hostId ? hostName || "the remote computer" : "this computer";
-  const editing = useBrowserEditing(controller, canvas, !!page?.clipboardEnabled && !failure, !!mobile, setWarning);
+  const editing = useBrowserEditing(controller, canvas, failure ? undefined : page, !!mobile, setWarning);
   async function dismiss() {
     if (closing.current) return;
     if (!standalone) { onClose(); return; }

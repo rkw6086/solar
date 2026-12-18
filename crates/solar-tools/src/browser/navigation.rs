@@ -1,10 +1,14 @@
 //! Manual controls only. Keep the browser process and CDP target IDs private.
-//! The webview only sees opaque IDs for tabs Solar opened for this Sprite.
+//! The webview only sees opaque IDs for this Sprite's tabs and their popups.
 use super::{BrowserSession, failure, takeover::BrowserInput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 use uuid::Uuid;
+
+mod popups;
+
+const MAX_TABS: usize = 12;
 
 #[derive(Default)]
 pub(super) struct ChromeTabs {
@@ -51,6 +55,8 @@ struct ChromeTab {
     id: String,
     target: String,
     session: String,
+    opener: Option<String>,
+    title: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -226,12 +232,15 @@ impl BrowserSession {
     async fn hide_other_windows(&mut self, keep: Option<i64>) -> Result<(), String> {
         // Resolve only targets created by this session. Multiple tabs can share
         // a native window, and the user may have detached one since creation.
-        let targets: Vec<_> = self
+        let mut targets: Vec<_> = self
             .chrome_tabs
             .profiles
             .iter()
             .flat_map(|p| p.tabs.iter().map(|t| t.target.clone()))
             .collect();
+        if keep.is_none() {
+            self.include_pending_windows(&mut targets).await?;
+        }
         let mut windows = BTreeSet::new();
         for target in targets {
             let id = self.chrome_window(&target).await?;
@@ -245,7 +254,11 @@ impl BrowserSession {
     async fn focus_chrome(&mut self, tab: &ChromeTab) -> Result<(), String> {
         if self.headed {
             let window = self.chrome_window(&tab.target).await?;
-            self.hide_other_windows(Some(window)).await?;
+            // An authentication window can depend on its opener staying
+            // visible. Leave Chrome in charge of their native relationship.
+            if tab.opener.is_none() {
+                self.hide_other_windows(Some(window)).await?;
+            }
             self.window_minimized(window, false).await?;
         }
         self.send_command(
@@ -262,7 +275,7 @@ impl BrowserSession {
     }
 
     pub(super) async fn new_chrome_tab(&mut self) -> Result<(), String> {
-        if self.chrome_tabs.current().tabs.len() >= 12 {
+        if self.chrome_tabs.current().tabs.len() >= MAX_TABS {
             return Err(failure("tab_limit"));
         }
         let profile = self.chrome_tabs.current();
@@ -292,7 +305,7 @@ impl BrowserSession {
         let id = target["targetId"]
             .as_str()
             .ok_or_else(|| failure("tab_unavailable"))?;
-        let result = self.attach_chrome_tab(id).await;
+        let result = self.attach_chrome_tab(id, None).await;
         if result.is_err() {
             let _ = self
                 .send_command("Target.closeTarget", json!({"targetId":id}), true)
@@ -301,7 +314,11 @@ impl BrowserSession {
         result
     }
 
-    async fn attach_chrome_tab(&mut self, target: &str) -> Result<ChromeTab, String> {
+    async fn attach_chrome_tab(
+        &mut self,
+        target: &str,
+        opener: Option<String>,
+    ) -> Result<ChromeTab, String> {
         let attached = self
             .send_command(
                 "Target.attachToTarget",
@@ -327,8 +344,10 @@ impl BrowserSession {
             id: Uuid::new_v4().to_string(),
             target: target.to_owned(),
             session: session.into(),
+            opener,
+            title: "New tab".into(),
         };
-        if self.headed && self.foreground {
+        if tab.opener.is_none() && self.headed && self.foreground {
             self.focus_chrome(&tab).await?;
         }
         Ok(tab)
@@ -351,6 +370,10 @@ impl BrowserSession {
         if !self.headed || self.foreground {
             self.focus_chrome(&tab).await?;
         }
+        if self.session_id != tab.session {
+            // Returning to a still-live opener must invalidate old coordinates.
+            self.viewport_revision += 1;
+        }
         self.session_id = tab.session;
         self.chrome_tabs.active = profile;
         self.chrome_tabs.current_mut().selected = index;
@@ -362,30 +385,15 @@ impl BrowserSession {
             let tabs = self.call("Solar.tabs", json!({})).await?;
             return serde_json::from_value(tabs).map_err(|_| failure("tab_unavailable"));
         }
-        let targets = self
-            .send_command("Target.getTargets", json!({}), true)
-            .await?;
-        let targets = targets["targetInfos"]
-            .as_array()
-            .ok_or_else(|| failure("tab_unavailable"))?;
         let tabs = self
             .chrome_tabs
             .current()
             .tabs
             .iter()
-            .map(|tab| {
-                let title = targets
-                    .iter()
-                    .find(|t| t["targetId"] == tab.target)
-                    .and_then(|t| t["url"].as_str())
-                    .and_then(|url| crate::http_url(url).ok())
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .unwrap_or_else(|| "New tab".into());
-                Tab {
-                    id: tab.id.clone(),
-                    title,
-                    active: tab.session == self.session_id,
-                }
+            .map(|tab| Tab {
+                id: tab.id.clone(),
+                title: tab.title.clone(),
+                active: tab.session == self.session_id,
             })
             .collect();
         let history = self.call("Page.getNavigationHistory", json!({})).await?;
@@ -526,24 +534,25 @@ impl BrowserSession {
                     if tabs.len() <= 1 {
                         return Err(failure("tab_unavailable"));
                     }
-                    if tabs[index].session == self.session_id {
-                        let next = if index + 1 < tabs.len() {
-                            index + 1
-                        } else {
-                            index - 1
-                        };
-                        self.activate_chrome_tab(self.chrome_tabs.active, next)
-                            .await?;
-                    }
+                    let closing = tabs[index].clone();
                     self.send_command(
                         "Target.closeTarget",
-                        json!({"targetId":self.chrome_tabs.current().tabs[index].target}),
+                        json!({"targetId":closing.target}),
                         true,
                     )
                     .await?;
                     let profile = self.chrome_tabs.current_mut();
                     profile.tabs.remove(index);
-                    if index < profile.selected {
+                    if closing.session == self.session_id {
+                        // A separate popup window can refuse minimization.
+                        // Close it before focusing the opener.
+                        profile.selected = profile
+                            .tabs
+                            .iter()
+                            .position(|t| Some(&t.target) == closing.opener.as_ref())
+                            .unwrap_or_else(|| index.min(profile.tabs.len() - 1));
+                        self.activate_profile(self.chrome_tabs.active).await?;
+                    } else if index < profile.selected {
                         profile.selected -= 1;
                     }
                 }

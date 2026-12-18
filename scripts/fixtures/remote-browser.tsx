@@ -54,6 +54,7 @@ async function check() {
   const approvals: string[] = [];
   let nextId = 0, opened = 0, released = 0, frames = 0, sequence = 1;
   let streaming = false, minimized = false, unchanged = 0;
+  let redirectOn = "", pageMenu = false;
   let pageId = frame.documentId, holdResize = false;
   let continueResize: () => void;
   function currentFrame() {
@@ -110,6 +111,13 @@ async function check() {
         events.push(event);
         if (minimized && event.kind !== "setForeground") invalid = true;
         if (reject) throw new Error("private unknown failure");
+        if (event.kind === redirectOn) {
+          redirectOn = "";
+          pageId = frame.documentId = String(Number(frame.documentId) + 1);
+          frame.url = original.origin + "/after-" + event.kind;
+          if (event.kind === "hover") throw "The page changed. Check the new page before entering more information.";
+          throw new Error("Browser [document_changed] private redirect");
+        }
         switch (event.kind) {
           case "setForeground":
             minimized = false;
@@ -150,6 +158,12 @@ async function check() {
             frame.origin = new URL(event.url).origin;
             break;
           case "hover": return { cursor };
+          case "contextMenu": return { handled: pageMenu, media: true, link: true, selection: true, editable: true };
+          case "copyLink": return { items: [{ mime: "text/plain", name: "", data: btoa("https://link.test/?private") }] };
+          case "openLink":
+            Object.assign(frame, { tabs: [{ ...first, active: false }, { ...second, title: "Details" }],
+              origin: "https://link.test", url: "https://link.test/?private" });
+            break;
           case "copy": return { items: [{ name: "", mime: "text/plain", data: btoa("fixture selection") }] };
           case "copyAt": return { items: [{ name: "sample.png", mime: "image/png", data: png }] };
           case "text": case "key": case "scroll": case "select": case "paste": return;
@@ -275,6 +289,16 @@ async function check() {
   await until(() => clipboardImage, "Image copy did not use the device clipboard");
   // The context menu event rounds its client coordinates to a CSS pixel.
   expect(Math.abs(Number(events.at(-1)?.x) - 384) <= Math.ceil(canvas.width / rect.width), "Media copy missed the clicked item");
+  expect(!events.some(event => event.kind === "contextMenu"), "Sent a new command to an older host");
+  for (const kind of ["hover", "click", "reload"]) {
+    const before = events.length;
+    redirectOn = kind;
+    if (kind === "reload") click("Reload");
+    else pointer(kind === "hover" ? "pointermove" : "click", 0.45);
+    await until(() => address()?.value === original.origin + "/after-" + kind, "Redirect did not refresh " + kind);
+    expect(!released && !document.querySelector(".browser-warning") && events.length === before + 1,
+      "A redirect replayed input, disconnected, or showed an error");
+  }
   click("Close browser view");
   await until(() => released === 1, "Dismissal did not release lease");
   expect(!approvals.length, "Dismissal approved handoff");
@@ -284,6 +308,7 @@ async function check() {
   document.head.appendChild(style);
   render(true);
   await until(() => button("Take over"), "Missing mobile Take over");
+  Object.assign(frame, { contextMenuEnabled: true });
   click("Take over");
   await visible();
   const panel = document.querySelector<HTMLElement>(".browser-panel")!;
@@ -292,6 +317,55 @@ async function check() {
   click("Zoom in");
   expect(view()!.clientWidth > 600, "Mobile zoom did not enlarge the page");
   click("Fit page");
+  const mobileCanvas = view()!;
+  const edge = mobileCanvas.getBoundingClientRect();
+  const nearCorner = { bubbles: true, pointerType: "touch", isPrimary: true, pointerId: 5,
+    clientX: edge.right - 2, clientY: edge.bottom - 2 };
+  const rightClick = () => mobileCanvas.dispatchEvent(new MouseEvent("contextmenu", nearCorner));
+  const menu = () => document.querySelector<HTMLElement>(".browser-page-menu");
+  mobileCanvas.dispatchEvent(new PointerEvent("pointerdown", nearCorner));
+  await until(menu, "Long press did not open page actions");
+  rightClick(); // Some phones deliver both touch and contextmenu for the same gesture.
+  mobileCanvas.dispatchEvent(new PointerEvent("pointerup", nearCorner));
+  mobileCanvas.dispatchEvent(new MouseEvent("click", nearCorner));
+  await pause(55);
+  const bounds = panel.getBoundingClientRect(), placement = menu()!.getBoundingClientRect();
+  expect(placement.left >= bounds.left && placement.top >= bounds.top && placement.right <= bounds.right &&
+    placement.bottom <= bounds.bottom && button("Open link in new tab")!.clientHeight >= 44,
+    "The menu was clipped or touch targets were too small");
+  expect(events.filter(event => event.kind === "contextMenu").length === 1 && events.at(-1)?.kind === "contextMenu"
+    && ["Copy media", "Copy selection", "Copy link address", "Paste", "Select all", "Back", "Reload"]
+      .every(label => [...menu()!.querySelectorAll("button")].some(el => el.textContent === label)),
+    "One long press produced duplicate input or missed page actions");
+  click("Copy link address");
+  expect(events.at(-1)?.kind === "contextMenu", "A synthetic click wrote to the clipboard");
+  await gesture(button("Copy link address")!);
+  await until(() => !menu() && clipboard === "https://link.test/?private", "Could not copy the link");
+  expect(!document.body.innerHTML.includes("link.test/?private"), "Copied link leaked into the viewer");
+  mobileCanvas.dispatchEvent(new PointerEvent("pointerdown", { ...nearCorner, button: 2, pointerType: "mouse" }));
+  rightClick();
+  await until(menu, "Right-click did not open page actions");
+  menu()!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }));
+  await until(() => !menu() && view(), "Escape dismissed the whole viewer");
+  rightClick();
+  await until(menu, "Could not reopen page actions");
+  document.querySelector<HTMLElement>(".browser-menu-shade")!.click();
+  await until(() => !menu(), "Outside click did not dismiss page actions");
+  const beforeMenu = events.length;
+  pageMenu = true;
+  rightClick();
+  await until(() => events.length > beforeMenu && !active, "The site never saw its right-click");
+  expect(!menu() && events.at(-1)?.kind === "contextMenu", "Solar overlaid the site’s own context menu");
+  pageMenu = false;
+  rightClick();
+  await until(menu, "Missing second link menu");
+  await gesture(button("Open link in new tab")!);
+  await until(() => button("Details")?.getAttribute("aria-current") === "page" && address()?.value === "https://link.test/",
+    "Host-selected link popup did not become the active tab");
+  expect(events.at(-1)?.kind === "openLink" && events.at(-1)?.x === events.at(-2)?.x && !events.at(-1)?.url,
+    "Opening a link did not use its original coordinates");
+  await navigate("example.test");
+  await navigate("Close tab 2");
   click("Select all");
   await until(() => events.at(-1)?.key === "a" && events.at(-1)?.modifiers === 2, "Missing mobile select all");
   await gesture(button("Paste")!);
@@ -305,19 +379,31 @@ async function check() {
   await until(() => !!resumeRead, "Missing delayed clipboard read");
   const draft = document.querySelector<HTMLInputElement>(".browser-typing input")!;
   draft.value = "not submitted";
-  frame.url = "https://example.test/changed";
-  await until(() => !draft.value, "Stale typing persisted across a document change");
+  frame.tabs = [{ ...first, active: false }, { ...second, title: "Popup" }];
+  await until(() => !draft.value && button("Popup")?.getAttribute("aria-current") === "page",
+    "A popup at the same address kept stale typing or missed selection");
   resumeRead!();
   await pause(75);
   expect(events.filter(event => event.kind === "paste").length === 1 && !document.body.innerHTML.includes("fixture selection"),
     "Delayed paste crossed documents or exposed selection data");
-  draft.value = "test input";
+  redirectOn = "text";
+  const beforeRedirect = events.length;
+  draft.value = "test cancelled";
+  click("Send text to page");
+  click("Enter");
+  await until(() => address()?.value === original.origin + "/after-text", "Text rejection stopped the viewer");
+  expect(events.length === beforeRedirect + 1 && events.at(-1)?.kind === "text"
+    && document.querySelector(".browser-warning")?.textContent?.includes("Check the field")
+    && !document.body.textContent?.includes("private redirect"), "Stale input escaped, replayed, or leaked an error");
+  click("Dismiss browser notice");
+  const currentDraft = document.querySelector<HTMLInputElement>(".browser-typing input")!;
+  currentDraft.value = "test input";
   click("Send text to page");
   click("Enter");
   click("Scroll down");
   click("Done and resume");
   await until(() => approvals.length === 1 && !view(), "Mobile handoff did not resume");
-  expect(released === 2 && !draft.value && events.slice(-3).map(event => event.kind).join(",") === "text,key,scroll"
+  expect(released === 2 && !currentDraft.value && events.slice(-3).map(event => event.kind).join(",") === "text,key,scroll"
     && events.at(-3)?.text === "test input", "Input was lost, repeated or released out of order");
   await until(() => !button("Take over") && !button("Open Halo’s browser")?.disabled, "Approval did not complete");
   streaming = true;

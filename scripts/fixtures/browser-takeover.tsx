@@ -44,7 +44,7 @@ async function check() {
   const resolutions: { id: string; allow: boolean }[] = [];
   let active = 0, overlap = false, invalidRoute = false, released = 0, opened = 0, frames = 0, nextId = 0;
   let delayOpen = false, rejectNext = false;
-  let adaptive = false, minimized = false, unchanged = 0;
+  let adaptive = false, minimized = false, unchanged = 0, redirects = 0;
   function currentFrame() {
     if (minimized) return { ...frame, engine: "chrome", foreground: false, paused: true, jpeg: "" };
     return adaptive ? { ...frame, streamEnabled: true, frameId: frame.documentId, pageId: "webkit-login",
@@ -119,6 +119,11 @@ async function check() {
           }
           if (command === "browser_frame") {
             frames++;
+            if (redirects > 0) {
+              redirects--;
+              if (redirects) throw new Error("Browser [document_changed] private redirect");
+              throw "The page changed. Check the new page before entering more information.";
+            }
             if (!adaptive && args.previous) invalidRoute = true;
             if (adaptive && args.previous === frame.documentId) { unchanged++; return null; }
             return currentFrame();
@@ -178,8 +183,11 @@ async function check() {
   hide(true);
   await pause(440);
   expect(!view() && frames === 1, "A hidden browser kept a visible page or continued requesting frames");
+  redirects = 2;
   hide(false);
   await visible();
+  expect(!redirects && !released && opened === 1 && !document.querySelector(".browser-warning, [role=alert]"),
+    "Redirecting frame lost the lease, warned, or required manual recovery");
   click("Close browser view");
   await until(() => released === 1, "Dismissal did not release the browser");
   expect(!resolutions.length && !document.querySelector(".browser-panel"), "Closing the view resumed the Sprite");

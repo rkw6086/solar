@@ -35,6 +35,7 @@ pub struct BrowserFrame {
     engine: &'static str,
     ephemeral: bool,
     clipboard_enabled: bool,
+    context_menu_enabled: bool,
     #[serde(flatten)]
     controls: super::navigation::Controls,
     width: u32,
@@ -156,6 +157,18 @@ pub enum BrowserInput {
         end_y: u32,
     },
     Copy,
+    ContextMenu {
+        x: u32,
+        y: u32,
+    },
+    CopyLink {
+        x: u32,
+        y: u32,
+    },
+    OpenLink {
+        x: u32,
+        y: u32,
+    },
     CopyAt {
         x: u32,
         y: u32,
@@ -364,14 +377,16 @@ impl ToolBroker {
         );
         use BrowserInput::*;
         let budget = match &event {
-            Copy | CopyAt { .. } | Paste { .. } => 25,
+            Copy | CopyAt { .. } | CopyLink { .. } | Paste { .. } => 25,
+            OpenLink { .. } => 29,
             _ if control => 29,
             _ => 5,
         };
         timeout(Duration::from_secs(budget), async {
             let session = slot.session.as_mut().ok_or(NO_PAGE)?;
-            let (current, origin, _) = session.document().await?;
-            if session.view_id(&current) != document_id {
+            session.sync_chrome_tabs().await.map_err(preview_error)?;
+            let (current, origin, address) = session.document().await?;
+            if session.view_id(&current, &address) != document_id {
                 return Err(failure("document_changed"));
             }
             let document_id = current.as_str();
@@ -397,6 +412,7 @@ impl ToolBroker {
             let blank = origin == "null";
             match &event {
                 Hover { x, y } | Select { x, y, .. } | CopyAt { x, y } | Click { x, y }
+                | ContextMenu { x, y } | OpenLink { x, y } | CopyLink { x, y }
                     if *x >= session.width || *y >= session.height =>
                 {
                     return Err(failure("invalid_request"));
@@ -427,6 +443,34 @@ impl ToolBroker {
                         .evaluate_for_document(document_id, &expression)
                         .await?;
                     return Ok(json!({"cursor":safe_cursor(&result)}));
+                }
+                ContextMenu { x, y } => {
+                    let menu = if blank { Value::Null } else {
+                        session.menu_at(document_id, x, y, false).await?
+                    };
+                    if menu["frame"] == true { return Err(failure("embedded_frame")); }
+                    // The site never supplies a menu, a URL or HTML to the UI.
+                    return Ok(json!({
+                        "handled":menu["handled"] == true, "link":menu["link"] == true,
+                        "media":menu["media"] == true, "selection":menu["selection"] == true,
+                        "editable":menu["editable"] == true,
+                    }));
+                }
+                CopyLink { x, y } | OpenLink { x, y } => {
+                    let result = session.menu_at(document_id, x, y, true).await?;
+                    let url = result.as_str()
+                        .filter(|s| s.len() <= 8192 && !s.chars().any(char::is_control))
+                        .and_then(|s| crate::http_url(s).ok())
+                        .ok_or_else(|| failure("element_missing"))?;
+                    if matches!(event, CopyLink { .. }) {
+                        use base64::{Engine, engine::general_purpose::STANDARD};
+                        return Ok(json!({"items":[{"name":"","mime":"text/plain","data":STANDARD.encode(url.as_str())}]}));
+                    }
+                    self.browser.check_session(session)?;
+                    self.browser.renew(sprite, lease).await?;
+                    session.control(NewTab).await?;
+                    session.control(Navigate { url: url.into() }).await?;
+                    return Ok(Value::Null);
                 }
                 Copy => return session.clipboard(document_id, None).await,
                 CopyAt { x, y } => return session.clipboard_at(document_id, x, y).await,
@@ -487,6 +531,21 @@ impl ToolBroker {
 }
 
 impl BrowserSession {
+    async fn menu_at(
+        &mut self,
+        document_id: &str,
+        x: u32,
+        y: u32,
+        resolve: bool,
+    ) -> Result<Value, String> {
+        let expression = format!(
+            "{}({})",
+            include_str!("context_menu.js").trim(),
+            json!({ "x":x, "y":y, "resolve":resolve })
+        );
+        self.evaluate_for_document(document_id, &expression).await
+    }
+
     // These scripts run outside the site's JS world. Keep the world stable
     // within this document so Copy can find the last manual click target.
     pub(super) async fn evaluate_for_document(
@@ -596,10 +655,14 @@ impl BrowserSession {
         Ok((id.to_owned(), origin, address))
     }
 
-    fn view_id(&self, loader: &str) -> String {
+    fn view_id(&self, loader: &str, address: &str) -> String {
         // Keep the page identity stable for a typed draft. Bind pointer
         // input to its viewport even if a later resize restores the old size.
-        format!("{loader}-{}", self.viewport_revision)
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // History API route changes can keep the very same JS document.
+        let mut hash = DefaultHasher::new();
+        address.hash(&mut hash);
+        format!("{loader}-{}-{:016x}", self.viewport_revision, hash.finish())
     }
 
     async fn frame(&mut self) -> Result<BrowserFrame, String> {
@@ -611,71 +674,93 @@ impl BrowserSession {
                     .map_err(preview_error)?;
                 self.version = super::presentation::version(&info["version"]);
             }
-            // Don't label an image with the wrong site's address during redirects.
-            for _ in 0..3 {
-                let before = self.document().await?;
-                let controls = self.controls().await?;
-                // A minimized native Chrome surface may never answer a
-                // capture request. Reconnect without disclosing stale pixels
-                // or surfacing the host window before the viewer confirms.
-                if self.headed
-                    && self.foreground
-                    && self.chrome_minimized().await.map_err(preview_error)?
-                {
-                    self.foreground = false;
-                    self.viewport_revision += 1;
-                }
-                let paused = self.headed && !self.foreground;
-                let jpeg = if paused {
-                    String::new()
-                } else {
-                    let mut result = self
-                        .call(
-                            "Page.captureScreenshot",
-                            json!({"format":"jpeg","quality":77,"captureBeyondViewport":false}),
-                        )
-                        .await
-                        .map_err(preview_error)?;
-                    let Value::String(jpeg) = result["data"].take() else {
-                        return Err(OFFLINE.into());
-                    };
-                    if jpeg.is_empty() || jpeg.len() > 4_194_304 {
-                        return Err(OFFLINE.into());
+            // Only retry read-only frames. A redirect can replace the JS world
+            // mid-snapshot. A script-closed popup can also detach its target.
+            for delay in [25, 50, 100, 160, 250] {
+                match self.capture_frame().await {
+                    Err(error)
+                        if matches!(
+                            browser_failure_kind(&error),
+                            Some(
+                                "document_changed"
+                                    | "no_document"
+                                    | "snapshot_failed"
+                                    | "tab_unavailable"
+                                    | "script_failed"
+                                    | "browser_failed"
+                            )
+                        ) =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
                     }
-                    jpeg
-                };
-                if before != self.document().await? {
-                    continue;
+                    result => return result,
                 }
-                return Ok(BrowserFrame {
-                    jpeg,
-                    paused,
-                    document_id: self.view_id(&before.0),
-                    page_id: before.0,
-                    origin: before.1,
-                    url: before.2,
-                    engine: if self.session_id.is_empty() {
-                        "webkit"
-                    } else {
-                        "chrome"
-                    },
-                    ephemeral: cfg!(target_os = "linux") || self.session_id.is_empty(),
-                    clipboard_enabled: !paused,
-                    controls,
-                    width: self.width,
-                    height: self.height,
-                    browser_version: self.version.clone(),
-                    foreground: self.can_present.then_some(self.foreground),
-                    resizable: !paused,
-                    stream_enabled: true,
-                    frame_id: String::new(),
-                }
-                .identify());
             }
-            Err(failure("document_changed"))
+            self.capture_frame().await
         })
         .await
         .map_err(|_| OFFLINE)?
+    }
+
+    async fn capture_frame(&mut self) -> Result<BrowserFrame, String> {
+        self.sync_chrome_tabs().await.map_err(preview_error)?;
+        // Don't label a screenshot with another site's origin during a redirect.
+        let before = self.document().await?;
+        let controls = self.controls().await?;
+        // A minimized native Chrome surface may never answer a
+        // capture request. Reconnect without disclosing stale pixels
+        // or surfacing the host window before the viewer confirms.
+        if self.headed && self.foreground && self.chrome_minimized().await.map_err(preview_error)? {
+            self.foreground = false;
+            self.viewport_revision += 1;
+        }
+        let paused = self.headed && !self.foreground;
+        let jpeg = if paused {
+            String::new()
+        } else {
+            let mut result = self
+                .call(
+                    "Page.captureScreenshot",
+                    json!({"format":"jpeg","quality":77,"captureBeyondViewport":false}),
+                )
+                .await
+                .map_err(preview_error)?;
+            let Value::String(jpeg) = result["data"].take() else {
+                return Err(OFFLINE.into());
+            };
+            if jpeg.is_empty() || jpeg.len() > 4_194_304 {
+                return Err(OFFLINE.into());
+            }
+            jpeg
+        };
+        if before != self.document().await? {
+            return Err(failure("document_changed"));
+        }
+        Ok(BrowserFrame {
+            jpeg,
+            paused,
+            document_id: self.view_id(&before.0, &before.2),
+            page_id: before.0,
+            origin: before.1,
+            url: before.2,
+            engine: if self.session_id.is_empty() {
+                "webkit"
+            } else {
+                "chrome"
+            },
+            ephemeral: cfg!(target_os = "linux") || self.session_id.is_empty(),
+            clipboard_enabled: !paused,
+            context_menu_enabled: !paused,
+            controls,
+            width: self.width,
+            height: self.height,
+            browser_version: self.version.clone(),
+            foreground: self.can_present.then_some(self.foreground),
+            resizable: !paused,
+            stream_enabled: true,
+            frame_id: String::new(),
+        }
+        .identify())
     }
 }
 
@@ -1159,6 +1244,144 @@ mod tests {
         broker.browser_release(id, &lease).await;
     }
 
+    async fn check_popup_navigation(broker: &ToolBroker, id: &str, origin: &str, foreground: bool) {
+        use BrowserInput::*;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let (lease, frame) = broker.browser_take_over(id).await.unwrap().into_parts();
+        let frame = if foreground {
+            let visible =
+                control(broker, id, &lease, &frame, SetForeground { enabled: true }).await;
+            assert_eq!(visible.foreground, Some(true));
+            visible
+        } else {
+            frame
+        };
+        let input = async |frame: &BrowserFrame, event| {
+            broker
+                .browser_input(id, &lease, &frame.document_id, event)
+                .await
+        };
+        let until = async |path: &str, count: usize| {
+            timeout(Duration::from_secs(8), async {
+                loop {
+                    let page = broker.browser_frame(id, &lease).await.unwrap();
+                    let tabs = serde_json::to_value(&page.controls).unwrap()["tabs"].clone();
+                    if page.url == format!("{origin}/{path}")
+                        && tabs.as_array().unwrap().len() == count
+                    {
+                        return page;
+                    }
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("Waiting for {path} with {count} tabs"))
+        };
+        let active_id = |f: &BrowserFrame| {
+            serde_json::to_value(&f.controls).unwrap()["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["active"] == true)
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let opener = control(
+            broker,
+            id,
+            &lease,
+            &frame,
+            Navigate {
+                url: format!("{origin}/opener"),
+            },
+        )
+        .await;
+        assert!(opener.context_menu_enabled);
+        let link = ContextMenu { x: 450, y: 120 };
+        let menu = input(&opener, link).await.unwrap();
+        assert_eq!(menu["link"], true);
+        let copied = input(&opener, CopyLink { x: 450, y: 120 }).await.unwrap();
+        assert_eq!(
+            copied["items"][0]["data"],
+            STANDARD.encode(format!("{origin}/check"))
+        );
+        let field = input(&opener, ContextMenu { x: 450, y: 172 })
+            .await
+            .unwrap();
+        assert_eq!(field["editable"], true);
+        let custom = input(&opener, ContextMenu { x: 450, y: 355 })
+            .await
+            .unwrap();
+        assert_eq!(custom["handled"], true);
+        assert!(input(&opener, OpenLink { x: 450, y: 120 }).await.is_err());
+        input(&opener, ContextMenu { x: 450, y: 120 })
+            .await
+            .unwrap();
+        input(&opener, OpenLink { x: 450, y: 120 }).await.unwrap();
+        let link = until("check", 2).await;
+        let opener = control(
+            broker,
+            id,
+            &lease,
+            &link,
+            CloseTab {
+                id: active_id(&link),
+            },
+        )
+        .await;
+        assert_eq!(opener.url, format!("{origin}/opener"));
+        // An ordinary anchor defaults to noopener, but still opens a real tab.
+        input(&opener, Click { x: 450, y: 534 }).await.unwrap();
+        let external = until("check", 2).await;
+        let opener = control(
+            broker,
+            id,
+            &lease,
+            &external,
+            CloseTab {
+                id: active_id(&external),
+            },
+        )
+        .await;
+
+        // The popup follows an HTTP redirect and a script redirect. A real
+        // window.opener must survive both to deliver the callback.
+        input(&opener, Click { x: 450, y: 585 }).await.unwrap();
+        let popup = until("callback", 2).await;
+        assert_ne!(active_id(&opener), active_id(&popup));
+        assert_eq!(
+            input(
+                &opener,
+                Text {
+                    text: "stale".into()
+                }
+            )
+            .await
+            .unwrap_err(),
+            failure("document_changed")
+        );
+        // The subwindow may already have closed before the JS reply arrives.
+        let _ = input(&popup, Click { x: 450, y: 643 }).await;
+        let returned = until("received", 1).await;
+        assert_eq!(active_id(&returned), active_id(&opener));
+        assert_ne!(opener.document_id, returned.document_id);
+        assert_eq!(
+            input(&popup, Click { x: 450, y: 120 }).await.unwrap_err(),
+            failure("document_changed")
+        );
+        // Restore the original page and profile for the handback checks.
+        if foreground {
+            input(&returned, SetForeground { enabled: false })
+                .await
+                .unwrap();
+        } else {
+            input(&returned, Navigate { url: frame.url }).await.unwrap();
+        }
+        broker.browser_release(id, &lease).await;
+    }
+
     async fn check_presentation(broker: &ToolBroker, id: &str) {
         use BrowserInput::*;
         let BrowserTakeover { lease, frame } = broker.browser_take_over(id).await.unwrap();
@@ -1306,6 +1529,10 @@ mod tests {
         let server = tokio::spawn(async move {
             let html = r#"<!doctype html><title>Solar browser test</title>
                 <script>
+                  if(location.pathname==='/redirect') location.replace('/callback?private=token#hidden');
+                  if(location.pathname==='/opener') addEventListener('message', event=>{
+                    if(event.origin===location.origin && event.data==='done') history.pushState({}, '', '/received');
+                  });
                   if(location.pathname==='/remember') document.cookie='solarFixture=yes; Path=/';
                   if(location.pathname==='/check') document.title=document.cookie.includes('solarFixture=yes')?'Recognized':'Guest';
                 </script>
@@ -1319,10 +1546,13 @@ mod tests {
                 <input class="hit" style="top:155px">
                 <button disabled class="hit" style="top:215px">Disabled</button>
                 <div class="hit" style="top:275px;cursor:url(data:image/png;base64,AA==),pointer">Spoof</div>
-                <div class="hit" id="note" style="top:335px" onclick="this.dataset.clicked='yes'">Orbit text</div>
+                <div class="hit" id="note" oncontextmenu="if(event.button===2) event.preventDefault()" style="top:335px" onclick="this.dataset.clicked='yes'">Orbit text</div>
                 <textarea class="hit" style="top:395px" id="paste-text"></textarea>
                 <div class="hit" style="top:455px" id="paste-media" tabindex="0"
-                    onpaste="this.textContent=Array.from(event.clipboardData.files,f=>f.name).join('|');event.preventDefault()"></div>"#;
+                    onpaste="this.textContent=Array.from(event.clipboardData.files,f=>f.name).join('|');event.preventDefault()"></div>
+                <a class="hit" href="/check" style="top:510px" target="_blank">Open</a>
+                <button class="hit" style="top:565px" onclick="window.open('/begin','_blank')">Popup</button>
+                <button class="hit" style="top:625px" onclick="opener.postMessage('done',location.origin);window.close()">Return</button>"#;
             while let Ok((mut socket, _)) = listener.accept().await {
                 tokio::spawn(async move {
                     let response = format!(
@@ -1330,8 +1560,14 @@ mod tests {
                         html.len(),
                         html
                     );
-                    if socket.read(&mut [0; 4096]).await.is_ok() {
-                        let _ = socket.write_all(response.as_bytes()).await;
+                    let mut request = [0; 4096];
+                    if socket.read(&mut request).await.is_ok() {
+                        let bytes = if request.starts_with(b"GET /begin ") {
+                            b"HTTP/1.1 302 Found\r\nLocation: /redirect\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".as_slice()
+                        } else {
+                            response.as_bytes()
+                        };
+                        let _ = socket.write_all(bytes).await;
                     }
                 });
             }
@@ -1342,6 +1578,12 @@ mod tests {
         check_controls(&broker, &ctx, &origin).await;
         super::super::clipboard::exercise_clipboard(&broker, &ctx, &origin).await;
         check_presentation(&broker, id).await;
+        check_popup_navigation(&broker, id, &origin, false).await;
+        if access == LocalAccess::UserAccount
+            && (cfg!(target_os = "macos") || std::env::var_os("SOLAR_TEST_FOREGROUND").is_some())
+        {
+            check_popup_navigation(&broker, id, &origin, true).await;
+        }
         // Exercise the decision boundary against a real document without
         // installing trust roots or disabling HTTPS validation in the fixture.
         for allow in [true, false] {

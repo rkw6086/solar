@@ -69,8 +69,10 @@ private enum Failure: String, Error {
 /// distinct private data store, released along with its tabs on close.
 @MainActor
 private final class ProtectedProfile {
+    private static let maxTabs = 12
     let id: String
     let name: String
+    weak var browser: ProtectedBrowser?
     private let store: WKWebsiteDataStore
     private var tabs: [ProtectedPage]
     private(set) var selected: ProtectedPage
@@ -83,6 +85,7 @@ private final class ProtectedProfile {
         store = dataStore
         tabs = [first]
         selected = first
+        first.profile = self
     }
 
     var controls: [String: Any] {
@@ -95,25 +98,61 @@ private final class ProtectedProfile {
     func reactivate() { selected.reactivate() }
     func close() { tabs.forEach { $0.close() } }
 
+    private func append(_ tab: ProtectedPage) {
+        tab.profile = self
+        tabs.append(tab)
+        selected = tab
+    }
+
+    func openPopup(from opener: ProtectedPage, configuration: WKWebViewConfiguration) -> ProtectedPage? {
+        guard let browser, browser.active === self, selected === opener,
+              configuration.websiteDataStore === store, tabs.count < Self.maxTabs else { return nil }
+        let popup = ProtectedPage(configuration: configuration, openerID: opener.id)
+        append(popup)
+        do {
+            try browser.updateWindow(from: opener)
+            return popup
+        } catch {
+            selected = opener
+            tabs.removeLast()
+            popup.close()
+            return nil
+        }
+    }
+
+    private func removeTab(at index: Int) {
+        let closed = tabs.remove(at: index)
+        closed.close()
+        if tabs.isEmpty {
+            // The user may have closed the opener before the popup finished.
+            append(ProtectedPage(store: store))
+        } else if selected === closed {
+            selected = tabs.first(where: { $0.id == closed.openerID }) ?? tabs[min(index, tabs.count - 1)]
+            selected.reactivate()
+        }
+    }
+
+    func popupDidClose(_ tab: ProtectedPage) {
+        guard tab.openerID != nil, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let wasSelected = selected === tab
+        removeTab(at: index)
+        if wasSelected, let browser, browser.active === self {
+            try? browser.updateWindow(from: tab)
+        }
+    }
+
     func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         switch method {
         case "Solar.newTab":
-            guard tabs.count < 12 else { throw Failure.tabLimit }
-            let tab = ProtectedPage(store: store)
-            tabs.append(tab)
-            selected = tab
+            guard tabs.count < Self.maxTabs else { throw Failure.tabLimit }
+            append(ProtectedPage(store: store))
         case "Solar.closeTab", "Solar.selectTab":
             guard let id = params["id"] as? String, let index = tabs.firstIndex(where: { $0.id == id }) else {
                 throw Failure.tabUnavailable
             }
             if method == "Solar.closeTab" {
                 guard tabs.count > 1 else { throw Failure.tabUnavailable }
-                let closed = tabs.remove(at: index)
-                closed.close()
-                if selected === closed {
-                    selected = tabs[min(index, tabs.count - 1)]
-                    selected.reactivate()
-                }
+                removeTab(at: index)
             } else if selected !== tabs[index] {
                 selected = tabs[index]
                 selected.reactivate()
@@ -125,12 +164,12 @@ private final class ProtectedProfile {
     }
 }
 
-/// One helper per Sprite. Only the parent can create or switch profiles and
-/// tabs. Sites receive no script bridge to the session controls.
+/// One helper per Sprite. Only the parent can create or switch profiles.
+/// Sites receive no script bridge to the session controls.
 @MainActor
 final class ProtectedBrowser: NSObject, NSApplicationDelegate {
     private var profiles: [ProtectedProfile]
-    private var active: ProtectedProfile
+    fileprivate private(set) var active: ProtectedProfile
     private var viewport = defaultViewport
     private var foreground = false
 
@@ -139,6 +178,7 @@ final class ProtectedBrowser: NSObject, NSApplicationDelegate {
         profiles = [first]
         active = first
         super.init()
+        first.browser = self
         NSApplication.shared.delegate = self
     }
 
@@ -192,6 +232,7 @@ final class ProtectedBrowser: NSObject, NSApplicationDelegate {
                 throw Failure.profileName
             }
             let profile = ProtectedProfile(id: UUID().uuidString, name: name)
+            profile.browser = self
             profiles.append(profile)
             active = profile
         case "Solar.closeProfile", "Solar.selectProfile":
@@ -215,15 +256,18 @@ final class ProtectedBrowser: NSObject, NSApplicationDelegate {
         default:
             return try await active.handle(method, params)
         }
-        if previous !== active.selected {
-            previous.hide()
-            if foreground {
-                try setForeground(true)
-            } else {
-                active.selected.resize(viewport)
-            }
-        }
+        try updateWindow(from: previous)
         return [:]
+    }
+
+    fileprivate func updateWindow(from previous: ProtectedPage) throws {
+        guard previous !== active.selected else { return }
+        previous.hide()
+        if foreground {
+            try setForeground(true)
+        } else {
+            active.selected.resize(viewport)
+        }
     }
 
     /// The parent serializes requests. Neither page data nor typed text is
@@ -266,10 +310,13 @@ final class ProtectedBrowser: NSObject, NSApplicationDelegate {
 @MainActor
 private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let id = UUID().uuidString
+    let openerID: String?
+    weak var profile: ProtectedProfile?
     private var blankID = UUID().uuidString
     private let view: WKWebView
     private let window: NSWindow
-    private let world: WKContentWorld
+    private static let isolatedWorld = WKContentWorld.world(name: "SolarProtectedBrowser")
+    private var world: WKContentWorld { Self.isolatedWorld }
     private var document: (url: URL, id: String, navigation: WKNavigation)?
     private var documentFailure = Failure.noDocument
     private var pending: (navigation: WKNavigation, completion: CheckedContinuation<Void, Error>)?
@@ -292,6 +339,10 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
     }
 
     func close() {
+        profile = nil
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        failPending(.changed)
         view.stopLoading()
         window.delegate = nil
         window.contentView = nil
@@ -346,7 +397,7 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         view.frame = bounds
     }
 
-    init(store: WKWebsiteDataStore) {
+    convenience init(store: WKWebsiteDataStore) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -364,8 +415,6 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         // An HTTP resource error on an HTTPS page is evidence of a failed
         // load, not proof of a policy block. Record one bit in Solar's
         // isolated world. Never copy a resource address into diagnostics.
-        let isolated = WKContentWorld.world(name: "SolarProtectedBrowser")
-        world = isolated
         config.userContentController.addUserScript(WKUserScript(source: """
             globalThis.solarMixedContentFailure = false;
             if (location.protocol === 'https:') {
@@ -384,10 +433,15 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
                     } catch {}
                 }, true);
             }
-            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: isolated))
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.isolatedWorld))
+        self.init(configuration: config, openerID: nil)
+    }
+
+    init(configuration: WKWebViewConfiguration, openerID: String?) {
+        self.openerID = openerID
         let bounds = NSRect(origin: .zero, size: defaultViewport)
         window = NSWindow(contentRect: bounds, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        view = WKWebView(frame: bounds, configuration: config)
+        view = WKWebView(frame: bounds, configuration: configuration)
         super.init()
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -416,8 +470,28 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         return nil
     }
 
+    private func permitsPopup(_ action: WKNavigationAction) -> Bool {
+        guard document != nil, action.targetFrame == nil, action.sourceFrame.isMainFrame,
+              !action.shouldPerformDownload else { return false }
+        // Authentication sites sometimes reserve a blank window before
+        // navigating it. Only an HTTP(S) commit can expose a document.
+        return action.request.url?.absoluteString == "about:blank" || restriction(action.request.url) == nil
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard webView === view, permitsPopup(navigationAction) else { return nil }
+        // WebKit provides the opener relationship, request and protected
+        // configuration. Loading that URL ourselves would break window.opener.
+        return profile?.openPopup(from: self, configuration: configuration)?.view
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === view { profile?.popupDidClose(self) }
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let frame = action.targetFrame else { return .cancel }
+        guard let frame = action.targetFrame else { return permitsPopup(action) ? .allow : .cancel }
         if let failure = restriction(action.request.url) ?? (action.shouldPerformDownload ? Failure.download : nil) {
             if frame.isMainFrame { failPending(failure) }
             return .cancel

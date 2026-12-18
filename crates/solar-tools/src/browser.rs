@@ -275,6 +275,9 @@ impl BrowserManager {
 
 impl BrowserSession {
     async fn execute_tool(&mut self, name: &str, args: &Value) -> Result<ToolOutput, String> {
+        if self.recover_chrome_popup().await? && matches!(name, "browser_type" | "browser_click") {
+            return Err(failure("document_changed"));
+        }
         if !matches!(name, "browser_open" | "browser_search" | "browser_inspect") {
             let (id, _, _) = self.document().await?;
             if self.declined.contains(&id) {
@@ -916,34 +919,69 @@ impl BrowserSession {
     }
 
     async fn navigate(&mut self, url: &url::Url) -> Result<(), String> {
-        let response = self
+        let previous = self.document().await.ok().map(|(loader, _, _)| loader);
+        let response = match self
             .call("Page.navigate", json!({"url":url.as_str()}))
-            .await?;
-        if let Some(error) = response.get("errorText").and_then(Value::as_str) {
-            // Chrome may commit its privileged error UI asynchronously. Move
-            // that target to a blank page so manual controls remain usable
-            // without exposing chrome-error: as a controllable document.
-            if !self.session_id.is_empty() && error != "net::ERR_ABORTED" {
+            .await
+        {
+            Ok(value) if value["errorText"] == "net::ERR_ABORTED" => None,
+            Err(error) if browser_failure_kind(&error) == Some("navigation_cancelled") => None,
+            other => Some(other?),
+        };
+        if let Some(error) = response.as_ref().and_then(|r| r["errorText"].as_str()) {
+            // Keep privileged error pages outside the viewer.
+            if !self.session_id.is_empty() {
                 let _ = self
                     .call("Page.navigate", json!({"url":"about:blank"}))
                     .await;
             }
             return Err(navigation_failure(error));
         }
-        // Do not repeat a navigation, even if a redirect replaced the JS world.
-        // A bounded read-only probe can recover as soon as the new DOM is ready.
-        let loader = response.get("loaderId").and_then(Value::as_str);
-        self.wait_for_document(loader).await
+        // A redirect may cancel the requested navigation or supersede its
+        // loader before DOMContentLoaded. Only probe the new document. Never
+        // resend the request or accept a cancellation on the original page.
+        if response.is_none() {
+            if let Some(previous) = previous {
+                for _ in 0..15 {
+                    if let Ok((id, origin, _)) = self.document().await
+                        && id != previous
+                        && origin != "null"
+                    {
+                        return self.wait_for_document(None).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+            }
+            return Err(failure("navigation_cancelled"));
+        }
+        let loader = response.as_ref().and_then(|r| r["loaderId"].as_str());
+        self.wait_for_navigation(loader, previous.as_deref()).await
     }
 
     async fn wait_for_document(&mut self, loader: Option<&str>) -> Result<(), String> {
+        self.wait_for_navigation(loader, None).await
+    }
+
+    async fn wait_for_navigation(
+        &mut self,
+        loader: Option<&str>,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
         let mut last = None;
         for _ in 0..40 {
             match self.evaluate("document.readyState").await {
                 Ok(state) => {
                     let committed = loader
                         .is_none_or(|id| self.loaded_documents.iter().any(|loaded| loaded == id));
-                    if committed && matches!(state.as_str(), Some("interactive" | "complete")) {
+                    if matches!(state.as_str(), Some("interactive" | "complete"))
+                        && (committed
+                            || (previous.is_some()
+                                && self.document().await.is_ok_and(|(id, origin, _)| {
+                                    origin != "null"
+                                        && Some(id.as_str()) != previous
+                                        && self.loaded_documents.contains(&id)
+                                })))
+                    {
                         return Ok(());
                     }
                     last = None;
