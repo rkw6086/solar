@@ -755,6 +755,7 @@ mod tests {
             );
         }
         assert_eq!(probe("typeof window.siteProperty").await, "undefined");
+        probe("document.getElementById('locked').focus()").await;
         for (x, end_x) in [(421, 558), (558, 421)] {
             let event = Select {
                 x,
@@ -775,11 +776,14 @@ mod tests {
                 false
             );
         }
+        // Start with a field focused, as WebKit can when a tab opens.
+        probe("document.getElementById('public').focus()").await;
         broker
             .browser_input(id, lease, doc, Click { x: 430, y: 355 })
             .await
             .unwrap();
         assert_eq!(probe("globalThis.solarCopyTarget?.id").await, "note");
+        assert_eq!(probe("document.activeElement.tagName").await, "BODY");
         broker
             .browser_input(
                 id,

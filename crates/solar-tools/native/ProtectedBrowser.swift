@@ -581,7 +581,12 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
                 }
                 window.scrollBy(event.deltaX, event.deltaY);
             } else if (type === 'mousePressed') {
-                target.closest('input,textarea,select,button,a,[tabindex],[contenteditable]')?.focus({preventScroll:true});
+                // A synthetic click lacks the browser's native focus transfer.
+                // A page click must release the previous field, or subsequent
+                // Select All and Paste can still target that field.
+                const focusable = target.closest('input,textarea,select,button,a[href],[tabindex],[contenteditable]');
+                if (focusable) focusable.focus({preventScroll:true});
+                else document.activeElement?.blur?.();
             } else if (type === 'mouseReleased') {
                 target.click?.();
             }

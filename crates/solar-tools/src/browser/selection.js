@@ -18,7 +18,10 @@
     let root = active?.isContentEditable ? active : document.body;
     while (root?.parentElement?.isContentEditable) root = root.parentElement;
     if (!root) return false;
-    selection.selectAllChildren(root);
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    selection.removeAllRanges();
+    selection.addRange(range);
     return true;
   }
 
@@ -47,6 +50,9 @@
     start.setSelectionRange(Math.min(a[1], b[1]), Math.max(a[1], b[1]), a[1] > b[1] ? 'backward' : 'forward');
     return true;
   }
+  // WebKit can retain input focus even after selecting text elsewhere.
+  // Release it so subsequent keyboard actions target the visible selection.
+  if (document.activeElement?.matches('input,textarea')) document.activeElement.blur();
   selection.setBaseAndExtent(a[0], a[1], b[0], b[1]);
   return true;
 })
