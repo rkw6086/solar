@@ -48,7 +48,7 @@ export function TaskAutonomySettings({ settings, onSave }: {
   return <section className="settings-section" aria-labelledby="task-autonomy-title" aria-busy={saving}>
     <h2 id="task-autonomy-title">Task autonomy</h2>
     {toggle("autonomousTasks", "Continue through tasks",
-      "Sprites keep working through tasks you asked them to do. Approval settings and model turn limits still apply. You can pause a job from Tasks in its chat.")}
+      "Sprites continue through ready tasks across the goals in your request. Pause individual goals in Tasks. Approval settings and model turn limits still apply.")}
     {toggle("autoDelegateTasks", "Delegate tasks automatically",
       "Let Sprites assign independent checklist items to linked threads as they work through a job.")}
     {limit("maxConcurrentSubagents", "Concurrent sub-agents",

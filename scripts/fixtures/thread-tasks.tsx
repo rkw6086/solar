@@ -123,13 +123,13 @@ async function run() {
   const other: ThreadGoal = { ...goal, id: "other", title: "Prepare event", conversationId: "child", current: false,
     priority: "high", completed: 0, total: 1 };
   const done: ThreadGoal = { ...goal, id: "done", title: "Review accounts", status: "completed", current: false,
-    summary: "Audit verified", completed: 1, total: 1 };
+    summary: "Audit verified", priority: "high", updatedAt: "2026-10-02T11:10:00Z", completed: 1, total: 1 };
   tasks = [
     { ...legacy, goal: other, id: "book", status: "pending", title: "Reserve a room" },
     { ...task, goal },
     { ...legacy, goal, id: "write", title: "Write up results", completedDay: today },
     { ...legacy, goal, id: "research", title: "Read sources", completedDay: "2015-12-31" },
-    { ...legacy, goal: done, id: "audit", title: "Close books", completedDay: "2015-12-31" },
+    { ...legacy, goal: done, id: "audit", title: "Close books", completedDay: "2015-12-31", threadId: child.id },
     legacy,
   ];
   const priorReads = boardReads;
@@ -143,8 +143,10 @@ async function run() {
   await until(() => document.querySelector(".thread-goal-toggle"), "Banner did not open the task board");
   expect(document.querySelector(".thread-goal-toggle") === groupButton(goal.title) && groupButton(goal.title)?.ariaExpanded === "true",
     "Current goal did not open first");
-  expect(groupButton(other.title)?.ariaExpanded === "false" && !groupButton(done.title) && groupButton("Earlier tasks"),
-    "Other goals, legacy items and archive were not separated");
+  expect(groupButton(other.title)?.ariaExpanded === "false" && groupButton(done.title)?.ariaExpanded === "false" && groupButton("Earlier tasks"),
+    "All goals did not include ongoing work, completed goals and earlier tasks");
+  expect(document.querySelectorAll(".thread-goal-toggle")[1] === groupButton(other.title),
+    "A recently completed goal displaced unfinished work");
   for (const field of [goal.objective, goal.summary, goal.successCriteria, "2 of 3 complete", "0 of 1 complete"]) {
     expect(document.body.textContent?.includes(field), "Missing goal information " + field);
   }
@@ -160,7 +162,7 @@ async function run() {
   flushSync(() => groupButton(done.title)!.click());
   expect(document.body.textContent?.includes("Audit verified") && !button("Pause goal") && !button("Make current") && !button("Open in new thread"),
     "Completed goals were editable or lost their summary");
-  click("Goals");
+  click("All goals");
   flushSync(() => groupButton(other.title)!.click());
   expect(button("Open original thread"), "Missing original conversation");
   click("Make current");
@@ -184,6 +186,17 @@ async function run() {
   await until(() => groupButton(other.title), "Banner did not open the archive");
   expect(button("Archive")?.getAttribute("aria-pressed") === "true" && groupButton(other.title)?.ariaExpanded === "true",
     "Completed banner did not open its archived goal");
+  click("Close tasks");
+  tasks = tasks.filter(item => item.goal?.id === done.id);
+  showLocal();
+  click("Tasks");
+  await until(() => groupButton(done.title), "Tasks appeared empty after all goals were finished");
+  expect(button("All goals")?.getAttribute("aria-pressed") === "true", "Tasks did not reopen on All goals");
+  flushSync(() => groupButton(done.title)!.click());
+  expect(document.querySelector('time[datetime="2015-12-31"]')?.textContent === "2015-12-31" && !button("Pause goal"),
+    "Completed task lost its completion date or became editable");
+  click("Close books");
+  expect(opened === child.id && !document.querySelector('[role="dialog"]'), "Past task lost its work thread");
 
   flushSync(() => root.render(<ThreadTasksPopover remote items={[legacy, { ...task, jobPaused: true }]}
     ownerName={() => "Halo"} threadLink={() => undefined} />));

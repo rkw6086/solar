@@ -254,3 +254,69 @@ async fn startup_resumes_authorized_jobs_but_preserves_an_explicit_pause() {
         engine.shutdown_for_exit().await;
     }
 }
+
+#[tokio::test]
+async fn autonomous_run_advances_across_goals_and_reports_only_once() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let chat = engine.open_main_thread("assistant").unwrap();
+    let task = engine
+        .send_message(&chat.id, "Review the receipts and draft the report.".into())
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, audit) = checklist_turn(
+        &listener,
+        socket,
+        "receipts",
+        json!({
+            "goal":{"title":"Audit receipts"},"followThrough":true,
+            "steps":[{"title":"Check sums"}]
+        }),
+    )
+    .await;
+    let (socket, report) = checklist_turn(
+        &listener,
+        socket,
+        "report",
+        json!({
+            "goal":{"title":"Report"},
+            "steps":[{"title":"Draft report"}]
+        }),
+    )
+    .await;
+    let one = &audit["steps"][0];
+    let two = &report["steps"][0];
+    let (socket, progress) = follow_through_turn(&listener, socket, one).await;
+    assert!(progress.contains(audit["goal"]["id"].as_str().unwrap()));
+    let (socket, first_done) = checklist_turn(
+        &listener,
+        socket,
+        "verified-audit",
+        json!({
+            "steps":[{"id":one["id"],"status":"completed","verification":"Sums match"}]
+        }),
+    )
+    .await;
+    assert_eq!(first_done["goal"]["status"], "completed");
+    let (socket, progress) = follow_through_turn(&listener, socket, two).await;
+    assert!(progress.contains(report["goal"]["id"].as_str().unwrap()));
+    let (socket, second_done) = checklist_turn(
+        &listener,
+        socket,
+        "verified-report",
+        json!({
+            "steps":[{"id":two["id"],"status":"completed","verification":"Report ready"}]
+        }),
+    )
+    .await;
+    assert_eq!(second_done["goal"]["status"], "completed");
+    finish_checklist_run(&listener, socket, &engine, &task.id).await;
+    assert_eq!(engine.bootstrap().unwrap().tasks.len(), 1);
+    let messages = engine.messages(&chat.id).unwrap();
+    assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1);
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.content.contains("Solar task progress"))
+    );
+    engine.shutdown().await;
+}

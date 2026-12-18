@@ -110,7 +110,9 @@ function TaskRow({ task, tasks, owner, onOpen }: {
         <ChevronRight size={15} aria-hidden="true" />
       </button>}
     </div>
-    <div className="thread-task-meta"><span className={`task-${task.status}`}>{labels[task.status]}</span>
+    <div className="thread-task-meta"><span className={`task-${task.status}`}>{labels[task.status]}
+      {task.status === "completed" && task.completedDay && <> <time dateTime={task.completedDay}>{task.completedDay}</time></>}
+    </span>
       <span className={task.priority === "high" ? "task-high" : undefined}>{task.priority === "high" ? "High priority" : "Normal priority"}</span>
       {task.carryover && <span>Carried over</span>}
       {owner && <span>{owner}</span>}
@@ -130,7 +132,8 @@ function TaskRow({ task, tasks, owner, onOpen }: {
   </li>;
 }
 
-type View = "Goals" | "Today" | "Archive";
+const views = ["All goals", "Today", "Archive"] as const;
+type View = typeof views[number];
 type Group = { goal?: ThreadGoal; tasks: ThreadTask[] };
 type BoardActions = {
   saving?: boolean;
@@ -155,7 +158,7 @@ function groupTasks(items: readonly ThreadTask[], view: View): Group[] {
     const goal = task.goal;
     if (view === "Today") {
       if (task.status === "completed" && task.completedDay !== today) continue;
-    } else if ((goal?.status === "completed") !== (view === "Archive")) continue;
+    } else if (view === "Archive" && goal?.status !== "completed") continue;
     let group = groups.get(goal?.id);
     if (!group) {
       group = { goal, tasks: [] };
@@ -166,7 +169,8 @@ function groupTasks(items: readonly ThreadTask[], view: View): Group[] {
   return [...groups.values()].sort(({ goal: a }, { goal: b }) => {
     if (!a || !b) return Number(!a) - Number(!b);
     return Number(b.current) - Number(a.current)
-      || (view === "Archive" ? 0 : Number(b.priority === "high") - Number(a.priority === "high"))
+      || Number(a.status === "completed") - Number(b.status === "completed")
+      || (a.status === "completed" ? 0 : Number(b.priority === "high") - Number(a.priority === "high"))
       || b.updatedAt.localeCompare(a.updatedAt);
   });
 }
@@ -259,7 +263,7 @@ export function ThreadTasksPopover({ items, error, disabled = false, remote = fa
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<View>("Goals");
+  const [view, setView] = useState<View>("All goals");
   const [limit, setLimit] = useState(pageSize);
   const trigger = useRef<HTMLButtonElement>(null);
   const banner = useRef<HTMLButtonElement>(null);
@@ -306,13 +310,13 @@ export function ThreadTasksPopover({ items, error, disabled = false, remote = fa
     onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
       if (open) { close(); return; }
       opener.current = event.currentTarget;
-      switchView(event.currentTarget === banner.current && current?.status === "completed" ? "Archive" : "Goals");
+      switchView(event.currentTarget === banner.current && current?.status === "completed" ? "Archive" : "All goals");
       setOpen(true);
       onOpenChange?.(true);
     },
   };
   const legacyOnly = open && !items?.some(task => task.goal);
-  const groups = open && items ? groupTasks(items, legacyOnly ? "Goals" : view) : [];
+  const groups = open && items ? groupTasks(items, legacyOnly ? "All goals" : view) : [];
   const boardActions = {
     ...actions,
     threadLink: (id: string) => {
@@ -344,7 +348,7 @@ export function ThreadTasksPopover({ items, error, disabled = false, remote = fa
         <button type="button" className="icon-button" aria-label="Close tasks" onClick={() => close(restoreFocus)}><X size={15} /></button>
       </div>
       {!legacyOnly && <div className="thread-goal-views" role="group" aria-label="Filter goals">
-        {(["Goals", "Today", "Archive"] as const).map(name => <button key={name} type="button"
+        {views.map(name => <button key={name} type="button"
           aria-pressed={view === name} onClick={() => switchView(name)}>{name}</button>)}
       </div>}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -352,7 +356,7 @@ export function ThreadTasksPopover({ items, error, disabled = false, remote = fa
       {truncated && <p className="muted">Only some tasks are available here. Open the host for the full list.</p>}
       {!items && !error && <p className="muted" role="status">Loading tasks…</p>}
       {items && !groups.length && <p className="muted">{view === "Archive" ? "No completed goals yet."
-        : view === "Today" ? "No tasks for today." : "No tasks in progress."}</p>}
+        : view === "Today" ? "No tasks for today." : "No tasks yet."}</p>}
       <div className="thread-goal-groups" key={`${view}:${current?.id}`}>
         {groups.slice(0, limit).map(group => <GoalGroup key={group.goal?.id ?? "legacy"}
           group={group} allTasks={items ?? []} actions={boardActions} defaultOpen={!!group.goal?.current || legacyOnly} />)}

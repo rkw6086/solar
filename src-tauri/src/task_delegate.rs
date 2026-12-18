@@ -118,7 +118,7 @@ impl Engine {
             return Err("Supply a saved itemId from task_checklist to delegate a task.".into());
         };
         let owner = &ctx.task.sprite_id;
-        let items = self.job_items(&ctx.task)?;
+        let items = self.delegation_items(&ctx.task, item_id)?;
         let item = items
             .iter()
             .find(|item| item.id == item_id)

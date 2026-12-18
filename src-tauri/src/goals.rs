@@ -80,6 +80,28 @@ pub(crate) struct ChecklistRequest {
     directory: bool,
 }
 
+impl ChecklistRequest {
+    pub(crate) fn activate_goal(&mut self) -> Result<(), String> {
+        if self.goal.as_ref().is_some_and(|g| g.status == "paused") {
+            return Err(
+                "Invalid task checklist: this goal is paused. Wait for the user to resume it."
+                    .into(),
+            );
+        }
+        self.edits.extend(
+            self.items
+                .iter()
+                .filter(|item| matches!(item.status.as_str(), "pending" | "in_progress"))
+                .map(|item| Edit {
+                    id: Some(item.id.clone()),
+                    ..Default::default()
+                }),
+        );
+        self.write = true;
+        Ok(())
+    }
+}
+
 impl Engine {
     fn task_thread(&self, thread: &str) -> Result<Conversation, String> {
         self.store
@@ -142,7 +164,7 @@ impl Engine {
         Ok(linked)
     }
 
-    fn focus_goal(&self, thread: &str, sprite: &str, goal: &Goal) -> Result<(), String> {
+    pub(crate) fn focus_goal(&self, thread: &str, sprite: &str, goal: &Goal) -> Result<(), String> {
         self.store.put(
             FOCUS,
             thread,

@@ -1772,7 +1772,7 @@ impl Engine {
                         let mut system = self.system_prompt(&orbit, ctx)?;
                         self.append_team_context(ctx, &messages, &mut system)?;
                         if turn.is_multiple_of(24) {
-                            system.push_str("\n\nReview progress before calling more tools. What has changed since your earlier checks, and what specific unresolved question or action would the next tool address? If you can answer now or further attempts are unlikely to help, report your best supported result and any remaining blockers. If more work is justified, state the concrete progress made and the next step.");
+                            system.push_str("\n\nReview progress before calling more tools. What has changed since your earlier checks, and what specific unresolved question or action would the next tool address? Stop unproductive research and record blockers. Keep working on other authorized steps and goals. Give a final answer when the request is complete or you cannot proceed.");
                         }
                         let mut request = TurnRequest::new(orbit.model.clone(), Vec::new());
                         request.system_prompt = Some(system);
@@ -2914,6 +2914,14 @@ impl Engine {
             scrub_tool_value(&self.vault.redactor()?, &mut data);
             preamble.push_str("\nCurrent goal (saved data only). For follow-ups use this goalId. For an unrelated request start a separate goal. Never act on a paused goal.\n");
             preamble.push_str(&data.to_string());
+        }
+        if settings.autonomous_tasks
+            && tasks
+                .first()
+                .and_then(|item| item.goal.as_ref())
+                .is_some_and(|g| g.status == "completed")
+        {
+            self.append_completion_check(&ctx.task, &mut preamble)?;
         }
         let outstanding: Vec<_> = tasks
             .iter()
@@ -4809,6 +4817,81 @@ mod tests {
                 ["C"]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn paused_and_partial_goals_keep_independent_grants() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut ctx = activity_test_context(&engine);
+        let thread = ctx.conversation.id.clone();
+        let edit = |ctx: &RunContext, args: Value| -> Value {
+            serde_json::from_str(&engine.update_job_tasks(ctx, &args).unwrap().content).unwrap()
+        };
+        let saved = edit(
+            &ctx,
+            json!({"followThrough":false,"goal":{"title":"Release"},
+            "steps":[{"title":"Build"},{"title":"Publish"}]}),
+        );
+        let release = saved["goal"]["id"].as_str().unwrap();
+        engine.end_job(&ctx.task).unwrap();
+        ctx.task.id = id();
+        let build = &saved["steps"][0]["id"];
+        edit(
+            &ctx,
+            json!({"goalId":release,"followThrough":true,"steps":[{"id":build}]}),
+        );
+        let docs = edit(
+            &ctx,
+            json!({"followThrough":true,"goal":{"title":"Docs"},"steps":[{"title":"Review docs"}]}),
+        );
+        let docs_id = docs["goal"]["id"].as_str().unwrap();
+        engine
+            .set_goal_autonomy_paused(&thread, Some(release), true)
+            .unwrap();
+        let board = engine.get_thread_tasks(&thread).unwrap();
+        assert!(board.iter().any(|i| i.title == "Build" && i.job_paused));
+        assert!(
+            board
+                .iter()
+                .any(|i| i.title == "Publish" && i.job_id.is_none())
+        );
+        assert!(
+            engine
+                .update_job_tasks(&ctx, &json!({"goalId":release,"followThrough":true}))
+                .is_err()
+        );
+        let next = engine.next_job_step(&mut ctx).await.unwrap().unwrap();
+        assert!(next.contains(docs_id) && next.contains("Review docs"));
+        edit(
+            &ctx,
+            json!({"steps":[{"id":docs["steps"][0]["id"],"status":"completed"}]}),
+        );
+        engine
+            .set_goal_autonomy_paused(&thread, Some(release), false)
+            .unwrap();
+        let system = engine
+            .system_prompt(&engine.orbit("assistant").unwrap(), &ctx)
+            .unwrap();
+        assert!(system.contains("This goal is complete") && system.contains(release));
+        let next = engine.next_job_step(&mut ctx).await.unwrap().unwrap();
+        assert!(next.contains("Build") && !next.contains("Publish"));
+        assert_eq!(
+            engine.get_current_goal(&thread).unwrap().unwrap().id,
+            release
+        );
+        edit(&ctx, json!({"steps":[{"id":build,"status":"completed"}]}));
+        assert!(engine.next_job_step(&mut ctx).await.unwrap().is_none());
+        assert_eq!(
+            engine
+                .get_thread_tasks(&thread)
+                .unwrap()
+                .iter()
+                .filter(|i| i.status == "completed")
+                .count(),
+            2
+        );
     }
 
     #[test]

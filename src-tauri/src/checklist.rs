@@ -75,7 +75,7 @@ pub(crate) struct Item {
     pub completed_day: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Edit {
     pub id: Option<String>,
@@ -128,7 +128,7 @@ pub(crate) fn definition() -> ToolDefinition {
                   "priority":{"type":["string","null"],"enum":["normal","high",null]},
                   "summary":{"type":["string","null"],"maxLength":MAX_NOTE_BYTES,"description":"Completion summary with evidence, limitations and outcome."}
               }},
-              "followThrough":{"type":["boolean","null"],"description":"Set true only for a job the user authorized Solar to carry through, including after an interruption. Include only steps that belong to that job. Set false for planning only. Omit or use null to read or update the current list."},
+              "followThrough":{"type":["boolean","null"],"description":"Set true for each goal the user wants executed. With goalId and no steps, this activates all unfinished, unblocked tasks in that saved goal. To execute a subset, include only those step IDs. Set false for planning only. Omit to read or to keep the current authorization."},
               "steps":{
                 "type":["array","null"], "maxItems":MAX_BATCH, "items":{
                     "type":"object","properties":{

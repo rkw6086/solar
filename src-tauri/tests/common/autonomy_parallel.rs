@@ -1,6 +1,127 @@
 use super::*;
 
 #[tokio::test]
+async fn autonomous_saved_goal_continues_after_verifying_a_delegated_dependency() {
+    let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
+    let main = engine.open_main_thread("assistant").unwrap();
+    let planning = engine
+        .send_message(
+            &main.id,
+            "Plan an invoice review and a separate audit for later.".into(),
+        )
+        .unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, invoice) = checklist_turn(
+        &listener,
+        socket,
+        "invoice-plan",
+        json!({
+            "followThrough":false,"goal":{"title":"Invoice review"},
+            "steps":[{"title":"Read the invoice"}]
+        }),
+    )
+    .await;
+    let goal = &invoice["goal"]["id"];
+    let read = saved_step(&invoice, "Read the invoice");
+    let (socket, saved) = checklist_turn(
+        &listener,
+        socket,
+        "dependency",
+        json!({
+            "followThrough":false,"goalId":goal,
+            "steps":[{"title":"Compare totals","dependsOn":[read["id"]]}]
+        }),
+    )
+    .await;
+    let compare = saved_step(&saved, "Compare totals");
+    let (socket, audit) = checklist_turn(
+        &listener,
+        socket,
+        "audit-plan",
+        json!({
+            "followThrough":false,"goal":{"title":"Archive audit"},
+            "steps":[{"title":"Inspect archive","priority":"high"}]
+        }),
+    )
+    .await;
+    finish_checklist_run(&listener, socket, &engine, &planning.id).await;
+
+    // The saved plan is selected as a whole, without re-sending its steps.
+    let request = "Execute the invoice review only.";
+    let parent = engine.send_message(&main.id, request.into()).unwrap();
+    let (socket, _) = busy_chat_request(&listener).await;
+    let (socket, selected) = checklist_turn(
+        &listener,
+        socket,
+        "select",
+        json!({"goalId":goal,"followThrough":true}),
+    )
+    .await;
+    assert_eq!(&selected["goal"]["id"], goal);
+    send_response(
+        socket,
+        200,
+        &single_tool_turn("delegate", "task_delegate", json!({"itemId":read["id"]})),
+    )
+    .await;
+    let first = busy_chat_request(&listener).await;
+    let second = busy_chat_request(&listener).await;
+    let ((socket, response), (child, _)) = if wire_user_text(&first.1).contains(request) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let receipt: Value = serde_json::from_str(tool_result(&response, "delegate")).unwrap();
+    assert_eq!(receipt["status"], "queued");
+    let thread = receipt["conversationId"].as_str().unwrap();
+    let result = "The invoice total is 300.";
+    reply_to_chat(child, result).await;
+    let (socket, review) = follow_through_turn(&listener, socket, read).await;
+    assert!(review.contains("thread_read") && review.contains(thread));
+    send_response(
+        socket,
+        200,
+        &single_tool_turn("review", "thread_read", json!({"conversationId":thread})),
+    )
+    .await;
+    let (socket, reviewed) = busy_chat_request(&listener).await;
+    assert!(tool_result(&reviewed, "review").contains(result));
+    let (socket, _) = checklist_turn(
+        &listener,
+        socket,
+        "verified",
+        json!({"steps":[{"id":read["id"],"status":"completed","verification":result}]}),
+    )
+    .await;
+
+    // A final reply should advance the newly ready step in the same run.
+    let (socket, feedback) = follow_through_turn(&listener, socket, compare).await;
+    assert!(!feedback.contains("Inspect archive"));
+    let (socket, done) = checklist_turn(
+        &listener,
+        socket,
+        "compared",
+        json!({"steps":[{"id":compare["id"],"status":"completed","verification":"Totals match."}]}),
+    )
+    .await;
+    assert_eq!(done["goal"]["status"], "completed");
+    assert_eq!(saved_step(&done, "Read the invoice")["threadId"], thread);
+    let (socket, untouched) = checklist_turn(
+        &listener,
+        socket,
+        "check-audit",
+        json!({"goalId":audit["goal"]["id"]}),
+    )
+    .await;
+    assert_eq!(
+        saved_step(&untouched, "Inspect archive")["status"],
+        "pending"
+    );
+    finish_checklist_run(&listener, socket, &engine, &parent.id).await;
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn autonomous_parent_waits_for_parallel_children_and_verifies_each_once() {
     let (_root, engine, listener) = busy_chat_fixture(BusyMessageMode::Queue, false).await;
     let mut settings = engine.settings().unwrap();

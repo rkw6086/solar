@@ -273,7 +273,8 @@ fn apply_edit(
         }
         id
     };
-    if change.title.is_none()
+    if (job_id.is_none() || goal_id.is_none())
+        && change.title.is_none()
         && change.status.is_none()
         && change.priority.is_none()
         && change.prompt.is_none()
