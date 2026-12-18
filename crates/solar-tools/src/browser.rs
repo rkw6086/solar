@@ -884,6 +884,8 @@ impl BrowserSession {
                     continue;
                 }
                 if let Some(error) = value.get("error") {
+                    #[cfg(test)]
+                    eprintln!("Browser rejected fixed operation {method}");
                     // Never interpolate a native or CDP error. Even descriptions and
                     // error data can contain credentials or user-entered text.
                     return Err(failure(error.as_str().unwrap_or(match method {

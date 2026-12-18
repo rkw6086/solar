@@ -46,6 +46,11 @@ impl BrowserSession {
     }
 
     async fn present(&mut self, enabled: bool) -> Result<(), String> {
+        #[cfg(test)]
+        eprintln!(
+            "Solar browser window request: enabled={enabled}, headed={}",
+            self.headed
+        );
         // A cancelled/ambiguous show must still count as visible at release.
         if enabled {
             self.foreground = true;
@@ -106,7 +111,7 @@ impl Slot {
                     enabled,
                 )
                 .await
-                .map_err(|_| failure("foreground_unavailable"))?
+                .map_err(|_| failure("window_start_failed"))?
             }
         };
         next.resize(width, height).await?;

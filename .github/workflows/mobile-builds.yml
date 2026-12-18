@@ -57,8 +57,31 @@ jobs:
           set -euo pipefail
           npm install --global corepack@0.36.0
           rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
-          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+          version=28.2.13676358
+          ndk="$ANDROID_HOME/ndk/$version"
+          if [[ ! -d "$ndk" ]]; then
+            # A failed extraction can leave sdkmanager's resumable ZIP behind.
+            # Give every attempt its own staging SDK and keep accepted licenses.
+            for delay in 10 30 0; do
+              stage=$(mktemp -d "$RUNNER_TEMP/solar-ndk.XXXXXX")
+              cp -R "$ANDROID_HOME/licenses" "$stage/licenses"
+              if "$sdkmanager" --sdk_root="$stage" "ndk;$version" 2>&1 | tee "$stage/install.log"; then
+                mkdir -p "$ANDROID_HOME/ndk"
+                mv -T "$stage/ndk/$version" "$ndk"
+                break
+              fi
+              if [[ "$delay" == 0 ]] || ! grep -Eiq 'Error on ZipFile|zip END header not found|unexpected (end of (file|stream)|EOF)|connection reset|read timed out|HTTP response code: (429|50[0234])' "$stage/install.log"; then
+                exit 1
+              fi
+              echo "NDK download interrupted. Retrying with a fresh SDK in $delay seconds."
+              sleep "$delay"
+            done
+          fi
+          grep -Fx "Pkg.Revision = $version" "$ndk/source.properties"
+          test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/solar-relay-android-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
       - name: Install exact frontend dependencies
         run: corepack pnpm install --frozen-lockfile

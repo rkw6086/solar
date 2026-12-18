@@ -117,6 +117,26 @@ impl BrowserSession {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    async fn show_chrome_application(&self, enabled: bool) -> bool {
+        let (Some(pid), Ok(helper)) = (self._child.id(), crate::native::helper_executable()) else {
+            return false;
+        };
+        let mut command = tokio::process::Command::new(helper);
+        command
+            .arg("--chrome-window")
+            .arg(pid.to_string())
+            .arg(if enabled { "show" } else { "hide" })
+            .current_dir("/")
+            .env_clear()
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        matches!(tokio::time::timeout(Duration::from_secs(2),command.status()).await,
+            Ok(Ok(status)) if status.success())
+    }
+
     pub(super) async fn present_chrome(&mut self, enabled: bool) -> Result<(), String> {
         if !self.headed {
             return if enabled {
@@ -124,6 +144,13 @@ impl BrowserSession {
             } else {
                 Ok(())
             };
+        }
+        // On Mac the Dock can reject minimization or report stale window
+        // bounds. Ask AppKit to hide this one application before falling back
+        // to Chrome's individual window controls.
+        #[cfg(target_os = "macos")]
+        if self.show_chrome_application(enabled).await && !enabled {
+            return Ok(());
         }
         if enabled {
             let profile = self.chrome_tabs.current();
@@ -191,6 +218,8 @@ impl BrowserSession {
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
+        #[cfg(test)]
+        eprintln!("Chrome window state did not reach minimized={minimize}");
         Err(failure("foreground_unavailable"))
     }
 

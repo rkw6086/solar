@@ -1,4 +1,5 @@
 {
+  "window_start_failed": "Solar couldn’t start a separate Chrome window. Check the browser installation and desktop session on the Sprite’s computer.",
   "window_minimized": "Chrome is minimized. Use Show on host or return to the background tabs to continue.",
   "foreground_unavailable": "Solar couldn’t change the browser window on the Sprite’s desktop. Make sure the host has an active desktop session.",
   "resize_unavailable": "Solar couldn’t fit the page to this window. Try a different size.",
