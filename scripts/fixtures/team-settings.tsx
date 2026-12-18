@@ -37,6 +37,7 @@ async function check() {
   const sharedSprites = new Set<string>();
   const spriteChanges: Record<string, unknown>[] = [];
   const browserChanges: Record<string, unknown>[] = [];
+  const tunnelChanges: Record<string, unknown>[] = [];
   const terminalChanges: Record<string, unknown>[] = [];
   const deletions: string[] = [];
   let teamBusy = true;
@@ -58,6 +59,12 @@ async function check() {
         case "relay_browser_access": return { supported: true, enabled: browserChanges.at(-1)?.enabled ?? false };
         case "relay_set_browser_access": {
           browserChanges.push(args);
+          return args.enabled;
+        }
+        case "tunnel_status": return { active: false };
+        case "relay_tunnel_access": return { supported: true, enabled: false, allHosts: false, allowedHosts: [] };
+        case "relay_set_tunnel_access": {
+          tunnelChanges.push(args);
           return args.enabled;
         }
         case "relay_terminal_access": return { supported: true, enabled: terminalChanges.at(-1)?.enabled ?? false };
@@ -166,6 +173,41 @@ async function check() {
   expect(!terminalChanges.length && browserChanges.length === 2 && browserChanges.every((item, index) =>
     item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index === 0)),
     "Browser access changed another capability, Sprite or Relay");
+  expect(!tunnelChanges.length && !button("Enable browser tunnel on Home Relay"), "A browser grant also enabled network access");
+  click(await until(() => button("Enable browser tunnel on Work Relay"), "Missing separate tunnel opt-in"));
+  const tunnel = () => document.querySelector<HTMLElement>('[aria-label="Browser tunnel for Work Relay"]')!;
+  const hosts = () => tunnel().querySelector<HTMLTextAreaElement>("textarea")!;
+  const scope = () => tunnel().querySelectorAll<HTMLInputElement>("input[type=radio]");
+  expect(scope()[0].checked && button("Allow browser tunnel")?.disabled && tunnel().textContent?.includes("computer awake")
+    && tunnel().textContent?.includes("trusted desktops"),
+    "Tunnel did not default to explicit hosts or lacked a warning");
+  setField(hosts(), "https://code.example/path");
+  expect(button("Allow browser tunnel")?.disabled, "Tunnel allowed a full URL");
+  setField(hosts(), "code.example:8443");
+  expect(button("Allow browser tunnel")?.disabled, "Tunnel allowed explicit ports");
+  setField(hosts(), "2001:db8::1");
+  expect(!button("Allow browser tunnel")?.disabled, "Tunnel rejected unbracketed IPv6");
+  setField(hosts(), Array.from({ length: 129 }, (_, index) => "host" + index).join("\n"));
+  expect(button("Allow browser tunnel")?.disabled, "Tunnel accepted more than 128 hostnames");
+  click(button("Cancel"));
+  expect(!tunnelChanges.length, "Cancelling the tunnel setup granted access");
+  click(button("Enable browser tunnel on Work Relay"));
+  setField(hosts(), "code.example\n*.login.example, 10.0.0.15\ncode.example");
+  click(button("Allow browser tunnel"));
+  click(await until(() => button("Edit browser tunnel on Work Relay"), "Could not update the tunnel scope"));
+  expect(!tunnelChanges[0]?.allHosts && JSON.stringify(tunnelChanges[0]?.allowedHosts) === '["code.example","*.login.example","10.0.0.15"]',
+    "Allowed hosts were lost or widened");
+  click(scope()[1]);
+  expect(!hosts() && tunnel().textContent?.includes("including the intranet") && tunnelChanges.length === 1,
+    "All hosts was applied before confirmation or lacked an intranet warning");
+  click(button("Save tunnel access"));
+  click(await until(() => button("Disable browser tunnel on Work Relay"), "Enabled tunnel could not be disabled"));
+  await until(() => button("Enable browser tunnel on Work Relay"), "Tunnel access was not revoked");
+  expect(tunnelChanges.length === 3 && tunnelChanges[1]?.allHosts
+    && JSON.stringify(tunnelChanges[1]?.allowedHosts) === JSON.stringify(tunnelChanges[0]?.allowedHosts)
+    && tunnelChanges.every((item, index) =>
+    item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index !== 2))
+    && browserChanges.length === 2 && !terminalChanges.length, "Tunnel controls changed another grant, Sprite or Relay");
   expect(!button("Enable terminal on Home Relay"), "Terminal available on an unshared Relay");
   click(await until(() => button("Enable terminal on Work Relay"), "Missing terminal opt-in on shared Sprite"));
   expect(!terminalChanges.length && document.body.textContent?.includes("run shell commands as your user"),

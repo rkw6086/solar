@@ -230,6 +230,29 @@ impl std::fmt::Debug for TerminalAction {
     }
 }
 
+/// Independent, single-use traffic keys. Only the addressed paired device
+/// receives these inside its sealed reply. Never relay them into a webview.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TunnelKeys {
+    pub to_host: [u8; 32],
+    pub to_browser: [u8; 32],
+}
+
+impl Drop for TunnelKeys {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.to_host.zeroize();
+        self.to_browser.zeroize();
+    }
+}
+
+impl std::fmt::Debug for TunnelKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TunnelKeys(<redacted>)")
+    }
+}
+
 /// Direct, human-operated control of the host browser. Event validation is
 /// delegated to the same fixed input protocol as the local browser.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +415,14 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update: Option<Box<ContainerSettingsUpdate>>,
     },
+    OpenTunnel {
+        expires_at: i64,
+        session_id: String,
+    },
+    TunnelReady {
+        request_id: String,
+        keys: Box<TunnelKeys>,
+    },
     Browser {
         expires_at: i64,
         action: BrowserAction,
@@ -450,6 +481,7 @@ impl Payload {
             Self::HostInventory { request_id, .. }
             | Self::HostTeams { request_id, .. }
             | Self::Pong { request_id }
+            | Self::TunnelReady { request_id, .. }
             | Self::BrowserResult { request_id, .. }
             | Self::ChatResult { request_id, .. } => Some(request_id),
             Self::State { request_id, .. } | Self::File { request_id, .. } => request_id.as_deref(),
@@ -467,6 +499,7 @@ impl Payload {
                 | Self::Threads { .. }
                 | Self::RoutineThreads { .. }
                 | Self::SpriteResources { .. }
+                | Self::OpenTunnel { .. }
                 | Self::Browser { .. }
                 | Self::Terminal { .. }
                 | Self::ProjectDiff { .. }
@@ -494,6 +527,7 @@ impl Payload {
                 payload,
                 Self::SpriteResources { .. }
                     | Self::RoutineThreads { .. }
+                    | Self::OpenTunnel { .. }
                     | Self::Browser { .. }
                     | Self::Terminal { .. }
                     | Self::ProjectDiff { .. }

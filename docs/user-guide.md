@@ -307,6 +307,25 @@ The desktop viewer opens in its own resizable window. You can keep chat and a te
 
 On the host, open **Sprite settings → Relay sharing**, share the Sprite with a trusted Relay, then choose **Enable browser… → Allow browser access**. This gives every paired user device on that Relay access to the Sprite’s browser, including signed-in pages in all profiles. Use the globe in the remote direct chat on a phone or desktop. Both apps need browser sharing support and the host must stay awake and online. Only one person can control a host browser at a time. Choose **Disable browser** on the host to revoke access. Browser and terminal permissions are independent. Docker workers and widgets have no interactive browser control.
 
+#### Browse through another computer’s network
+
+Use **Browser** in a remote Sprite’s direct chat on desktop to open a browser on the computer in front of you. The Sprite’s host resolves website addresses and opens connections. The browser, tabs, downloads, keyboard shortcuts and sign-ins stay on your computer. The host screen can be locked. Keep Solar running and the host awake, online and connected to any required VPN. Some employers disconnect VPNs on lock or require a managed device to sign in. Use this only on networks you’re authorized to use.
+
+1. Update both desktop apps and [Solar Relay](relay.md#browser-tunnel). On the host, open the Sprite’s settings and find **Relay sharing**. Share the Sprite on the intended Relay.
+2. Under **Browser tunnel** choose **Enable tunnel…**. This permission starts off and applies to all current and future paired user devices on that Relay. The regular browser viewer and terminal have independent permissions.
+3. Choose **Allowed hosts** for up to 128 hostnames or addresses. For example, use separate entries for `example.com` and `*.example.com`. The wildcard covers subdomains only. Include the hosts used for sign-in, redirects, APIs, images and other resources. Leave out schemes, ports and paths. **All hosts** also permits connections to reachable intranet sites. Choose **Allow browser tunnel** to confirm.
+4. On the other desktop, open the Sprite’s direct chat. **Browser** launches your supported default browser with its last successful profile for this Sprite and host. The arrow beside **Browser** opens **Browser and profile**. If the default is Safari or another unsupported browser, Solar opens the picker automatically. The globe still opens the Sprite’s own browser viewer.
+5. For a separate sign-in, pick **+ New Solar profile…** and enter a name like Work. Finish any first-run prompts in the browser. Wait for the Solar connection page before entering a site in the address bar. If setup stalls, check for a first-run dialog or a locked system keyring, then use **Cancel** in Solar to retry.
+6. Save unfinished work and select **Stop** at the top of Solar. Changing the grant, unsharing the Sprite, losing the connection or revoking the device also ends the tunnel. Sessions expire after 15 minutes of inactivity or eight hours total.
+
+**Solar profiles** keep their own sign-ins and history under `~/.solar/tunnel-browsers`, separately for each browser, host and Sprite. Your usual windows stay separate. Stop closes the dedicated browser. Zen, Firefox and LibreWolf use these profiles because their proxy preferences persist in the profile.
+
+**Existing profiles** are also available for supported Chromium-based browsers. Quit the browser completely first, including background windows. Confirm the profile on every launch. Saved sign-ins and extensions can be active, and other windows opened in that browser can use the tunnel too. Stop leaves the browser open. Quit and reopen it to browse normally.
+
+Use trusted desktops. Solar leaves system network settings unchanged. Other software on the local computer could use the temporary loopback proxy while connected. Browser policies or extensions may override proxy settings. The work computer’s cookies, client certificates and device trust do not come with its network access.
+
+The tunnel supports HTTP on ports 80 and 8080 and HTTPS on 443 and 8443, including WebSockets. Host rules apply to connection destinations. Solar does not decrypt HTTPS or filter individual pages within a site. Loopback, link-local and known cloud metadata addresses are excluded. Browser features that need direct UDP, such as some video calls, may be unavailable. If a site loads only partly, check its required domains and ports. If the tunnel cannot start, check the Relay version and WebSocket forwarding, then close any old work profile before retrying.
+
 #### Show a window on the host
 
 If a sign-in page asks you to refresh or requires an active tab, select **Show on host** (**Show window** for a local Sprite), then confirm **Show browser**. Anyone at the host computer can see and interact with the window. Use it only when the host desktop is private. The site still uses the host’s network, DNS and VPN. The viewer shows the selected page. System dialogs and other desktop windows stay on the host.

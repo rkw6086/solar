@@ -37,6 +37,16 @@
 }
 .sprite-device-consent { flex: 1 0 100%; }
 .sprite-device-consent .button-row { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
+.tunnel-hosts { min-width: 0; margin: 0; padding: 0; border: none; }
+.tunnel-hosts legend { font-weight: 550; }
+.tunnel-hosts label { display: inline-flex; gap: 6px; align-items: center; margin: 9px 15px 9px 0; cursor: pointer; }
+.tunnel-hosts input { accent-color: var(--accent); margin: 0; }
+.tunnel-hosts textarea {
+  width: 100%; resize: vertical; min-height: 64px; background: #10161a; color: #e9edee; font: 12px/1.5 ui-monospace, monospace;
+  border: 1px solid #414a50; border-radius: 7px; padding: 8px 10px;
+}
+.tunnel-hosts small, .tunnel-hosts p { line-height: 1.5; margin-bottom: 7px; overflow-wrap: anywhere; }
+.tunnel-hosts .tunnel-consent { color: #f7cf9d; }
 .sprite-relay-row > div { min-width: 0; overflow-wrap: anywhere; }
 .sprite-relay-row small { display: block; color: var(--muted); margin-top: 3px; }
 .sprite-relay-row button { flex-shrink: 0; }

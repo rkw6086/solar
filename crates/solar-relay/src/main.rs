@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod browser_stream;
 mod config;
 mod delivery;
 mod pairing;
@@ -55,6 +56,7 @@ struct AppState {
     claim_digest: Option<[u8; 32]>,
     upload_slots: Arc<Semaphore>,
     signals: delivery::InboxSignals,
+    streams: browser_stream::Streams,
 }
 
 #[derive(Debug)]
@@ -162,6 +164,7 @@ async fn main() -> anyhow::Result<()> {
         claim_digest,
         upload_slots: Arc::new(Semaphore::new(2)),
         signals: Default::default(),
+        streams: Default::default(),
     });
     eprintln!("Solar Relay listening on {}", listener.local_addr()?);
     axum::serve(listener, app)
@@ -196,6 +199,7 @@ fn router(state: AppState) -> Router {
         .route("/v2/members", get(list_delegated_members))
         .route("/v1/inbox", get(inbox))
         .route("/v2/inbox", get(delivery::receive))
+        .route("/v1/browser-stream", get(browser_stream::connect))
         .route("/v1/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(MAX_CONTROL_BODY))
         .merge(message_upload)

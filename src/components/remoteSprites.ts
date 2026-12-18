@@ -37,6 +37,7 @@ export interface RemoteHistory {
   checklistItems?: ThreadTask[];
   checklistTruncated?: boolean;
   browserEnabled?: boolean;
+  tunnelEnabled?: boolean;
   terminalEnabled?: boolean;
   nextBefore?: string;
   providerConnected?: boolean;

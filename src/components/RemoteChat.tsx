@@ -24,6 +24,7 @@ import { useMobileDialogHistory } from "./mobileNavigation";
 import { ContainerSettingsButton } from "./ContainerSpriteSettings";
 import { openViewer } from "./ViewerWindow";
 import { BrowserTakeover } from "./BrowserTakeover";
+import { BrowserTunnelButton } from "./BrowserTunnel";
 import { TerminalButton } from "./TerminalButton";
 import "./remoteSprites.css";
 
@@ -205,6 +206,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.spriteId)) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
   const browserEnabled = !!browserSlot && !isTeam && !sprite.container && snapshot?.browserEnabled === true;
+  const tunnelEnabled = !mobile && !!browserSlot && !isTeam && !sprite.container && snapshot?.tunnelEnabled === true;
   const canTakeOver = browserEnabled && sprite.online && !relayOffline;
   const [browser, setBrowser] = useState<{ approvalId?: string }>();
   const browserHost = [sprite.hostName, sprite.relayName].filter(Boolean).join(" · ");
@@ -437,8 +439,11 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }, [mobile, sprite.online, target]);
 
   return <>
+    {tunnelEnabled && createPortal(<BrowserTunnelButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
+      sprite={sprite} online={sprite.online && !readError} />, browserSlot)}
     {browserEnabled && createPortal(<button type="button" className="icon-button browser-view-button"
-      title={`Open ${sprite.name}’s browser`} aria-label={`Open ${sprite.name}’s browser`} aria-haspopup="dialog"
+      title={tunnelEnabled ? `View and control ${sprite.name}’s browser on the host` : `Open ${sprite.name}’s browser`}
+      aria-label={`Open ${sprite.name}’s browser`} aria-haspopup="dialog"
       disabled={!canTakeOver || working} onClick={() => openBrowser(handoff()?.id)}>
       <Globe size={17} />
     </button>, browserSlot)}

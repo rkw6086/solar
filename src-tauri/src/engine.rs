@@ -24,6 +24,8 @@ pub struct Engine {
     #[cfg(feature = "desktop")]
     pub(crate) terminals: crate::relay_terminal::Terminals,
     #[cfg(feature = "desktop")]
+    pub(crate) tunnels: crate::tunnel::Tunnels,
+    #[cfg(feature = "desktop")]
     pub(crate) remote_browser: crate::relay_browser::RemoteBrowser,
     #[cfg(feature = "desktop")]
     pub(crate) browser_popups: crate::desktop_browser::Popups,
@@ -194,6 +196,8 @@ impl Engine {
             memory_index: Arc::new(crate::memory_index::MemoryIndex::new(&data_dir)),
             #[cfg(feature = "desktop")]
             terminals: Default::default(),
+            #[cfg(feature = "desktop")]
+            tunnels: Default::default(),
             #[cfg(feature = "desktop")]
             remote_browser: Default::default(),
             #[cfg(feature = "desktop")]
@@ -616,6 +620,8 @@ impl Engine {
             return Err(error);
         }
         if !orbit.enabled {
+            #[cfg(feature = "desktop")]
+            self.tunnels.revoke_sprite(&orbit.id);
             self.clear_orbit_attention(&orbit.id);
         }
         self.changed();
@@ -1514,7 +1520,7 @@ impl Engine {
 
     pub(crate) async fn private_browser_active(&self) -> bool {
         #[cfg(feature = "desktop")]
-        if self.browser_popups.active(None) {
+        if self.browser_popups.active(None) || self.tunnels.client_active() {
             return true;
         }
         self.tools.browser_in_use().await
@@ -1862,6 +1868,7 @@ impl Engine {
         {
             self.terminals.clear();
             self.remote_browser.clear();
+            self.tunnels.clear();
         }
         self.tools.shutdown().await;
         if let Ok(mut share) = self.sharing.lock() {

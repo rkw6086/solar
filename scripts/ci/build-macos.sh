@@ -76,6 +76,9 @@ cargo test -p solar --lib updates::tests --locked -- --test-threads=1
 # Replace and relaunch a disposable signed fixture bundle through Tauri's real
 # macOS updater. The fixture never opens the installed Solar app or user data.
 cargo test -p solar --lib updater_install_tests --locked -- --test-threads=1
+# Exercise the desktop browser picker, policy and proxy against a clean Mac.
+cargo test -p solar --lib tunnel --locked -- --test-threads=1
+cargo test -p solar --lib chrome_connects_to_the_proxy_with_a_disposable_work_profile --locked -- --ignored --test-threads=1
 # Record identity in the unsigned bundle; packaging verifies it before signing.
 python3 - "$app/Contents/Info.plist" "$SOLAR_BUILD_CHANNEL" "$SOLAR_RELEASE_SHA" <<'IDENTITY'
 import pathlib, plistlib, sys

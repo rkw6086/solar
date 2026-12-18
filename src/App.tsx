@@ -70,6 +70,7 @@ import { SolarSystem } from "./components/SolarSystem";
 import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
 import { RemoteChat } from "./components/RemoteChat";
+import { BrowserTunnelProvider, BrowserTunnelStatus } from "./components/BrowserTunnel";
 import { ContainerSettingsButton } from "./components/ContainerSpriteSettings";
 import { KubernetesSprites, useSpriteUpgrades } from "./components/KubernetesSprites";
 import { remoteSpriteKey, useRemoteSprites, type RemoteSprite } from "./components/remoteSprites";
@@ -559,7 +560,7 @@ export function App() {
   }
 
   return (
-    <div className="app-shell">
+    <BrowserTunnelProvider><div className="app-shell">
       <aside className="sidebar">
         <button
           className="brand"
@@ -717,6 +718,7 @@ export function App() {
           </div>
           <div className="topbar-actions">
             {!native && <span className="preview-badge">Browser preview</span>}
+            {native && <BrowserTunnelStatus sprites={remoteSprites} />}
             <span className="local-badge">
               <LockKeyhole size={12} />
               {page === "remoteChat" ? remote?.container ? "Docker Sprite" : "Paired computer" : "Local workspace"}
@@ -1882,7 +1884,7 @@ export function App() {
         </Modal>
       )}
       {!updatesBlocked && <UpdateDialog updates={updates} activeWork={running.length > 0} />}
-    </div>
+    </div></BrowserTunnelProvider>
   );
 }
 

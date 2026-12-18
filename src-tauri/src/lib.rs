@@ -59,6 +59,10 @@ mod relay_sharing;
 mod relay_terminal;
 #[cfg(feature = "desktop")]
 mod shell_access;
+#[cfg(feature = "desktop")]
+mod tunnel;
+#[cfg(feature = "desktop")]
+mod tunnel_browser;
 mod validation;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 pub use relay_mobile::run;

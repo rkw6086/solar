@@ -16,7 +16,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "tauri/tray-icon", "tauri/image-png", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
+desktop = ["dep:tauri", "tauri/tray-icon", "tauri/image-png", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 relay-mobile = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-barcode-scanner", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
 
 [build-dependencies]
@@ -46,6 +46,9 @@ tauri-plugin-updater = { version = "2.14.1", optional = true }
 
 # Engine and host automation are not part of the Relay-only phone client.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+hyper = { version = "1", features = ["client", "server", "http1", "http2"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
 solar-agent-core = { path = "../crates/solar-agent-core" }
 solar-providers = { path = "../crates/solar-providers" }
 solar-tools = { path = "../crates/solar-tools" }

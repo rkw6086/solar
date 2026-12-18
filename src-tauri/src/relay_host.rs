@@ -92,6 +92,7 @@ impl RelayHost {
         if let Some((relay, _)) = &self.connection {
             self.engine.terminals.retain_peers(relay, peers);
             self.engine.remote_browser.retain_peers(relay, peers);
+            self.engine.tunnels.retain_peers(relay, peers);
         }
     }
 
@@ -193,6 +194,20 @@ impl RelayHost {
                     sprite: sprite_id.clone(),
                 };
                 let (_, legacy) = self.connection.as_ref().ok_or("No Relay connection.")?;
+                if let Payload::OpenTunnel {
+                    expires_at,
+                    session_id,
+                } = *payload
+                {
+                    let keys = self
+                        .engine
+                        .open_host_tunnel(relay, browser_peer(), *legacy, session_id, expires_at)
+                        .await?;
+                    return Ok(Some(Payload::TunnelReady {
+                        request_id: request_id.to_owned(),
+                        keys: Box::new(keys),
+                    }));
+                }
                 if let Payload::Browser { expires_at, action } = *payload {
                     if let solar_relay_protocol::BrowserAction::Open {
                         approval_id: Some(id),
@@ -240,6 +255,9 @@ impl RelayHost {
                 {
                     details["terminalEnabled"] =
                         json!(scope.permits_terminal(&sprite_id, &host.id));
+                    details["tunnelEnabled"] = json!(
+                        !self.engine.headless && scope.tunnel(&sprite_id, &host.id).is_some()
+                    );
                     details["browserEnabled"] =
                         json!(!self.engine.headless && scope.permits_browser(&sprite_id, &host.id));
                 }
@@ -253,6 +271,7 @@ impl RelayHost {
                         | Payload::ProjectDiff { .. }
                         | Payload::Terminal { .. }
                         | Payload::Browser { .. }
+                        | Payload::OpenTunnel { .. }
                 ) {
                     return Err("Open the shared Sprite to view its resources.".into());
                 }

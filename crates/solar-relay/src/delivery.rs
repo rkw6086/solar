@@ -5,12 +5,15 @@ use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::watch;
 
 #[derive(Clone, Default)]
-pub(super) struct InboxSignals(Arc<Mutex<HashMap<String, watch::Sender<()>>>>);
+pub(super) struct InboxSignals {
+    mail: Arc<Mutex<HashMap<String, watch::Sender<()>>>>,
+    membership: watch::Sender<()>,
+}
 
 impl InboxSignals {
     #[cfg(test)]
     pub(super) fn waiting(&self, recipient: &str) -> usize {
-        self.0
+        self.mail
             .lock()
             .unwrap()
             .get(recipient)
@@ -20,7 +23,7 @@ impl InboxSignals {
     // Only called for an authenticated member, so the map is bounded by the
     // configured device limit. Allow an overlapping request during reconnect.
     fn subscribe(&self, recipient: String) -> Result<watch::Receiver<()>> {
-        let mut signals = self.0.lock().map_err(|_| RelayError::Internal)?;
+        let mut signals = self.mail.lock().map_err(|_| RelayError::Internal)?;
         let signal = signals
             .entry(recipient)
             .or_insert_with(|| watch::channel(()).0);
@@ -31,16 +34,21 @@ impl InboxSignals {
     }
 
     pub(super) fn notify(&self, recipient: &str) {
-        if let Ok(signals) = self.0.lock()
+        if let Ok(signals) = self.mail.lock()
             && let Some(signal) = signals.get(recipient)
         {
             let _ = signal.send(());
         }
     }
 
+    pub(super) fn watch_membership(&self) -> watch::Receiver<()> {
+        self.membership.subscribe()
+    }
+
     pub(super) fn membership_changed(&self) {
+        self.membership.send_replace(());
         // Revoking an issuer can affect grants down the whole approval chain.
-        if let Ok(signals) = self.0.lock() {
+        if let Ok(signals) = self.mail.lock() {
             for signal in signals.values() {
                 let _ = signal.send(());
             }

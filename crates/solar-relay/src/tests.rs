@@ -36,6 +36,7 @@ async fn test_relay_with_signals(path: &Path, signals: delivery::InboxSignals) -
         claim_digest: (!claimed).then(|| Sha256::digest(TOKEN.as_bytes()).into()),
         upload_slots: Arc::new(Semaphore::new(2)),
         signals,
+        streams: Default::default(),
     })
 }
 
@@ -825,4 +826,127 @@ async fn pairing_schema_upgrade_preserves_existing_requests() {
             .unwrap();
         assert_eq!(persisted, ("existing-device".into(), "pending".into(), 1));
     }
+}
+
+#[tokio::test]
+async fn browser_stream_pairs_only_the_signed_peers_and_closes_on_revocation() {
+    use solar_relay_client::{MAX_BROWSER_FRAME, Relay, RelayStatus};
+    use tokio::time::timeout;
+
+    let directory = tempfile::tempdir().unwrap();
+    let relay = test_relay(directory.path()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, relay).await.unwrap() });
+    let device = |role| {
+        Relay::new(
+            Identity::generate(role),
+            AUDIENCE.into(),
+            Some(&local),
+            true,
+        )
+        .unwrap()
+    };
+    let owner = device(Role::Owner);
+    let client = device(Role::Client);
+    let other = device(Role::Client);
+    let sprite = device(Role::Sprite);
+    let a = &owner.identity.public().id;
+    let b = &client.identity.public().id;
+    let session = || uuid::Uuid::new_v4().to_string();
+    let id = session();
+
+    owner.claim(TOKEN.into()).await.unwrap();
+    let unauthorized = client.connect_browser_stream(a, &id).await.err().unwrap();
+    assert_eq!(
+        unauthorized.downcast_ref::<RelayStatus>().unwrap().0,
+        StatusCode::UNAUTHORIZED
+    );
+    for member in [&client, &other, &sprite] {
+        let grant = owner
+            .identity
+            .membership(member.identity.public().clone(), true, 1, AUDIENCE)
+            .unwrap();
+        owner.post("/v1/members", &grant).await.unwrap();
+    }
+    assert!(owner.connect_browser_stream(a, &id).await.is_err());
+    assert!(
+        client
+            .connect_browser_stream(a, "not-a-session")
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .connect_browser_stream(&sprite.identity.public().id, &id)
+            .await
+            .is_err()
+    );
+    assert!(sprite.connect_browser_stream(a, &id).await.is_err());
+
+    // An unrelated paired client cannot claim the second endpoint. A
+    // single encrypted frame may arrive before the expected device joins.
+    let mut left = owner.connect_browser_stream(b, &id).await.unwrap();
+    let first = json(
+        &owner
+            .identity
+            .seal(client.identity.public(), AUDIENCE, &Payload::Ping)
+            .unwrap(),
+    );
+    left.send(first.clone()).await.unwrap();
+    assert!(other.connect_browser_stream(a, &id).await.is_err());
+    assert!(
+        client
+            .connect_browser_stream(&other.identity.public().id, &id)
+            .await
+            .is_err()
+    );
+    let (mut tx, mut rx) = client.connect_browser_stream(a, &id).await.unwrap().split();
+    assert!(client.connect_browser_stream(a, &id).await.is_err());
+    assert_eq!(
+        timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        first
+    );
+    assert!(tx.send(vec![0; MAX_BROWSER_FRAME + 1]).await.is_err());
+    let bytes = vec![0xa5; MAX_BROWSER_FRAME];
+    tx.send(bytes.clone()).await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), left.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        bytes
+    );
+    tx.close().await.unwrap();
+    assert!(!matches!(
+        timeout(Duration::from_secs(3), left.recv()).await.unwrap(),
+        Ok(Some(_))
+    ));
+    assert!(owner.connect_browser_stream(b, &id).await.is_err());
+
+    let id = session();
+    let mut left = owner.connect_browser_stream(b, &id).await.unwrap();
+    let mut right = client.connect_browser_stream(a, &id).await.unwrap();
+    let mut pending = owner.connect_browser_stream(b, &session()).await.unwrap();
+    let revoke = owner
+        .identity
+        .membership(client.identity.public().clone(), false, 2, AUDIENCE)
+        .unwrap();
+    owner.post("/v1/members", &revoke).await.unwrap();
+    for endpoint in [&mut left, &mut right, &mut pending] {
+        assert!(!matches!(
+            timeout(Duration::from_secs(3), endpoint.recv())
+                .await
+                .unwrap(),
+            Ok(Some(_))
+        ));
+    }
+    assert!(owner.connect_browser_stream(b, &session()).await.is_err());
+    assert!(owner.inbox().await.unwrap().is_empty());
+    server.abort();
 }

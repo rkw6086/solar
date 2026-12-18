@@ -1,4 +1,8 @@
+mod browser_stream;
 pub mod journal;
+pub use browser_stream::{
+    BrowserStream, BrowserStreamReceiver, BrowserStreamSender, MAX_BROWSER_FRAME,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Method, Response, StatusCode};
@@ -613,6 +617,10 @@ impl Relay {
 }
 
 fn http_client() -> Result<reqwest::Client> {
+    Ok(http_client_builder()?.build()?)
+}
+
+fn http_client_builder() -> Result<reqwest::ClientBuilder> {
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
@@ -626,7 +634,7 @@ fn http_client() -> Result<reqwest::Client> {
             .map(|cert| reqwest::Certificate::from_der(cert.as_ref()))
             .collect::<Result<Vec<_>, _>>()?,
     );
-    Ok(builder.build()?)
+    Ok(builder)
 }
 
 async fn checked_response(request: reqwest::RequestBuilder) -> Result<Response> {

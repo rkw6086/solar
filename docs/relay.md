@@ -67,7 +67,7 @@ The client sends terminal requests over the existing encrypted mailbox. The host
 
 ### Browser access
 
-A desktop host can [enable browser access](user-guide.md#background-browsing) separately for each shared Sprite and Relay. It starts off. All paired user devices on that Relay can then use the Sprite’s browser, including all its profiles and signed-in pages. Unsharing the Sprite revokes this access. A new host pairing needs new approval. Use a direct chat on an updated phone or desktop. The existing Relay server forwards the new messages without an upgrade.
+A desktop host can [enable browser access](user-guide.md#background-browsing) separately for each shared Sprite and Relay. It starts off. All paired user devices on that Relay can then use the Sprite’s browser, including all its profiles and signed-in pages. Unsharing the Sprite revokes this access. A new host pairing needs new approval. Use a direct chat on an updated phone or desktop. This page viewer works through the existing Relay mailbox.
 
 On desktop, the browser and terminal each open in a separate resizable window. The remote browser runs on the Sprite’s host and uses its network. **Show on host** opens a window visible to people at that computer. The viewer receives only the selected page and browser controls. Update both apps for responsive sizing and foreground controls. An older host continues to serve fixed-size frames.
 
@@ -76,6 +76,18 @@ The viewer requests encrypted JPEG frames one at a time. Active pages refresh mo
 The host checks the requesting device, sharing settings, expiration, active session and input sequence. The client sends typed input and pointer movements, receives preview frames and cursor changes, and transfers explicit clipboard actions through the same encrypted mailbox as chat. Update both devices for clipboard and cursor support. Solar does not monitor either clipboard in the background. The host keeps manual controls out of the conversation and the receipt cache. Every action targets the displayed document. A changed page or stale session requires fresh input.
 
 Solar encrypts the mailbox payload for the intended device with the hybrid ML-KEM-768 and X25519 recipient type in [age](https://age-encryption.org/v1). Device authentication uses Ed25519 signatures. Relay routing metadata, including device identifiers and message sizes, remains visible. Encryption ends at the paired devices. The browser’s requests to a site rely on that site’s transport security. An HTTP page can expose entered data on the host network.
+
+### Browser tunnel
+
+**Browser tunnel** is a separate, optional grant for a shared Sprite on a desktop host. The paired desktop runs its own browser profile. The host resolves the requested names and connects to permitted destinations from its network. Host cookies and passwords stay on the host. Enable this only for trusted Relay members and on a trusted computer. Other local processes may be able to use the loopback proxy while the tunnel is open. Prefer **Allowed hosts** and include any identity providers and supporting domains the site needs. The host checks connection targets and ports. It cannot inspect encrypted site traffic.
+
+1. Upgrade the **Relay** image first, preserving its data volume. Existing chat, terminal and browser viewer clients can continue using the mailbox. No re-pairing is needed.
+2. Route `GET /v1/browser-stream` on the existing public HTTPS host to the same Relay instance as the mailbox. Keep the signed query string and `X-Solar-*` device headers intact. Enable HTTP/1.1 WebSocket upgrades upstream, including the `Upgrade` and `Connection` headers. Disable caching and buffering on this route. Allow at least 60 seconds of idle time at the reverse proxy. The standard Compose and Helm configurations need no extra port. Both devices make outbound connections.
+3. Update both desktops, then enable **Browser tunnel** for the intended Sprite and Relay on the host. Leave the host awake with Solar running. Docker Sprites cannot join this channel. If chat works but the tunnel fails to open, check the Relay version and look for HTTP `101 Switching Protocols` from each device at the proxy. A `404` can indicate the older image or a missing route.
+
+The Relay matches two different approved user devices, each naming the other in a signed request. The second device has 30 seconds to join. Solar delivers fresh directional keys through the encrypted mailbox and protects browser traffic with XChaCha20-Poly1305. The Relay forwards opaque binary messages up to 256 KiB each and retains no browser frames. It sees device and session IDs, timing, and message sizes. It keeps a digest of each spent session ID for the eight-hour lifetime to reject reuse across restarts.
+
+Each device can have four concurrent sessions, with 32 total on one Relay. A session ends after 15 minutes without traffic or eight hours at most. A disconnect, Relay restart or membership revocation also ends the session. Reconnect to start a fresh one. The Relay tests cover a full 256 KiB frame, mismatched peers, session reuse, and revocation of both waiting and connected devices.
 
 ### Use Sprites from another computer
 

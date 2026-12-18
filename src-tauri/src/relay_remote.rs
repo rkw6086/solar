@@ -182,6 +182,48 @@ impl RelayRemote {
         Err("This Sprite’s Relay or host is unavailable.".into())
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn connect_tunnel(
+        &self,
+        host_id: &str,
+        sprite_id: &str,
+        id: uuid::Uuid,
+    ) -> Result<
+        (
+            crate::relay_browser::Peer,
+            solar_relay_client::BrowserStream,
+            Box<solar_relay_protocol::TunnelKeys>,
+        ),
+        String,
+    > {
+        let (session, peer) = self.target(host_id, sprite_id).await?;
+        if peer.role == Role::Sprite || session.is_team(&peer.id, sprite_id) {
+            return Err("Choose a shared desktop Sprite to use its network.".into());
+        }
+        let relay = &session.connection.relay;
+        let route = crate::relay_browser::Peer {
+            relay: relay.audience.clone(),
+            host: peer.id.clone(),
+            device: relay.identity.public().id.clone(),
+            sprite: sprite_id.into(),
+        };
+        let request = Payload::OpenTunnel {
+            expires_at: chrono::Utc::now().timestamp() + 30,
+            session_id: id.to_string(),
+        };
+        let reply = sprite_call(&session, &peer, sprite_id, request)
+            .await
+            .map_err(|_| crate::tunnel::UNAVAILABLE.to_string())?;
+        let Payload::TunnelReady { keys, .. } = reply else {
+            return Err(crate::tunnel::UNAVAILABLE.into());
+        };
+        let stream = relay
+            .connect_browser_stream(&peer.id, &id.to_string())
+            .await
+            .map_err(|_| crate::tunnel::UNAVAILABLE.to_string())?;
+        Ok((route, stream, keys))
+    }
+
     async fn request(
         &self,
         host_id: &str,
@@ -672,6 +714,8 @@ pub(crate) struct RemoteHistory {
     terminal_enabled: bool,
     #[serde(default)]
     browser_enabled: bool,
+    #[serde(default)]
+    tunnel_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<String>,
     #[serde(default = "default_provider_connected")]

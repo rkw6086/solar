@@ -143,6 +143,10 @@ pub(crate) async fn verify_pairing_mailboxes(
             stage.set("encrypted manual browser and lease revocation");
             verify_remote_browser(&viewer, &owner_peer, expected_sprite, engine).await;
         }
+        if std::env::var_os("SOLAR_TEST_BROWSER_TUNNEL").is_some() {
+            stage.set("encrypted browser tunnel and revocation");
+            verify_browser_tunnel(&viewer, &owner_peer, expected_sprite, engine).await;
+        }
         stage.set("correlated history and thread requests");
         let (status, threads) = tokio::try_join!(
             sprite_call(
@@ -809,4 +813,52 @@ async fn verify_remote_browser(
         .is_err()
     );
     permission(false);
+}
+
+async fn verify_browser_tunnel(
+    viewer: &Session,
+    host: &solar_relay_protocol::PublicDevice,
+    sprite: &str,
+    engine: &Arc<Engine>,
+) {
+    use crate::{relay_sharing::set_tunnel_access, tunnel::Policy};
+    let relay = &viewer.connection.relay;
+    let permission = |enabled| {
+        set_tunnel_access(
+            engine,
+            &relay.audience,
+            true,
+            &host.id,
+            sprite,
+            enabled,
+            Policy {
+                all_hosts: false,
+                allowed_hosts: vec!["permitted.invalid".into()],
+            },
+        )
+        .unwrap()
+    };
+    let id = uuid::Uuid::new_v4();
+    let open = || {
+        sprite_call(
+            viewer,
+            host,
+            sprite,
+            Payload::OpenTunnel {
+                expires_at: chrono::Utc::now().timestamp() + 30,
+                session_id: id.to_string(),
+            },
+        )
+    };
+    assert!(open().await.is_err());
+    permission(true);
+    let Payload::TunnelReady { keys, .. } = open().await.unwrap() else {
+        panic!("No host reply");
+    };
+    assert!(open().await.is_err(), "duplicate session opened");
+    let stream = relay
+        .connect_browser_stream(&host.id, &id.to_string())
+        .await
+        .unwrap();
+    crate::tunnel::verify_paired_proxy(stream, id, &keys, || permission(false)).await;
 }

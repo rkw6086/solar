@@ -7,8 +7,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -20,6 +21,8 @@ subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 url = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+solar-relay-client = { path = "../solar-relay-client" }
 tower = { version = "0.5", features = ["util"] }

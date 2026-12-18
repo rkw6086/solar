@@ -22,6 +22,15 @@ struct RelaySharing {
     terminals: BTreeMap<String, String>,
     #[serde(default)]
     browsers: BTreeMap<String, String>,
+    #[serde(default)]
+    tunnels: BTreeMap<String, TunnelGrant>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TunnelGrant {
+    host: String,
+    enabled: bool,
+    policy: crate::tunnel::Policy,
 }
 
 pub(crate) struct RelayShareScope {
@@ -51,6 +60,14 @@ impl RelayShareScope {
                 .browsers
                 .get(sprite_id)
                 .is_some_and(|id| id == host_id)
+    }
+
+    pub(crate) fn tunnel(&self, sprite: &str, host: &str) -> Option<&crate::tunnel::Policy> {
+        self.grants
+            .tunnels
+            .get(sprite)
+            .filter(|g| g.host == host && g.enabled && self.permits_sprite(sprite))
+            .map(|g| &g.policy)
     }
 
     pub(crate) fn permits_team(&self, team: &Conversation) -> bool {
@@ -186,6 +203,8 @@ pub(crate) fn forget_sprite(engine: &Engine, sprite_id: &str) -> Result<(), Stri
             grants.sprites.remove(sprite_id);
             grants.terminals.remove(sprite_id);
             grants.browsers.remove(sprite_id);
+            grants.tunnels.remove(sprite_id);
+            engine.tunnels.revoke(&id, sprite_id);
             engine.remote_browser.revoke(&id, sprite_id);
             engine.store.put(SHARING, &id, &grants)?;
         }
@@ -213,6 +232,7 @@ pub(super) fn set_sprite_sharing(
         scope.grants.sprites.remove(sprite_id);
         scope.grants.terminals.remove(sprite_id);
         scope.grants.browsers.remove(sprite_id);
+        scope.grants.tunnels.remove(sprite_id);
         for team in engine.store.list::<Conversation>("conversations")? {
             if team.sprite_ids.iter().any(|id| id == sprite_id) {
                 scope.grants.teams.remove(&team.id);
@@ -223,6 +243,7 @@ pub(super) fn set_sprite_sharing(
     if !shared {
         engine.terminals.revoke(relay_id, sprite_id);
         engine.remote_browser.revoke(relay_id, sprite_id);
+        engine.tunnels.revoke(relay_id, sprite_id);
     }
     engine.changed();
     Ok(shared)
@@ -286,6 +307,91 @@ pub(crate) fn set_browser_access(
     }
     engine.store.put(SHARING, relay_id, &scope.grants)?;
     engine.remote_browser.revoke(relay_id, sprite_id);
+    engine.changed();
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub(crate) async fn relay_tunnel_access(
+    window: tauri::WebviewWindow,
+    engine: State<'_, Arc<Engine>>,
+    connections: State<'_, RelayConnections>,
+    sprite_id: String,
+    relay_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::relay_terminal::require_desktop(&window, &engine)?;
+    let (legacy, host) = connections.verified_host(&relay_id).await?;
+    let scope = sharing_scope(&engine, &relay_id, legacy)?;
+    let saved = scope
+        .grants
+        .tunnels
+        .get(&sprite_id)
+        .filter(|grant| grant.host == host);
+    let policy = saved.map(|grant| grant.policy.clone()).unwrap_or_default();
+    Ok(serde_json::json!({
+        "supported": true,
+        "enabled": scope.tunnel(&sprite_id, &host).is_some(),
+        "allHosts": policy.all_hosts,
+        "allowedHosts": policy.allowed_hosts,
+    }))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn relay_set_tunnel_access(
+    window: tauri::WebviewWindow,
+    engine: State<'_, Arc<Engine>>,
+    connections: State<'_, RelayConnections>,
+    sprite_id: String,
+    relay_id: String,
+    enabled: bool,
+    all_hosts: bool,
+    allowed_hosts: Vec<String>,
+) -> Result<bool, String> {
+    crate::relay_terminal::require_desktop(&window, &engine)?;
+    let (legacy, host) = connections.verified_host(&relay_id).await?;
+    let policy = crate::tunnel::Policy {
+        all_hosts,
+        allowed_hosts,
+    };
+    set_tunnel_access(
+        &engine, &relay_id, legacy, &host, &sprite_id, enabled, policy,
+    )
+}
+
+pub(crate) fn set_tunnel_access(
+    engine: &Engine,
+    relay_id: &str,
+    legacy: bool,
+    host_id: &str,
+    sprite_id: &str,
+    enabled: bool,
+    policy: crate::tunnel::Policy,
+) -> Result<bool, String> {
+    engine.ensure_running()?;
+    let _lock = engine
+        .conversation_creation
+        .lock()
+        .map_err(|_| "Relay sharing is unavailable")?;
+    let mut scope = read_locked(engine, relay_id, legacy)?;
+    if enabled {
+        if engine.headless || !scope.permits_sprite(sprite_id) {
+            return Err("Share an enabled desktop Sprite on this Relay first.".into());
+        }
+        scope.grants.tunnels.insert(
+            sprite_id.to_string(),
+            TunnelGrant {
+                host: host_id.to_string(),
+                enabled,
+                policy: policy.validated()?,
+            },
+        );
+    } else if let Some(grant) = scope.grants.tunnels.get_mut(sprite_id) {
+        // Disabling must always work, even with an unfinished list in the editor.
+        grant.enabled = false;
+    }
+    engine.store.put(SHARING, relay_id, &scope.grants)?;
+    engine.tunnels.revoke(relay_id, sprite_id);
     engine.changed();
     Ok(enabled)
 }
@@ -495,6 +601,69 @@ mod tests {
         engine.delete_orbit("nova").unwrap();
         engine.save_orbit(sprite("nova")).unwrap();
         assert!(!scope().permits_browser("nova", "host"));
+    }
+
+    #[test]
+    fn web_tunnel_requires_its_own_current_grant_even_when_browser_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().to_owned()).unwrap();
+        engine.save_orbit(sprite("nova")).unwrap();
+        let scope = || sharing_scope(&engine, "work", true).unwrap();
+        let enable = |enabled| {
+            set_tunnel_access(
+                &engine,
+                "work",
+                true,
+                "host",
+                "nova",
+                enabled,
+                crate::tunnel::Policy {
+                    all_hosts: false,
+                    allowed_hosts: vec!["Code.Example".into()],
+                },
+            )
+            .unwrap()
+        };
+        set_browser_access(&engine, "work", true, "host", "nova", true).unwrap();
+        assert!(scope().tunnel("nova", "host").is_none());
+        enable(true);
+        let peer = crate::relay_browser::Peer {
+            relay: "work".into(),
+            host: "host".into(),
+            device: "device".into(),
+            sprite: "nova".into(),
+        };
+        let expires = chrono::Utc::now().timestamp() + 30;
+        let (_, cancel) = engine
+            .reserve_tunnel(&peer, true, uuid::Uuid::new_v4(), expires)
+            .unwrap();
+        let mut disabled = sprite("nova");
+        disabled.enabled = false;
+        engine.save_orbit(disabled).unwrap();
+        assert!(cancel.is_cancelled());
+        assert!(
+            engine
+                .reserve_tunnel(&peer, true, uuid::Uuid::new_v4(), expires)
+                .is_err()
+        );
+        engine.save_orbit(sprite("nova")).unwrap();
+        assert_eq!(
+            scope().tunnel("nova", "host").unwrap().allowed_hosts,
+            ["code.example"]
+        );
+        assert!(scope().tunnel("nova", "another").is_none());
+        enable(false);
+        assert!(scope().permits_browser("nova", "host"));
+        assert!(scope().tunnel("nova", "host").is_none());
+        enable(true);
+        for shared in [false, true] {
+            set_sprite_sharing(&engine, "work", true, "nova", shared).unwrap();
+        }
+        assert!(scope().tunnel("nova", "host").is_none());
+        enable(true);
+        engine.delete_orbit("nova").unwrap();
+        engine.save_orbit(sprite("nova")).unwrap();
+        assert!(scope().tunnel("nova", "host").is_none());
     }
 
     #[test]
