@@ -1,4 +1,7 @@
 {
+  "window_minimized": "Chrome is minimized. Use Show on host or return to the background tabs to continue.",
+  "foreground_unavailable": "Solar couldn’t change the browser window on the Sprite’s desktop. Make sure the host has an active desktop session.",
+  "resize_unavailable": "Solar couldn’t fit the page to this window. Try a different size.",
   "navigation_timeout": "The page took too long to open. Check the connection on the Sprite’s computer and try again.",
   "navigation_dns": "The Sprite’s computer couldn’t resolve the site’s name. Check the address, DNS and VPN on that computer.",
   "navigation_connection": "The Sprite’s computer couldn’t connect to the site. Check whether the service is running and reachable from that computer.",

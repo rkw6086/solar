@@ -1,9 +1,11 @@
 //! A desktop user can drive an existing Chrome tab without sending screenshots
 //! or input through the tool transcript. No arbitrary CDP calls cross the IPC.
 use super::{
-    BrowserManager, BrowserReservation, BrowserSession, HEIGHT, IN_USE, NO_PAGE, WIDTH,
-    browser_failure_kind, failure,
+    BrowserManager, BrowserReservation, BrowserSession, IN_USE, NO_PAGE, browser_failure_kind,
+    failure,
 };
+#[cfg(test)]
+use super::{HEIGHT, WIDTH};
 use crate::ToolBroker;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,6 +20,15 @@ const OFFLINE: &str = "The browser stopped responding. Reopen the page to contin
 #[serde(rename_all = "camelCase")]
 pub struct BrowserFrame {
     jpeg: String,
+    frame_id: String,
+    page_id: String,
+    stream_enabled: bool,
+    paused: bool,
+    resizable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    foreground: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser_version: Option<String>,
     document_id: String,
     origin: String,
     url: String,
@@ -28,6 +39,31 @@ pub struct BrowserFrame {
     controls: super::navigation::Controls,
     width: u32,
     height: u32,
+}
+
+impl BrowserFrame {
+    /// This fingerprint is only a cache hint inside a verified lease. Include
+    /// all the controls so history or tab changes can never be hidden by a
+    /// matching screenshot.
+    fn identify(mut self) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut digest = DefaultHasher::new();
+        self.jpeg.hash(&mut digest);
+        self.document_id.hash(&mut digest);
+        self.origin.hash(&mut digest);
+        self.url.hash(&mut digest);
+        self.foreground.hash(&mut digest);
+        (self.width, self.height).hash(&mut digest);
+        serde_json::to_vec(&self.controls)
+            .unwrap_or_default()
+            .hash(&mut digest);
+        self.frame_id = format!("{:016x}", digest.finish());
+        self
+    }
+
+    pub fn changed_since(self, previous: Option<&str>) -> Option<Self> {
+        (previous != Some(&self.frame_id)).then_some(self)
+    }
 }
 
 #[derive(Serialize)]
@@ -76,6 +112,13 @@ fn safe_cursor(value: &Value) -> &str {
     deny_unknown_fields
 )]
 pub enum BrowserInput {
+    Resize {
+        width: u32,
+        height: u32,
+    },
+    SetForeground {
+        enabled: bool,
+    },
     Navigate {
         url: String,
     },
@@ -164,6 +207,28 @@ impl BrowserManager {
         Ok(())
     }
 
+    // Maintain slot -> manual lock order. An old timer must never hide a
+    // replacement window or interrupt another device's lease.
+    async fn finish(&self, sprite: &str, token: &str, expired_only: bool) -> Option<Duration> {
+        let slot = self.sessions.lock().await.get(sprite).cloned();
+        let mut slot = match slot {
+            Some(s) => Some(s.lock_owned().await),
+            None => None,
+        };
+        let mut current = self.manual.lock().await;
+        let lease = current
+            .as_ref()
+            .filter(|l| l.sprite == sprite && l.token == token)?;
+        if expired_only && lease.last_active.elapsed() < INACTIVE {
+            return Some(INACTIVE.saturating_sub(lease.last_active.elapsed()));
+        }
+        if let Some(slot) = &mut slot {
+            slot.end_presentation().await;
+        }
+        current.take();
+        None
+    }
+
     pub(super) fn check_session(&self, session: &BrowserSession) -> Result<(), String> {
         if self.generation.load(Ordering::SeqCst) != session.generation {
             Err(EXPIRED.into())
@@ -208,6 +273,17 @@ impl ToolBroker {
         sprite: &str,
         protected: bool,
     ) -> Result<BrowserTakeover, String> {
+        let expired = self
+            .browser
+            .manual
+            .lock()
+            .await
+            .as_ref()
+            .filter(|l| l.last_active.elapsed() >= INACTIVE)
+            .map(|l| (l.sprite.clone(), l.token.clone()));
+        if let Some((id, token)) = expired {
+            self.browser.finish(&id, &token, true).await;
+        }
         let mut slot = self.browser.existing(sprite).await?;
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
         if session.pending.is_some() {
@@ -234,6 +310,22 @@ impl ToolBroker {
             token: lease.clone(),
             last_active: Instant::now(),
         });
+        let manager = std::sync::Arc::downgrade(&self.browser);
+        let id = sprite.to_owned();
+        let token = lease.clone();
+        tokio::spawn(async move {
+            let mut delay = INACTIVE;
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(manager) = manager.upgrade() else {
+                    break;
+                };
+                let Some(remaining) = manager.finish(&id, &token, true).await else {
+                    break;
+                };
+                delay = remaining;
+            }
+        });
         Ok(BrowserTakeover { lease, frame })
     }
 
@@ -255,10 +347,11 @@ impl ToolBroker {
     ) -> Result<Value, String> {
         let mut slot = self.browser.existing(sprite).await?;
         self.browser.renew(sprite, lease).await?;
-        let session = slot.session.as_mut().ok_or(NO_PAGE)?;
         let control = matches!(
             &event,
             BrowserInput::Navigate { .. }
+                | BrowserInput::SetForeground { .. }
+                | BrowserInput::Resize { .. }
                 | BrowserInput::Back
                 | BrowserInput::Forward
                 | BrowserInput::Reload
@@ -276,12 +369,27 @@ impl ToolBroker {
             _ => 5,
         };
         timeout(Duration::from_secs(budget), async {
+            let session = slot.session.as_mut().ok_or(NO_PAGE)?;
             let (current, origin, _) = session.document().await?;
-            if current != document_id {
+            if session.view_id(&current) != document_id {
                 return Err(failure("document_changed"));
             }
+            let document_id = current.as_str();
             self.browser.check_session(session)?;
             self.browser.renew(sprite, lease).await?;
+            if let SetForeground { enabled } = event {
+                slot.set_foreground(enabled).await?;
+                self.browser
+                    .check_session(slot.session.as_ref().ok_or(NO_PAGE)?)?;
+                return Ok(Value::Null);
+            }
+            if session.headed && !session.foreground {
+                return Err(failure("window_minimized"));
+            }
+            if let Resize { width, height } = event {
+                session.resize(width, height).await?;
+                return Ok(Value::Null);
+            }
             if control {
                 session.control(event).await?;
                 return Ok(Value::Null);
@@ -289,11 +397,13 @@ impl ToolBroker {
             let blank = origin == "null";
             match &event {
                 Hover { x, y } | Select { x, y, .. } | CopyAt { x, y } | Click { x, y }
-                    if *x >= WIDTH || *y >= HEIGHT =>
+                    if *x >= session.width || *y >= session.height =>
                 {
                     return Err(failure("invalid_request"));
                 }
-                Select { end_x, end_y, .. } if *end_x >= WIDTH || *end_y >= HEIGHT => {
+                Select { end_x, end_y, .. }
+                    if *end_x >= session.width || *end_y >= session.height =>
+                {
                     return Err(failure("invalid_request"));
                 }
                 _ => {}
@@ -345,7 +455,7 @@ impl ToolBroker {
                 }
                 _ => {}
             }
-            for (method, mut params) in event.commands()? {
+            for (method, mut params) in event.commands(session.width, session.height)? {
                 // A button press or keyDown can replace the document before
                 // its release. Do not finish that gesture on the new page.
                 if session.document().await?.0 != document_id {
@@ -372,13 +482,7 @@ impl ToolBroker {
     }
 
     pub async fn browser_release(&self, sprite: &str, lease: &str) {
-        let mut current = self.browser.manual.lock().await;
-        if current
-            .as_ref()
-            .is_some_and(|l| l.sprite == sprite && l.token == lease)
-        {
-            current.take();
-        }
+        self.browser.finish(sprite, lease, false).await;
     }
 }
 
@@ -492,33 +596,62 @@ impl BrowserSession {
         Ok((id.to_owned(), origin, address))
     }
 
+    fn view_id(&self, loader: &str) -> String {
+        // Keep the page identity stable for a typed draft. Bind pointer
+        // input to its viewport even if a later resize restores the old size.
+        format!("{loader}-{}", self.viewport_revision)
+    }
+
     async fn frame(&mut self) -> Result<BrowserFrame, String> {
         timeout(Duration::from_secs(6), async {
+            if self.session_id.is_empty() && self.version.is_none() {
+                let info = self
+                    .call("Solar.browserInfo", json!({}))
+                    .await
+                    .map_err(preview_error)?;
+                self.version = super::presentation::version(&info["version"]);
+            }
             // Don't label an image with the wrong site's address during redirects.
             for _ in 0..3 {
                 let before = self.document().await?;
                 let controls = self.controls().await?;
-                let mut result = self
-                    .call(
-                        "Page.captureScreenshot",
-                        json!({
-                            "format":"jpeg","quality":77,"captureBeyondViewport":false
-                        }),
-                    )
-                    .await
-                    .map_err(preview_error)?;
+                // A minimized native Chrome surface may never answer a
+                // capture request. Reconnect without disclosing stale pixels
+                // or surfacing the host window before the viewer confirms.
+                if self.headed
+                    && self.foreground
+                    && self.chrome_minimized().await.map_err(preview_error)?
+                {
+                    self.foreground = false;
+                    self.viewport_revision += 1;
+                }
+                let paused = self.headed && !self.foreground;
+                let jpeg = if paused {
+                    String::new()
+                } else {
+                    let mut result = self
+                        .call(
+                            "Page.captureScreenshot",
+                            json!({"format":"jpeg","quality":77,"captureBeyondViewport":false}),
+                        )
+                        .await
+                        .map_err(preview_error)?;
+                    let Value::String(jpeg) = result["data"].take() else {
+                        return Err(OFFLINE.into());
+                    };
+                    if jpeg.is_empty() || jpeg.len() > 4_194_304 {
+                        return Err(OFFLINE.into());
+                    }
+                    jpeg
+                };
                 if before != self.document().await? {
                     continue;
                 }
-                let Value::String(jpeg) = result["data"].take() else {
-                    return Err(OFFLINE.into());
-                };
-                if jpeg.is_empty() || jpeg.len() > 4_194_304 {
-                    return Err(OFFLINE.into());
-                }
                 return Ok(BrowserFrame {
                     jpeg,
-                    document_id: before.0,
+                    paused,
+                    document_id: self.view_id(&before.0),
+                    page_id: before.0,
                     origin: before.1,
                     url: before.2,
                     engine: if self.session_id.is_empty() {
@@ -527,11 +660,17 @@ impl BrowserSession {
                         "chrome"
                     },
                     ephemeral: cfg!(target_os = "linux") || self.session_id.is_empty(),
-                    clipboard_enabled: true,
+                    clipboard_enabled: !paused,
                     controls,
-                    width: WIDTH,
-                    height: HEIGHT,
-                });
+                    width: self.width,
+                    height: self.height,
+                    browser_version: self.version.clone(),
+                    foreground: self.can_present.then_some(self.foreground),
+                    resizable: !paused,
+                    stream_enabled: true,
+                    frame_id: String::new(),
+                }
+                .identify());
             }
             Err(failure("document_changed"))
         })
@@ -541,11 +680,11 @@ impl BrowserSession {
 }
 
 impl BrowserInput {
-    fn commands(self) -> Result<Vec<(&'static str, Value)>, String> {
+    fn commands(self, width: u32, height: u32) -> Result<Vec<(&'static str, Value)>, String> {
         let mouse = "Input.dispatchMouseEvent";
         let key_event = "Input.dispatchKeyEvent";
         let commands = match self {
-            Self::Click { x, y } if x < WIDTH && y < HEIGHT => ["mousePressed", "mouseReleased"]
+            Self::Click { x, y } if x < width && y < height => ["mousePressed", "mouseReleased"]
                 .into_iter()
                 .map(|kind| {
                     (
@@ -559,7 +698,7 @@ impl BrowserInput {
                 y,
                 delta_x,
                 delta_y,
-            } if x < WIDTH && y < HEIGHT && delta_x.is_finite() && delta_y.is_finite() => vec![(
+            } if x < width && y < height && delta_x.is_finite() && delta_y.is_finite() => vec![(
                 mouse,
                 json!({"type":"mouseWheel", "x":x,"y":y,"deltaX":delta_x.clamp(-4000.,4000.),"deltaY":delta_y.clamp(-4000.,4000.)}),
             )],
@@ -637,13 +776,13 @@ mod tests {
             json!({"kind":"Runtime.evaluate","expression":"1"}),
         ] {
             if let Ok(event) = serde_json::from_value::<BrowserInput>(input) {
-                assert!(event.commands().is_err());
+                assert!(event.commands(WIDTH, HEIGHT).is_err());
             }
         }
         let wheel: BrowserInput =
             serde_json::from_value(json!({"kind":"scroll","x":0,"y":0,"deltaX":0,"deltaY":250}))
                 .unwrap();
-        let (method, params) = wheel.commands().unwrap().pop().unwrap();
+        let (method, params) = wheel.commands(WIDTH, HEIGHT).unwrap().pop().unwrap();
         assert_eq!(method, "Input.dispatchMouseEvent");
         assert_eq!(params["deltaY"], 250.);
     }
@@ -663,6 +802,8 @@ mod tests {
         tokio::time::advance(INACTIVE).await;
         assert!(manager.renew("alpha", "original").await.is_err());
         assert!(!manager.in_use(None).await);
+        manager.finish("alpha", "original", true).await;
+        assert!(manager.manual.lock().await.is_none());
     }
 
     // Exercise the public tool path, including executable discovery, without a
@@ -744,7 +885,7 @@ mod tests {
             let mut slot = broker.browser.existing(id).await.unwrap();
             let session = slot.session.as_mut().unwrap();
             session
-                .evaluate_for_document(doc, expression)
+                .evaluate_for_document(&frame.page_id, expression)
                 .await
                 .unwrap()
         };
@@ -1018,6 +1159,124 @@ mod tests {
         broker.browser_release(id, &lease).await;
     }
 
+    async fn check_presentation(broker: &ToolBroker, id: &str) {
+        use BrowserInput::*;
+        let BrowserTakeover { lease, frame } = broker.browser_take_over(id).await.unwrap();
+        assert!(frame.resizable && frame.stream_enabled);
+        if frame.engine == "chrome" {
+            assert!(frame.browser_version.is_some());
+        }
+        let small = control(
+            broker,
+            id,
+            &lease,
+            &frame,
+            Resize {
+                width: 392,
+                height: 810,
+            },
+        )
+        .await;
+        assert_eq!((small.width, small.height), (392, 810));
+        assert_eq!(frame.page_id, small.page_id);
+        assert_ne!(frame.document_id, small.document_id);
+        for (doc, input, reason) in [
+            (
+                &frame.document_id,
+                Click { x: 20, y: 20 },
+                "document_changed",
+            ),
+            (
+                &small.document_id,
+                Click { x: 392, y: 20 },
+                "invalid_request",
+            ),
+            (
+                &small.document_id,
+                Resize {
+                    width: 0,
+                    height: 800,
+                },
+                "invalid_request",
+            ),
+            (
+                &small.document_id,
+                Resize {
+                    width: 2561,
+                    height: 240,
+                },
+                "invalid_request",
+            ),
+        ] {
+            assert_eq!(
+                broker
+                    .browser_input(id, &lease, doc, input)
+                    .await
+                    .unwrap_err(),
+                failure(reason)
+            );
+        }
+        {
+            let mut slot = broker.browser.existing(id).await.unwrap();
+            let session = slot.session.as_mut().unwrap();
+            assert_eq!(
+                session.evaluate("[innerWidth,innerHeight]").await.unwrap(),
+                json!([392, 810])
+            );
+        }
+        let mut current = small;
+        if current.foreground == Some(false)
+            && (cfg!(target_os = "macos") || std::env::var_os("SOLAR_TEST_FOREGROUND").is_some())
+        {
+            let shown = control(
+                broker,
+                id,
+                &lease,
+                &current,
+                SetForeground { enabled: true },
+            )
+            .await;
+            assert_eq!(shown.foreground, Some(true));
+            assert_eq!((shown.width, shown.height), (392, 810));
+            if shown.engine == "chrome" {
+                assert_eq!(shown.url, "about:blank");
+                assert_ne!(shown.page_id, current.page_id);
+            } else {
+                assert_eq!(shown.page_id, current.page_id);
+            }
+            {
+                let mut slot = broker.browser.existing(id).await.unwrap();
+                let session = slot.session.as_mut().unwrap();
+                timeout(Duration::from_secs(5), async {
+                    while session.evaluate("document.visibilityState").await.unwrap() != "visible" {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .expect("the foreground tab did not become visible");
+            }
+            let again = control(broker, id, &lease, &shown, SetForeground { enabled: false }).await;
+            assert_eq!(again.foreground, Some(false));
+            assert_eq!(again.page_id, current.page_id);
+            current = again;
+        }
+        let restored = control(
+            broker,
+            id,
+            &lease,
+            &current,
+            Resize {
+                width: WIDTH,
+                height: HEIGHT,
+            },
+        )
+        .await;
+        assert_ne!(restored.document_id, frame.document_id);
+        let fingerprint = restored.frame_id.clone();
+        assert!(restored.changed_since(Some(&fingerprint)).is_none());
+        broker.browser_release(id, &lease).await;
+    }
+
     async fn exercise_chrome(access: LocalAccess) {
         let root = tempfile::tempdir().unwrap();
         let data_directory = root.path().join("sprite");
@@ -1082,6 +1341,7 @@ mod tests {
         assert!(broker.browser_take_over(id).await.is_err());
         check_controls(&broker, &ctx, &origin).await;
         super::super::clipboard::exercise_clipboard(&broker, &ctx, &origin).await;
+        check_presentation(&broker, id).await;
         // Exercise the decision boundary against a real document without
         // installing trust roots or disabling HTTPS validation in the fixture.
         for allow in [true, false] {

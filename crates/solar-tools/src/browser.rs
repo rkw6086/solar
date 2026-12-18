@@ -84,6 +84,7 @@ use failure::{failure, navigation_failure};
 mod clipboard;
 pub use clipboard::{ClipboardItem, clipboard_mime, validate_clipboard};
 mod navigation;
+mod presentation;
 use navigation::ChromeTabs;
 mod takeover;
 pub use takeover::{BrowserFrame, BrowserInput, BrowserTakeover};
@@ -94,6 +95,10 @@ type SessionSlot = Arc<Mutex<Slot>>;
 #[derive(Default)]
 struct Slot {
     session: Option<BrowserSession>,
+    // Chrome cannot switch headless mode in a running process. Keep its two
+    // private profiles independent and never replay a URL or copy cookies.
+    alternate: Option<BrowserSession>,
+    context: Option<ToolContext>,
     reservation: std::sync::Weak<()>,
 }
 
@@ -208,12 +213,12 @@ impl BrowserManager {
             profile_directory(context)?
         };
         if slot.session.as_mut().is_some_and(|session| {
-            session.directory != directory
+            (!session.headed && session.directory != directory)
                 || session.scope != scope
                 || session.generation != generation
                 || !matches!(session._child.try_wait(), Ok(None))
         }) {
-            slot.session = None;
+            *slot = Slot::default();
         }
         if slot.session.is_none() {
             if !may_open {
@@ -223,10 +228,15 @@ impl BrowserManager {
                 _ = context.cancellation.cancelled() => return Err("Browser tool cancelled".into()),
                 session = BrowserSession::launch(&directory, context, scope, generation) => session?,
             };
+            slot.context = Some(ToolContext {
+                progress: None,
+                cancellation: Default::default(),
+                ..context.clone()
+            });
             slot.session = Some(session);
         }
         if generation != self.generation.load(Ordering::SeqCst) {
-            slot.session = None;
+            *slot = Slot::default();
             return Err(
                 "Workspace access changed while the browser was starting; retry the tool".into(),
             );
@@ -257,7 +267,7 @@ impl BrowserManager {
             result = session.execute_tool(name, args) => result,
         };
         if context.cancellation.is_cancelled() {
-            slot.session = None;
+            *slot = Slot::default();
         }
         result
     }
@@ -310,12 +320,18 @@ impl BrowserSession {
                 Ok(ToolOutput::json(value))
             }
             "browser_screenshot" => {
-                let response = self
-                    .call(
-                        "Page.captureScreenshot",
-                        json!({"format":"png","captureBeyondViewport":false}),
-                    )
-                    .await?;
+                let minimized = self.headed && !self.foreground;
+                let capture = self.call(
+                    "Page.captureScreenshot",
+                    json!({"format":"png","captureBeyondViewport":false}),
+                );
+                let response = if minimized {
+                    tokio::time::timeout(Duration::from_secs(3), capture)
+                        .await
+                        .map_err(|_| failure("window_minimized"))??
+                } else {
+                    capture.await?
+                };
                 let data = response
                     .get("data")
                     .and_then(Value::as_str)
@@ -497,6 +513,13 @@ fn prepare_browser_preferences(
 }
 
 struct BrowserSession {
+    width: u32,
+    height: u32,
+    viewport_revision: u64,
+    headed: bool,
+    foreground: bool,
+    can_present: bool,
+    version: Option<String>,
     directory: PathBuf,
     scope: String,
     generation: u64,
@@ -565,7 +588,7 @@ impl BrowserSession {
             return Self::launch_protected(directory, scope, generation);
         }
         let executable = browser_executable()?;
-        Self::launch_executable(directory, context, scope, generation, &executable).await
+        Self::launch_executable(directory, context, scope, generation, &executable, false).await
     }
 
     // Chromium cannot initialize its own sandbox under sandbox-exec on
@@ -591,6 +614,13 @@ impl BrowserSession {
         let (child, socket) = pipe::BrowserPipe::webkit(command)
             .map_err(|_| "Could not start Solar's protected web view.")?;
         Ok(Self {
+            width: WIDTH,
+            height: HEIGHT,
+            viewport_revision: 0,
+            headed: false,
+            foreground: false,
+            can_present: true,
+            version: None,
             directory: directory.to_owned(),
             scope,
             generation,
@@ -613,6 +643,7 @@ impl BrowserSession {
         scope: String,
         generation: u64,
         executable: &Path,
+        headed: bool,
     ) -> Result<Self, String> {
         if protected_webkit(context) {
             return Err("Chrome cannot run inside this protected workspace.".into());
@@ -632,6 +663,7 @@ impl BrowserSession {
         arguments.extend(
             browser_flags(cfg!(target_os = "macos"))
                 .into_iter()
+                .filter(|flag| !headed || *flag != "--headless=new")
                 .map(OsString::from),
         );
         let mut command = crate::shell_scope::browser_command(
@@ -641,6 +673,19 @@ impl BrowserSession {
             &[directory.to_owned()],
         )?;
         configure_browser_environment(&mut command, context)?;
+        #[cfg(target_os = "linux")]
+        if headed {
+            for key in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XAUTHORITY",
+                "XDG_RUNTIME_DIR",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
         command
             .current_dir(&context.workspace)
             .stdin(Stdio::null())
@@ -699,6 +744,13 @@ impl BrowserSession {
             socket
         };
         let mut browser = Self {
+            width: WIDTH,
+            height: HEIGHT,
+            viewport_revision: 0,
+            headed,
+            foreground: false,
+            can_present: presentation::desktop_available(context),
+            version: None,
             directory: directory.to_owned(),
             scope,
             generation,
@@ -715,15 +767,14 @@ impl BrowserSession {
         };
         // On Unix the private pipes exist before Chrome has initialized.
         // Wait for a successful CDP round trip before creating a tab.
-        #[cfg(unix)]
-        if !matches!(
-            tokio::time::timeout(
-                Duration::from_secs(10),
-                browser.call("Browser.getVersion", json!({})),
-            )
-            .await,
-            Ok(Ok(_))
-        ) {
+        if let Ok(Ok(info)) = tokio::time::timeout(
+            Duration::from_secs(10),
+            browser.call("Browser.getVersion", json!({})),
+        )
+        .await
+        {
+            browser.version = presentation::version(&info["product"]);
+        } else {
             if let Ok(Ok(status)) =
                 tokio::time::timeout(Duration::from_millis(150), browser._child.wait()).await
             {
@@ -1189,10 +1240,16 @@ mod tests {
         let private = root.path().join("unshared.txt");
         std::fs::write(&private, "UNSHARED-CONTENT-MUST-NOT-APPEAR").unwrap();
         assert!(!browser_flags(cfg!(target_os = "macos")).contains(&"--no-sandbox"));
-        let mut browser =
-            BrowserSession::launch_executable(&profile, &orbit, scope, 0, Path::new(&executable))
-                .await
-                .unwrap();
+        let mut browser = BrowserSession::launch_executable(
+            &profile,
+            &orbit,
+            scope,
+            0,
+            Path::new(&executable),
+            false,
+        )
+        .await
+        .unwrap();
         browser
             .call(
                 "Page.navigate",
@@ -1288,10 +1345,16 @@ mod tests {
         orbit.denied_roots.push(outside.clone());
         let profile = profile_directory(&orbit).unwrap();
         let scope = crate::shell_scope::fingerprint(&orbit).unwrap();
-        let mut browser =
-            BrowserSession::launch_executable(&profile, &orbit, scope, 0, Path::new(&executable))
-                .await
-                .unwrap();
+        let mut browser = BrowserSession::launch_executable(
+            &profile,
+            &orbit,
+            scope,
+            0,
+            Path::new(&executable),
+            false,
+        )
+        .await
+        .unwrap();
         #[cfg(unix)]
         assert!(!profile.join("DevToolsActivePort").exists());
         let targets = browser.call("Target.getTargets", json!({})).await.unwrap();

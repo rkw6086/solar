@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { gesture } from "./browser-gesture";
+import { browserViewer } from "./browser-viewer";
 import { emptyBootstrap, type Bootstrap } from "../../src/types";
 import "../../src/styles.css";
 
@@ -43,17 +44,44 @@ async function check() {
   const resolutions: { id: string; allow: boolean }[] = [];
   let active = 0, overlap = false, invalidRoute = false, released = 0, opened = 0, frames = 0, nextId = 0;
   let delayOpen = false, rejectNext = false;
+  let adaptive = false, minimized = false, unchanged = 0;
+  function currentFrame() {
+    if (minimized) return { ...frame, engine: "chrome", foreground: false, paused: true, jpeg: "" };
+    return adaptive ? { ...frame, streamEnabled: true, frameId: frame.documentId, pageId: "webkit-login",
+      resizable: true, engine: "webkit" } : frame;
+  }
+  const handlers = new Map<number, (event: unknown) => void>();
+  let closeRequested = 0, completing = false, destroyed = 0;
+  const viewer = browserViewer({
+    open(options) {
+      if (options.kind !== "browser" || options.spriteId !== orbit.id || options.hostId
+        || options.approvalId !== (opened < 2 ? approval.id : undefined)) invalidRoute = true;
+    },
+    async done(options) {
+      if (active || !released || released !== opened || !options.approvalId) invalidRoute = true;
+      completing = true;
+      await pause(20);
+      resolutions.push({ id: options.approvalId!, allow: true });
+      completing = false;
+    },
+    destroy() {
+      if (active || completing || opened !== released) invalidRoute = true;
+      destroyed++;
+    },
+  });
   Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, __TAURI_INTERNALS__: {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
-    transformCallback() { return ++nextId; }, unregisterCallback() {},
+    transformCallback(callback: (event: unknown) => void) { handlers.set(++nextId, callback); return nextId; },
+    unregisterCallback(id: number) { handlers.delete(id); },
     async invoke(command: string, args: Record<string, any> = {}) {
-      if (command === "plugin:event|listen") return args.handler;
+      if (viewer.handles(command)) return viewer.invoke(command, args);
+      if (command === "plugin:event|listen") {
+        if (args.event === "tauri://close-requested") closeRequested = args.handler;
+        return args.handler;
+      }
       if (command === "get_messages") return [];
       if (command === "relay_remote_history") return { conversationId: conversation.id, messages: [], tasks: [task], approvals: [approval] };
-      if (command === "resolve_approval") {
-        if (active || !released || released !== opened) invalidRoute = true;
-        resolutions.push(args as typeof resolutions[number]);
-      }
+      if (command === "resolve_approval") invalidRoute = true;
       if (command.startsWith("browser_clipboard_")) {
         if (args.lease !== "lease-" + opened) invalidRoute = true;
         if (command === "browser_clipboard_read") {
@@ -72,15 +100,29 @@ async function check() {
           if (command === "browser_take_over") {
             opened++;
             if (delayOpen) await pause(110);
-            return { lease: "lease-" + opened, frame };
+            return { lease: "lease-" + opened, frame: currentFrame() };
           }
           if (command === "browser_input") {
             if (args.documentId !== frame.documentId || !args.event) invalidRoute = true;
             events.push(args.event);
             if (rejectNext) throw new Error("Do not show sensitive input.");
             if (args.event.kind === "copy") return { items: selected };
+            if (args.event.kind === "resize") {
+              frame.width = args.event.width;
+              frame.height = args.event.height;
+              frame.documentId = frame.width + "x" + frame.height;
+            }
+            if (args.event.kind === "setForeground") {
+              Object.assign(frame, { foreground: args.event.enabled });
+              frame.documentId += "-presented";
+            }
           }
-          if (command === "browser_frame") { frames++; return frame; }
+          if (command === "browser_frame") {
+            frames++;
+            if (!adaptive && args.previous) invalidRoute = true;
+            if (adaptive && args.previous === frame.documentId) { unchanged++; return null; }
+            return currentFrame();
+          }
           if (command === "browser_release") released++;
         } finally { active--; }
       }
@@ -106,6 +148,9 @@ async function check() {
   click("Take over");
   await visible();
   const canvas = view()!;
+  const panel = document.querySelector<HTMLElement>(".browser-window .browser-panel");
+  expect(panel?.clientWidth === innerWidth && panel.clientHeight === innerHeight && !document.querySelector(".browser-backdrop"),
+    "The desktop viewer did not fill its native window");
   const box = canvas.getBoundingClientRect();
   expect(box.width > 0 && box.height > 0 && Math.abs(box.width / box.height - 16 / 9) < 0.02,
     "Scaled page did not preserve its aspect ratio");
@@ -169,10 +214,61 @@ async function check() {
   delayOpen = true;
   click("Open Halo’s browser");
   await until(() => opened === 4, "Delayed takeover never started");
-  click("Close browser view");
-  await until(() => released === 4, "A late lease was left open");
+  handlers.get(closeRequested)?.({ event: "tauri://close-requested", id: closeRequested, payload: null });
+  await until(() => released === 4 && destroyed === 4, "OS dismissal did not release a late lease");
   expect(!document.querySelector(".browser-panel") && resolutions.length === 1 && !invalidRoute && !overlap,
     "Stale takeover, incorrect target or overlapping requests");
+
+  delayOpen = rejectNext = false;
+  adaptive = true;
+  Object.assign(frame, { foreground: false });
+  click("Open Halo’s browser");
+  await visible();
+  await until(() => events.at(-1)?.kind === "resize" && Math.abs(view()!.clientWidth - innerWidth) <= 1 && unchanged >= 2,
+    "Adaptive desktop viewer did not fit or detect idle frames");
+  const resizePanel = document.querySelector<HTMLElement>(".browser-window")!;
+  resizePanel.style.width = "3200px";
+  resizePanel.style.height = "2200px";
+  await until(() => view()!.width === 2560 || view()!.height === 1600, "Large display did not respect the frame budget");
+  expect(view()!.width <= 2560 && view()!.height <= 1600 && Math.abs(view()!.clientWidth - 3200) <= 2,
+    "The bounded stream was distorted or left margins on a large display");
+  resizePanel.style.width = "618px";
+  resizePanel.style.height = "560px";
+  await until(() => view()!.width === 618 && view()!.height === view()!.parentElement!.clientHeight,
+    "Desktop resizing failed to account for the toolbar");
+  click("Expand page");
+  view()!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ctrlKey: true, key: "l", cancelable: true }));
+  await until(() => document.activeElement === document.querySelector(".browser-address input"),
+    "The address shortcut did not restore hidden controls");
+  click("Show window");
+  expect(document.querySelector('[role="alertdialog"]')?.textContent?.includes("WebKit will show the current tab"),
+    "WebKit users were told their page would switch");
+  await gesture(button("Show browser")!);
+  await until(() => button("Hide window") && !button("Hide window")!.disabled, "The local foreground toggle did not update");
+  expect(document.querySelector(".browser-origin")?.textContent === "https://example.test", "WebKit lost its page");
+  hide(true);
+  const paused = frames;
+  await pause(400);
+  expect(!view() && frames === paused, "An adaptive viewer continued streaming in the background");
+  hide(false);
+  await visible();
+  click("Hand back");
+  await until(() => destroyed === 5, "Hand back failed to close a standalone window");
+  expect(!invalidRoute && !overlap && released === 5, "Window closed before release or overlapped a frame with input");
+
+  minimized = true;
+  const beforePause = events.length;
+  click("Open Halo’s browser");
+  await until(() => button("Use background tabs"), "Minimized local window could not recover");
+  const tiny = document.querySelector<HTMLElement>(".browser-window")!;
+  tiny.style.width = "360px";
+  tiny.style.height = "320px";
+  const notice = document.querySelector<HTMLElement>(".browser-paused")!;
+  expect(button("Show window") && !view() && notice.scrollWidth <= notice.clientWidth && notice.scrollHeight <= notice.clientHeight,
+    "The minimized window notice was clipped on a small desktop");
+  click("Hand back");
+  await until(() => destroyed === 6, "Minimized viewer could not hand back the browser");
+  expect(!invalidRoute && events.length === beforePause && released === 6, "Handback changed the minimized window");
 
   render(true, true);
   expect(button("Open in Solar") && !button("Take over") && !button("Allow once") && !button("Open Halo’s browser"),

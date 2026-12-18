@@ -150,7 +150,7 @@ fn encode_frame(frame: BrowserFrame) -> Result<Value, String> {
     // Keep space for encryption, Base64, request ID and frame metadata.
     if frame["jpeg"]
         .as_str()
-        .is_none_or(|s| s.is_empty() || s.len() > 4_194_304)
+        .is_none_or(|s| s.is_empty() != (frame["paused"] == true) || s.len() > 4_194_304)
         || serde_json::to_vec(&frame).map_or(true, |bytes| bytes.len() > MAX_ENVELOPE_BYTES / 2)
     {
         return Err("The preview is too large for this Relay. Reopen the page on the host.".into());
@@ -267,6 +267,7 @@ impl Engine {
         }
 
         let releasing = matches!(action, BrowserAction::Release { .. });
+        let mut previous_frame = None;
         let (external, input) = match action {
             BrowserAction::Input {
                 lease,
@@ -278,7 +279,11 @@ impl Engine {
                     .map_err(|_| "Invalid browser input.")?;
                 (lease, Some((sequence, document_id, event)))
             }
-            BrowserAction::Frame { lease } | BrowserAction::Release { lease } => (lease, None),
+            BrowserAction::Frame { lease, previous } => {
+                previous_frame = previous;
+                (lease, None)
+            }
+            BrowserAction::Release { lease } => (lease, None),
             BrowserAction::Open { .. } => unreachable!(),
         };
         let (broker, cancel) = self.browser_authorized(peer, legacy, |state| {
@@ -319,7 +324,10 @@ impl Engine {
                     self.tools.browser_input(sprite, &broker, &document, event).await.map_err(safe_error)
                 } else {
                     let frame = self.tools.browser_frame(sprite, &broker).await.map_err(safe_error)?;
-                    encode_frame(frame)
+                    match frame.changed_since(previous_frame.as_deref()) {
+                        Some(frame) => encode_frame(frame),
+                        None => Ok(Value::Null),
+                    }
                 }
             } => result
         };

@@ -30,7 +30,7 @@ import { knownRecoveryIds } from "./RunRecovery";
 import { OrbitSettingsPanel } from "./OrbitSettingsPanel";
 import { ToolApprovalDetails } from "./ToolActivityPanel";
 import { ChatAttachments } from "./ChatAttachments";
-import { BrowserTakeover } from "./BrowserTakeover";
+import { openViewer } from "./ViewerWindow";
 import { TerminalButton } from "./TerminalButton";
 import { ThreadTasks } from "./ThreadTasks";
 import { DiffLineCounts } from "./DiffLineCounts";
@@ -109,7 +109,6 @@ export function Chat({
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [browser, setBrowser] = useState<{ spriteId: string; approvalId?: string }>();
   const { messages, keys, noticeTaskIds, latestUserMessageId, loaded } = useConversationMessages(conversation.id, setError);
   const { pane: messagePane, content: messageContent, following, paneProps } = useChatScroll(conversation.id);
   const headerDrag = useRef<{ x: number; y: number } | null>(null);
@@ -155,7 +154,12 @@ export function Chat({
   useThreadActivity(compact ? data : undefined);
   useThreadRead({ spriteId: conversation.leadSpriteId, conversationId: loaded ? conversation.id : undefined,
     messages, tasks: data.tasks, approvals, pane: messagePane });
-  const browserSprite = browser && data.orbits.find(item => item.id === browser.spriteId);
+  function openBrowser(spriteId: string, approvalId?: string) {
+    const sprite = data.orbits.find(item => item.id === spriteId);
+    if (!sprite) return;
+    void openViewer({ kind: "browser", name: sprite.name, spriteId, approvalId })
+      .catch(failure => setError(errorText(failure)));
+  }
   const handoff = (spriteId: string) => approvals.find(item => item.tool === "browser_handoff" && item.spriteId === spriteId);
   const sharing = data.sharingConversationId === conversation.id;
   const sharingSpriteId = sharing
@@ -400,10 +404,6 @@ export function Chat({
         void addFiles([...event.dataTransfer.files]);
       }}>
       {draggingFiles && <div className="chat-drop-overlay"><Paperclip size={30} /><strong>Drop files into this chat</strong><span>Images, PDFs, text, and code files</span></div>}
-      {browser && browserSprite && (!browser.approvalId || approvals.some(item => item.id === browser.approvalId)) &&
-        <BrowserTakeover key={browser.spriteId} spriteId={browser.spriteId} name={browserSprite.name}
-          onClose={() => setBrowser(undefined)}
-          onDone={browser.approvalId ? () => void action("resolve_approval", { id: browser.approvalId, allow: true }) : undefined} />}
       <header className={`chat-header ${compact ? "chat-drag-handle" : ""}`}
         onPointerDown={(event) => {
           if (!compact || !native || event.button !== 0 || (event.target as HTMLElement).closest("button,a,input,textarea,select")) return;
@@ -453,7 +453,7 @@ export function Chat({
         )}
         {native && !compact && !teamChat && orbit && <button type="button" className="icon-button browser-view-button"
           title={`Open ${orbit.name}’s browser`} aria-label={`Open ${orbit.name}’s browser`} aria-haspopup="dialog"
-          onClick={() => setBrowser({ spriteId: orbit.id, approvalId: handoff(orbit.id)?.id })}>
+          onClick={() => openBrowser(orbit.id, handoff(orbit.id)?.id)}>
           <Globe size={17} />
         </button>}
         {localTerminal && <TerminalButton key={orbit.id} spriteId={orbit.id} name={orbit.name} />}
@@ -586,7 +586,7 @@ export function Chat({
                 <button type="button" className="button button-primary" onClick={onExpand}>Open in Solar</button>}
               {approval.tool === "browser_handoff" && !compact && (
                 <button type="button" className="button button-primary" aria-haspopup="dialog"
-                  onClick={() => setBrowser({ spriteId: approval.spriteId, approvalId: approval.id })}>
+                  onClick={() => openBrowser(approval.spriteId, approval.id)}>
                   <Globe size={15} /> Take over
                 </button>
               )}

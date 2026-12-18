@@ -31,13 +31,15 @@ export function connectTerminal({ hostId, spriteId, directory }: {
   let sequence = 1;
   let busy = false;
   let stopped = false;
+  let inFlight: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   let delay = 120;
   let poll: ReturnType<typeof setTimeout>;
   let expiry: ReturnType<typeof setTimeout>;
 
   function closeHost() {
     if (!sessionId) return;
-    void request({ kind: "close", sessionId }).catch(() => {});
+    closing = request({ kind: "close", sessionId }).then(() => {}, () => {});
     sessionId = "";
   }
   function stop(reason?: TerminalStatus) {
@@ -56,7 +58,7 @@ export function connectTerminal({ hostId, spriteId, directory }: {
   function schedule(ms: number) {
     if (stopped || busy) return;
     clearTimeout(poll);
-    poll = setTimeout(exchange, ms);
+    poll = setTimeout(() => { inFlight = exchange(); }, ms);
   }
 
   async function exchange() {
@@ -121,6 +123,12 @@ export function connectTerminal({ hostId, spriteId, directory }: {
       if (queued === bytes.length) schedule(12);
     },
     resize: () => schedule(70),
-    close: () => stop(),
+    async close() {
+      stop();
+      // An in-flight open may be the only way to learn which shell to close.
+      // Keep the viewer alive through its reply and the single close request.
+      await inFlight;
+      await closing;
+    },
   };
 }

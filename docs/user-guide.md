@@ -111,6 +111,8 @@ For a **Docker** Sprite, use the settings icon in its chat on any paired phone o
 
 In the main window on macOS or Linux, open a Sprite’s direct chat and select the **Terminal** icon. Pick **Sprite workspace** (the default) to keep new files with the Sprite, or **My home** to start in the host user’s home directory. Select **Open terminal**. Both choices use the same host login shell, home folder, and CLI settings. The choice affects the starting directory only. Team chats and Docker Sprites do not host terminals.
 
+On desktop the terminal opens in its own window. Move it alongside chat or onto another display. Resizing the window updates the shell’s rows and columns. Opening Terminal again for the same Sprite brings the existing session forward. Close the window to end that shell before choosing another starting folder.
+
 To connect from another desktop or phone, update both devices, pair them to the same Relay, and follow these steps.
 
 1. On the host computer, open the Sprite’s settings and find **Relay sharing**. Share the Sprite with the intended Relay.
@@ -294,12 +296,25 @@ Tool cards explain what is happening. Shell cards show the command, working fold
 
 Open the **globe** in a Sprite’s direct chat. You can start with a blank tab or take over the page the Sprite was using. Solar uses a dedicated browser for each desktop Sprite. Your personal Chrome windows, profile picker and extensions stay separate.
 
+The desktop viewer opens in its own resizable window. You can keep chat and a terminal open beside it. On phones use **Expand page** to hide the controls and **Show browser controls** to restore them. The page adapts to the viewer when you resize the window or rotate the phone. Use **Zoom in** to examine a fixed layout and **Fit page** to resume automatic sizing.
+
 1. Enter a site in the address bar and press Enter. Solar assumes HTTPS unless you specify HTTP. Use **Back**, **Forward**, **Reload** and **+** to navigate. The address bar omits query strings and fragments after loading. Use Reload to refresh the exact page.
 2. Open the profile menu to switch accounts. Each Sprite has a **Default** profile. Add up to three temporary profiles with separate cookies and up to twelve tabs each. Switching back restores that profile’s tabs. Removing a profile closes its tabs and discards its sign-ins. All temporary profiles disappear when the Sprite’s browser stops.
 3. To sign in, use the page directly. If the Sprite asks for help, select **Take over**. Stop screen sharing first. During manual control, Solar pauses the Sprite’s browser tools and blocks built-in screen capture and desktop control. Keep passwords and verification codes out of chat.
 4. Choose **Done and resume** for a requested handoff, or **Hand back** if you opened the browser yourself. The Sprite can read and interact with the selected tab and signed-in account afterward. Return to the intended profile and page before handing back. Closing a requested handoff without confirming leaves the request pending. Select **Decline** to refuse it.
 
 On the host, open **Sprite settings → Relay sharing**, share the Sprite with a trusted Relay, then choose **Enable browser… → Allow browser access**. This gives every paired user device on that Relay access to the Sprite’s browser, including signed-in pages in all profiles. Use the globe in the remote direct chat on a phone or desktop. Both apps need browser sharing support and the host must stay awake and online. Only one person can control a host browser at a time. Choose **Disable browser** on the host to revoke access. Browser and terminal permissions are independent. Docker workers and widgets have no interactive browser control.
+
+#### Show a window on the host
+
+If a sign-in page asks you to refresh or requires an active tab, select **Show on host** (**Show window** for a local Sprite), then confirm **Show browser**. Anyone at the host computer can see and interact with the window. Use it only when the host desktop is private. The site still uses the host’s network, DNS and VPN. The viewer shows the selected page. System dialogs and other desktop windows stay on the host.
+
+- **Chrome or Chromium** opens a separate foreground profile for that Sprite. It starts blank the first time. Enter the site address there. **Hide on host** returns to the original background tabs. Solar keeps sign-ins in their respective profiles.
+- **Protected WebKit on Mac** brings the current page forward. Reload if necessary. **Hide on host** hides the window while preserving the page. Closing the shared WebKit window on the Mac ends its private session.
+
+To let the Sprite continue on the visible page, choose **Hand back** or **Done and resume** while that page is selected. Solar hides or minimizes the host window. On reconnect, choose **Show on host** to resume a minimized Chrome session, or **Use background tabs** to return to the other profile. A foreground window requires a graphical desktop on the host. Work policies, hardware keys and native sign-in prompts may still require someone there.
+
+#### Clipboard and pointer
 
 While you control the page, the pointer follows common page cursors. Drag across text and choose **Copy**, or right-click or long-press an image, direct video, audio clip or link to copy it. Click the destination field and choose **Paste**. With the preview focused, you can also use ⌘C and ⌘V on a Mac or Ctrl+C and Ctrl+V elsewhere. **Files** lets you choose attachments for a site that accepts them.
 

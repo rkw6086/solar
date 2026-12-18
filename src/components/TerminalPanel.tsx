@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { LockKeyhole, Terminal as TerminalIcon, X } from "lucide-react";
 import { useDialogFocus } from "./useDialogFocus";
+import { useViewerClose } from "./useViewerClose";
 import { connectTerminal, type TerminalDirectory, type TerminalStatus } from "./terminalSession";
 import "@xterm/xterm/css/xterm.css";
 import "./terminalPanel.css";
@@ -51,16 +52,29 @@ function listenForInput(terminal: Terminal, send: (text: string) => void) {
   }, true);
 }
 
-export default function TerminalPanel({ name, location, hostId, spriteId, mobile, directory, onClose }: {
-  name: string; location: string; hostId?: string; spriteId: string; mobile: boolean;
+export default function TerminalPanel({ name, location, hostId, spriteId, mobile = false, standalone, directory, onClose }: {
+  name: string; location: string; hostId?: string; spriteId: string; mobile?: boolean; standalone?: boolean;
   directory: TerminalDirectory; onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const mount = useRef<HTMLDivElement>(null);
   const sendKey = useRef<(key: string) => void>(() => {});
+  const session = useRef<ReturnType<typeof connectTerminal> | null>(null);
+  const closing = useRef(false);
+  const [finishing, setFinishing] = useState(false);
   const [status, setStatus] = useState<TerminalStatus>("connecting");
   const [warning, setWarning] = useState("");
-  useDialogFocus(panel, onClose);
+
+  async function dismiss() {
+    if (closing.current) return;
+    if (!standalone) return onClose();
+    closing.current = true;
+    setFinishing(true);
+    await session.current?.close();
+    onClose();
+  }
+  useDialogFocus(panel, standalone ? undefined : dismiss);
+  useViewerClose(standalone, dismiss);
 
   useEffect(() => {
     const element = mount.current!;
@@ -93,6 +107,7 @@ export default function TerminalPanel({ name, location, hostId, spriteId, mobile
       },
       warning: setWarning,
     });
+    session.current = connection;
     listenForInput(terminal, connection.send);
     sendKey.current = key => { connection.send(key); terminal.focus(); };
     const observer = new ResizeObserver(() => {
@@ -102,32 +117,34 @@ export default function TerminalPanel({ name, location, hostId, spriteId, mobile
     });
     observer.observe(element);
     const disconnect = () => {
-      connection.close();
+      void connection.close();
       setStatus(current => current === "live" || current === "connecting" ? "disconnected" : current);
     };
     window.addEventListener("pagehide", disconnect);
     return () => {
       window.removeEventListener("pagehide", disconnect);
       observer.disconnect();
-      connection.close();
+      session.current = null;
+      void connection.close();
       terminal.dispose();
     };
   }, [hostId, spriteId, mobile, directory]);
 
-  return <div className="modal-backdrop terminal-backdrop">
-    <div className="modal terminal-panel" role="dialog" aria-label={hostId ? "Remote terminal" : "Local terminal"} aria-modal="true" ref={panel} tabIndex={-1}>
+  return <div className={standalone ? "terminal-window" : "modal-backdrop terminal-backdrop"}>
+    <div className={standalone ? "terminal-panel" : "modal terminal-panel"} role={standalone ? "main" : "dialog"}
+      aria-label={hostId ? "Remote terminal" : "Local terminal"} aria-modal={standalone ? undefined : true} ref={panel} tabIndex={-1}>
       <header>
         <TerminalIcon size={20} aria-hidden="true" />
         <div>
           <h2>{name} · Terminal</h2>
           <p>{location}</p>
         </div>
-        <button type="button" className="icon-button" aria-label="Close terminal" onClick={onClose}><X size={19} /></button>
+        <button type="button" className="icon-button" aria-label="Close terminal" disabled={finishing} onClick={dismiss}><X size={19} /></button>
       </header>
       <div className="terminal-status" role="status">
         <LockKeyhole size={13} aria-hidden="true" />
-        <span>{statusText[status]}</span>
-        {status === "live" && <span>{hostId ? "Host" : "Local"} shell · Outside chat</span>}
+        <span>{finishing ? "Closing terminal…" : statusText[status]}</span>
+        {!finishing && status === "live" && <span>{hostId ? "Host" : "Local"} shell · Outside chat</span>}
       </div>
       {warning && <div className="terminal-warning" role="alert"><span>{warning}</span>
         <button className="icon-button" type="button" aria-label="Dismiss terminal warning" onClick={() => setWarning("")}>

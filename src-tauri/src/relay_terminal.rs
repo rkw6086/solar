@@ -8,7 +8,10 @@ use tauri::{State, WebviewWindow};
 
 pub(crate) const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
-pub(crate) fn require_desktop(window: &WebviewWindow, engine: &Engine) -> Result<(), String> {
+pub(crate) fn require_desktop(
+    window: &WebviewWindow<impl tauri::Runtime>,
+    engine: &Engine,
+) -> Result<(), String> {
     if window.label() != "main" || engine.headless {
         return Err("Open Solar’s main desktop window to use this feature.".into());
     }
@@ -22,10 +25,12 @@ pub(crate) async fn local_terminal(
     sprite_id: String,
     action: TerminalAction,
 ) -> Result<Value, String> {
-    require_desktop(&window, &engine)?;
-    engine
+    let permit = crate::desktop_viewer::Permit::terminal(&window, None, &sprite_id, &action)?;
+    let reply = engine
         .terminal_action(&sprite_id, Access::Local, action)
-        .await
+        .await?;
+    permit.terminal_reply(&reply)?;
+    Ok(reply)
 }
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]

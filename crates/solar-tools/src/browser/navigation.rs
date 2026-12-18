@@ -1,8 +1,9 @@
 //! Manual controls only. Keep the browser process and CDP target IDs private.
 //! The webview only sees opaque IDs for tabs Solar opened for this Sprite.
-use super::{BrowserSession, HEIGHT, WIDTH, failure, takeover::BrowserInput};
+use super::{BrowserSession, failure, takeover::BrowserInput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{collections::BTreeSet, time::Duration};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -45,6 +46,7 @@ impl ChromeTabs {
     }
 }
 
+#[derive(Clone)]
 struct ChromeTab {
     id: String,
     target: String,
@@ -104,13 +106,139 @@ fn history_id(history: &Value, delta: i64) -> Option<i64> {
     entry["id"].as_i64()
 }
 
+fn metrics(width: u32, height: u32) -> Value {
+    json!({"width":width, "height":height, "deviceScaleFactor":1, "mobile":false})
+}
+
 impl BrowserSession {
+    pub(super) async fn resize_chrome(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.call("Emulation.setDeviceMetricsOverride", metrics(width, height))
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn present_chrome(&mut self, enabled: bool) -> Result<(), String> {
+        if !self.headed {
+            return if enabled {
+                Err(failure("foreground_unavailable"))
+            } else {
+                Ok(())
+            };
+        }
+        if enabled {
+            let profile = self.chrome_tabs.current();
+            let tab = profile
+                .tabs
+                .get(profile.selected)
+                .ok_or_else(|| failure("tab_unavailable"))?
+                .clone();
+            self.focus_chrome(&tab).await
+        } else {
+            self.hide_other_windows(None).await
+        }
+    }
+
+    pub(super) async fn chrome_minimized(&mut self) -> Result<bool, String> {
+        let profile = self.chrome_tabs.current();
+        let tab = profile
+            .tabs
+            .get(profile.selected)
+            .ok_or_else(|| failure("tab_unavailable"))?;
+        let info = self
+            .send_command(
+                "Browser.getWindowForTarget",
+                json!({"targetId":tab.target}),
+                true,
+            )
+            .await?;
+        Ok(info["bounds"]["windowState"] == "minimized")
+    }
+
+    async fn chrome_window(&mut self, target: &str) -> Result<i64, String> {
+        let window = self
+            .send_command(
+                "Browser.getWindowForTarget",
+                json!({"targetId":target}),
+                true,
+            )
+            .await?;
+        window["windowId"]
+            .as_i64()
+            .ok_or_else(|| failure("foreground_unavailable"))
+    }
+
+    async fn window_minimized(&mut self, id: i64, minimize: bool) -> Result<(), String> {
+        // Window managers may acknowledge a request before the animation finishes,
+        // or ignore it entirely. Don't report a window as hidden until confirmed.
+        for attempt in 0..=25 {
+            let info = self
+                .send_command("Browser.getWindowBounds", json!({"windowId":id}), true)
+                .await?;
+            let state = info["bounds"]["windowState"]
+                .as_str()
+                .ok_or_else(|| failure("foreground_unavailable"))?;
+            if (state == "minimized") == minimize {
+                return Ok(());
+            }
+            if attempt == 0 {
+                let state = if minimize { "minimized" } else { "normal" };
+                self.send_command(
+                    "Browser.setWindowBounds",
+                    json!({"windowId":id, "bounds":{"windowState":state}}),
+                    true,
+                )
+                .await?;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        Err(failure("foreground_unavailable"))
+    }
+
+    async fn hide_other_windows(&mut self, keep: Option<i64>) -> Result<(), String> {
+        // Resolve only targets created by this session. Multiple tabs can share
+        // a native window, and the user may have detached one since creation.
+        let targets: Vec<_> = self
+            .chrome_tabs
+            .profiles
+            .iter()
+            .flat_map(|p| p.tabs.iter().map(|t| t.target.clone()))
+            .collect();
+        let mut windows = BTreeSet::new();
+        for target in targets {
+            let id = self.chrome_window(&target).await?;
+            if Some(id) != keep && windows.insert(id) {
+                self.window_minimized(id, true).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn focus_chrome(&mut self, tab: &ChromeTab) -> Result<(), String> {
+        if self.headed {
+            let window = self.chrome_window(&tab.target).await?;
+            self.hide_other_windows(Some(window)).await?;
+            self.window_minimized(window, false).await?;
+        }
+        self.send_command(
+            "Target.activateTarget",
+            json!({"targetId":tab.target}),
+            true,
+        )
+        .await?;
+        if self.headed {
+            self.send_to(&tab.session, "Page.bringToFront", json!({}))
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn new_chrome_tab(&mut self) -> Result<(), String> {
         if self.chrome_tabs.current().tabs.len() >= 12 {
             return Err(failure("tab_limit"));
         }
+        let profile = self.chrome_tabs.current();
         let tab = self
-            .create_chrome_tab(self.chrome_tabs.current().context.clone())
+            .create_chrome_tab(profile.context.clone(), profile.tabs.is_empty())
             .await?;
         self.session_id = tab.session.clone();
         let profile = self.chrome_tabs.current_mut();
@@ -121,7 +249,14 @@ impl BrowserSession {
 
     // Stage the attachment before publishing it. A cancelled or timed-out
     // setup must never route the previous page's input into a partial tab.
-    async fn create_chrome_tab(&mut self, context: Value) -> Result<ChromeTab, String> {
+    async fn create_chrome_tab(
+        &mut self,
+        mut context: Value,
+        first: bool,
+    ) -> Result<ChromeTab, String> {
+        if self.headed && first {
+            context["newWindow"] = json!(true);
+        }
         let target = self
             .send_command("Target.createTarget", context, true)
             .await?;
@@ -154,35 +289,41 @@ impl BrowserSession {
             ("Runtime.enable", json!({})),
             (
                 "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width":WIDTH, "height":HEIGHT, "deviceScaleFactor":1,"mobile":false
-                }),
+                metrics(self.width, self.height),
             ),
         ] {
             self.send_to(session, method, params).await?;
         }
-        Ok(ChromeTab {
+        let tab = ChromeTab {
             id: Uuid::new_v4().to_string(),
             target: target.to_owned(),
             session: session.into(),
-        })
+        };
+        if self.headed && self.foreground {
+            self.focus_chrome(&tab).await?;
+        }
+        Ok(tab)
     }
 
-    async fn activate_chrome_tab(&mut self, index: usize) -> Result<(), String> {
-        let tab = self
-            .chrome_tabs
-            .current()
+    async fn activate_chrome_tab(&mut self, profile: usize, index: usize) -> Result<(), String> {
+        let tab = self.chrome_tabs.profiles[profile]
             .tabs
             .get(index)
-            .ok_or_else(|| failure("tab_unavailable"))?;
-        let session = tab.session.clone();
-        self.send_command(
-            "Target.activateTarget",
-            json!({"targetId":tab.target}),
-            true,
+            .ok_or_else(|| failure("tab_unavailable"))?
+            .clone();
+        // Metrics overrides are per target. The viewer may have resized while
+        // this tab or profile was inactive.
+        self.send_to(
+            &tab.session,
+            "Emulation.setDeviceMetricsOverride",
+            metrics(self.width, self.height),
         )
         .await?;
-        self.session_id = session;
+        if !self.headed || self.foreground {
+            self.focus_chrome(&tab).await?;
+        }
+        self.session_id = tab.session;
+        self.chrome_tabs.active = profile;
         self.chrome_tabs.current_mut().selected = index;
         Ok(())
     }
@@ -239,18 +380,8 @@ impl BrowserSession {
     }
 
     async fn activate_profile(&mut self, index: usize) -> Result<(), String> {
-        let profile = &self.chrome_tabs.profiles[index];
-        let tab = &profile.tabs[profile.selected];
-        let session = tab.session.clone();
-        self.send_command(
-            "Target.activateTarget",
-            json!({"targetId":tab.target}),
-            true,
-        )
-        .await?;
-        self.session_id = session;
-        self.chrome_tabs.active = index;
-        Ok(())
+        self.activate_chrome_tab(index, self.chrome_tabs.profiles[index].selected)
+            .await
     }
 
     async fn dispose_profile(&mut self, index: usize) -> Result<(), String> {
@@ -291,7 +422,7 @@ impl BrowserSession {
             self.send_command("Browser.setDownloadBehavior",json!({
                 "browserContextId":context,"behavior":"allow","downloadPath":self.chrome_tabs.workspace
             }),true).await?;
-            self.create_chrome_tab(args.clone()).await
+            self.create_chrome_tab(args.clone(), true).await
         }.await;
         let tab = match setup {
             Ok(tab) => tab,
@@ -359,7 +490,8 @@ impl BrowserSession {
                     .position(|t| t.id == *id)
                     .ok_or_else(|| failure("tab_unavailable"))?;
                 if matches!(event, SelectTab { .. }) {
-                    self.activate_chrome_tab(index).await?;
+                    self.activate_chrome_tab(self.chrome_tabs.active, index)
+                        .await?;
                 } else {
                     let tabs = &self.chrome_tabs.current().tabs;
                     if tabs.len() <= 1 {
@@ -371,7 +503,8 @@ impl BrowserSession {
                         } else {
                             index - 1
                         };
-                        self.activate_chrome_tab(next).await?;
+                        self.activate_chrome_tab(self.chrome_tabs.active, next)
+                            .await?;
                     }
                     self.send_command(
                         "Target.closeTarget",

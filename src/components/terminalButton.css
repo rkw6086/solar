@@ -1,5 +1,6 @@
 .terminal-setup { display: grid; gap: 18px; padding: 18px 24px 22px; }
 .terminal-setup p { font-size: 13px; line-height: 1.55; color: #bdc9ce; }
+.terminal-setup p[role=alert] { color: #ffce9d; }
 .terminal-setup [role=group] { display: grid; gap: 8px; }
 .terminal-setup [aria-pressed] {
   display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 10px 14px;

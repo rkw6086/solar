@@ -1,4 +1,6 @@
 .terminal-backdrop { z-index: 125; }
+.terminal-window { position: fixed; inset: 0; }
+.terminal-window .terminal-panel { width: 100%; height: 100%; }
 .terminal-panel {
   display: flex; flex-direction: column; height: min(84dvh, 840px); width: min(95vw, 1130px);
   overflow: hidden; color: #e2e9e6; background: #0e1418;

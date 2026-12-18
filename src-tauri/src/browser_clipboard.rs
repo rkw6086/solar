@@ -164,6 +164,7 @@ mod commands {
     }
 
     fn check(window: &WebviewWindow, engine: &Engine, lease: &str) -> Result<(), String> {
+        crate::desktop_viewer::clipboard(window, lease)?;
         crate::desktop_browser::visible(window)?;
         engine.ensure_running()?;
         if !window.is_focused().unwrap_or(false) || !engine.browser_popups.active(Some(lease)) {

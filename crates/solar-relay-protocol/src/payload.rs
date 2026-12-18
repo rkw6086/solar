@@ -246,6 +246,8 @@ pub enum BrowserAction {
     },
     Frame {
         lease: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
     },
     Input {
         lease: String,

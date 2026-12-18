@@ -858,6 +858,10 @@ pub(crate) async fn relay_remote_browser(
     sprite_id: String,
     action: solar_relay_protocol::BrowserAction,
 ) -> Result<Value, String> {
+    #[cfg(feature = "desktop")]
+    let permit =
+        crate::desktop_viewer::Permit::remote_browser(&window, &host_id, &sprite_id, &action)?;
+    #[cfg(not(feature = "desktop"))]
     require_main(&window)?;
     let (session, peer) = remote.target(&host_id, &sprite_id).await?;
     if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
@@ -874,7 +878,7 @@ pub(crate) async fn relay_remote_browser(
     match sprite_call(&session, &peer, &sprite_id, request).await? {
         Payload::BrowserResult { reply, .. } => {
             #[cfg(feature = "desktop")]
-            popup.complete(&reply.0)?;
+            popup.complete(&reply.0, &permit)?;
             Ok(reply.0)
         }
         _ => Err("The remote Sprite did not return a browser response.".into()),
@@ -891,6 +895,10 @@ pub(crate) async fn relay_remote_terminal(
     sprite_id: String,
     action: solar_relay_protocol::TerminalAction,
 ) -> Result<Value, String> {
+    #[cfg(feature = "desktop")]
+    let permit =
+        crate::desktop_viewer::Permit::terminal(&window, Some(&host_id), &sprite_id, &action)?;
+    #[cfg(not(feature = "desktop"))]
     require_main(&window)?;
     let (session, peer) = remote.target(&host_id, &sprite_id).await?;
     if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
@@ -901,7 +909,10 @@ pub(crate) async fn relay_remote_terminal(
         action,
     };
     let reply = sprite_call(&session, &peer, &sprite_id, request).await?;
-    state_details(reply, "terminal")
+    let details = state_details(reply, "terminal")?;
+    #[cfg(feature = "desktop")]
+    permit.terminal_reply(&details)?;
+    Ok(details)
 }
 
 #[tauri::command]
@@ -914,16 +925,50 @@ pub(crate) async fn relay_remote_approval(
     allow: bool,
 ) -> Result<(), String> {
     require_main(&window)?;
-    validate_id(&approval_id)?;
-    let reply = remote
-        .request(
-            &host_id,
-            &sprite_id,
-            Payload::Approval { approval_id, allow },
-        )
-        .await?;
-    state_details::<Value>(reply, "approvalResolved")?;
-    Ok(())
+    remote
+        .answer_approval(&host_id, &sprite_id, approval_id, allow)
+        .await
+}
+
+impl RelayRemote {
+    pub(crate) async fn answer_approval(
+        &self,
+        host: &str,
+        sprite: &str,
+        approval_id: String,
+        allow: bool,
+    ) -> Result<(), String> {
+        validate_id(&approval_id)?;
+        let reply = self
+            .request(host, sprite, Payload::Approval { approval_id, allow })
+            .await?;
+        state_details::<Value>(reply, "approvalResolved")?;
+        Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn close_viewer(
+        &self,
+        host: &str,
+        sprite: &str,
+        kind: crate::desktop_viewer::Kind,
+        id: String,
+    ) {
+        use crate::desktop_viewer::Kind;
+        use solar_relay_protocol::{BrowserAction, TerminalAction};
+        let expires_at = chrono::Utc::now().timestamp() + 25;
+        let request = match kind {
+            Kind::Browser => Payload::Browser {
+                expires_at,
+                action: BrowserAction::Release { lease: id },
+            },
+            Kind::Terminal => Payload::Terminal {
+                expires_at,
+                action: TerminalAction::Close { session_id: id },
+            },
+        };
+        let _ = self.request(host, sprite, request).await;
+    }
 }
 
 #[cfg(any(all(feature = "relay-mobile", not(feature = "desktop")), test))]

@@ -1,6 +1,6 @@
 //! The trusted desktop popup owns user input. The local broker and a remote
 //! viewer have separate leases. Neither one is available to a Sprite tool.
-use crate::engine::Engine;
+use crate::{desktop_viewer::Permit, engine::Engine};
 use solar_relay_protocol::BrowserAction;
 use solar_tools::{BrowserFrame, BrowserInput, BrowserTakeover};
 use std::{
@@ -13,15 +13,7 @@ use uuid::Uuid;
 
 type AppState<'a> = State<'a, Arc<Engine>>;
 
-fn main_window(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Open the main Solar window to control a browser.".into());
-    }
-    Ok(())
-}
-
 pub(crate) fn visible(window: &WebviewWindow) -> Result<(), String> {
-    main_window(window)?;
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
         return Err("Open Solar before controlling the browser.".into());
     }
@@ -58,7 +50,7 @@ impl Popups {
             *seen = Instant::now();
         }
     }
-    fn close(&self, lease: &str) {
+    pub(crate) fn close(&self, lease: &str) {
         if let Ok(id) = Uuid::parse_str(lease) {
             self.live().remove(&id);
         }
@@ -117,7 +109,7 @@ impl<'a> RemotePopup<'a> {
                 guard.closing = true;
                 guard.session = Some(lease.clone());
             }
-            BrowserAction::Input { lease, .. } | BrowserAction::Frame { lease } => {
+            BrowserAction::Input { lease, .. } | BrowserAction::Frame { lease, .. } => {
                 if !popups.active(Some(lease)) {
                     return Err("Reopen the browser to continue.".into());
                 }
@@ -127,13 +119,14 @@ impl<'a> RemotePopup<'a> {
         Ok(guard)
     }
 
-    pub(crate) fn complete(self, reply: &serde_json::Value) -> Result<(), String> {
+    pub(crate) fn complete(self, reply: &serde_json::Value, permit: &Permit) -> Result<(), String> {
         if self.opening.is_some() {
-            self.popups
-                .opened(reply["lease"].as_str().ok_or("Missing browser session.")?)?;
-        } else if !self.closing
-            && let Some(lease) = &self.session
-        {
+            let lease = reply["lease"].as_str().ok_or("Missing browser session.")?;
+            self.popups.opened(lease)?;
+            permit.opened(lease);
+        } else if self.closing {
+            permit.released();
+        } else if let Some(lease) = &self.session {
             self.popups.renew(lease);
         }
         Ok(())
@@ -146,8 +139,10 @@ pub(crate) async fn browser_take_over(
     engine: AppState<'_>,
     sprite_id: String,
 ) -> Result<BrowserTakeover, String> {
+    let permit = Permit::browser(&window, None, &sprite_id, None)?;
     visible(&window)?;
     let takeover = engine.take_over_browser(&sprite_id).await?;
+    permit.opened(takeover.lease());
     engine.browser_popups.opened(takeover.lease())?;
     Ok(takeover)
 }
@@ -158,13 +153,15 @@ pub(crate) async fn browser_frame(
     engine: AppState<'_>,
     sprite_id: String,
     lease: String,
-) -> Result<BrowserFrame, String> {
+    previous: Option<String>,
+) -> Result<Option<BrowserFrame>, String> {
+    let _permit = Permit::browser(&window, None, &sprite_id, Some(&lease))?;
     visible(&window)?;
     let _operation = engine.reset_operations.read().await;
     engine.ensure_running()?;
     let frame = engine.tools.browser_frame(&sprite_id, &lease).await?;
     engine.browser_popups.renew(&lease);
-    Ok(frame)
+    Ok(frame.changed_since(previous.as_deref()))
 }
 
 #[tauri::command]
@@ -176,6 +173,7 @@ pub(crate) async fn browser_input(
     document_id: String,
     event: BrowserInput,
 ) -> Result<serde_json::Value, String> {
+    let _permit = Permit::browser(&window, None, &sprite_id, Some(&lease))?;
     visible(&window)?;
     let _operation = engine.reset_operations.read().await;
     engine.ensure_running()?;
@@ -194,9 +192,10 @@ pub(crate) async fn browser_release(
     sprite_id: String,
     lease: String,
 ) -> Result<(), String> {
-    main_window(&window)?;
+    let permit = Permit::browser(&window, None, &sprite_id, Some(&lease))?;
     engine.tools.browser_release(&sprite_id, &lease).await;
     engine.browser_popups.close(&lease);
+    permit.released();
     Ok(())
 }
 
@@ -233,7 +232,11 @@ mod tests {
             closing: false,
         };
         assert!(popups.active(None));
-        assert!(opening.complete(&serde_json::Value::Null).is_err());
+        assert!(
+            opening
+                .complete(&serde_json::Value::Null, &Permit::main())
+                .is_err()
+        );
         assert!(!popups.active(None));
     }
 }

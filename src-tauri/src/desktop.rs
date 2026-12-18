@@ -1635,6 +1635,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            app.manage(crate::desktop_viewer::Viewers::default());
             app.manage(crate::desktop_intro::IntroWindowState::default());
             app.manage(crate::mcp_setup::ImportRegistry::default());
             app.manage(crate::desktop_chat::ChatPresence::default());
@@ -1886,6 +1887,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
+                crate::desktop_viewer::destroyed(window.app_handle(), window.label());
                 crate::orbit_prompt::cancel_window_analyses(window.label());
                 crate::desktop_chat::clear_window(window.app_handle(), window.label());
                 crate::desktop_attention::refresh(window.app_handle());
@@ -1937,7 +1939,10 @@ pub fn run() {
                 crate::desktop_attention::refresh(window.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(crate::desktop_viewer::scoped(tauri::generate_handler![
+            crate::desktop_viewer::open_viewer,
+            crate::desktop_viewer::viewer_options,
+            crate::desktop_viewer::viewer_done,
             crate::thread_reads::get_thread_reads,
             crate::thread_reads::mark_thread_read,
             crate::updates::get_update_state,
@@ -2095,7 +2100,7 @@ pub fn run() {
             set_desktop_expanded,
             toggle_desktop_expanded,
             open_orbit_chat
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("Solar could not start")
         .run(|app, event| {

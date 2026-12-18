@@ -22,6 +22,7 @@ import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import { ContainerSettingsButton } from "./ContainerSpriteSettings";
+import { openViewer } from "./ViewerWindow";
 import { BrowserTakeover } from "./BrowserTakeover";
 import { TerminalButton } from "./TerminalButton";
 import "./remoteSprites.css";
@@ -206,6 +207,15 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   const browserEnabled = !!browserSlot && !isTeam && !sprite.container && snapshot?.browserEnabled === true;
   const canTakeOver = browserEnabled && sprite.online && !relayOffline;
   const [browser, setBrowser] = useState<{ approvalId?: string }>();
+  const browserHost = [sprite.hostName, sprite.relayName].filter(Boolean).join(" · ");
+  function openBrowser(approvalId?: string) {
+    if (mobile) {
+      setBrowser({ approvalId });
+      return;
+    }
+    void openViewer({ kind: "browser", ...target, name: sprite.name, hostName: browserHost, approvalId })
+      .catch(failure => setError(errorText(failure)));
+  }
   const closeBrowser = useMobileDialogHistory(!!browser && mobile, () => setBrowser(undefined));
   const handoff = (id?: string) => approvals.find(item => item.tool === "browser_handoff"
     && item.spriteId === sprite.spriteId && (!id || item.id === id));
@@ -429,10 +439,10 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   return <>
     {browserEnabled && createPortal(<button type="button" className="icon-button browser-view-button"
       title={`Open ${sprite.name}’s browser`} aria-label={`Open ${sprite.name}’s browser`} aria-haspopup="dialog"
-      disabled={!canTakeOver || working} onClick={() => setBrowser({ approvalId: handoff()?.id })}>
+      disabled={!canTakeOver || working} onClick={() => openBrowser(handoff()?.id)}>
       <Globe size={17} />
     </button>, browserSlot)}
-    {controlling && browser && <BrowserTakeover {...target} hostName={[sprite.hostName, sprite.relayName].filter(Boolean).join(" · ")} mobile={mobile} name={sprite.name} approvalId={browser.approvalId}
+    {controlling && browser && <BrowserTakeover {...target} hostName={browserHost} mobile={mobile} name={sprite.name} approvalId={browser.approvalId}
       onClose={() => closeBrowser()} onDone={browser.approvalId ? () => void act(() =>
         api("relay_remote_approval", { ...target, approvalId: browser.approvalId, allow: true })) : undefined} />}
     {nextBefore && <div className="remote-history-control">
@@ -496,7 +506,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
               onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: false }))}>Decline</button>
             {approval.tool === "browser_handoff" ? browserEnabled && approval.spriteId === sprite.spriteId &&
               <button type="button" className="button button-primary" aria-haspopup="dialog" disabled={working || !canTakeOver}
-                onClick={() => setBrowser({ approvalId: approval.id })}><Globe size={15} /> Take over</button> :
+                onClick={() => openBrowser(approval.id)}><Globe size={15} /> Take over</button> :
               <button type="button" className="button button-primary" disabled={working || !sprite.online}
               onClick={() => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow: true }))}>
               <Check size={14} /> {approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}

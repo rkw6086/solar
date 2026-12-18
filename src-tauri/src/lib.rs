@@ -139,6 +139,8 @@ mod desktop_pointer;
 #[cfg(feature = "desktop")]
 mod desktop_popup;
 #[cfg(feature = "desktop")]
+mod desktop_viewer;
+#[cfg(feature = "desktop")]
 mod kubernetes;
 #[cfg(any(feature = "desktop", test))]
 mod sound_effects;

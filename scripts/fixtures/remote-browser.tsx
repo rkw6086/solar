@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { gesture } from "./browser-gesture";
+import { browserViewer } from "./browser-viewer";
 import "../../src/styles.css";
 import "../../src/components/mobileApp.css";
 
@@ -35,7 +36,7 @@ async function check() {
   const standard = { id: "default", name: "Default", active: true };
   const work = { id: "work", name: "Work", active: false };
   const frame = { ...original, tabs: [first], documentId: "1", width: 1280, height: 720, clipboardEnabled: true,
-    engine: "chrome", ephemeral: false, profiles: [standard],
+    engine: "chrome", ephemeral: false, profiles: [standard], browserVersion: "150.0.1",
     jpeg: document.createElement("canvas").toDataURL("image/jpeg").split(",")[1] };
   const events: Record<string, unknown>[] = [];
   let cursor = "pointer", clipboard = "", clipboardImage = false, delayPaste = false;
@@ -52,11 +53,28 @@ async function check() {
   } });
   const approvals: string[] = [];
   let nextId = 0, opened = 0, released = 0, frames = 0, sequence = 1;
+  let streaming = false, minimized = false, unchanged = 0;
+  let pageId = frame.documentId, holdResize = false;
+  let continueResize: () => void;
+  function currentFrame() {
+    return streaming ? { ...frame, pageId, paused: minimized, jpeg: minimized ? "" : frame.jpeg,
+      frameId: minimized ? "paused" : frame.documentId + "-" + frame.width + "-" + frame.height,
+      resizable: true, streamEnabled: true } : frame;
+  }
   let pending = true, invalid = false, active = false, reject = false;
+  const viewer = browserViewer({
+    open(options) {
+      if (options.kind !== "browser" || options.spriteId !== sprite.spriteId || options.hostId !== sprite.hostId
+        || options.approvalId !== (pending ? approval.id : undefined)) invalid = true;
+    },
+    done() { invalid = true; },
+    destroy() { if (active || opened !== released) invalid = true; },
+  });
   Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, __TAURI_INTERNALS__: {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback() { return ++nextId; }, unregisterCallback() {},
     async invoke(command: string, args: Record<string, any> = {}) {
+      if (viewer.handles(command)) return viewer.invoke(command, args);
       if (command === "plugin:event|listen") return args.handler;
       if (command === "relay_remote_history") return { conversationId: "main", messages: [], tasks: [task],
         approvals: pending ? [approval] : [], browserEnabled: true, terminalEnabled: true };
@@ -76,16 +94,35 @@ async function check() {
         if (action.kind === "open") {
           if (action.approvalId !== (pending ? approval.id : undefined)) invalid = true;
           sequence = 1;
-          return { lease: "lease-" + (++opened), frame };
+          return { lease: "lease-" + (++opened), frame: currentFrame() };
         }
         if (action.lease !== "lease-" + opened) invalid = true;
         if (action.kind === "release") { released++; return; }
-        if (action.kind === "frame") { frames++; return frame; }
+        if (action.kind === "frame") {
+          frames++;
+          const result = currentFrame();
+          if (action.previous && !streaming) invalid = true;
+          if ("frameId" in result && action.previous === result.frameId) { unchanged++; return null; }
+          return result;
+        }
         if (action.kind !== "input" || action.sequence !== sequence++ || action.documentId !== frame.documentId) invalid = true;
         const event = action.event;
         events.push(event);
+        if (minimized && event.kind !== "setForeground") invalid = true;
         if (reject) throw new Error("private unknown failure");
         switch (event.kind) {
+          case "setForeground":
+            minimized = false;
+            Object.assign(frame, event.enabled ? { foreground: true, tabs: [second], origin: "null", url: "about:blank" }
+              : { foreground: false, tabs: [first], ...original });
+            break;
+          case "resize":
+            if (!streaming || event.width < 320 || event.width > 2560 || event.height < 240 || event.height > 1600) invalid = true;
+            if (holdResize) await new Promise<void>(resolve => { continueResize = resolve; });
+            frame.documentId = String(Number(frame.documentId) + 1);
+            frame.width = event.width;
+            frame.height = event.height;
+            return;
           case "newTab": Object.assign(frame, { tabs: [{ ...first, active: false }, second], origin: "null", url: "about:blank" }); break;
           case "selectTab":
             if (event.id !== first.id) invalid = true;
@@ -117,7 +154,7 @@ async function check() {
           case "copyAt": return { items: [{ name: "sample.png", mime: "image/png", data: png }] };
           case "text": case "key": case "scroll": case "select": case "paste": return;
         }
-        frame.documentId = String(Number(frame.documentId) + 1);
+        pageId = frame.documentId = String(Number(frame.documentId) + 1);
       } finally { active = false; }
     },
   } });
@@ -162,6 +199,9 @@ async function check() {
   expect(!opened && !button("Allow once"), "Handoff bypass");
   click("Open Halo’s browser");
   await visible();
+  expect(!button("Show on host"), "A legacy host exposed unsupported foreground controls");
+  expect(document.querySelector(".browser-window") && !document.querySelector(".browser-backdrop"),
+    "Desktop opened a modal instead of a dedicated remote browser window");
   expect(button("Close tab 1")?.disabled && button("Forward")?.disabled && document.querySelector("#browser-title")?.textContent?.includes(sprite.hostName)
     && address().value === "https://example.test/login" && !document.body.innerHTML.includes("private=query"), "Unexpected initial toolbar");
   for (const invalidUrl of ["about:blank", "file:///tmp/test", "https://user:password@example.test"]) {
@@ -188,7 +228,7 @@ async function check() {
   expect(address().value === "https://example.test/login" && frames >= events.length && events.map(item => item.kind).join(",")
     === "newTab,navigate,navigate,navigate,selectTab,closeTab,back,forward,reload", "Incorrect navigation or stale address");
   click("Browser profile, Default");
-  expect(!button("Remove Default") && document.querySelector(".browser-profile-picker")?.textContent?.includes("Chrome"),
+  expect(!button("Remove Default") && document.querySelector(".browser-profile-picker")?.textContent?.includes("Chrome 150.0.1"),
     "Default profile was removable or engine missing");
   document.querySelector<HTMLInputElement>(".browser-profile-picker input")!.value = " Work ";
   await navigate("Add profile");
@@ -280,21 +320,91 @@ async function check() {
   expect(released === 2 && !draft.value && events.slice(-3).map(event => event.kind).join(",") === "text,key,scroll"
     && events.at(-3)?.text === "test input", "Input was lost, repeated or released out of order");
   await until(() => !button("Take over") && !button("Open Halo’s browser")?.disabled, "Approval did not complete");
+  streaming = true;
+  Object.assign(frame, { foreground: false });
   click("Open Halo’s browser");
   await visible();
   expect(button("Hand back"), "Manual takeover incorrectly resumed an approval");
+  const resized = () => events.filter(event => event.kind === "resize");
+  const surface = view()!.parentElement!;
+  const phonePanel = document.querySelector<HTMLElement>(".browser-panel")!;
+  await until(() => resized().length && view()!.width === frame.width && unchanged >= 2, "No adaptive frame or mobile resize");
+  expect(phonePanel.scrollWidth <= phonePanel.clientWidth && view()!.clientWidth === surface.clientWidth &&
+    Math.abs(view()!.clientHeight - surface.clientHeight) <= 1, "Foreground controls or fitted frame overflowed the phone");
+  click("Zoom in");
+  expect(view()!.clientWidth > 600, "New hosts lost zoom");
+  click("Fit page");
+  const draftAfterResume = document.querySelector<HTMLInputElement>(".browser-typing input")!;
+  draftAfterResume.value = "unsent";
+  click("Expand page");
+  style.textContent = ".mobile-companion .browser-backdrop{width:650px;height:340px}";
+  await pause(40);
+  style.textContent = ".mobile-companion .browser-backdrop{width:720px;height:340px}";
+  await until(() => view()!.width === 720 && view()!.height === surface.clientHeight, "Rotation did not resize to the expanded viewport");
+  expect(resized().length === 2 && surface.clientHeight > 270 && !!document.querySelector<HTMLElement>(".browser-origin")?.clientHeight
+    && !address().clientHeight && draftAfterResume.value === "unsent", "Lost origin or draft, or sent intermediate sizes");
+  holdResize = true;
+  const beforeResize = events.length;
+  click("Show browser controls");
+  await until(() => !!continueResize, "Restoring controls did not refit the view");
+  view()!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 100, clientY: 100 }));
+  click("Scroll down");
+  click("Send text to page");
+  holdResize = false;
+  continueResize!();
+  await until(() => view()!.width !== 720 && events.at(-1)?.text === "unsent", "Pending typing was lost across a reflow");
+  expect(events.slice(beforeResize).map(event => event.kind).join(",") === "resize,text", "Input crossed a stale layout");
+  click("Show on host");
+  const consent = document.querySelector('[role="alertdialog"]');
+  expect(consent?.textContent?.includes("Work Mac") && consent.textContent.includes("blank tab")
+    && document.activeElement === button("Cancel"), "Missing foreground visibility or separate profile confirmation");
+  click("Show browser");
+  click("Cancel");
+  expect(!events.some(event => event.kind === "setForeground"), "A cancelled or synthetic confirmation exposed the page");
+  click("Show on host");
+  await gesture(button("Show browser")!);
+  await until(() => button("Hide on host")?.getAttribute("aria-pressed") === "true" && !address().disabled && !address().value,
+    "Failed to switch to a blank foreground Chrome session");
+  click("Hide on host");
+  await until(() => button("Show on host") && address().value === original.origin + "/login", "Background tab did not return");
+  click("Show on host");
+  click("Cancel");
+  expect(events.filter(event => event.kind === "setForeground").map(event => event.enabled).join(",") === "true,false",
+    "Foreground permissions or toggle ordering were lost");
   history.back();
   await until(() => released === 3 && !view(), "System back did not release");
+  minimized = true;
+  const beforePause = events.length;
   click("Open Halo’s browser");
-  await visible();
+  await until(() => button("Use background tabs"), "Missing minimized Chrome recovery options");
+  const paused = document.querySelector<HTMLCanvasElement>(".browser-viewport canvas")!;
+  paused.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  paused.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+  await pause(260);
+  expect(paused.hidden && !paused.width && !paused.height && !button("Reload") && !button("Copy") && !button("Send text to page")
+    && !address() && events.length === beforePause, "Minimized Chrome retained pixels or accepted input or resizing");
+  click("Show on host");
+  expect(document.querySelector('[role="alertdialog"]')?.textContent?.includes("restore the minimized Chrome window"),
+    "Reopening a minimized window did not explain visibility and restoration");
+  click("Cancel");
+  expect(events.length === beforePause, "Cancel restored a minimized window");
+  click("Show on host");
+  await gesture(button("Show browser")!);
+  await until(() => view() && button("Hide on host"), "Restoring Chrome did not resume the page");
+  expect(events[beforePause].enabled === true, "The restore action lost the foreground request");
   render(true, false);
   await until(() => released === 4 && !view() && !history.state?.solarMobileDialog, "Disconnect did not release");
   expect(button("Open Halo’s browser")?.disabled, "Offline browser enabled");
 
   render();
   await until(() => button("Open Halo’s browser"), "Missing desktop browser button");
+  minimized = true;
   click("Open Halo’s browser");
+  await until(() => button("Use background tabs"), "Desktop lacked a private way to resume");
+  click("Use background tabs");
   await visible();
+  expect(events.at(-1)?.enabled === false && address().value === original.origin + "/login",
+    "The background choice displayed a host window or lost its original page");
   reject = true;
   const before = events.length;
   click("Reload");

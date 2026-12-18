@@ -3,13 +3,14 @@ import type { DragEvent, KeyboardEvent, PointerEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, CircleUserRound, ClipboardPaste, Copy, CornerDownLeft,
-  Delete, FileUp, Globe, LoaderCircle, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
+  Delete, FileUp, Globe, LoaderCircle, Maximize2, Minimize2, Monitor, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { api } from "../api";
 import { browserFileTypes, ClipboardProblem, readBrowserClipboard, writeBrowserClipboard,
   type BrowserClipboardItem, type CopyFallback } from "./browserClipboard";
 import { browserFailureMessage } from "./browserFailures";
 import { useDialogFocus } from "./useDialogFocus";
+import { useViewerClose } from "./useViewerClose";
 import "./browserTakeover.css";
 
 interface Profile {
@@ -19,22 +20,32 @@ interface Profile {
 }
 interface Page {
   documentId: string;
+  pageId?: string;
   origin: string;
+  aspectRatio: number;
   url?: string;
   tabs?: { id: string; title: string; active: boolean }[];
   profiles?: Profile[];
   engine?: "chrome" | "webkit";
+  browserVersion?: string;
+  foreground?: boolean;
+  paused?: boolean;
+  resizable?: boolean;
+  streamEnabled?: boolean;
   ephemeral?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
   clipboardEnabled?: boolean;
 }
-interface Frame extends Page {
+interface Frame extends Omit<Page, "aspectRatio"> {
+  frameId?: string;
   width: number;
   height: number;
   jpeg: string;
 }
 type Navigation =
+  | { kind: "resize"; width: number; height: number }
+  | { kind: "setForeground"; enabled: boolean }
   | { kind: "navigate"; url: string }
   | { kind: "back" | "forward" | "reload" | "newTab" }
   | { kind: "newProfile"; name: string }
@@ -55,6 +66,11 @@ const cursors = new Set(["default", "pointer", "text", "vertical-text", "crossha
   "n-resize", "w-resize", "ne-resize", "sw-resize", "nw-resize", "se-resize"]);
 
 function pageInfo(frame: Frame): Page {
+  if (frame.paused === true) {
+    // Never retain or offer controls for a minimized window's last page.
+    return { documentId: frame.documentId, pageId: frame.pageId || frame.documentId, paused: true,
+      engine: frame.engine, origin: "", aspectRatio: 1, foreground: false, streamEnabled: frame.streamEnabled === true };
+  }
   const origin = /^https?:\/\//i.test(frame.origin) ? new URL(frame.origin).origin : "";
   let url = origin;
   if (origin && frame.url && /^https?:\/\//i.test(frame.url)) {
@@ -63,8 +79,11 @@ function pageInfo(frame: Frame): Page {
     // untrusted address to override the actual origin or reflect secrets.
     if (address.origin === origin) url += address.pathname;
   }
-  return { documentId: frame.documentId, origin: origin || "Blank page", url, tabs: frame.tabs,
+  return { documentId: frame.documentId, pageId: frame.pageId || frame.documentId, origin: origin || "Blank page", url, tabs: frame.tabs,
+    aspectRatio: frame.width / frame.height,
     profiles: frame.profiles, engine: frame.engine, ephemeral: frame.ephemeral,
+    browserVersion: frame.browserVersion, foreground: typeof frame.foreground === "boolean" ? frame.foreground : undefined,
+    resizable: frame.resizable === true, streamEnabled: frame.streamEnabled === true,
     canGoBack: frame.canGoBack, canGoForward: frame.canGoForward, clipboardEnabled: frame.clipboardEnabled === true };
 }
 
@@ -103,6 +122,10 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   let lease: string | undefined;
   let documentId: string | undefined;
   let timer: number | undefined;
+  const activeDelay = 70, idleDelay = hostId ? 650 : 350;
+  let delay = idleDelay, queuedInputs = 0;
+  let previous: string | undefined;
+  let paused = false;
   let stopping = false;
   let discard = false;
   let failed = false;
@@ -112,6 +135,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   let navigating = false;
   let inputRevision = 0;
   let displayedUrl: string | undefined;
+  let displayedPage: string | undefined;
   let pageKey = "";
   let interaction = 0;
   let hoverVersion = 0;
@@ -148,13 +172,13 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   }
 
   function hover(position: Point) {
-    if (!documentId || stopping || navigating || document.hidden) return;
+    if (!documentId || paused || stopping || navigating || document.hidden) return;
     hoverPoint = position;
     scheduleHover();
   }
 
   function capture() {
-    if (!lease || !documentId || stopping || navigating || document.hidden) return;
+    if (!lease || !documentId || paused || stopping || navigating || document.hidden) return;
     const version = visibility, revision = inputRevision, generation = interaction, target = documentId, address = displayedUrl;
     const samePage = () => revision === inputRevision && generation === interaction && !stopping && !navigating
       && !document.hidden && documentId === target && displayedUrl === address;
@@ -163,7 +187,10 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
 
   function clear() {
     stopHover();
+    previous = undefined;
+    paused = false;
     documentId = undefined;
+    displayedPage = undefined;
     displayedUrl = undefined;
     pageKey = "";
     clearDraft();
@@ -208,24 +235,37 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
 
   async function draw(frame: Frame, version: number) {
     if (stopping || document.hidden || version !== visibility) return;
-    if (!frame.documentId || !Number.isInteger(frame.width) || !Number.isInteger(frame.height)
-      || frame.width <= 0 || frame.height <= 0 || frame.width > 4096 || frame.height > 4096) throw new Error();
-    const image = new Image();
-    image.src = "data:image/jpeg;base64," + frame.jpeg;
-    await image.decode();
-    if (stopping || document.hidden || version !== visibility) return;
+    if (!frame.documentId) throw new Error();
+    let image: HTMLImageElement | undefined;
+    if (frame.paused !== true) {
+      if (!Number.isInteger(frame.width) || !Number.isInteger(frame.height)
+        || frame.width <= 0 || frame.height <= 0 || frame.width > 4096 || frame.height > 4096) throw new Error();
+      image = new Image();
+      image.src = "data:image/jpeg;base64," + frame.jpeg;
+      await image.decode();
+      if (stopping || document.hidden || version !== visibility) return;
+    }
     const page = pageInfo(frame);
-    if (documentId && (documentId !== frame.documentId || displayedUrl !== page.url)) {
+    if (documentId && (paused !== !!page.paused || displayedPage !== page.pageId || displayedUrl !== page.url)) {
       inputRevision++;
       stopHover();
       clearDraft();
       canvas.blur();
+    } else if (documentId !== frame.documentId) stopHover();
+    paused = !!page.paused;
+    if (image) {
+      if (canvas.width !== frame.width) canvas.width = frame.width;
+      if (canvas.height !== frame.height) canvas.height = frame.height;
+      canvas.getContext("2d")!.drawImage(image, 0, 0, frame.width, frame.height);
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    canvas.width = frame.width;
-    canvas.height = frame.height;
-    canvas.getContext("2d")!.drawImage(image, 0, 0, frame.width, frame.height);
     documentId = frame.documentId;
+    displayedPage = page.pageId;
     displayedUrl = page.url;
+    previous = page.streamEnabled && frame.frameId ? frame.frameId : undefined;
+    delay = previous ? activeDelay : idleDelay;
     const key = JSON.stringify(page);
     if (key !== pageKey) show(page);
     pageKey = key;
@@ -233,19 +273,30 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
 
   async function refresh(version: number) {
     if (stopping || document.hidden || version !== visibility) return;
-    await draw(hostId ? await remote<Frame>({ kind: "frame", lease })
-      : await api<Frame>("browser_frame", { spriteId, lease }), version);
+    const options = previous ? { lease, previous } : { lease };
+    const frame = hostId ? await remote<Frame | null>({ kind: "frame", ...options })
+      : await api<Frame | null>("browser_frame", { spriteId, ...options });
+    if (stopping || document.hidden || version !== visibility) return;
+    if (frame === null && previous) {
+      // The entire frame (including its navigation controls) is unchanged.
+      delay = Math.min(idleDelay, Math.ceil(delay * 1.7));
+      return;
+    }
+    if (!frame) throw new Error();
+    await draw(frame, version);
   }
 
-  function schedule() {
-    if (stopping || document.hidden || timer !== undefined) return;
+  // Keep a minimized session's lease alive without streaming the hidden page.
+  function schedule(wait = paused ? 10_000 : delay) {
+    if (stopping || document.hidden || timer !== undefined || queuedInputs) return;
     const version = visibility;
-    timer = window.setTimeout(() => enqueue(async () => {
-      if (version !== visibility) return;
+    const request = window.setTimeout(() => enqueue(async () => {
+      if (version !== visibility || timer !== request) return;
       timer = undefined;
       await refresh(version);
       schedule();
-    }), hostId ? 650 : 350);
+    }), wait);
+    timer = request;
   }
 
   function onPageHide() {
@@ -260,15 +311,25 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
       window.clearTimeout(timer);
       timer = undefined;
       clear();
-    } else schedule();
+    } else schedule(0);
   }
 
   async function send(event: Input | Navigation, navigation = false): Promise<InputResult | undefined> {
     const target = documentId;
+    const page = displayedPage, url = displayedUrl;
+    const width = canvas.width, height = canvas.height;
     const version = visibility;
     const revision = inputRevision;
     const hover = hoverVersion;
-    if (!target || stopping || navigating || document.hidden) return;
+    if (!target || stopping || navigating || document.hidden || (paused && event.kind !== "setForeground")) return;
+    const prioritize = (paused || !!previous) && event.kind !== "hover";
+    if (prioritize) {
+      // Let queued typing, clicks and navigation go before the next frame.
+      queuedInputs++;
+      window.clearTimeout(timer);
+      timer = undefined;
+      delay = activeDelay;
+    }
     if (event.kind !== "hover") {
       stopHover();
       if (event.kind !== "copy" && event.kind !== "copyAt") interaction++;
@@ -282,12 +343,16 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     let result: InputResult | undefined;
     await enqueue(async () => {
       try {
-        if (target !== documentId || version !== visibility || revision !== inputRevision || document.hidden) return;
+        if (!documentId || version !== visibility || revision !== inputRevision || document.hidden) return;
+        // A keyboard opening on a phone can resize the viewer mid-word. Only
+        // plain typing on the very same page can cross a geometry change.
+        if (page !== displayedPage || url !== displayedUrl) return;
+        if (event.kind !== "text" && (target !== documentId || width !== canvas.width || height !== canvas.height)) return;
         if (event.kind === "hover" && hover !== hoverVersion) return;
         try {
           if (hostId) {
-            result = await remote<InputResult>({ kind: "input", lease, documentId: target, event, sequence: inputSequence++ });
-          } else result = await api<InputResult>("browser_input", { spriteId, lease, documentId: target, event });
+            result = await remote<InputResult>({ kind: "input", lease, documentId, event, sequence: inputSequence++ });
+          } else result = await api<InputResult>("browser_input", { spriteId, lease, documentId, event });
           result ??= null;
         } catch (error) {
           const message = browserFailureMessage(error);
@@ -301,7 +366,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
           await refresh(version);
           return;
         }
-        if (navigation) await refresh(version);
+        if (navigation || event.kind === "resize") await refresh(version);
       } finally {
         if (navigation) {
           navigating = false;
@@ -309,6 +374,10 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
         }
       }
     });
+    if (prioritize) {
+      queuedInputs--;
+      schedule();
+    }
     if (!stopping && version === visibility && revision === inputRevision && !document.hidden) return result;
   }
 
@@ -344,6 +413,41 @@ function blockDrop(event: DragEvent) {
 
 type Controller = ReturnType<typeof controlBrowser>;
 type Capture = NonNullable<ReturnType<Controller["capture"]>>;
+
+function useBrowserFit(controller: RefObject<Controller | null>, canvas: RefObject<HTMLCanvasElement | null>,
+  documentId?: string) {
+  useEffect(() => {
+    const surface = canvas.current;
+    const viewport = surface?.parentElement;
+    if (!documentId || !surface || !viewport) return;
+    let timer: number | undefined;
+    let pending = false, sending = false, stopped = false;
+    const fit = async () => {
+      // Coalesce slow Relay round trips as well as bursts of OS resize events.
+      if (sending) { pending = true; return; }
+      const w = viewport.clientWidth, h = viewport.clientHeight;
+      if (stopped || !w || !h) return;
+      const scale = Math.min(2560 / w, 1600 / h, Math.max(1, 320 / w, 240 / h));
+      const width = Math.max(320, Math.round(w * scale)), height = Math.max(240, Math.round(h * scale));
+      if (surface.width === width && surface.height === height) return;
+      sending = true;
+      // Resizing reflows the current page. Keep draft text and keyboard focus.
+      await controller.current?.send({ kind: "resize", width, height });
+      sending = false;
+      if (pending && !stopped) { pending = false; void fit(); }
+    };
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(fit, 180);
+    });
+    observer.observe(viewport);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [controller, canvas, documentId]);
+}
 
 function MediaMenu({ copy, dismiss }: { copy: () => void; dismiss: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -601,7 +705,8 @@ function ProfilePicker({ page, dismiss, choose }: {
           </button>
         </div>
       </> : <>
-        <p>{page.engine && <strong>{page.engine === "chrome" ? "Chrome" : "WebKit"} · </strong>}
+        <p>{page.engine && <strong>{page.engine === "chrome" ? "Chrome" : "WebKit"}{page.browserVersion &&
+          <> <bdi>{page.browserVersion}</bdi></>} · </strong>}
           Each profile has its own tabs and sign-ins. {page.ephemeral ? "All profiles" : "Extra profiles"} last until this Sprite’s browser stops.</p>
         {profiles.map(profile => <div key={profile.id} className="browser-profile-row">
           <button type="button" aria-pressed={profile.active}
@@ -629,6 +734,32 @@ function ProfilePicker({ page, dismiss, choose }: {
   </div>;
 }
 
+function ForegroundPrompt({ host, engine, restore, dismiss, confirm }: {
+  host: string; engine: Page["engine"]; restore: boolean; dismiss: () => void; confirm: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocus(panel, dismiss);
+  return <div className="browser-media-shade" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+    <div className="browser-foreground-prompt" ref={panel} role="alertdialog" aria-modal="true"
+      aria-labelledby="foreground-title" aria-describedby="foreground-description" tabIndex={-1}>
+      <h3 id="foreground-title">{restore ? "Restore Chrome" : "Show browser"} on <bdi>{host}</bdi>?</h3>
+      <div id="foreground-description">
+        <p>Anyone at that computer can see the browser window, including sign-in pages and private information.</p>
+        <p>{restore ? "Solar will restore the minimized Chrome window with its tabs and sign-ins." : engine === "webkit"
+          ? "WebKit will show the current tab and keep its sign-ins."
+          : "Chrome uses separate tabs and sign-ins in this window. It starts with a blank tab the first time. Hide the window to return to your original tabs."}</p>
+        <p>Handing back minimizes the window and lets the Sprite continue in this session.</p>
+      </div>
+      <div className="button-row">
+        <button type="button" className="button button-quiet" data-dialog-initial-focus onClick={dismiss}>Cancel</button>
+        <button type="button" className="button button-primary" onClick={event => { if (event.isTrusted) confirm(); }}>
+          <Monitor size={15} /> Show browser
+        </button>
+      </div>
+    </div>
+  </div>;
+}
+
 function BrowserNavigation({ page, loading, address, navigate, warn }: {
   page: Page; loading: boolean; address: RefObject<HTMLInputElement | null>;
   navigate: (action: Navigation) => void; warn: (message: string) => void;
@@ -639,19 +770,21 @@ function BrowserNavigation({ page, loading, address, navigate, warn }: {
   const profile = page.profiles?.find(item => item.active);
   const [profilesOpen, setProfilesOpen] = useState(false);
   const newTab = useRef(!page.url);
+  const foreground = useRef(page.foreground);
   useLayoutEffect(() => {
     const field = address.current;
     if (field && !loading) field.value = page.url || "";
-  }, [active, profile?.id, page.documentId, page.url, loading, address]);
+  }, [active, profile?.id, page.pageId, page.url, loading, address]);
   useLayoutEffect(() => {
     strip.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ inline: "nearest", block: "nearest" });
   }, [active]);
   useEffect(() => {
-    if (!loading && newTab.current) {
+    if (!loading && (newTab.current || foreground.current !== page.foreground)) {
+      foreground.current = page.foreground;
       newTab.current = false;
       if (!page.url) address.current?.focus({ preventScroll: true });
     }
-  }, [loading, page.url, address]);
+  }, [loading, page.url, page.foreground, address]);
 
   function submit() {
     const input = address.current;
@@ -722,29 +855,49 @@ function BrowserNavigation({ page, loading, address, navigate, warn }: {
   </>;
 }
 
-export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostName, mobile, approvalId }: {
-  hostId?: string; hostName?: string; mobile?: boolean; approvalId?: string;
-  spriteId: string; name: string; onClose: () => void; onDone?: () => void;
+export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostName, mobile, approvalId, standalone }: {
+  hostId?: string; hostName?: string; mobile?: boolean; approvalId?: string; standalone?: boolean;
+  spriteId: string; name: string; onClose: () => void; onDone?: () => void | Promise<void>;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const address = useRef<HTMLInputElement>(null);
   const draft = useRef<HTMLInputElement>(null);
   const [zoom, setZoom] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const controller = useRef<ReturnType<typeof controlBrowser> | null>(null);
-  const [page, setPage] = useState<Page>();
+  const [preview, setPage] = useState<Page>();
+  const paused = preview?.paused === true;
+  const page = paused ? undefined : preview;
   const origin = page?.origin;
   const [warning, setWarning] = useState("");
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState("");
   const [finishing, setFinishing] = useState(false);
+  const closing = useRef(false);
+  const [confirmWindow, setConfirmWindow] = useState(false);
+  const host = hostId ? hostName || "Remote host" : "This computer";
+  const location = hostId ? hostName || "the remote computer" : "this computer";
   const editing = useBrowserEditing(controller, canvas, !!page?.clipboardEnabled && !failure, !!mobile, setWarning);
-  useDialogFocus(panel, finishing ? undefined : onClose);
+  async function dismiss() {
+    if (closing.current) return;
+    if (!standalone) { onClose(); return; }
+    // The popup's JS context disappears on destroy. Finish the release here
+    // instead of relying on a fire-and-forget unmount handler.
+    closing.current = true;
+    setFinishing(true);
+    await controller.current?.close().catch(() => {});
+    onClose();
+  }
+  useDialogFocus(panel, dismiss);
+  useViewerClose(standalone, dismiss);
+  useBrowserFit(controller, canvas, page?.resizable && !zoom && !loading && !finishing && !failure ? page.documentId : undefined);
   useEffect(() => {
     const session = controlBrowser(spriteId, canvas.current!, {
       show: setPage, fail: setFailure, warn: setWarning, setLoading,
       clearDraft: () => {
+        setConfirmWindow(false);
         editing.reset();
         if (draft.current) {
           draft.current.value = "";
@@ -762,32 +915,48 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
 
   async function finish() {
     const session = controller.current;
-    if (!session || finishing) return;
+    if (!session || closing.current) return;
+    closing.current = true;
     setFinishing(true);
     try {
       const ok = await session.close(true);
       if (controller.current !== session) return;
       if (ok) {
+        if (standalone && onDone) {
+          try { await onDone(); }
+          catch {
+            setFailure("The browser was released. Solar couldn’t confirm that your Sprite resumed. Check the chat before continuing.");
+            return;
+          }
+        }
         onClose();
-        onDone?.();
+        if (!standalone) onDone?.();
       }
     } catch (error) {
       setFailure(browserFailureMessage(error) ??
         "Solar could not confirm the browser was released. Close this view and check the page before continuing.");
     } finally {
+      closing.current = false;
       setFinishing(false);
     }
   }
 
+  function focusAddress() {
+    address.current?.focus();
+    address.current?.select();
+  }
+
   function shortcut(event: KeyboardEvent<HTMLDivElement>) {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || !page || failure || loading || finishing
-      || panel.current?.querySelector(".browser-profile-picker")) return;
+      || panel.current?.querySelector('[aria-modal="true"]')) return;
     switch (event.key.toLowerCase()) {
       case "l":
         event.preventDefault();
         event.stopPropagation();
-        address.current?.focus();
-        address.current?.select();
+        if (expanded) {
+          setExpanded(false);
+          requestAnimationFrame(focusAddress);
+        } else focusAddress();
         break;
       case "r":
         event.preventDefault();
@@ -840,19 +1009,41 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
   }
 
   return createPortal(
-    <div className="modal-backdrop browser-backdrop" onDragEnter={blockDrop} onDragOver={blockDrop}
+    <div className={standalone ? "browser-window" : "modal-backdrop browser-backdrop"} onDragEnter={blockDrop} onDragOver={blockDrop}
       onDragLeave={blockDrop} onDrop={blockDrop}>
-      <div className="modal browser-panel" role="dialog" onKeyDownCapture={shortcut} aria-modal="true" aria-labelledby="browser-title" ref={panel} tabIndex={-1}>
+      <div className={standalone ? "browser-panel" : "modal browser-panel"} role={standalone ? "main" : "dialog"}
+        data-expanded={expanded && !failure && !paused ? true : undefined}
+        onKeyDownCapture={shortcut} aria-modal={standalone ? undefined : true} aria-labelledby="browser-title" ref={panel} tabIndex={-1}>
         <div className="browser-chrome">
           <header className="browser-toolbar">
             <Globe size={18} aria-hidden="true" />
-            <h2 id="browser-title"><bdi>{name}</bdi>’s browser <span>· <bdi>{hostId ? hostName || "Remote host" : "This computer"}</bdi></span></h2>
+            <h2 id="browser-title"><bdi>{name}</bdi><span className="browser-label">’s browser</span> <span>· <bdi>{host}</bdi></span></h2>
             {page && !failure && <span className="browser-control-status">{finishing ? "Handing back…" : "You’re in control"}</span>}
             <bdi className="browser-origin" dir="ltr">{origin}</bdi>
+            {page?.foreground !== undefined && !failure && <button type="button" className="browser-foreground"
+              aria-pressed={page.foreground} disabled={loading || finishing} title={(page.foreground ? "Hide" : "Show") + " the browser window on " + location}
+              onClick={() => {
+                setExpanded(false);
+                if (page.foreground) void controller.current?.navigate({ kind: "setForeground", enabled: false });
+                else setConfirmWindow(true);
+              }}>
+              <Monitor size={15} />{page.foreground ? "Hide" : "Show"} {hostId ? "on host" : "window"}
+            </button>}
+            {page && !failure && <button type="button" className="icon-button browser-expand"
+              aria-label={expanded ? "Show browser controls" : "Expand page"} title={expanded ? "Show browser controls" : "Expand page"}
+              disabled={loading || finishing || editing.busy}
+              onClick={() => { setExpanded(value => !value); setZoom(false); }}>
+              {expanded ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+            </button>}
             <button ref={closeButton} type="button" className="icon-button" aria-label="Close browser view"
               title={onDone ? "Close without resuming" : "Close browser view"}
-              disabled={finishing} onClick={onClose}><X size={17} /></button>
+              disabled={finishing} onClick={dismiss}><X size={17} /></button>
           </header>
+          {confirmWindow && preview?.foreground === false && !failure && <ForegroundPrompt host={location} engine={preview.engine} restore={paused}
+            dismiss={() => setConfirmWindow(false)} confirm={() => {
+              setConfirmWindow(false);
+              void controller.current?.navigate({ kind: "setForeground", enabled: true });
+            }} />}
           {page && !failure && <BrowserNavigation page={page} address={address} loading={loading || finishing}
             navigate={action => controller.current?.navigate(action)} warn={setWarning} />}
           {warning && !failure && <div role="alert" className="browser-warning">
@@ -865,13 +1056,25 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
         <div className={zoom ? "browser-viewport zoomed" : "browser-viewport"}>
           <canvas ref={canvas} role="application" aria-label="Live page. Click to interact. Escape returns to Solar’s controls."
             tabIndex={origin && !failure ? 0 : -1} hidden={!origin || !!failure}
+            style={!zoom && page?.resizable ? { width: `min(100cqw, 100cqh * ${page.aspectRatio})` } : undefined}
             className={page?.clipboardEnabled && (!zoom || editing.selecting) ? "drag-select" : undefined}
             onKeyDown={keyDown} {...editing.bindings} />
-          {failure ? <p role="alert">{failure}</p> :
+          {failure ? <p role="alert">{failure}</p> : paused ?
+            <div className="browser-paused">
+              <Monitor size={26} aria-hidden="true" />
+              <h3>Chrome is minimized</h3>
+              <p>Restore the window on <bdi>{location}</bdi> to continue where you left off, or switch to the Sprite’s separate background tabs.</p>
+              <div className="button-row">
+                <button type="button" className="button button-primary" disabled={loading || finishing}
+                  onClick={() => setConfirmWindow(true)}>{hostId ? "Show on host" : "Show window"}</button>
+                <button type="button" className="button button-secondary" disabled={loading || finishing}
+                  onClick={() => controller.current?.navigate({ kind: "setForeground", enabled: false })}>Use background tabs</button>
+              </div>
+            </div> :
             !origin && <p role="status"><LoaderCircle className="spin" size={16} /> Connecting to the browser…</p>}
         </div>
         <div className="browser-actions">
-          {editing.fileInput}
+          {!paused && editing.fileInput}
           {editing.toolbar(zoom, loading || finishing)}
           {mobile && origin && !failure && <fieldset disabled={loading || finishing} className="browser-controls" aria-label="Page controls">
             <div className="browser-keys">
@@ -895,12 +1098,14 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
             </div>
           </fieldset>}
           <footer className="browser-toolbar">
-            <p>{failure ? onDone && "Your Sprite is still waiting." : mobile
-              ? "Check the site before signing in. Your Sprite can use this page afterward." :
-              "Browser tools pause here. Check the site before signing in. Your Sprite can use the page afterward. Press Esc to return to Solar’s controls."}</p>
-            {!failure && <button className="button button-primary" type="button" disabled={!origin || loading || finishing || editing.busy}
+            <p>{failure ? onDone && "Check your Sprite’s chat before continuing." : !paused && <>
+              {!mobile && <span>Browser tools pause here. </span>}
+              Check the site before signing in. Your Sprite can use this page afterward.
+              {!mobile && <span> Press Esc to return to Solar’s controls.</span>}
+            </>}</p>
+            {!failure && <button className="button button-primary" type="button" disabled={!preview || loading || finishing || editing.busy}
               onClick={() => void finish()}><Check size={15} /> {onDone ? "Done and resume" : "Hand back"}</button>}
-            {failure && <button className="button button-quiet" type="button" onClick={onClose}>Close</button>}
+            {failure && <button className="button button-quiet" type="button" onClick={dismiss}>Close</button>}
           </footer>
         </div>
       </div>

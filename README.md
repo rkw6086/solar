@@ -174,7 +174,8 @@ Solar stores its managed files in `~/.solar`:
     workspace/                # Agent-created working files
     skills/                   # Sprite-specific skill files
     memory/                   # Additional local memory files
-    browser/                  # Dedicated browser profile
+    browser/                  # Background browser profile
+    browser-foreground/       # Separate foreground Chrome profile, created on demand
     cache/                    # Tool caches (config/data/state/tmp are created as needed)
 ```
 
@@ -238,6 +239,8 @@ Beta DMGs include the source commit in their filename, and About Solar shows the
 Source and downloads are available on [GitHub](https://github.com/rkw6086/solar). See [macOS release setup](docs/macos-release.md) for GitHub Actions builds, Developer ID signing, notarization, caches, and repository secrets.
 
 ## Architecture and license
+
+The [browser viewer](docs/user-guide.md#background-browsing) and terminal open in independent, resizable desktop windows. A paired desktop or phone can bring a browser window forward on the Sprite’s computer using **Show on host**. The host handles site traffic and people at that computer can see the window.
 
 Mac and Linux desktop Sprites offer an [interactive terminal](docs/user-guide.md#open-a-terminal) in direct chats. You can also enable it for paired phones and desktops separately for each Sprite and Relay.
 

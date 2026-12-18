@@ -573,12 +573,22 @@ async fn verify_remote_browser(
     send(new_tab.clone()).await.unwrap();
     assert!(send(new_tab).await.is_err());
     let frame = BrowserAction::Frame {
+        previous: None,
         lease: lease.clone(),
     };
     let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
         panic!("browser refresh failed")
     };
     assert_eq!(reply.0["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(reply.0["streamEnabled"], true);
+    assert_eq!(reply.0["resizable"], true);
+    let unchanged = send(BrowserAction::Frame {
+        lease: lease.clone(),
+        previous: Some(reply.0["frameId"].as_str().unwrap().to_owned()),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(unchanged,Payload::BrowserResult{reply,..} if reply.0.is_null()));
     let input = |sequence, event| BrowserAction::Input {
         lease: lease.clone(),
         sequence,
@@ -656,6 +666,39 @@ async fn verify_remote_browser(
     let result = send(input(9, json!({"kind":"copy"}))).await.unwrap();
     assert!(!format!("{result:?}").contains("dGVzdA=="));
     assert!(matches!(result,Payload::BrowserResult{reply,..} if reply.0["items"]==items));
+    send(input(10, json!({"kind":"resize","width":412,"height":728})))
+        .await
+        .unwrap();
+    let Payload::BrowserResult { reply: resized, .. } = send(frame.clone()).await.unwrap() else {
+        panic!("missing phone-sized browser frame")
+    };
+    assert_eq!(resized.0["width"], 412);
+    assert_eq!(resized.0["height"], 728);
+    assert_eq!(resized.0["pageId"], reply.0["pageId"]);
+    assert_ne!(resized.0["documentId"], reply.0["documentId"]);
+    assert!(
+        send(input(11, json!({"kind":"click","x":40,"y":30})))
+            .await
+            .is_err()
+    );
+    let presenting =
+        resized.0["foreground"] == false && std::env::var_os("SOLAR_TEST_FOREGROUND").is_some();
+    if presenting {
+        send(BrowserAction::Input {
+            lease: lease.clone(),
+            document_id: resized.0["documentId"].as_str().unwrap().to_owned(),
+            sequence: 12,
+            event: json!({"kind":"setForeground","enabled":true}),
+        })
+        .await
+        .unwrap();
+        let Payload::BrowserResult { reply: visible, .. } = send(frame.clone()).await.unwrap()
+        else {
+            panic!("missing foreground browser frame")
+        };
+        assert_eq!(visible.0["foreground"], true);
+        assert_eq!(visible.0["width"], 412);
+    }
     serving.abort();
     send(BrowserAction::Release { lease }).await.unwrap();
     assert!(send(frame).await.is_err());
@@ -700,6 +743,37 @@ async fn verify_remote_browser(
         panic!("handoff unavailable")
     };
     let lease = reply.0["lease"].as_str().unwrap().to_owned();
+    if presenting && reply.0["frame"]["engine"] == "chrome" {
+        let frame = &reply.0["frame"];
+        assert_eq!(frame["paused"], true);
+        assert_eq!(frame["jpeg"], "");
+        let document = frame["documentId"].as_str().unwrap();
+        let action = |sequence, event| BrowserAction::Input {
+            lease: lease.clone(),
+            document_id: document.into(),
+            event,
+            sequence,
+        };
+        assert!(
+            send(action(1, json!({"kind":"click","x":40,"y":30})))
+                .await
+                .is_err()
+        );
+        send(action(2, json!({"kind":"setForeground","enabled":true})))
+            .await
+            .unwrap();
+        let Payload::BrowserResult { reply: resumed, .. } = send(BrowserAction::Frame {
+            lease: lease.clone(),
+            previous: None,
+        })
+        .await
+        .unwrap() else {
+            panic!("no frame after resuming");
+        };
+        assert_eq!(resumed.0["paused"], false);
+        assert_eq!(resumed.0["pageId"], frame["pageId"]);
+        assert_ne!(resumed.0["jpeg"], "");
+    }
     let now = chrono::Utc::now().timestamp();
     let release = BrowserAction::Release { lease };
     assert!(
@@ -728,6 +802,7 @@ async fn verify_remote_browser(
     permission(true);
     assert!(
         send(BrowserAction::Frame {
+            previous: None,
             lease: reply.0["lease"].as_str().unwrap().to_owned()
         })
         .await

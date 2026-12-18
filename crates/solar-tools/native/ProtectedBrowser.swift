@@ -1,6 +1,8 @@
 import AppKit
 import WebKit
 
+private let defaultViewport = NSSize(width: 1280, height: 800)
+
 // Only these fixed codes cross the helper boundary. NSError descriptions
 // and script exceptions may contain URLs, credentials, or typed input.
 private enum Failure: String, Error {
@@ -35,6 +37,7 @@ private enum Failure: String, Error {
     case profileLimit = "profile_limit"
     case profileUnavailable = "profile_unavailable"
     case profileName = "profile_name"
+    case foregroundUnavailable = "foreground_unavailable"
 
     static func classify(_ error: Error, fallback: Failure) -> Failure {
         if let failure = error as? Failure { return failure }
@@ -70,7 +73,7 @@ private final class ProtectedProfile {
     let name: String
     private let store: WKWebsiteDataStore
     private var tabs: [ProtectedPage]
-    private var selected: ProtectedPage
+    private(set) var selected: ProtectedPage
 
     init(id: String, name: String) {
         self.id = id
@@ -125,18 +128,53 @@ private final class ProtectedProfile {
 /// One helper per Sprite. Only the parent can create or switch profiles and
 /// tabs. Sites receive no script bridge to the session controls.
 @MainActor
-final class ProtectedBrowser {
+final class ProtectedBrowser: NSObject, NSApplicationDelegate {
     private var profiles: [ProtectedProfile]
     private var active: ProtectedProfile
+    private var viewport = defaultViewport
+    private var foreground = false
 
-    init() {
+    override init() {
         let first = ProtectedProfile(id: "default", name: "Default")
         profiles = [first]
         active = first
+        super.init()
+        NSApplication.shared.delegate = self
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        // A local user hiding a shared window must also stop its stream.
+        if foreground { NSApplication.shared.terminate(nil) }
+    }
+
+    private func setForeground(_ enabled: Bool) throws {
+        foreground = false
+        if enabled {
+            try active.selected.show(viewport)
+            foreground = true
+        } else {
+            active.selected.hide()
+        }
     }
 
     private func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        let previous = active.selected
         switch method {
+        case "Solar.browserInfo":
+            let bundle = Bundle(for: WKWebView.self)
+            let version = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+                ?? bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            return ["version": version ?? ""]
+        case "Solar.setForeground":
+            guard let enabled = params["enabled"] as? Bool else { throw Failure.invalidRequest }
+            try setForeground(enabled)
+        case "Solar.resize":
+            guard let width = params["width"] as? Int, (320...2560).contains(width),
+                  let height = params["height"] as? Int, (240...1600).contains(height) else {
+                throw Failure.invalidRequest
+            }
+            viewport = NSSize(width: CGFloat(width), height: CGFloat(height))
+            active.selected.resize(viewport)
         case "Solar.tabs":
             var controls = active.controls
             let list: [[String: Any]] = profiles.map { profile in
@@ -172,8 +210,18 @@ final class ProtectedBrowser {
                 active = profiles[index]
                 active.reactivate()
             }
+        case "Solar.newTab", "Solar.selectTab", "Solar.closeTab":
+            _ = try await active.handle(method, params)
         default:
             return try await active.handle(method, params)
+        }
+        if previous !== active.selected {
+            previous.hide()
+            if foreground {
+                try setForeground(true)
+            } else {
+                active.selected.resize(viewport)
+            }
         }
         return [:]
     }
@@ -188,6 +236,8 @@ final class ProtectedBrowser {
                   let sequence = request["id"] as? Int, let method = request["method"] as? String else { throw Failure.invalidRequest }
             id = sequence
             switch method {
+            case "Solar.setForeground": fallback = .foregroundUnavailable
+            case "Solar.resize", "Solar.browserInfo": fallback = .invalidRequest
             case "Solar.tabs", "Solar.newTab", "Solar.closeTab", "Solar.selectTab",
                  "Solar.newProfile", "Solar.selectProfile", "Solar.closeProfile": fallback = .unknown
             case "Page.navigate", "Solar.back", "Solar.forward", "Solar.reload": fallback = .navigation
@@ -211,10 +261,10 @@ final class ProtectedBrowser {
     }
 }
 
-/// One off-screen page per tab. Web content has no Tauri bridge, script
+/// One page per tab, hidden by default. Web content has no Tauri bridge, script
 /// message handlers, filesystem grants or access to the helper's input pipe.
 @MainActor
-private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let id = UUID().uuidString
     private var blankID = UUID().uuidString
     private let view: WKWebView
@@ -243,8 +293,57 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
 
     func close() {
         view.stopLoading()
+        window.delegate = nil
         window.contentView = nil
         window.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // The red close button ends this Sprite's private browser, including
+        // all background tabs. Programmatic tab closes detach the delegate.
+        hide()
+        NSApplication.shared.terminate(nil)
+        return false
+    }
+
+    func hide() {
+        window.orderOut(nil)
+    }
+
+    func show(_ viewport: NSSize) throws {
+        guard NSScreen.main != nil else {
+            hide()
+            throw Failure.foregroundUnavailable
+        }
+        resize(viewport)
+        window.center()
+        NSApplication.shared.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
+        guard window.isVisible else {
+            hide()
+            throw Failure.foregroundUnavailable
+        }
+    }
+
+    func resize(_ viewport: NSSize) {
+        // The broker versions pointer input on resize. Preserve the page ID
+        // for typing and scale only the enclosing AppKit view so WebKit
+        // layout, snapshots and input all use the same logical dimensions.
+        let bounds = NSRect(origin: .zero, size: viewport)
+        var scale: CGFloat = 1
+        let screen = window.screen ?? NSScreen.main
+        if let screen {
+            let available = window.contentRect(forFrameRect: screen.visibleFrame)
+            scale = min(1, available.width / viewport.width, available.height / viewport.height)
+        }
+        window.setContentSize(NSSize(width: max(1, floor(viewport.width * scale)),
+                                     height: max(1, floor(viewport.height * scale))))
+        if window.isVisible, let screen {
+            window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: true)
+        }
+        window.contentView?.bounds = bounds
+        view.frame = bounds
     }
 
     init(store: WKWebsiteDataStore) {
@@ -286,17 +385,27 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
                 }, true);
             }
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: isolated))
-        let bounds = NSRect(x: 0, y: 0, width: 1280, height: 800)
-        window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        let bounds = NSRect(origin: .zero, size: defaultViewport)
+        window = NSWindow(contentRect: bounds, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         view = WKWebView(frame: bounds, configuration: config)
         super.init()
         view.navigationDelegate = self
         view.uiDelegate = self
+        window.delegate = self
+        window.title = "Solar — Shared browser"
+        window.subtitle = "Close to end this session"
+        window.tabbingMode = .disallowed
+        window.collectionBehavior = [.fullScreenNone, .moveToActiveSpace]
+        window.isRestorable = false
         window.isReleasedWhenClosed = false
-        window.contentView = view
+        let container = NSView(frame: bounds)
+        container.autoresizesSubviews = false
+        window.contentView = container
+        container.addSubview(view)
+        view.unregisterDraggedTypes()
         window.makeFirstResponder(view)
-        // Keep the view attached for layout and snapshots. Never order this
-        // window on screen or synthesize events into the user's desktop.
+        // Keep the view attached for layout and snapshots. Only explicit
+        // foreground handoff orders the selected window on screen.
     }
 
     private func restriction(_ url: URL?) -> Failure? {
@@ -464,7 +573,7 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
     private func screenshot(_ format: String) async throws -> String {
         let options = WKSnapshotConfiguration()
         options.rect = view.bounds
-        options.snapshotWidth = 1280
+        options.snapshotWidth = NSNumber(value: Int(view.bounds.width))
         options.afterScreenUpdates = true
         let image = try await view.takeSnapshot(configuration: options)
         return try encode(image, format: format)
@@ -472,7 +581,8 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
 
     private func encode(_ image: NSImage?, format: String) throws -> String {
         // Normalize Retina snapshots to the coordinates used by the preview.
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1280, pixelsHigh: 800,
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
               let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw Failure.snapshot }
@@ -561,7 +671,7 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
         }
     }
 
-    // Use isolated DOM events on the off-screen page. Nothing is posted to
+    // Use isolated DOM events on the selected page. Nothing is posted to
     // AppKit or the system keyboard, and text is always a data argument.
     private static let interact = """
         if (event.documentId !== globalThis.solarDocument) return 'document_changed';
@@ -638,7 +748,8 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
                 key === 'ArrowLeft' ? Math.max(0,e.selectionStart-1) : Math.min(e.value.length,e.selectionEnd+1);
             e.setSelectionRange(pos,pos);
         } else {
-            const dy = {PageUp:-720, PageDown:720, ArrowUp:-40, ArrowDown:40, Home:-1e7, End:1e7}[key];
+            const dy = {PageUp:-0.9*innerHeight, PageDown:0.9*innerHeight,
+                ArrowUp:-40, ArrowDown:40, Home:-1e7, End:1e7}[key];
             if (dy) window.scrollBy(0,dy);
         }
         return true;
