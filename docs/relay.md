@@ -61,13 +61,15 @@ Back up the owner’s Solar data before resetting or deleting that installation.
 
 Sharing a Sprite leaves terminal access off. A Mac or Linux host can [allow a terminal for an individual Sprite and Relay](user-guide.md#open-a-terminal). This grants shell access under the host account to all paired user devices on that Relay. Only enable it on a Relay whose current and future user devices you trust with that access.
 
+The host controls [shell access](user-guide.md#choose-shell-access) separately for terminals and Sprite commands. Paired terminals use the sandbox by default. Choosing **Account access** for terminals lets all authorized terminal users reach the host account’s files, including blocked projects and credentials. Changing the terminal mode closes that Sprite’s current sessions. Pairing alone never enables terminal access.
+
 The client sends terminal requests over the existing encrypted mailbox. The host checks the pairing, shared Sprite, request expiry, session owner, input sequence, and output cursor. A new pairing on the same host requires fresh consent. Each device has a separate shell. Docker workers, Teams, and model tools cannot open a terminal through this interface.
 
 ### Browser access
 
 A desktop host can [enable browser access](user-guide.md#background-browsing) separately for each shared Sprite and Relay. It starts off. All paired user devices on that Relay can then use the Sprite’s browser, including all its profiles and signed-in pages. Unsharing the Sprite revokes this access. A new host pairing needs new approval. Use a direct chat on an updated phone or desktop. The existing Relay server forwards the new messages without an upgrade.
 
-The host checks the requesting device, sharing settings, expiration, active session and input sequence. The client sends typed input and receives preview frames through the same encrypted mailbox as chat. The host keeps manual controls out of the conversation and the receipt cache. Every action targets the displayed document. A changed page or stale session requires fresh input.
+The host checks the requesting device, sharing settings, expiration, active session and input sequence. The client sends typed input and pointer movements, receives preview frames and cursor changes, and transfers explicit clipboard actions through the same encrypted mailbox as chat. Update both devices for clipboard and cursor support. Solar does not monitor either clipboard in the background. The host keeps manual controls out of the conversation and the receipt cache. Every action targets the displayed document. A changed page or stale session requires fresh input.
 
 Solar encrypts the mailbox payload for the intended device with the hybrid ML-KEM-768 and X25519 recipient type in [age](https://age-encryption.org/v1). Device authentication uses Ed25519 signatures. Relay routing metadata, including device identifiers and message sizes, remains visible. Encryption ends at the paired devices. The browser’s requests to a site rely on that site’s transport security. An HTTP page can expose entered data on the host network.
 

@@ -863,12 +863,20 @@ pub(crate) async fn relay_remote_browser(
     if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
         return Err("Open a shared desktop Sprite to control its browser.".into());
     }
+    #[cfg(feature = "desktop")]
+    let engine = window.state::<Arc<crate::engine::Engine>>();
+    #[cfg(feature = "desktop")]
+    let popup = crate::desktop_browser::RemotePopup::begin(&window, &engine, &action).await?;
     let request = Payload::Browser {
         expires_at: chrono::Utc::now().timestamp() + 30,
         action,
     };
     match sprite_call(&session, &peer, &sprite_id, request).await? {
-        Payload::BrowserResult { reply, .. } => Ok(reply.0),
+        Payload::BrowserResult { reply, .. } => {
+            #[cfg(feature = "desktop")]
+            popup.complete(&reply.0)?;
+            Ok(reply.0)
+        }
         _ => Err("The remote Sprite did not return a browser response.".into()),
     }
 }

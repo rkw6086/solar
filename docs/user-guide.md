@@ -114,13 +114,23 @@ In the main window on macOS or Linux, open a Sprite’s direct chat and select t
 To connect from another desktop or phone, update both devices, pair them to the same Relay, and follow these steps.
 
 1. On the host computer, open the Sprite’s settings and find **Relay sharing**. Share the Sprite with the intended Relay.
-2. Select **Enable terminal…** beside that Relay. Confirm **Allow terminal access** only if you trust everyone with a paired user device on that Relay. This lets them type real commands as the host user, including commands that edit files and use signed-in tools. Sprite tool approval prompts do not apply to commands you type yourself. Project blocks and vault file protections still apply.
+2. Select **Enable terminal…** beside that Relay. Confirm **Allow terminal access** only if you trust everyone with a paired user device on that Relay. This lets them type real commands as the host user, including commands that edit files and use signed-in tools. Sprite tool approval prompts do not apply to commands you type yourself. Auto and Sandbox keep project blocks and vault file protections in place. Check [Shell access](#choose-shell-access) before enabling this.
 3. On the paired device, open the shared Sprite’s direct chat and select **Terminal**. **My home** always means the account on the host computer. A phone includes extra keys for Ctrl+C, Esc, Tab, and arrows.
 4. To revoke access, use **Disable terminal** on the host. Stopping Sprite sharing also closes its remote terminals on that Relay and clears consent. Sharing it again requires another opt-in.
 
 The host needs to stay awake, online, and running Solar. Before relying on a remote connection, try opening the terminal over mobile data and run `pwd` in each starting folder. Linux hosts need Bubblewrap and `/usr/bin/setsid` for protected sessions. An unavailable sandbox prevents a protected session from opening.
 
 Solar encrypts terminal traffic between paired devices and keeps it separate from chat, model requests, and diagnostics. The shell or programs you run can still keep their own history. Closing the panel ends the shell. The host also ends sessions after ten minutes without input or about 90 seconds without contact. If the connection drops, check what ran before repeating a command. Solar will not resend it automatically.
+
+### Choose shell access
+
+On the Mac or Linux desktop that hosts the Sprite, open **Sprite settings → Shell access**. Choose a mode separately for **Interactive terminals** (your local and paired sessions) and **Sprite commands** (commands the Sprite runs itself). These choices stay on the host. They cover Solar’s built-in terminals. **System terminal** launches your regular external terminal with its usual permissions. They save immediately and leave the Sprite’s working folder in place.
+
+- **Auto (default)** keeps paired terminals sandboxed. Local terminals and Sprite commands use the sandbox when the Sprite has blocked projects or the vault holds secrets.
+- **Sandbox** always protects blocked projects, the vault, the Relay pairing folder and Solar’s main database. The shell can still work outside the Sprite’s folder. Solar declines a protected command if the sandbox is unavailable.
+- **Account access** runs that shell with your regular account permissions. It can read credentials and modify files in blocked projects. You must confirm on the host. For terminals this affects everyone with terminal access to that Sprite, including future devices on an authorized Relay.
+
+For example, if Homebrew reports a sandbox error in your terminal, save any work there, change **Interactive terminals** to **Account access**, confirm and reopen the terminal. You can leave **Sprite commands** on **Auto**. Changing the terminal mode closes that Sprite’s open terminals. Changing the command mode affects future commands. Delegated commands respect the restrictions of every Sprite involved. Commands using vault references always require protection. Tool approvals, file tools, browser protections and Relay permissions stay separate.
 
 ### Deploy or upgrade with kubectl
 
@@ -290,6 +300,10 @@ Open the **globe** in a Sprite’s direct chat. You can start with a blank tab o
 4. Choose **Done and resume** for a requested handoff, or **Hand back** if you opened the browser yourself. The Sprite can read and interact with the selected tab and signed-in account afterward. Return to the intended profile and page before handing back. Closing a requested handoff without confirming leaves the request pending. Select **Decline** to refuse it.
 
 On the host, open **Sprite settings → Relay sharing**, share the Sprite with a trusted Relay, then choose **Enable browser… → Allow browser access**. This gives every paired user device on that Relay access to the Sprite’s browser, including signed-in pages in all profiles. Use the globe in the remote direct chat on a phone or desktop. Both apps need browser sharing support and the host must stay awake and online. Only one person can control a host browser at a time. Choose **Disable browser** on the host to revoke access. Browser and terminal permissions are independent. Docker workers and widgets have no interactive browser control.
+
+While you control the page, the pointer follows common page cursors. Drag across text and choose **Copy**, or right-click or long-press an image, direct video, audio clip or link to copy it. Click the destination field and choose **Paste**. With the preview focused, you can also use ⌘C and ⌘V on a Mac or Ctrl+C and Ctrl+V elsewhere. **Files** lets you choose attachments for a site that accepts them.
+
+Solar only transfers what you explicitly copy or paste. On Mac, pasting Finder files requires confirmation. Copied text and images go to your clipboard. For a video or other file, choose a new filename when prompted. Solar copies the saved file to your clipboard so you can paste it in Finder. The limit is 1 MiB of plain text or up to eight files totaling 10 MiB. Some sites reject pasted files or restrict media access. Streams, protected media, password-field copying and app-specific clipboard formats are unsupported. Check the page before pasting sensitive data. The site receives what you paste, and the Sprite may see it when you hand back control.
 
 Manual inputs and preview frames stay out of chat and model requests. A remote session sends them through the encrypted Relay. The browser still connects to sites from the host. Prefer HTTPS. When Solar detects an HTTPS page referencing insecure resources during a Sprite inspection, **Continue** lets the Sprite work with the loaded page. **Decline** stops it from using that document. Continuing leaves browser protections in place. Missing scripts, embedded frames or other HTTP resources may still require the site owner to fix the page.
 

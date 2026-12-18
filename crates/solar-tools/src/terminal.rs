@@ -21,7 +21,7 @@ const HISTORY: usize = 256 * 1024;
 const CHUNK: usize = 32 * 1024;
 const QUEUE: usize = 64 * 1024;
 const UNAVAILABLE: &str = "The terminal is unavailable.";
-const START_FAILED: &str = "Could not start a protected terminal.";
+const START_FAILED: &str = "Could not start the terminal.";
 
 pub struct Chunk {
     pub output: Vec<u8>,

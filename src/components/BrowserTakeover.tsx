@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DragEvent, KeyboardEvent, RefObject } from "react";
+import type { DragEvent, KeyboardEvent, PointerEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, CircleUserRound, CornerDownLeft, Delete, Globe, LoaderCircle, Plus,
-  RotateCw, Send, Trash2, X, ZoomIn, ZoomOut,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, CircleUserRound, ClipboardPaste, Copy, CornerDownLeft,
+  Delete, FileUp, Globe, LoaderCircle, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { api } from "../api";
+import { browserFileTypes, ClipboardProblem, readBrowserClipboard, writeBrowserClipboard,
+  type BrowserClipboardItem, type CopyFallback } from "./browserClipboard";
 import { browserFailureMessage } from "./browserFailures";
 import { useDialogFocus } from "./useDialogFocus";
 import "./browserTakeover.css";
@@ -25,6 +27,7 @@ interface Page {
   ephemeral?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  clipboardEnabled?: boolean;
 }
 interface Frame extends Page {
   width: number;
@@ -37,10 +40,19 @@ type Navigation =
   | { kind: "newProfile"; name: string }
   | { kind: "selectTab" | "closeTab" | "selectProfile" | "closeProfile"; id: string };
 type Input =
-  | { kind: "click"; x: number; y: number }
+  | { kind: "click" | "hover" | "copyAt"; x: number; y: number }
+  | { kind: "select"; x: number; y: number; endX: number; endY: number }
+  | { kind: "copy" }
+  | { kind: "paste"; items: BrowserClipboardItem[] }
   | { kind: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: number };
+type InputResult = { cursor: string } | { items: BrowserClipboardItem[] } | null;
+type Point = { x: number; y: number };
+const cursors = new Set(["default", "pointer", "text", "vertical-text", "crosshair", "help", "move", "wait",
+  "progress", "not-allowed", "grab", "grabbing", "copy", "alias", "cell", "context-menu", "zoom-in", "zoom-out",
+  "col-resize", "row-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "e-resize", "s-resize",
+  "n-resize", "w-resize", "ne-resize", "sw-resize", "nw-resize", "se-resize"]);
 
 function pageInfo(frame: Frame): Page {
   const origin = /^https?:\/\//i.test(frame.origin) ? new URL(frame.origin).origin : "";
@@ -53,7 +65,7 @@ function pageInfo(frame: Frame): Page {
   }
   return { documentId: frame.documentId, origin: origin || "Blank page", url, tabs: frame.tabs,
     profiles: frame.profiles, engine: frame.engine, ephemeral: frame.ephemeral,
-    canGoBack: frame.canGoBack, canGoForward: frame.canGoForward };
+    canGoBack: frame.canGoBack, canGoForward: frame.canGoForward, clipboardEnabled: frame.clipboardEnabled === true };
 }
 
 function webAddress(raw: string) {
@@ -101,8 +113,56 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   let inputRevision = 0;
   let displayedUrl: string | undefined;
   let pageKey = "";
+  let interaction = 0;
+  let hoverVersion = 0;
+  let hoverTimer: number | undefined;
+  let hoverPending = false;
+  let hoverPoint: Point | undefined;
+
+  function stopHover() {
+    hoverVersion++;
+    window.clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+    hoverPoint = undefined;
+    canvas.style.cursor = "";
+  }
+
+  // One outstanding hit test, one replaceable location. Never queue every
+  // pointer sample behind a slow relay or trust CSS supplied by the host.
+  function scheduleHover() {
+    if (hoverPending || hoverTimer !== undefined || !hoverPoint || stopping || navigating || document.hidden) return;
+    hoverTimer = window.setTimeout(async () => {
+      hoverTimer = undefined;
+      if (!hoverPoint) return;
+      const target = hoverPoint;
+      hoverPoint = undefined;
+      hoverPending = true;
+      const version = hoverVersion;
+      const result = await send({ kind: "hover", ...target });
+      if (!stopping && version === hoverVersion && !hoverPoint && result && typeof result === "object" && "cursor" in result) {
+        canvas.style.cursor = cursors.has(result.cursor) ? result.cursor : "default";
+      }
+      hoverPending = false;
+      scheduleHover();
+    }, hostId ? 130 : 60);
+  }
+
+  function hover(position: Point) {
+    if (!documentId || stopping || navigating || document.hidden) return;
+    hoverPoint = position;
+    scheduleHover();
+  }
+
+  function capture() {
+    if (!lease || !documentId || stopping || navigating || document.hidden) return;
+    const version = visibility, revision = inputRevision, generation = interaction, target = documentId, address = displayedUrl;
+    const samePage = () => revision === inputRevision && generation === interaction && !stopping && !navigating
+      && !document.hidden && documentId === target && displayedUrl === address;
+    return { lease, samePage, active: () => version === visibility && samePage() };
+  }
 
   function clear() {
+    stopHover();
     documentId = undefined;
     displayedUrl = undefined;
     pageKey = "";
@@ -117,6 +177,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   function close(done = false) {
     if (!done) discard = true;
     stopping = true;
+    stopHover();
     window.clearTimeout(timer);
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
@@ -142,6 +203,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
         : "Couldn’t open the browser. Check your connection and the Sprite’s browser access."));
       void close().catch(() => {});
     });
+    return sequence;
   }
 
   async function draw(frame: Frame, version: number) {
@@ -155,6 +217,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     const page = pageInfo(frame);
     if (documentId && (documentId !== frame.documentId || displayedUrl !== page.url)) {
       inputRevision++;
+      stopHover();
       clearDraft();
       canvas.blur();
     }
@@ -200,30 +263,39 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     } else schedule();
   }
 
-  function send(event: Input | Navigation, navigation = false) {
+  async function send(event: Input | Navigation, navigation = false): Promise<InputResult | undefined> {
     const target = documentId;
     const version = visibility;
     const revision = inputRevision;
+    const hover = hoverVersion;
     if (!target || stopping || navigating || document.hidden) return;
+    if (event.kind !== "hover") {
+      stopHover();
+      if (event.kind !== "copy" && event.kind !== "copyAt") interaction++;
+    }
     if (navigation) {
       navigating = true;
       setLoading(true);
       warn("");
       clearDraft();
     }
-    enqueue(async () => {
+    let result: InputResult | undefined;
+    await enqueue(async () => {
       try {
         if (target !== documentId || version !== visibility || revision !== inputRevision || document.hidden) return;
+        if (event.kind === "hover" && hover !== hoverVersion) return;
         try {
           if (hostId) {
-            await remote({ kind: "input", lease, documentId: target, event, sequence: inputSequence++ });
-          } else await api("browser_input", { spriteId, lease, documentId: target, event });
+            result = await remote<InputResult>({ kind: "input", lease, documentId: target, event, sequence: inputSequence++ });
+          } else result = await api<InputResult>("browser_input", { spriteId, lease, documentId: target, event });
+          result ??= null;
         } catch (error) {
           const message = browserFailureMessage(error);
           if (!message || stopping) throw error;
           // A classified rejection consumes its sequence. Preserve the lease,
           // drop input that depended on this action and fetch the actual page.
           inputRevision++;
+          stopHover();
           clearDraft();
           warn(message);
           await refresh(version);
@@ -237,6 +309,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
         }
       }
     });
+    if (!stopping && version === visibility && revision === inputRevision && !document.hidden) return result;
   }
 
   function onWheel(event: WheelEvent) {
@@ -259,7 +332,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     await draw(taken.frame, version);
     schedule();
   });
-  return { send, navigate: (action: Navigation) => send(action, true), close };
+  return { send, hover, stopHover, capture, navigate: (action: Navigation) => send(action, true), close };
 }
 
 const keys = new Set(["Enter", "Backspace", "Delete", "Tab", "ArrowLeft", "ArrowRight", "ArrowUp",
@@ -267,6 +340,241 @@ const keys = new Set(["Enter", "Backspace", "Delete", "Tab", "ArrowLeft", "Arrow
 function blockDrop(event: DragEvent) {
   event.stopPropagation();
   event.preventDefault();
+}
+
+type Controller = ReturnType<typeof controlBrowser>;
+type Capture = NonNullable<ReturnType<Controller["capture"]>>;
+
+function MediaMenu({ copy, dismiss }: { copy: () => void; dismiss: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocus(panel, dismiss);
+  return <div className="browser-media-shade" onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+    <div className="browser-media-menu" ref={panel} role="dialog" aria-modal="true" aria-label="Copy from page">
+      <button type="button" className="button button-secondary" onClick={event => { if (event.isTrusted) copy(); }}>
+        <Copy size={16} />Copy media or link
+      </button>
+      <button type="button" className="button button-quiet" onClick={dismiss}>Cancel</button>
+    </div>
+  </div>;
+}
+
+function useBrowserEditing(controller: RefObject<Controller | null>, canvas: RefObject<HTMLCanvasElement | null>,
+  enabled: boolean, mobile: boolean, warn: (message: string) => void) {
+  const picker = useRef<HTMLInputElement>(null);
+  const pickerPage = useRef<Capture | undefined>(undefined);
+  const picked = useRef<{ files: File[]; page: Capture } | undefined>(undefined);
+  const pointer = useRef<{ id: number; start: Point; client: Point; page: Capture; timer?: number } | undefined>(undefined);
+  const suppressClick = useRef(false);
+  const [media, setMedia] = useState<{ at: Point; page: Capture }>();
+  const [selecting, setSelecting] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+  const request = useRef(0);
+  const fallback = useRef<CopyFallback | undefined>(undefined);
+  const timer = useRef<number | undefined>(undefined);
+
+  function cancelPointer() {
+    if (!pointer.current) return;
+    window.clearTimeout(pointer.current.timer);
+    pointer.current = undefined;
+    suppressClick.current = true;
+  }
+
+  function discard() {
+    request.current++;
+    window.clearTimeout(timer.current);
+    cancelPointer();
+    picked.current = undefined;
+    fallback.current = undefined;
+  }
+
+  function reset() {
+    discard();
+    setSelecting(false);
+    setMedia(undefined);
+    setFeedback("");
+    setBusy(false);
+  }
+  useEffect(() => discard, []);
+
+  async function transfer(action: "copy" | "paste" | "finish" | Point, source?: DataTransfer | File[]) {
+    const session = controller.current;
+    const page = session?.capture();
+    if (!enabled || !session || !page || busy) return;
+    const next = fallback.current;
+    const id = ++request.current;
+    fallback.current = undefined;
+    picked.current = undefined;
+    window.clearTimeout(timer.current);
+    setBusy(true);
+    setFeedback(action === "paste" ? "Pasting…" : "Copying…");
+    warn("");
+    let message = "";
+    try {
+      if (action === "paste") {
+        const items = await readBrowserClipboard(page.lease, mobile, source);
+        if (!page.active() || id !== request.current) throw new ClipboardProblem("The target changed. Check the page before pasting.");
+        if (await session.send({ kind: "paste", items }) !== undefined) message = "Pasted";
+      } else if (action === "finish" && next) {
+        message = await next.run();
+      } else if (action !== "finish") {
+        const result = await session.send(action === "copy" ? { kind: "copy" } : { kind: "copyAt", ...action });
+        if (!page.active() || id !== request.current || result === undefined) return;
+        if (!result || !("items" in result)) throw new ClipboardProblem("Select text or choose an image or link first.");
+        const copied = await writeBrowserClipboard(page.lease, mobile, result.items);
+        if (id !== request.current) return;
+        if (typeof copied === "string") message = copied;
+        else {
+          fallback.current = copied;
+          message = copied.label;
+        }
+      }
+    } catch (error) {
+      if (id === request.current) warn(error instanceof ClipboardProblem ? error.message : browserFailureMessage(error)
+        ?? (action === "paste" ? "Couldn’t paste. Check clipboard access or choose Files." : "Couldn’t copy. Check the selection and clipboard access."));
+    } finally {
+      if (id === request.current) {
+        setBusy(false);
+        setFeedback(message);
+        timer.current = window.setTimeout(() => {
+          fallback.current = undefined;
+          setFeedback("");
+        }, fallback.current ? 20_000 : 1800);
+      }
+    }
+  }
+
+  function context(at: Point) {
+    const page = controller.current?.capture();
+    if (!enabled || !page) return;
+    cancelPointer();
+    controller.current?.stopHover();
+    setMedia({ at, page });
+  }
+
+  // The native picker can background a phone, clearing the canvas. Keep the
+  // input mounted and require a fresh tap once the same page is visible again.
+  const fileInput = <input ref={picker} type="file" hidden multiple accept={browserFileTypes} onChange={event => {
+    const page = pickerPage.current;
+    pickerPage.current = undefined;
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (!event.isTrusted || !page || !files.length) return;
+    if (page.active()) { void transfer("paste", files); return; }
+    window.clearTimeout(timer.current);
+    picked.current = { files, page };
+    setFeedback(files.length === 1 ? "Paste file" : "Paste files");
+    timer.current = window.setTimeout(() => { picked.current = undefined; setFeedback(""); }, 20_000);
+  }} />;
+
+  function pointerDown(event: PointerEvent<HTMLCanvasElement>) {
+    suppressClick.current = false;
+    const page = controller.current?.capture();
+    if (!enabled || !page || event.button !== 0 || !event.isPrimary) return;
+    const start = point(event.currentTarget, event.clientX, event.clientY);
+    controller.current?.stopHover();
+    pointer.current = { id: event.pointerId, start, page, client: { x: event.clientX, y: event.clientY } };
+    if (event.pointerType === "touch") {
+      pointer.current.timer = window.setTimeout(() => { if (page.active()) context(start); }, 550);
+    }
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* The pointer may already be up. */ }
+  }
+
+  function pointerMove(event: PointerEvent<HTMLCanvasElement>) {
+    if (!enabled) return;
+    const drag = pointer.current;
+    if (drag?.id === event.pointerId) {
+      if (Math.hypot(event.clientX - drag.client.x, event.clientY - drag.client.y) >= 4) {
+        window.clearTimeout(drag.timer);
+        suppressClick.current = true;
+      }
+    } else if (!event.buttons && event.pointerType !== "touch") {
+      controller.current?.hover(point(event.currentTarget, event.clientX, event.clientY));
+    }
+  }
+
+  function pointerUp(event: PointerEvent<HTMLCanvasElement>) {
+    const drag = pointer.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    pointerMove(event);
+    window.clearTimeout(drag.timer);
+    pointer.current = undefined;
+    if (!drag.page.active()) { suppressClick.current = true; return; }
+    if (!suppressClick.current) return;
+    const end = point(event.currentTarget, event.clientX, event.clientY);
+    event.currentTarget.focus({ preventScroll: true });
+    void controller.current?.send({ kind: "select", ...drag.start, endX: end.x, endY: end.y });
+  }
+
+  const bindings = {
+    onPointerDown: pointerDown, onPointerMove: pointerMove, onPointerUp: pointerUp,
+    onPointerCancel: cancelPointer, onLostPointerCapture: cancelPointer,
+    onPointerLeave: () => controller.current?.stopHover(),
+    onContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => {
+      event.preventDefault();
+      context(point(event.currentTarget, event.clientX, event.clientY));
+    },
+    onClick: (event: React.MouseEvent<HTMLCanvasElement>) => {
+      if (suppressClick.current) { suppressClick.current = false; return; }
+      event.currentTarget.focus({ preventScroll: true });
+      void controller.current?.send({ kind: "click", ...point(event.currentTarget, event.clientX, event.clientY) });
+    },
+    onCopy: (event: React.ClipboardEvent<HTMLCanvasElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (enabled && event.isTrusted) void transfer("copy");
+    },
+    onPaste: (event: React.ClipboardEvent<HTMLCanvasElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (enabled) {
+        if (event.isTrusted) void transfer("paste", event.clipboardData);
+      } else {
+        const text = event.clipboardData.getData("text/plain");
+        if (text) void controller.current?.send({ kind: "text", text });
+      }
+    },
+  };
+
+  function toolbar(zoom: boolean, disabled: boolean) {
+    if (!enabled) return null;
+    return <>
+      <fieldset className="browser-edit" disabled={disabled || busy} aria-label="Page selection and clipboard">
+        <button type="button" title="Select all" onClick={() => {
+          canvas.current?.focus({ preventScroll: true });
+          void controller.current?.send({ kind: "key", key: "a", modifiers: 2 });
+        }}><TextSelect size={15} />Select all</button>
+        <button type="button" title="Copy selection" onClick={event => { if (event.isTrusted) void transfer("copy"); }}><Copy size={15} />Copy</button>
+        <button type="button" title="Paste from this device" onClick={event => { if (event.isTrusted) void transfer("paste"); }}><ClipboardPaste size={15} />Paste</button>
+        <button type="button" title="Paste files into this page" onClick={event => {
+          if (!event.isTrusted) return;
+          pickerPage.current = controller.current?.capture();
+          if (pickerPage.current) picker.current?.click();
+        }}><FileUp size={15} />Files</button>
+        {zoom && <button type="button" aria-label="Drag to select" aria-pressed={selecting}
+          onClick={() => setSelecting(value => !value)}>Drag</button>}
+        <span>{mobile ? "Hold to copy media" : "Drag to select · Right-click to copy media or a link"}</span>
+      </fieldset>
+      {feedback && <div className="browser-clipboard-feedback" role="status">
+        {picked.current || fallback.current ? <button type="button" className="button button-primary" disabled={disabled}
+          onClick={event => {
+            if (!event.isTrusted) return;
+            const selection = picked.current;
+            if (!selection) void transfer("finish");
+            else if (selection.page.samePage()) void transfer("paste", selection.files);
+            else { reset(); warn("The page changed. Select the files again."); }
+          }}>
+          {feedback}
+        </button> : feedback}
+      </div>}
+      {media && <MediaMenu dismiss={() => setMedia(undefined)} copy={() => {
+        setMedia(undefined);
+        if (media.page.active()) void transfer(media.at);
+      }} />}
+    </>;
+  }
+
+  return { bindings, reset, selecting, toolbar, transfer, busy, fileInput };
 }
 
 function ProfilePicker({ page, dismiss, choose }: {
@@ -431,11 +739,13 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState("");
   const [finishing, setFinishing] = useState(false);
+  const editing = useBrowserEditing(controller, canvas, !!page?.clipboardEnabled && !failure, !!mobile, setWarning);
   useDialogFocus(panel, finishing ? undefined : onClose);
   useEffect(() => {
     const session = controlBrowser(spriteId, canvas.current!, {
       show: setPage, fail: setFailure, warn: setWarning, setLoading,
       clearDraft: () => {
+        editing.reset();
         if (draft.current) {
           draft.current.value = "";
           draft.current.blur();
@@ -490,7 +800,16 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
   function keyDown(event: KeyboardEvent<HTMLCanvasElement>) {
     const { key, ctrlKey, metaKey, shiftKey, altKey } = event;
     const shortcut = ctrlKey || metaKey;
-    if (shortcut && key.toLowerCase() === "v") return; // The paste event supplies plain text.
+    if (shortcut && !altKey && !shiftKey && page?.clipboardEnabled) {
+      const action = key.toLowerCase();
+      if (action === "c" || (action === "v" && (navigator.clipboard || (!mobile && /^Mac/.test(navigator.platform))))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.isTrusted && !event.repeat) void editing.transfer(action === "c" ? "copy" : "paste");
+        return;
+      }
+    }
+    if (shortcut && key.toLowerCase() === "v") return; // Older hosts take plain text via paste events.
     event.preventDefault();
     // Tab moves between fields on the page. Escape returns to Solar's controls
     // so the user can reach Done with the keyboard or press Escape again to close.
@@ -500,7 +819,7 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
     }
     const selectAll = ctrlKey !== metaKey && !shiftKey && !altKey && key.toLowerCase() === "a";
     if (selectAll || keys.has(key)) {
-      const modifiers = Number(altKey) + 2 * Number(ctrlKey) + 4 * Number(metaKey) + 8 * Number(shiftKey);
+      const modifiers = selectAll ? 2 : Number(altKey) + 2 * Number(ctrlKey) + 4 * Number(metaKey) + 8 * Number(shiftKey);
       controller.current?.send({ kind: "key", key: selectAll ? "a" : key, modifiers });
     } else if (!shortcut && [...key].length === 1) {
       controller.current?.send({ kind: "text", text: key });
@@ -546,49 +865,44 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
         <div className={zoom ? "browser-viewport zoomed" : "browser-viewport"}>
           <canvas ref={canvas} role="application" aria-label="Live page. Click to interact. Escape returns to Solar’s controls."
             tabIndex={origin && !failure ? 0 : -1} hidden={!origin || !!failure}
-            onContextMenu={event => event.preventDefault()}
-            onClick={event => {
-              event.currentTarget.focus({ preventScroll: true });
-              controller.current?.send({ kind: "click", ...point(event.currentTarget, event.clientX, event.clientY) });
-            }}
-            onKeyDown={keyDown}
-            onPaste={event => {
-              event.preventDefault();
-              const text = event.clipboardData.getData("text/plain");
-              if (text) controller.current?.send({ kind: "text", text });
-            }} />
+            className={page?.clipboardEnabled && (!zoom || editing.selecting) ? "drag-select" : undefined}
+            onKeyDown={keyDown} {...editing.bindings} />
           {failure ? <p role="alert">{failure}</p> :
             !origin && <p role="status"><LoaderCircle className="spin" size={16} /> Connecting to the browser…</p>}
         </div>
-        {mobile && origin && !failure && <fieldset disabled={loading || finishing} className="browser-controls" aria-label="Page controls">
-          <div className="browser-keys">
-            <button type="button" onClick={() => setZoom(value => !value)} aria-label={zoom ? "Fit page" : "Zoom in"}>
-              {zoom ? <ZoomOut size={18} /> : <ZoomIn size={18} />}</button>
-            <button type="button" aria-label="Scroll up" onClick={() => scroll(-480)}><ArrowUp size={18} /></button>
-            <button type="button" aria-label="Scroll down" onClick={() => scroll(480)}><ArrowDown size={18} /></button>
-            <button type="button" onClick={() => controller.current?.send({ kind: "key", key: "Tab", modifiers: 0 })}>Tab</button>
-            <button type="button" aria-label="Backspace" onClick={() => controller.current?.send({ kind: "key", key: "Backspace", modifiers: 0 })}>
-              <Delete size={17} /></button>
-            <button type="button" aria-label="Enter" onClick={() => controller.current?.send({ kind: "key", key: "Enter", modifiers: 0 })}>
-              <CornerDownLeft size={17} /></button>
-          </div>
-          <div className="browser-typing">
-            <input ref={draft} type="password" aria-label="Text for selected field" autoComplete="off" autoCorrect="off"
-              autoCapitalize="off" spellCheck={false} maxLength={8192} disabled={finishing} enterKeyHint="send"
-              placeholder="Tap a field, then type here" onKeyDown={event => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); sendText(); }
-              }}/>
-            <button type="button" onClick={sendText} disabled={finishing} aria-label="Send text to page"><Send size={17} /></button>
-          </div>
-        </fieldset>}
-        <footer className="browser-toolbar">
-          <p>{failure ? onDone && "Your Sprite is still waiting." : mobile
-            ? "Check the site before signing in. Your Sprite can use this page afterward." :
-            "Browser tools pause here. Check the site before signing in. Your Sprite can use the page afterward. Press Esc to return to Solar’s controls."}</p>
-          {!failure && <button className="button button-primary" type="button" disabled={!origin || loading || finishing}
-            onClick={() => void finish()}><Check size={15} /> {onDone ? "Done and resume" : "Hand back"}</button>}
-          {failure && <button className="button button-quiet" type="button" onClick={onClose}>Close</button>}
-        </footer>
+        <div className="browser-actions">
+          {editing.fileInput}
+          {editing.toolbar(zoom, loading || finishing)}
+          {mobile && origin && !failure && <fieldset disabled={loading || finishing} className="browser-controls" aria-label="Page controls">
+            <div className="browser-keys">
+              <button type="button" onClick={() => setZoom(value => !value)} aria-label={zoom ? "Fit page" : "Zoom in"}>
+                {zoom ? <ZoomOut size={18} /> : <ZoomIn size={18} />}</button>
+              <button type="button" aria-label="Scroll up" onClick={() => scroll(-480)}><ArrowUp size={18} /></button>
+              <button type="button" aria-label="Scroll down" onClick={() => scroll(480)}><ArrowDown size={18} /></button>
+              <button type="button" onClick={() => controller.current?.send({ kind: "key", key: "Tab", modifiers: 0 })}>Tab</button>
+              <button type="button" aria-label="Backspace" onClick={() => controller.current?.send({ kind: "key", key: "Backspace", modifiers: 0 })}>
+                <Delete size={17} /></button>
+              <button type="button" aria-label="Enter" onClick={() => controller.current?.send({ kind: "key", key: "Enter", modifiers: 0 })}>
+                <CornerDownLeft size={17} /></button>
+            </div>
+            <div className="browser-typing">
+              <input ref={draft} type="password" aria-label="Text for selected field" autoComplete="off" autoCorrect="off"
+                autoCapitalize="off" spellCheck={false} maxLength={8192} disabled={finishing} enterKeyHint="send"
+                placeholder="Tap a field, then type here" onKeyDown={event => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); sendText(); }
+                }}/>
+              <button type="button" onClick={sendText} disabled={finishing} aria-label="Send text to page"><Send size={17} /></button>
+            </div>
+          </fieldset>}
+          <footer className="browser-toolbar">
+            <p>{failure ? onDone && "Your Sprite is still waiting." : mobile
+              ? "Check the site before signing in. Your Sprite can use this page afterward." :
+              "Browser tools pause here. Check the site before signing in. Your Sprite can use the page afterward. Press Esc to return to Solar’s controls."}</p>
+            {!failure && <button className="button button-primary" type="button" disabled={!origin || loading || finishing || editing.busy}
+              onClick={() => void finish()}><Check size={15} /> {onDone ? "Done and resume" : "Hand back"}</button>}
+            {failure && <button className="button button-quiet" type="button" onClick={onClose}>Close</button>}
+          </footer>
+        </div>
       </div>
     </div>, (mobile && document.querySelector(".mobile-companion")) || document.body);
 }

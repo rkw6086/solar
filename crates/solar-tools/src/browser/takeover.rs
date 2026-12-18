@@ -23,6 +23,7 @@ pub struct BrowserFrame {
     url: String,
     engine: &'static str,
     ephemeral: bool,
+    clipboard_enabled: bool,
     #[serde(flatten)]
     controls: super::navigation::Controls,
     width: u32,
@@ -36,6 +37,10 @@ pub struct BrowserTakeover {
 }
 
 impl BrowserTakeover {
+    pub fn lease(&self) -> &str {
+        &self.lease
+    }
+
     pub fn into_parts(self) -> (String, BrowserFrame) {
         (self.lease, self.frame)
     }
@@ -46,6 +51,20 @@ fn preview_error(error: String) -> String {
         error
     } else {
         OFFLINE.into()
+    }
+}
+
+// Computed CSS can contain arbitrary URLs. Never turn a page-provided value
+// into a style in Solar or an outbound URL for a paired device to fetch.
+fn safe_cursor(value: &Value) -> &str {
+    match value.as_str().unwrap_or_default() {
+        cursor @ ("pointer" | "text" | "vertical-text" | "not-allowed" | "context-menu"
+        | "help" | "progress" | "wait" | "cell" | "crosshair" | "alias" | "copy"
+        | "move" | "grab" | "grabbing" | "col-resize" | "row-resize" | "e-resize"
+        | "w-resize" | "n-resize" | "s-resize" | "ne-resize" | "se-resize"
+        | "nw-resize" | "sw-resize" | "ew-resize" | "ns-resize" | "nesw-resize"
+        | "nwse-resize" | "zoom-in" | "zoom-out") => cursor,
+        _ => "default",
     }
 }
 
@@ -82,6 +101,24 @@ pub enum BrowserInput {
     Click {
         x: u32,
         y: u32,
+    },
+    Hover {
+        x: u32,
+        y: u32,
+    },
+    Select {
+        x: u32,
+        y: u32,
+        end_x: u32,
+        end_y: u32,
+    },
+    Copy,
+    CopyAt {
+        x: u32,
+        y: u32,
+    },
+    Paste {
+        items: Vec<super::clipboard::ClipboardItem>,
     },
     Scroll {
         x: u32,
@@ -215,7 +252,7 @@ impl ToolBroker {
         lease: &str,
         document_id: &str,
         event: BrowserInput,
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
         let mut slot = self.browser.existing(sprite).await?;
         self.browser.renew(sprite, lease).await?;
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
@@ -232,22 +269,97 @@ impl ToolBroker {
                 | BrowserInput::SelectProfile { .. }
                 | BrowserInput::CloseProfile { .. }
         );
-        timeout(Duration::from_secs(if control { 29 } else { 5 }), async {
-            if session.document().await?.0 != document_id {
+        use BrowserInput::*;
+        let budget = match &event {
+            Copy | CopyAt { .. } | Paste { .. } => 25,
+            _ if control => 29,
+            _ => 5,
+        };
+        timeout(Duration::from_secs(budget), async {
+            let (current, origin, _) = session.document().await?;
+            if current != document_id {
                 return Err(failure("document_changed"));
             }
             self.browser.check_session(session)?;
+            self.browser.renew(sprite, lease).await?;
             if control {
-                return session.control(event).await;
+                session.control(event).await?;
+                return Ok(Value::Null);
+            }
+            let blank = origin == "null";
+            match &event {
+                Hover { x, y } | Select { x, y, .. } | CopyAt { x, y } | Click { x, y }
+                    if *x >= WIDTH || *y >= HEIGHT =>
+                {
+                    return Err(failure("invalid_request"));
+                }
+                Select { end_x, end_y, .. } if *end_x >= WIDTH || *end_y >= HEIGHT => {
+                    return Err(failure("invalid_request"));
+                }
+                _ => {}
+            }
+            match event {
+                Hover { x, y } => {
+                    if blank {
+                        return Ok(json!({"cursor":"default"}));
+                    }
+                    if !session.session_id.is_empty() {
+                        session
+                            .call(
+                                "Input.dispatchMouseEvent",
+                                json!({"type":"mouseMoved","x":x,"y":y}),
+                            )
+                            .await
+                            .map_err(preview_error)?;
+                    }
+                    let expression = format!("{}({x},{y})", include_str!("cursor.js"));
+                    let result = session
+                        .evaluate_for_document(document_id, &expression)
+                        .await?;
+                    return Ok(json!({"cursor":safe_cursor(&result)}));
+                }
+                Copy => return session.clipboard(document_id, None).await,
+                CopyAt { x, y } => return session.clipboard_at(document_id, x, y).await,
+                Paste { items } => return session.clipboard(document_id, Some(items)).await,
+                Select { x, y, end_x, end_y } => {
+                    return session
+                        .selection(
+                            document_id,
+                            json!({"mode":"range","x":x,"y":y,"endX":end_x,"endY":end_y}),
+                        )
+                        .await;
+                }
+                Key {
+                    ref key,
+                    modifiers: 2 | 4,
+                } if matches!(key.as_str(), "a" | "A") => {
+                    if blank {
+                        return Ok(Value::Null);
+                    }
+                    return session.selection(document_id, json!({"mode":"all"})).await;
+                }
+                Click { x, y } if !blank => {
+                    session
+                        .selection(document_id, json!({"mode":"target","x":x,"y":y}))
+                        .await?;
+                }
+                _ => {}
             }
             for (method, mut params) in event.commands()? {
+                // A button press or keyDown can replace the document before
+                // its release. Do not finish that gesture on the new page.
+                if session.document().await?.0 != document_id {
+                    return Err(failure("document_changed"));
+                }
+                self.browser.check_session(session)?;
+                self.browser.renew(sprite, lease).await?;
                 if cfg!(target_os = "macos") && session.session_id.is_empty() {
                     // Check again in WebKit before delivering each input event.
                     params["documentId"] = json!(document_id);
                 }
                 session.call(method, params).await.map_err(preview_error)?;
             }
-            Ok(())
+            Ok(Value::Null)
         })
         .await
         .map_err(|_| {
@@ -271,6 +383,85 @@ impl ToolBroker {
 }
 
 impl BrowserSession {
+    // These scripts run outside the site's JS world. Keep the world stable
+    // within this document so Copy can find the last manual click target.
+    pub(super) async fn evaluate_for_document(
+        &mut self,
+        document_id: &str,
+        expression: &str,
+    ) -> Result<Value, String> {
+        let mut params = json!({"returnByValue":true,"awaitPromise":true});
+        if self.session_id.is_empty() {
+            // The helper checks both its committed page and the isolated
+            // world's token immediately before executing the expression.
+            params["documentId"] = json!(document_id);
+            params["expression"] = json!(expression);
+        } else {
+            let tree = self
+                .call("Page.getFrameTree", json!({}))
+                .await
+                .map_err(preview_error)?;
+            let frame = &tree["frameTree"]["frame"];
+            if frame["loaderId"] != document_id {
+                return Err(failure("document_changed"));
+            }
+            let world = self
+                .call(
+                    "Page.createIsolatedWorld",
+                    json!({
+                        "frameId":frame["id"],"worldName":"SolarPreview"
+                    }),
+                )
+                .await
+                .map_err(preview_error)?;
+            let context = world["executionContextId"]
+                .as_i64()
+                .ok_or_else(|| failure("script_failed"))?;
+            // A process swap can recycle a numeric execution context ID.
+            // Stamp it first, revalidate the loader, then guard the script
+            // inside that same JS global before exposing any clipboard data.
+            let token = json!(document_id);
+            self.call(
+                "Runtime.evaluate",
+                json!({"contextId": context, "expression": format!("globalThis.solarDocument={token}")}),
+            )
+            .await
+            .map_err(preview_error)?;
+            if self.document().await?.0 != document_id {
+                return Err(failure("document_changed"));
+            }
+            params["contextId"] = json!(context);
+            params["expression"] = Value::String(format!(
+                "globalThis.solarDocument==={token} ? (\n{expression}\n) : ({{solarDocumentChanged:true}})"
+            ));
+        }
+        let mut response = self
+            .call("Runtime.evaluate", params)
+            .await
+            .map_err(preview_error)?;
+        if self.document().await?.0 != document_id
+            || response["result"]["value"]["solarDocumentChanged"] == true
+        {
+            return Err(failure("document_changed"));
+        }
+        if response.get("exceptionDetails").is_some() {
+            return Err(failure("script_failed"));
+        }
+        Ok(response["result"]["value"].take())
+    }
+
+    async fn selection(&mut self, document_id: &str, args: Value) -> Result<Value, String> {
+        let expression = format!("{}({args})", include_str!("selection.js"));
+        let result = self.evaluate_for_document(document_id, &expression).await?;
+        if result == true {
+            Ok(Value::Null)
+        } else if result == "embedded_frame" {
+            Err(failure("embedded_frame"))
+        } else {
+            Err(failure("interaction_unavailable"))
+        }
+    }
+
     // Read the top-level URL from Chrome itself. A site can neither supply its
     // own origin label nor inject credentials or query strings into that label.
     pub(super) async fn document(&mut self) -> Result<(String, String, String), String> {
@@ -336,6 +527,7 @@ impl BrowserSession {
                         "chrome"
                     },
                     ephemeral: cfg!(target_os = "linux") || self.session_id.is_empty(),
+                    clipboard_enabled: true,
                     controls,
                     width: WIDTH,
                     height: HEIGHT,
@@ -389,7 +581,6 @@ impl BrowserInput {
                     "ArrowRight" => 39,
                     "ArrowDown" => 40,
                     "Delete" => 46,
-                    "a" | "A" if matches!(modifiers, 2 | 4) => 65,
                     _ => return Err("Unsupported browser key.".into()),
                 };
                 let mut down = json!({"type":"rawKeyDown","key":key,"windowsVirtualKeyCode":code,"modifiers":modifiers});
@@ -398,8 +589,6 @@ impl BrowserInput {
                 if code == 13 {
                     down["type"] = json!("keyDown");
                     down["text"] = json!("\r");
-                } else if code == 65 {
-                    down["commands"] = json!(["SelectAll"]);
                 }
                 vec![(key_event, down), (key_event, up)]
             }
@@ -417,6 +606,23 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[test]
+    fn cursors_are_keywords_never_images_or_untrusted_styles() {
+        for bad in [
+            json!("url(https://example.invalid/tracker), pointer"),
+            json!("none"),
+            json!("auto"),
+            json!("pointer; color: red"),
+            json!({"cursor":"text"}),
+            Value::Null,
+        ] {
+            assert_eq!(safe_cursor(&bad), "default");
+        }
+        for allowed in ["pointer", "text", "not-allowed", "zoom-in", "ew-resize"] {
+            assert_eq!(safe_cursor(&json!(allowed)), allowed);
+        }
+    }
 
     #[test]
     fn browser_input_is_a_small_typed_protocol() {
@@ -475,6 +681,124 @@ mod tests {
         broker.browser_frame(id, lease).await.unwrap()
     }
 
+    async fn check_pointer(broker: &ToolBroker, id: &str, lease: &str, frame: &BrowserFrame) {
+        use BrowserInput::*;
+        let doc = &frame.document_id;
+        for (x, y, expected) in [
+            (435, 120, "pointer"),
+            (435, 175, "text"),
+            (435, 235, "not-allowed"),
+            (435, 295, "default"),
+            (435, 355, "text"),
+            (609, 355, "default"),
+            (950, 540, "default"),
+        ] {
+            let value = broker
+                .browser_input(id, lease, doc, Hover { x, y })
+                .await
+                .unwrap();
+            assert_eq!(value, json!({"cursor":expected}), "hit {x}, {y}");
+        }
+        for invalid in [
+            Hover { x: WIDTH, y: 10 },
+            CopyAt { x: 0, y: HEIGHT },
+            Select {
+                x: 0,
+                y: HEIGHT,
+                end_x: 20,
+                end_y: 30,
+            },
+            Select {
+                x: 0,
+                y: 0,
+                end_x: WIDTH,
+                end_y: 10,
+            },
+        ] {
+            assert_eq!(
+                broker
+                    .browser_input(id, lease, doc, invalid)
+                    .await
+                    .unwrap_err(),
+                failure("invalid_request")
+            );
+        }
+        assert_eq!(
+            broker
+                .browser_input(
+                    id,
+                    lease,
+                    "stale",
+                    Select {
+                        x: 420,
+                        y: 355,
+                        end_x: 550,
+                        end_y: 355
+                    }
+                )
+                .await
+                .unwrap_err(),
+            failure("document_changed")
+        );
+        let probe = |expression: &'static str| async move {
+            let mut slot = broker.browser.existing(id).await.unwrap();
+            let session = slot.session.as_mut().unwrap();
+            session
+                .evaluate_for_document(doc, expression)
+                .await
+                .unwrap()
+        };
+        if frame.engine == "chrome" {
+            assert_eq!(
+                probe("document.getElementById('link').dataset.moved").await,
+                "yes"
+            );
+        }
+        assert_eq!(probe("typeof window.siteProperty").await, "undefined");
+        for (x, end_x) in [(421, 558), (558, 421)] {
+            let event = Select {
+                x,
+                y: 355,
+                end_x,
+                end_y: 355,
+            };
+            assert_eq!(
+                broker.browser_input(id, lease, doc, event).await.unwrap(),
+                Value::Null
+            );
+            assert_eq!(
+                probe("getSelection().toString().trim()").await,
+                "Orbit text"
+            );
+            assert_eq!(
+                probe("document.getElementById('note').hasAttribute('data-clicked')").await,
+                false
+            );
+        }
+        broker
+            .browser_input(id, lease, doc, Click { x: 430, y: 355 })
+            .await
+            .unwrap();
+        assert_eq!(probe("globalThis.solarCopyTarget?.id").await, "note");
+        broker
+            .browser_input(
+                id,
+                lease,
+                doc,
+                Key {
+                    key: "a".into(),
+                    modifiers: 2,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(probe("globalThis.solarCopyTarget").await, Value::Null);
+        assert_eq!(
+            probe("getSelection().toString().includes('Orbit text')").await,
+            true
+        );
+    }
+
     async fn check_controls(broker: &ToolBroker, ctx: &ToolContext, origin: &str) {
         use BrowserInput::*;
         let id = &ctx.sprite_id;
@@ -484,6 +808,14 @@ mod tests {
             .unwrap()
             .into_parts();
         let controls = serde_json::to_value(&blank).unwrap();
+        assert_eq!(controls["clipboardEnabled"], true);
+        assert_eq!(
+            broker
+                .browser_input(id, &lease, &blank.document_id, Hover { x: 0, y: 0 })
+                .await
+                .unwrap(),
+            json!({"cursor":"default"})
+        );
         assert_eq!(blank.url, "about:blank");
         assert_eq!(controls["tabs"].as_array().unwrap().len(), 1);
         assert_eq!(controls["profiles"][0]["id"], "default");
@@ -521,6 +853,7 @@ mod tests {
         )
         .await;
         assert_eq!(a.url, format!("{origin}/remember"));
+        check_pointer(broker, id, &lease, &a).await;
         let b = control(broker, id, &lease, &a, NewTab).await;
         assert_eq!(b.url, "about:blank");
         assert!(
@@ -716,7 +1049,17 @@ mod tests {
                 <input readonly id="locked">
                 <input id="public"><button onclick="document.title='Activated'">Check</button>
                 <input type="password" autocomplete="off" style="position:absolute;left:30px;top:100px;width:180px;height:40px" id="private">
-                <button style="position:absolute;left:30px;top:200px;width:180px;height:40px" onclick="if(document.querySelector('#private').value==='sample') document.title='Returned'">Finish</button>"#;
+                <button style="position:absolute;left:30px;top:200px;width:180px;height:40px" onclick="if(document.querySelector('#private').value==='sample') document.title='Returned'">Finish</button>
+                <script>window.siteProperty='spoof';</script>
+                <style>.hit {position:absolute;left:420px;width:210px;height:40px;font:20px/40px monospace}</style>
+                <a class="hit" id="link" href="/check" style="top:100px" onmousemove="this.dataset.moved='yes'">Link</a>
+                <input class="hit" style="top:155px">
+                <button disabled class="hit" style="top:215px">Disabled</button>
+                <div class="hit" style="top:275px;cursor:url(data:image/png;base64,AA==),pointer">Spoof</div>
+                <div class="hit" id="note" style="top:335px" onclick="this.dataset.clicked='yes'">Orbit text</div>
+                <textarea class="hit" style="top:395px" id="paste-text"></textarea>
+                <div class="hit" style="top:455px" id="paste-media" tabindex="0"
+                    onpaste="this.textContent=Array.from(event.clipboardData.files,f=>f.name).join('|');event.preventDefault()"></div>"#;
             while let Ok((mut socket, _)) = listener.accept().await {
                 tokio::spawn(async move {
                     let response = format!(
@@ -734,6 +1077,7 @@ mod tests {
         let id = ctx.sprite_id.as_str();
         assert!(broker.browser_take_over(id).await.is_err());
         check_controls(&broker, &ctx, &origin).await;
+        super::super::clipboard::exercise_clipboard(&broker, &ctx, &origin).await;
         // Exercise the decision boundary against a real document without
         // installing trust roots or disabling HTTPS validation in the fixture.
         for allow in [true, false] {

@@ -160,7 +160,7 @@ export function SecretsVault({ sprites, remoteSprites }: { sprites: Orbit[]; rem
     <details className="vault-guide"><summary>Using references</summary>
       <p>Tell your Sprite the reference name and what to do with it. An authorized command can use the environment variable, such as <code>$SOLAR_SECRET_DEPLOY_TOKEN</code> in a Unix shell or <code>$env:SOLAR_SECRET_DEPLOY_TOKEN</code> in PowerShell. A file reference contains a temporary file path.</p>
       <p>Choose Sprites you trust. Keep secret values out of chat, command text, and output.</p>
-      <p>Protected shell commands run on macOS and on Linux with Bubblewrap installed. On systems without this protection, Solar declines the command.</p>
+      <p>Commands using vault references always require sandboxing, even with Account access. They run on macOS and on Linux with Bubblewrap installed.</p>
     </details>
   </section>;
 }

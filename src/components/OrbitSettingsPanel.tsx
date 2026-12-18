@@ -6,6 +6,7 @@ import type { Bootstrap, Orbit } from "../types";
 import { Modal } from "./Modal";
 import { Planet } from "./Planet";
 import { SpriteRelaySharing } from "./SpriteRelaySharing";
+import { ShellAccessSettings } from "./ShellAccessSettings";
 import { generateOrbitAvatarSeed } from "./orbitIdentity";
 import { OrbitForm } from "./Forms";
 import "./orbitSettings.css";
@@ -135,8 +136,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
   if (cliVisible) return <Modal key="terminal" title={`Terminal for ${orbit.name}`}
     subtitle="Your usual shell, tools, and sign-ins." onClose={closeCli} dismissible={!cliOpening}>
     <div className="form-body orbit-cli-body">
-      <p className="orbit-cli-intro">{orbit.name}’s shell commands use your normal account, shell profiles, installed tools, and existing logins automatically. There is no separate Sprite sign-in to set up.</p>
-      <p className="orbit-cli-intro">Open a terminal in this Sprite’s workspace to run a command yourself. Changes to tool settings or sign-ins here apply to your account.</p>
+      <p className="orbit-cli-intro">Open your computer’s terminal in {orbit.name}’s workspace. It uses your normal shell and sign-ins. Changes to tool settings or sign-ins here apply to your account.</p>
       {cliLoading && <p className="orbit-cli-loading" role="status"><LoaderCircle size={16} className="spin" />Preparing your terminal…</p>}
       {cliError && <p className="form-error" role="alert">{cliError}</p>}
       {cliOpened && <p className="orbit-cli-opened" role="status"><Check size={16} />Terminal opened in this Sprite’s workspace.</p>}
@@ -193,9 +193,11 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
       </dl>
       <button type="button" className="button button-primary" disabled={avatarBusy} onClick={() => setEditing(true)}><Settings2 size={16} />Edit Sprite</button>
       {native && <SpriteRelaySharing spriteId={orbit.id} onConnections={onConnections} />}
+      {native && data.orbits.some(item => item.id === orbit.id) &&
+        <ShellAccessSettings key={orbit.id} sprite={orbit} />}
       <div className="orbit-settings-data">
-        <h3>Terminal</h3>
-        <p>Use your normal shell, tools, and sign-ins from this Sprite’s workspace.</p>
+        <h3>System terminal</h3>
+        <p>Open your computer’s terminal in this Sprite’s workspace. This external app uses your account permissions and runs outside Solar’s sandbox.</p>
         <button type="button" className="button button-secondary" onClick={() => void loadCli()}><Terminal size={16} />Terminal options</button>
       </div>
       <div className="orbit-settings-data">

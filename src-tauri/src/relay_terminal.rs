@@ -51,6 +51,7 @@ mod platform {
         pub(crate) fn revoke(&self, _: &str, _: &str) {}
         pub(crate) fn retain_peers(&self, _: &str, _: &[String]) {}
         pub(crate) fn clear(&self) {}
+        pub(crate) fn close_sprite(&self, _: &str) {}
     }
     impl Engine {
         pub(crate) async fn terminal_action(
@@ -133,6 +134,12 @@ mod platform {
     pub(crate) struct Terminals(Mutex<HashMap<String, Session>>);
 
     impl Terminals {
+        pub(crate) fn close_sprite(&self, sprite: &str) {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, s| s.owner.sprite != sprite);
+        }
         pub(crate) fn clear(&self) {
             self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
@@ -183,23 +190,7 @@ mod platform {
                     .filter(|path| path.is_absolute() && path.is_dir())
                     .ok_or("Your account home folder is unavailable.")?,
             };
-            let mut denied = self.protected_roots_for(&[sprite.to_owned()])?;
-            if remote {
-                // Keep the host pairing keys and the local consent database out of
-                // a remote shell, even on hosts with no vault entries yet.
-                denied.extend(
-                    [
-                        "relay",
-                        "solar.sqlite",
-                        "solar.sqlite-wal",
-                        "solar.sqlite-shm",
-                        crate::secret_vault::VAULT_DIRECTORY,
-                    ]
-                    .map(|path| self.data_dir.join(path)),
-                );
-                denied.sort();
-                denied.dedup();
-            }
+            let denied = self.terminal_roots(sprite, remote)?;
             Ok(ToolContext {
                 local_access: if denied.is_empty() {
                     LocalAccess::UserAccount

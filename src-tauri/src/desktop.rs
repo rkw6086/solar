@@ -1979,6 +1979,8 @@ pub fn run() {
             crate::relay_sharing::relay_set_browser_access,
             crate::relay_sharing::relay_set_terminal_access,
             crate::relay_terminal::local_terminal,
+            crate::shell_access::sprite_shell_access,
+            crate::shell_access::set_sprite_shell_access,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,
             crate::relay_connections::relay_confirm_pairing,
@@ -2067,6 +2069,10 @@ pub fn run() {
             crate::desktop_browser::browser_frame,
             crate::desktop_browser::browser_input,
             crate::desktop_browser::browser_release,
+            #[cfg(target_os = "macos")]
+            crate::browser_clipboard::browser_clipboard_read,
+            #[cfg(target_os = "macos")]
+            crate::browser_clipboard::browser_clipboard_write,
             start_screen_share,
             stop_screen_share,
             save_mcp_server,

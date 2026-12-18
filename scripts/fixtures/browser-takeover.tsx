@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { gesture } from "./browser-gesture";
 import { emptyBootstrap, type Bootstrap } from "../../src/types";
 import "../../src/styles.css";
 
@@ -29,7 +30,10 @@ function hide(hidden: boolean) {
 async function check() {
   const source = document.createElement("canvas");
   const jpeg = source.toDataURL("image/jpeg").split(",")[1];
-  const frame = { origin: "https://example.test/path?key=secret", documentId: "original", width: 1280, height: 720, jpeg };
+  const frame = { origin: "https://example.test/path?key=secret", documentId: "original", width: 1280, height: 720, jpeg, clipboardEnabled: false };
+  let clipboardReads = 0, clipboardWrites = 0;
+  const selected = [{ name: "", mime: "text/plain", data: btoa("private clipboard text") }];
+  Object.defineProperty(navigator, "platform", { value: "MacIntel" });
   const orbit = { id: "halo", name: "Halo", color: "#e3b473", role: "Researcher" };
   const conversation = { id: "main", title: "Main", spriteIds: [orbit.id], leadSpriteId: orbit.id, createdAt: "2026-01-01" };
   const task = { id: "run", spriteId: orbit.id, conversationId: conversation.id, status: "waiting" };
@@ -50,6 +54,16 @@ async function check() {
         if (active || !released || released !== opened) invalidRoute = true;
         resolutions.push(args as typeof resolutions[number]);
       }
+      if (command.startsWith("browser_clipboard_")) {
+        if (args.lease !== "lease-" + opened) invalidRoute = true;
+        if (command === "browser_clipboard_read") {
+          clipboardReads++;
+          return { items: selected };
+        }
+        if (args.items?.[0]?.data !== selected[0].data) invalidRoute = true;
+        clipboardWrites++;
+        return;
+      }
       if (command.startsWith("browser_")) {
         if (args.spriteId !== orbit.id || (command !== "browser_take_over" && args.lease !== "lease-" + opened)) invalidRoute = true;
         if (++active > 1) overlap = true;
@@ -64,6 +78,7 @@ async function check() {
             if (args.documentId !== frame.documentId || !args.event) invalidRoute = true;
             events.push(args.event);
             if (rejectNext) throw new Error("Do not show sensitive input.");
+            if (args.event.kind === "copy") return { items: selected };
           }
           if (command === "browser_frame") { frames++; return frame; }
           if (command === "browser_release") released++;
@@ -131,13 +146,24 @@ async function check() {
   expect(resolutions[0].id === approval.id && resolutions[0].allow && released === 2, "Incorrect handoff resolution");
 
   render(false);
+  frame.clipboardEnabled = true;
   click("Open Halo’s browser");
   await visible();
   expect(button("Hand back"), "Manual takeover was incorrectly linked to an approval");
+  click("Copy");
+  click("Paste");
+  await pause(30);
+  expect(!clipboardReads && !clipboardWrites, "The app accessed the clipboard without a trusted gesture");
+  await gesture(view()!, "c");
+  await until(() => clipboardWrites === 1 && !button("Paste")?.matches(":disabled"), "Keyboard copy did not use the native clipboard");
+  await gesture(view()!, "v");
+  await until(() => events.length === 8, "Keyboard paste did not reach the browser");
+  expect(clipboardReads === 1 && (events.at(-1)?.items as typeof selected)?.[0]?.data === selected[0].data &&
+    !document.body.innerHTML.includes(selected[0].data), "Native clipboard contents were lost or exposed");
   rejectNext = true;
   view()!.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true }));
   await until(() => released === 3, "Failed input did not release the lease");
-  expect(!view() && events.length === 7 && !document.body.textContent.includes("sensitive input"),
+  expect(!view() && events.length === 9 && !document.body.textContent.includes("sensitive input"),
     "An input error leaked details, retried input or kept the frame");
   click("Close browser view");
   delayOpen = true;

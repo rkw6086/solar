@@ -79,8 +79,10 @@ mod failure;
 mod pipe;
 #[cfg(all(test, target_os = "macos"))]
 mod protected_test;
-pub use failure::browser_failure_kind;
+pub use failure::{browser_failure_kind, failure as browser_failure};
 use failure::{failure, navigation_failure};
+mod clipboard;
+pub use clipboard::{ClipboardItem, clipboard_mime, validate_clipboard};
 mod navigation;
 use navigation::ChromeTabs;
 mod takeover;

@@ -316,8 +316,7 @@ impl Engine {
             _ = cancel.cancelled() => return Err(EXPIRED.into()),
             result = async {
                 if let Some((_, document, event)) = input {
-                    self.tools.browser_input(sprite, &broker, &document, event).await.map_err(safe_error)?;
-                    Ok(Value::Null)
+                    self.tools.browser_input(sprite, &broker, &document, event).await.map_err(safe_error)
                 } else {
                     let frame = self.tools.browser_frame(sprite, &broker).await.map_err(safe_error)?;
                     encode_frame(frame)

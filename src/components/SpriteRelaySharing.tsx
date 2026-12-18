@@ -51,8 +51,9 @@ function DeviceAccess({ kind, spriteId, relayId, name, disabled }: {
     {access && (confirm || access.enabled) && !failed && <div className="sprite-device-consent">
       {browser ? <p>Every user device paired to {name} can view and control this Sprite’s browser on this computer,
         including signed-in pages. Your personal browser windows stay separate.</p> :
-        <p>Every user device paired to {name} can run shell commands as your user on this computer through this Sprite.
-          Commands can edit files and use signed-in tools. Solar’s blocked file rules still apply.</p>}
+        <p>Devices paired to {name} now or in the future can run shell commands as your user on this computer.
+          The Interactive terminals setting under Shell access applies. Account access can expose blocked projects
+          and credential files.</p>}
       {confirm && !access.enabled && <div className="button-row">
         <button type="button" className="button button-quiet" disabled={saving} onClick={() => setConfirm(false)}>Cancel</button>
         <button type="button" className="button button-secondary" disabled={saving || disabled}

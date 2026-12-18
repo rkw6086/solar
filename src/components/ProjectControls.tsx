@@ -54,7 +54,7 @@ function ProjectAccess({ project, data, refresh, onClose }: {
         </label>;
       })}
       <details className="vault-guide"><summary>How project blocks work</summary>
-        <p>Solar checks blocks in its file tools. When a Sprite has a blocked project, shell commands need operating-system protection. Solar uses macOS sandboxing or Bubblewrap on Linux and declines a restricted command if it cannot enforce the block.</p>
+        <p>File tools enforce project blocks. For shell commands, Auto and Sandbox enforce blocks with macOS sandboxing or Linux Bubblewrap. Choosing Account access in Sprite settings lets that shell reach files in blocked projects.</p>
       </details>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>

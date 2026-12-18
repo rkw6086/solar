@@ -603,6 +603,60 @@ async fn verify_remote_browser(
     };
     assert_eq!(reply.0["profiles"].as_array().unwrap().len(), 2);
     assert_eq!(reply.0["tabs"].as_array().unwrap().len(), 1);
+
+    // Exercise cursor feedback and the two clipboard directions without ever
+    // touching the test machine's actual clipboard or an external page.
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let serving = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = server.accept().await {
+            tokio::spawn(async move {
+                let mut data = [0u8; 2048];
+                let _ = socket.read(&mut data).await;
+                let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<input style='width:400px;height:100px;cursor:text' oninput='this.select()'>").await;
+            });
+        }
+    });
+    send(BrowserAction::Input {
+        sequence: 5,
+        lease: lease.clone(),
+        document_id: reply.0["documentId"].as_str().unwrap().to_owned(),
+        event: json!({"kind":"navigate","url":address}),
+    })
+    .await
+    .unwrap();
+    let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
+        panic!("fixture page unavailable")
+    };
+    let input = |sequence, event| BrowserAction::Input {
+        lease: lease.clone(),
+        sequence,
+        event,
+        document_id: reply.0["documentId"].as_str().unwrap().to_owned(),
+    };
+    let Payload::BrowserResult { reply: cursor, .. } =
+        send(input(6, json!({"kind":"hover","x":40,"y":30})))
+            .await
+            .unwrap()
+    else {
+        panic!("no hover response")
+    };
+    assert!(cursor.0["cursor"] == "text");
+    send(input(7, json!({"kind":"click","x":40,"y":30})))
+        .await
+        .unwrap();
+    let items = json!([{"name":"","mime":"text/plain","data":"dGVzdA=="}]);
+    send(input(8, json!({"kind":"paste","items":items})))
+        .await
+        .unwrap();
+    let result = send(input(9, json!({"kind":"copy"}))).await.unwrap();
+    assert!(!format!("{result:?}").contains("dGVzdA=="));
+    assert!(matches!(result,Payload::BrowserResult{reply,..} if reply.0["items"]==items));
+    serving.abort();
     send(BrowserAction::Release { lease }).await.unwrap();
     assert!(send(frame).await.is_err());
 

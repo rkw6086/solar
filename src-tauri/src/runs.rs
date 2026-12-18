@@ -3287,7 +3287,7 @@ impl Engine {
             // A manual takeover can also start without a tool approval.
             // Serialize with its start so even a different Sprite cannot
             // inspect the user's input or click through the handback UI.
-            if self.tools.browser_in_use().await {
+            if self.private_browser_active().await {
                 return Err("Desktop tools are paused while you control a Sprite browser.".into());
             }
             Some(guard)
@@ -3532,6 +3532,18 @@ impl Engine {
                         None
                     };
                 let sharing = self.screen_share_active(&orbit.id, &ctx.conversation.id)?;
+                let names = if call.name == "shell_run" {
+                    crate::vault_use::names(&call.arguments)?
+                } else {
+                    Vec::new()
+                };
+                #[cfg(feature = "desktop")]
+                let denied = if call.name == "shell_run" {
+                    self.shell_roots(&ctx.ancestry, !names.is_empty())?
+                } else {
+                    self.protected_tool_roots(ctx)?
+                };
+                #[cfg(not(feature = "desktop"))]
                 let denied = self.protected_tool_roots(ctx)?;
                 let context = ToolContext {
                     local_access: if self.headless {
@@ -3552,19 +3564,16 @@ impl Engine {
                     cancellation: ctx.token.clone(),
                     progress,
                 };
-                if call.name == "shell_run" {
-                    let names = crate::vault_use::names(&call.arguments)?;
-                    if !names.is_empty() {
-                        return crate::vault_use::run(
-                            &self.vault,
-                            &self.data_dir,
-                            &ctx.ancestry,
-                            &names,
-                            &call.arguments,
-                            &context,
-                        )
-                        .await;
-                    }
+                if !names.is_empty() {
+                    return crate::vault_use::run(
+                        &self.vault,
+                        &self.data_dir,
+                        &ctx.ancestry,
+                        &names,
+                        &call.arguments,
+                        &context,
+                    )
+                    .await;
                 }
                 self.tools
                     .execute(&call.name, call.arguments.clone(), &context)

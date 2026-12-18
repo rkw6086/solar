@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { gesture } from "./browser-gesture";
 import "../../src/styles.css";
 import "../../src/components/mobileApp.css";
 
@@ -33,10 +34,22 @@ async function check() {
     canGoBack: true, canGoForward: false };
   const standard = { id: "default", name: "Default", active: true };
   const work = { id: "work", name: "Work", active: false };
-  const frame = { ...original, tabs: [first], documentId: "1", width: 1280, height: 720,
+  const frame = { ...original, tabs: [first], documentId: "1", width: 1280, height: 720, clipboardEnabled: true,
     engine: "chrome", ephemeral: false, profiles: [standard],
     jpeg: document.createElement("canvas").toDataURL("image/jpeg").split(",")[1] };
   const events: Record<string, unknown>[] = [];
+  let cursor = "pointer", clipboard = "", clipboardImage = false, delayPaste = false;
+  let resumeRead: () => void;
+  const png = document.createElement("canvas").toDataURL().split(",")[1];
+  Object.defineProperty(navigator, "platform", { value: "Linux" });
+  Object.defineProperty(navigator, "clipboard", { value: {
+    async read() {
+      if (delayPaste) await new Promise<void>(resolve => { resumeRead = resolve; });
+      return [{ types: ["image/png", "text/plain"], async getType() { return new Blob(["picture"], { type: "image/png" }); } }];
+    },
+    async writeText(value: string) { clipboard = value; },
+    async write(items: ClipboardItem[]) { clipboardImage = (await items[0].getType("image/png")).size > 0; },
+  } });
   const approvals: string[] = [];
   let nextId = 0, opened = 0, released = 0, frames = 0, sequence = 1;
   let pending = true, invalid = false, active = false, reject = false;
@@ -99,7 +112,10 @@ async function check() {
             frame.url = event.url;
             frame.origin = new URL(event.url).origin;
             break;
-          case "text": case "key": case "scroll": return;
+          case "hover": return { cursor };
+          case "copy": return { items: [{ name: "", mime: "text/plain", data: btoa("fixture selection") }] };
+          case "copyAt": return { items: [{ name: "sample.png", mime: "image/png", data: png }] };
+          case "text": case "key": case "scroll": case "select": case "paste": return;
         }
         frame.documentId = String(Number(frame.documentId) + 1);
       } finally { active = false; }
@@ -107,6 +123,20 @@ async function check() {
   } });
 
   const { RemoteChat } = await import("../../src/components/RemoteChat");
+  const { readBrowserClipboard, ClipboardProblem } = await import("../../src/components/browserClipboard");
+  const sample = new File(["movie data"], "sample.mov", { type: "video/quicktime" });
+  const report = new File(["report"], "report.pdf", { type: "application/pdf" });
+  const encoded = await readBrowserClipboard("test", true, [sample, report]);
+  expect(encoded.length === 2 && encoded[0].mime === "video/quicktime" && atob(encoded[0].data) === "movie data"
+    && encoded[1].name === "report.pdf", "Video or document paste lost its content");
+  for (const invalid of [
+    Array(9).fill(report), [new File(["invalid"], "../unsafe.png")], [new File(["invalid"], "run.exe")],
+    [new File([new Uint8Array(10 * 1024 * 1024)], "large.mov"), report],
+    [new File([new Uint8Array(1024 * 1024 + 1)], "", { type: "text/plain" })],
+  ]) {
+    const error = await readBrowserClipboard("test", true, invalid).catch(error => error);
+    expect(error instanceof ClipboardProblem, "A clipboard size, type or file-count restriction was skipped");
+  }
   const root = createRoot(document.getElementById("root")!);
   function render(phone = false, online = true, team = false) {
     const options = { relayOnline: online, backToInbox: true, onThread() {}, enterToSend: true };
@@ -176,6 +206,35 @@ async function check() {
   click("Remove Work");
   await navigate("Remove profile");
   expect(events.at(-1)?.kind === "closeProfile", "Profile removal was not submitted");
+  const canvas = view()!;
+  const rect = canvas.getBoundingClientRect();
+  const pointer = (type: string, fraction: number) => canvas.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, pointerType: "mouse", pointerId: 1, isPrimary: true,
+    clientX: rect.left + rect.width * fraction, clientY: rect.top + rect.height / 2,
+  }));
+  for (let n = 1; n <= 50; n++) pointer("pointermove", n / 100);
+  await until(() => canvas.style.cursor === "pointer", "Missing page cursor");
+  expect(events.filter(event => event.kind === "hover").length === 1 && Math.abs(Number(events.at(-1)?.x) - 640) < 4,
+    "Hover requests were not coalesced");
+  cursor = "url(https://unsafe.invalid), text";
+  pointer("pointermove", 0.7);
+  await until(() => canvas.style.cursor === "default", "An untrusted cursor escaped the keyword list");
+  pointer("pointerdown", 0.2);
+  pointer("pointermove", 0.7);
+  pointer("pointerup", 0.8);
+  pointer("click", 0.8);
+  await until(() => events.at(-1)?.kind === "select", "Missing drag selection");
+  expect(Math.abs(Number(events.at(-1)?.x) - 256) < 4 && Math.abs(Number(events.at(-1)?.endX) - 1024) < 4 &&
+    !events.some(event => event.kind === "click"), "Selection clicked the page or mapped to incorrect coordinates");
+  await gesture(button("Copy")!);
+  await until(() => clipboard === "fixture selection", "Selection never reached the clipboard");
+  pointer("contextmenu", 0.3);
+  await until(() => button("Copy media or link"), "No media copy action");
+  expect(!clipboardImage && !events.some(event => event.kind === "copyAt"), "Right-click wrote to the clipboard on its own");
+  await gesture(button("Copy media or link")!);
+  await until(() => clipboardImage, "Image copy did not use the device clipboard");
+  // The context menu event rounds its client coordinates to a CSS pixel.
+  expect(Math.abs(Number(events.at(-1)?.x) - 384) <= Math.ceil(canvas.width / rect.width), "Media copy missed the clicked item");
   click("Close browser view");
   await until(() => released === 1, "Dismissal did not release lease");
   expect(!approvals.length, "Dismissal approved handoff");
@@ -193,10 +252,25 @@ async function check() {
   click("Zoom in");
   expect(view()!.clientWidth > 600, "Mobile zoom did not enlarge the page");
   click("Fit page");
+  click("Select all");
+  await until(() => events.at(-1)?.key === "a" && events.at(-1)?.modifiers === 2, "Missing mobile select all");
+  await gesture(button("Paste")!);
+  await until(() => events.at(-1)?.kind === "paste", "Paste did not reach the host");
+  const files = events.at(-1)?.items as { name: string; mime: string; data: string }[];
+  expect(files.length === 1 && files[0].name.endsWith(".png") && files[0].mime === "image/png" && atob(files[0].data) === "picture",
+    "Image paste was dropped or converted to text");
+  delayPaste = true;
+  await until(() => !button("Paste")?.matches(":disabled"), "Paste stayed disabled");
+  await gesture(button("Paste")!);
+  await until(() => !!resumeRead, "Missing delayed clipboard read");
   const draft = document.querySelector<HTMLInputElement>(".browser-typing input")!;
   draft.value = "not submitted";
   frame.url = "https://example.test/changed";
   await until(() => !draft.value, "Stale typing persisted across a document change");
+  resumeRead!();
+  await pause(75);
+  expect(events.filter(event => event.kind === "paste").length === 1 && !document.body.innerHTML.includes("fixture selection"),
+    "Delayed paste crossed documents or exposed selection data");
   draft.value = "test input";
   click("Send text to page");
   click("Enter");

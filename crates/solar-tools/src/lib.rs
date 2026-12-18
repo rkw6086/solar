@@ -7,8 +7,8 @@
 
 mod browser;
 pub use browser::{
-    BrowserFrame, BrowserInput, BrowserReservation, BrowserTakeover, MixedContentReview,
-    browser_failure_kind,
+    BrowserFrame, BrowserInput, BrowserReservation, BrowserTakeover, ClipboardItem,
+    MixedContentReview, browser_failure, browser_failure_kind, clipboard_mime, validate_clipboard,
 };
 mod files;
 mod home_import;

@@ -57,6 +57,8 @@ mod relay_remote;
 mod relay_sharing;
 #[cfg(feature = "desktop")]
 mod relay_terminal;
+#[cfg(feature = "desktop")]
+mod shell_access;
 mod validation;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 pub use relay_mobile::run;
@@ -112,6 +114,8 @@ mod attention_geometry;
     all(feature = "relay-mobile", target_os = "android")
 ))]
 mod attention_sound;
+#[cfg(all(feature = "desktop", any(target_os = "macos", all(unix, test))))]
+mod browser_clipboard;
 #[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(feature = "desktop")]

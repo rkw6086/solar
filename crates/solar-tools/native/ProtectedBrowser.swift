@@ -199,7 +199,9 @@ final class ProtectedBrowser {
             let result = try await handle(method, request["params"] as? [String: Any] ?? [:])
             fallback = .unknown
             let response: [String: Any] = ["id": id, "result": result]
-            var data = try JSONSerialization.data(withJSONObject: response)
+            // A large base64 clipboard item can contain many '/' bytes.
+            // Escaping each one could exceed the parent pipe's size limit.
+            var data = try JSONSerialization.data(withJSONObject: response, options: [.withoutEscapingSlashes])
             data.append(10)
             return data
         } catch {
@@ -528,11 +530,16 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
             // Only Solar's fixed inspection and interaction scripts reach this
             // private pipe. JSON conversion drops unsupported undefined fields.
             guard let expression = params["expression"] as? String else { throw Failure.invalidRequest }
-            let script = "return JSON.stringify((await (\(expression))) ?? null)"
-            guard let json = try await view.callAsyncJavaScript(script, in: nil, contentWorld: world) as? String else {
-                throw Failure.script
-            }
+            let expected = params["documentId"] as? String
+            if let expected { try requireDocument(expected) }
+            let script = """
+                if (expected && globalThis.solarDocument !== expected) return null;
+                return JSON.stringify((await (\(expression))) ?? null);
+                """
+            let result = try await view.callAsyncJavaScript(script,
+                arguments: ["expected": expected ?? ""], in: nil, contentWorld: world)
             try requireDocument(page.id)
+            guard let json = result as? String else { throw Failure.changed }
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
             return ["result": ["value": value]]
         case "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent":
@@ -621,9 +628,6 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate 
             else e.click?.();
         } else if (key === 'Backspace' || key === 'Delete') {
             if (field || e.isContentEditable) return edit('', key === 'Backspace' ? 'delete' : 'forwardDelete');
-        } else if (key === 'a' || key === 'A') {
-            if (field) e.select();
-            else document.execCommand('selectAll');
         } else if (field && e.selectionStart !== null && ['ArrowLeft','ArrowRight','Home','End'].includes(key)) {
             const pos = key === 'Home' ? 0 : key === 'End' ? e.value.length :
                 key === 'ArrowLeft' ? Math.max(0,e.selectionStart-1) : Math.min(e.value.length,e.selectionEnd+1);

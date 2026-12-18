@@ -41,3 +41,26 @@
 .sprite-relay-row small { display: block; color: var(--muted); margin-top: 3px; }
 .sprite-relay-row button { flex-shrink: 0; }
 .form-body > .sprite-relay-sharing:first-child { margin-top: 0; padding-top: 0; border: 0; }
+
+.shell-access { gap: 14px; }
+.shell-access-row {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+}
+.shell-access-row [role="status"] {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--green);
+}
+.shell-access-field { width: 100%; min-width: 0; display: grid; gap: 6px; font-size: 12px; }
+.shell-access-field label { color: #d9e0dd; font-weight: 500; }
+.shell-access-field select {
+  max-width: 100%; padding: 7px 10px; color: #e1e7e5; background: #151c22;
+  border: 1px solid #43505a; border-radius: 6px; cursor: pointer;
+}
+.shell-access-field select:disabled { cursor: wait; opacity: 0.7; }
+.shell-access-field p { line-height: 1.6; }
+.shell-access [role="alert"] { color: #e79c94; overflow-wrap: anywhere; }
+.shell-access-risk, .shell-access-confirm svg { color: var(--accent); }
+.shell-access-confirm {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere;
+  color: #d9e0dd; font-size: 13px; line-height: 1.6;
+}
+.shell-access-confirm p + p { margin-top: 10px; }

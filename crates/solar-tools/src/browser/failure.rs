@@ -6,7 +6,7 @@ static MESSAGES: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("errors.json")).expect("valid built-in browser messages")
 });
 
-pub(super) fn failure(code: &str) -> String {
+pub fn failure(code: &str) -> String {
     let code = if MESSAGES.contains_key(code) {
         code
     } else {

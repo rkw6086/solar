@@ -11,6 +11,8 @@ use std::{
 use tokio::sync::{Notify, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) const SHELL_ACCESS_KIND: &str = "sprite_shell_access";
+
 pub struct Engine {
     pub(crate) headless: bool,
     pub(crate) store: Store,
@@ -23,6 +25,8 @@ pub struct Engine {
     pub(crate) terminals: crate::relay_terminal::Terminals,
     #[cfg(feature = "desktop")]
     pub(crate) remote_browser: crate::relay_browser::RemoteBrowser,
+    #[cfg(feature = "desktop")]
+    pub(crate) browser_popups: crate::desktop_browser::Popups,
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
@@ -192,6 +196,8 @@ impl Engine {
             terminals: Default::default(),
             #[cfg(feature = "desktop")]
             remote_browser: Default::default(),
+            #[cfg(feature = "desktop")]
+            browser_popups: Default::default(),
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
             events,
@@ -637,6 +643,7 @@ impl Engine {
         }
         #[cfg(feature = "desktop")]
         crate::relay_sharing::forget_sprite(self, sprite_id)?;
+        self.store.remove(SHELL_ACCESS_KIND, sprite_id)?;
         self.store.remove("orbits", sprite_id)?;
         for conversation_id in private_chats {
             self.clear_conversation_attachments(&conversation_id)?;
@@ -1505,6 +1512,14 @@ impl Engine {
         self.tools.open_browser_for_user(&context).await
     }
 
+    pub(crate) async fn private_browser_active(&self) -> bool {
+        #[cfg(feature = "desktop")]
+        if self.browser_popups.active(None) {
+            return true;
+        }
+        self.tools.browser_in_use().await
+    }
+
     pub async fn start_screen_share(
         &self,
         sprite_id: &str,
@@ -1533,7 +1548,7 @@ impl Engine {
                     .into(),
             );
         }
-        if self.tools.browser_in_use().await {
+        if self.private_browser_active().await {
             return Err("Close the private browser view before sharing your screen.".into());
         }
         self.tools.start_screen_share(sprite_id).await?;
@@ -1556,7 +1571,7 @@ impl Engine {
         self.screen_share_matches(Some(sprite_id), Some(conversation_id))
     }
 
-    fn screen_share_matches(
+    pub(crate) fn screen_share_matches(
         &self,
         sprite_id: Option<&str>,
         conversation_id: Option<&str>,
