@@ -7,6 +7,7 @@ Solar runs on your computer and stores its data in `~/.solar`. The model you cho
 - [Install or update Solar](#install-or-update-solar)
 - [Set up your first Sprite](#set-up-your-first-sprite)
 - [Connect a remote Sprite](#connect-a-remote-sprite)
+- [Manage Sprite secrets](#manage-sprite-secrets)
 - [Direct messages and teams](#direct-messages-and-teams)
 - [Use the desktop companions](#use-the-desktop-companions)
 - [Projects and shared folders](#projects-and-shared-folders)
@@ -144,6 +145,23 @@ For example, if Homebrew reports a sandbox error in your terminal, save any work
 Select **Check … for upgrades at startup** to receive offers when you install a newer Solar build. New deployments offer this choice during setup. Remove a saved scope with its × button. Solar asks before changing an image. Upgrading restarts that worker, so let active work finish first.
 
 See [Kubernetes setup and troubleshooting](relay.md#deploy-from-the-desktop) for cluster permissions, storage, and Helm details.
+
+## Manage Sprite secrets
+
+On desktop, open **Secrets** in the sidebar. For a remote Sprite, use the lock in its direct chat or choose **Add remote secret** and check the host and Sprite. On a phone, tap the Sprite name in the chat header and open **Secrets**.
+
+1. Select **Add secret**, give it a reference name like `DEPLOY_KEY`, and choose a type. Leave sensitive details out of the name.
+2. Choose **Password** for a masked entry, **Text** for a key or multiline value, **File** for a file up to 2 MiB, or **One-time code** for an authenticator setup key. A local entry needs a Sprite grant. A remote entry goes to the selected Sprite’s host and is granted only to that Sprite.
+3. Save. Changing a credential can stop affected tools. Adding the first vault entry can stop active tasks on the host.
+4. Use the pencil to rename or replace a secret. Leave the replacement empty to retain the existing value. The trash button asks for confirmation before deleting it. Removing an entry from Solar does not revoke it at the service that issued it.
+
+**One-time codes** accept a Base32 setup key or an `otpauth://totp/` setup link. Plain keys use SHA-1 and six digits. Links can also specify SHA-256, SHA-512 or eight digits. The period must be 30 seconds. Choose **Show code** to see the current code until it expires or the view loses focus. Keep another recovery method before deleting the key. Consider keeping a second factor on a separate device if you also store the password in Solar.
+
+**Who can use it?** Paired user devices with access to a Sprite can manage its exclusive entries and generate current codes. Manage entries granted to several Sprites on their host. Older hosts show references until you update the host desktop or container. If someone else changed a secret, refresh the list before editing it again.
+
+**Using a reference** means giving the Sprite the name, for example `DEPLOY_KEY`, in chat. The Sprite can use `vault_list` and request the name through `shell_run.secrets`. Approved commands receive `SOLAR_SECRET_DEPLOY_KEY` as a value, a temporary path for files or the current code for an authenticator. Solar withholds command output for these requests. Only grant access to trusted Sprites and review commands carefully, since the running process can use the credential.
+
+Passkeys stay with your device or password manager. For a site that requires one, open **Browser** on a paired desktop and approve the prompt in the local browser. Solar cannot export a device-bound passkey or transfer the signed-in session to the Sprite.
 
 ## Direct messages and teams
 

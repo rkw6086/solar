@@ -234,11 +234,14 @@ export interface Routine {
   observedSignature?: string;
 }
 
+export type SecretKind = "text" | "file" | "password" | "otp";
+
 export interface RemoteSecretReference {
   id: string;
   name: string;
-  kind: "text" | "file";
+  kind: SecretKind;
   spriteId: string;
+  revision?: string;
 }
 
 export interface RemoteProject {

@@ -717,6 +717,7 @@ impl Session {
                                 | Payload::Threads { .. }
                                 | Payload::RoutineThreads { .. }
                                 | Payload::SpriteResources { .. }
+                                | Payload::Secret { action: solar_relay_protocol::SecretAction::Code { .. }, .. }
                                 | Payload::ProjectDiff { .. }
                                 // Browser leases and input sequence checks live only in memory.
                                 // No preview frames or input enter the delivery journal.

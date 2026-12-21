@@ -8,6 +8,18 @@ Open **Chats** to see **Direct messages** for individual Sprites and **Teams** f
 
 **Needs attention** shows one update per Sprite. Tap it to open the main chat. Open **Threads** to find unread dots beside other conversations, including routine runs. Each device keeps its own read positions.
 
+## Manage credentials
+
+In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace or remove a password, text, file or OTP setup key](user-guide.md#manage-sprite-secrets) for an online Sprite. Its desktop or container must also be updated. Choose **Show code** to display a temporary authenticator code.
+
+## Control a shared browser
+
+Tap the globe in a direct chat. Tap a control, swipe to scroll, or hold for the context menu. When zoomed in, drag to pan the preview. Turn on selection to drag across text.
+
+On Android, tap a visible input on a secure page, then choose **Fill field**. Check the site shown in the Android dialog. Choose a suggestion, use **Autofill** to ask your configured password manager, or enter a value. Tap **Fill field** to send it to that field on the remote computer. Solar does not press the website’s submit button. Websites may process input immediately.
+
+Only the HTTPS origin, input type and an optional short field identifier are provided for matching. Each password manager decides which suggestions to offer. Solar rejects a changed destination and excludes embedded frames. Autofill needs an updated desktop host and Android 8 or later. Use only a trusted host. The website and the host browser receive the value, and the signed-in page remains available to the Sprite after handoff.
+
 ## Put Solar on your Android home screen
 
 1. Open Solar once and let your shared Sprites appear in **Chats**.

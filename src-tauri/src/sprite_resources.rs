@@ -18,6 +18,8 @@ struct SecretReference<'a> {
     id: String,
     name: String,
     kind: VaultKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
     sprite_id: &'a str,
 }
 
@@ -89,17 +91,20 @@ impl Engine {
         before: Option<&str>,
     ) -> Result<Value, String> {
         self.ensure_running()?;
-        let references = self
-            .vault
-            .available_for(&[sprite_id.to_owned()])?
-            .into_iter()
-            .map(|entry| SecretReference {
-                id: entry.id,
-                name: entry.name,
-                kind: entry.kind,
-                sprite_id,
-            });
-        resource_page(references, before, |entry| &entry.id)
+        let references =
+            self.vault
+                .relay_references(sprite_id)?
+                .into_iter()
+                .map(|(entry, revision)| SecretReference {
+                    id: entry.id,
+                    name: entry.name,
+                    kind: entry.kind,
+                    revision,
+                    sprite_id,
+                });
+        let mut page = resource_page(references, before, |entry| &entry.id)?;
+        page["canManageSecrets"] = json!(true);
+        Ok(page)
     }
 
     pub fn require_relay_routine(&self, sprite_id: &str, routine_id: &str) -> Result<(), String> {

@@ -3,9 +3,10 @@ import type { DragEvent, KeyboardEvent, PointerEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, CircleUserRound, ClipboardPaste, Copy, CornerDownLeft,
-  Delete, ExternalLink, FileUp, Globe, Link, LoaderCircle, Maximize2, Minimize2, Monitor, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
+  Delete, ExternalLink, FileUp, Globe, KeyRound, Link, LoaderCircle, Maximize2, Minimize2, Monitor, Plus, RotateCw, Send, TextSelect, Trash2, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { api } from "../api";
+import { requestAndroidField, type AndroidBrowserField } from "./androidBrowserField";
 import { browserFileTypes, ClipboardProblem, readBrowserClipboard, writeBrowserClipboard,
   type BrowserClipboardItem, type CopyFallback } from "./browserClipboard";
 import { browserFailureMessage } from "./browserFailures";
@@ -37,6 +38,8 @@ interface Page {
   canGoForward?: boolean;
   clipboardEnabled?: boolean;
   contextMenuEnabled?: boolean;
+  fieldInputEnabled?: boolean;
+  touchEnabled?: boolean;
 }
 interface Frame extends Omit<Page, "aspectRatio"> {
   frameId?: string;
@@ -53,15 +56,17 @@ type Navigation =
   | { kind: "newProfile"; name: string }
   | { kind: "selectTab" | "closeTab" | "selectProfile" | "closeProfile"; id: string };
 type Input =
-  | { kind: "click" | "hover" | "copyAt" | "copyLink" | "contextMenu"; x: number; y: number }
+  | { kind: "click" | "tap" | "hover" | "copyAt" | "copyLink" | "contextMenu"; x: number; y: number }
   | { kind: "select"; x: number; y: number; endX: number; endY: number }
   | { kind: "copy" }
   | { kind: "paste"; items: BrowserClipboardItem[] }
   | { kind: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "text"; text: string }
+  | { kind: "focusedField" }
+  | { kind: "fillField"; fieldId: string; origin: string; text: string }
   | { kind: "key"; key: string; modifiers: number };
 type ContextTarget = { handled: boolean; link: boolean; media: boolean; selection: boolean; editable: boolean };
-type InputResult = { cursor: string } | { items: BrowserClipboardItem[] } | ContextTarget | null;
+type InputResult = { cursor: string } | { items: BrowserClipboardItem[] } | ContextTarget | { field: AndroidBrowserField | null } | null;
 type Point = { x: number; y: number };
 const cursors = new Set(["default", "pointer", "text", "vertical-text", "crosshair", "help", "move", "wait",
   "progress", "not-allowed", "grab", "grabbing", "copy", "alias", "cell", "context-menu", "zoom-in", "zoom-out",
@@ -88,7 +93,8 @@ function pageInfo(frame: Frame): Page {
     browserVersion: frame.browserVersion, foreground: typeof frame.foreground === "boolean" ? frame.foreground : undefined,
     resizable: frame.resizable === true, streamEnabled: frame.streamEnabled === true,
     canGoBack: frame.canGoBack, canGoForward: frame.canGoForward, clipboardEnabled: frame.clipboardEnabled === true,
-    contextMenuEnabled: frame.contextMenuEnabled === true };
+    contextMenuEnabled: frame.contextMenuEnabled === true, fieldInputEnabled: frame.fieldInputEnabled === true,
+    touchEnabled: frame.engine === "chrome" && frame.touchEnabled === true };
 }
 
 function pageChanged(error: unknown) {
@@ -406,7 +412,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     } else schedule(0);
   }
 
-  async function send(event: Input | Navigation, navigation = false): Promise<InputResult | undefined> {
+  async function send(event: Input | Navigation, navigation = false, touchScroll = false): Promise<InputResult | undefined> {
     const target = documentId;
     const page = displayedPage, url = displayedUrl;
     const width = canvas.width, height = canvas.height;
@@ -424,7 +430,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     }
     if (event.kind !== "hover") {
       stopHover();
-      if (event.kind !== "copy" && event.kind !== "copyAt" && event.kind !== "copyLink") interaction++;
+      if (event.kind !== "copy" && event.kind !== "copyAt" && event.kind !== "copyLink" && event.kind !== "focusedField") interaction++;
     }
     if (navigation) {
       navigating = true;
@@ -434,7 +440,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     }
     let result: InputResult | undefined;
     function notifyDroppedInput() {
-      if (event.kind === "text" || event.kind === "paste") {
+      if (event.kind === "text" || event.kind === "paste" || event.kind === "fillField") {
         warn("The page changed. Check the field before entering that content again.");
       }
     }
@@ -476,7 +482,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
           await refresh(version);
           return;
         }
-        if (navigation || event.kind === "resize" || (result && "handled" in result && result.handled)) await refresh(version);
+        if (touchScroll || navigation || event.kind === "resize" || (result && "handled" in result && result.handled)) await refresh(version);
       } finally {
         if (navigation) {
           navigating = false;
@@ -498,6 +504,28 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
       deltaX: Math.round(event.deltaX * scale), deltaY: Math.round(event.deltaY * scale) });
   }
 
+  // Keep one gesture anchored to its initial scroll area. While waiting for
+  // the host and its fresh frame, combine motion instead of queuing samples.
+  // Use wheel deltas even on Chrome. Synthetic touch scroll can drop movement
+  // on headless hosts, and replaying short touch drags can trigger clicks.
+  function swipe(anchor: Point) {
+    let page = capture(), pending = false, deltaX = 0, deltaY = 0;
+    async function flush() {
+      if (pending || !page?.active() || (!deltaX && !deltaY)) return;
+      pending = true;
+      const done = send({ kind: "scroll", ...anchor, deltaX, deltaY }, false, true);
+      page = capture(); // Include this input, invalidate on any later interaction.
+      deltaX = deltaY = 0;
+      await done;
+      pending = false;
+      void flush();
+    }
+    return {
+      move(dx: number, dy: number) { deltaX += dx; deltaY += dy; void flush(); },
+      cancel() { page = undefined; },
+    };
+  }
+
   canvas.addEventListener("wheel", onWheel, { passive: false });
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide);
@@ -514,7 +542,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     await draw(taken.frame, version);
     schedule();
   });
-  return { send, hover, stopHover, capture, navigate: (action: Navigation) => send(action, true), close };
+  return { send, hover, stopHover, capture, swipe, navigate: (action: Navigation) => send(action, true), close };
 }
 
 const keys = new Set(["Enter", "Backspace", "Delete", "Tab", "ArrowLeft", "ArrowRight", "ArrowUp",
@@ -621,12 +649,15 @@ function PageMenu({ menu: { client, target }, page, choose, dismiss }: {
 }
 
 function useBrowserEditing(controller: RefObject<Controller | null>, canvas: RefObject<HTMLCanvasElement | null>,
-  preview: Page | undefined, mobile: boolean, warn: (message: string) => void) {
+  preview: Page | undefined, mobile: boolean, zoom: boolean, warn: (message: string) => void) {
   const enabled = !!preview?.clipboardEnabled;
   const picker = useRef<HTMLInputElement>(null);
   const pickerPage = useRef<Capture | undefined>(undefined);
   const picked = useRef<{ files: File[]; page: Capture } | undefined>(undefined);
-  const pointer = useRef<{ id: number; start: Point; client: Point; page: Capture; timer?: number } | undefined>(undefined);
+  const pointer = useRef<{
+    id: number; start: Point; client: Point; last: Point; page: Capture; timer?: number;
+    touch: boolean; pan: boolean; swipe?: ReturnType<Controller["swipe"]>;
+  } | undefined>(undefined);
   const suppressClick = useRef(false);
   const longPress = useRef(false);
   const [menu, setMenu] = useState<ContextMenu>();
@@ -640,6 +671,7 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
   function cancelPointer() {
     if (!pointer.current) return;
     window.clearTimeout(pointer.current.timer);
+    pointer.current.swipe?.cancel();
     pointer.current = undefined;
     suppressClick.current = true;
   }
@@ -755,15 +787,20 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
   }} />;
 
   function pointerDown(event: PointerEvent<HTMLCanvasElement>) {
+    if (!event.isPrimary) { cancelPointer(); return; }
     suppressClick.current = false;
     longPress.current = false;
-    const page = controller.current?.capture();
-    if (!enabled || !page || event.button !== 0 || !event.isPrimary) return;
+    const session = controller.current;
+    const page = session?.capture();
+    const touch = mobile && event.pointerType === "touch";
+    if ((!enabled && !touch) || !page || !session || event.button !== 0) return;
     const start = point(event.currentTarget, event.clientX, event.clientY);
-    controller.current?.stopHover();
+    session.stopHover();
     const client = { x: event.clientX, y: event.clientY };
-    pointer.current = { id: event.pointerId, start, page, client };
-    if (event.pointerType === "touch") {
+    pointer.current = { id: event.pointerId, start, page, client, last: client, touch,
+      pan: touch && !selecting && zoom,
+      swipe: touch && !selecting && !zoom ? session.swipe(start) : undefined };
+    if (enabled && event.pointerType === "touch") {
       pointer.current.timer = window.setTimeout(() => {
         if (!page.active()) return;
         longPress.current = true;
@@ -774,14 +811,22 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
   }
 
   function pointerMove(event: PointerEvent<HTMLCanvasElement>) {
-    if (!enabled) return;
     const drag = pointer.current;
     if (drag?.id === event.pointerId) {
-      if (Math.hypot(event.clientX - drag.client.x, event.clientY - drag.client.y) >= 4) {
+      if (!suppressClick.current) {
+        if (Math.hypot(event.clientX - drag.client.x, event.clientY - drag.client.y) < (drag.touch ? 8 : 4)) return;
         window.clearTimeout(drag.timer);
         suppressClick.current = true;
       }
-    } else if (!event.buttons && event.pointerType !== "touch") {
+      if (drag.swipe) {
+        const surface = event.currentTarget;
+        const box = surface.getBoundingClientRect();
+        if (!box.width || !box.height) { cancelPointer(); return; }
+        drag.swipe.move((drag.last.x - event.clientX) * surface.width / box.width,
+          (drag.last.y - event.clientY) * surface.height / box.height);
+        drag.last = { x: event.clientX, y: event.clientY };
+      }
+    } else if (enabled && !event.buttons && event.pointerType !== "touch") {
       controller.current?.hover(point(event.currentTarget, event.clientX, event.clientY));
     }
   }
@@ -793,7 +838,16 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
     window.clearTimeout(drag.timer);
     pointer.current = undefined;
     if (!drag.page.active()) { suppressClick.current = true; return; }
-    if (!suppressClick.current) return;
+    if (!suppressClick.current) {
+      if (drag.touch) {
+        // Handle the tap here and swallow the WebView's compatibility click.
+        suppressClick.current = true;
+        event.currentTarget.focus({ preventScroll: true });
+        void controller.current?.send({ kind: preview?.touchEnabled ? "tap" : "click", ...drag.start });
+      }
+      return;
+    }
+    if (drag.swipe || drag.pan) return;
     const end = point(event.currentTarget, event.clientX, event.clientY);
     event.currentTarget.focus({ preventScroll: true });
     void controller.current?.send({ kind: "select", ...drag.start, endX: end.x, endY: end.y });
@@ -830,7 +884,7 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
     },
   };
 
-  function toolbar(zoom: boolean, disabled: boolean) {
+  function toolbar(disabled: boolean) {
     if (!enabled) return null;
     return <>
       <fieldset className="browser-edit" disabled={disabled || busy} aria-label="Page selection and clipboard">
@@ -842,9 +896,10 @@ function useBrowserEditing(controller: RefObject<Controller | null>, canvas: Ref
           pickerPage.current = controller.current?.capture();
           if (pickerPage.current) picker.current?.click();
         }}><FileUp size={15} />Files</button>
-        {zoom && <button type="button" aria-label="Drag to select" aria-pressed={selecting}
-          onClick={() => setSelecting(value => !value)}>Drag</button>}
-        <span>{mobile ? "Hold for options" : "Drag to select · Right-click for options"}</span>
+        {mobile && <button type="button" aria-label="Drag to select" aria-pressed={selecting}
+          onClick={() => setSelecting(value => !value)}><TextSelect size={15} />Select</button>}
+        <span>{mobile ? selecting ? "Drag to select" : zoom ? "Drag to pan" : "Swipe to scroll · Hold for options"
+          : "Drag to select · Right-click for options"}</span>
       </fieldset>
       {feedback && <div className="browser-clipboard-feedback" role="status">
         {picked.current || fallback.current ? <button type="button" className="button button-primary" disabled={disabled}
@@ -1059,11 +1114,13 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState("");
   const [finishing, setFinishing] = useState(false);
+  const [filling, setFilling] = useState(false);
+  const androidFill = mobile && page?.fieldInputEnabled && origin?.startsWith("https://") && /Android/i.test(navigator.userAgent);
   const closing = useRef(false);
   const [confirmWindow, setConfirmWindow] = useState(false);
   const host = hostId ? hostName || "Remote host" : "This computer";
   const location = hostId ? hostName || "the remote computer" : "this computer";
-  const editing = useBrowserEditing(controller, canvas, failure ? undefined : page, !!mobile, setWarning);
+  const editing = useBrowserEditing(controller, canvas, failure ? undefined : page, !!mobile, zoom, setWarning);
   async function dismiss() {
     if (closing.current) return;
     if (!standalone) { onClose(); return; }
@@ -1076,7 +1133,7 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
   }
   useDialogFocus(panel, dismiss);
   useViewerClose(standalone, dismiss);
-  useBrowserFit(controller, canvas, page?.resizable && !zoom && !loading && !finishing && !failure ? page.documentId : undefined);
+  useBrowserFit(controller, canvas, page?.resizable && !zoom && !loading && !finishing && !failure && !filling ? page.documentId : undefined);
   useEffect(() => {
     const session = controlBrowser(spriteId, canvas.current!, {
       show: setPage, fail: setFailure, warn: setWarning, setLoading,
@@ -1187,6 +1244,34 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
     field.blur();
   }
 
+  async function fillField() {
+    const session = controller.current;
+    const capture = session?.capture();
+    if (!session || !capture || !androidFill || !origin || filling || finishing) return;
+    setFilling(true);
+    setWarning("");
+    try {
+      const result = await session.send({ kind: "focusedField" });
+      if (controller.current !== session) return;
+      const field = result && "field" in result && result.field;
+      if (!capture.active() || !field || field.origin !== origin || !field.id) {
+        setWarning("Tap a secure text field on the page first.");
+        return;
+      }
+      const text = await requestAndroidField(field);
+      if (!text || controller.current !== session) return;
+      if (!capture.active()) {
+        setWarning("The page changed. Select the field again to fill it.");
+        return;
+      }
+      await session.send({ kind: "fillField", fieldId: field.id, origin, text });
+    } catch {
+      if (controller.current === session) setWarning("Couldn’t fill this field. Check the current page before trying again.");
+    } finally {
+      setFilling(false);
+    }
+  }
+
   function scroll(deltaY: number) {
     const page = canvas.current!;
     controller.current?.send({ kind: "scroll", x: Math.floor(page.width / 2), y: Math.floor(page.height / 2), deltaX: 0, deltaY });
@@ -1238,10 +1323,12 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
           </div>}
         </div>
         <div className={zoom ? "browser-viewport zoomed" : "browser-viewport"}>
-          <canvas ref={canvas} role="application" aria-label="Live page. Click to interact. Escape returns to Solar’s controls."
+          <canvas ref={canvas} role="application" aria-label={mobile
+            ? `Live page. Tap to interact. ${editing.selecting ? "Drag to select" : zoom ? "Drag to pan" : "Swipe to scroll"}.`
+            : "Live page. Click to interact. Escape returns to Solar’s controls."}
             tabIndex={origin && !failure ? 0 : -1} hidden={!origin || !!failure}
             style={!zoom && page?.resizable ? { width: `min(100cqw, 100cqh * ${page.aspectRatio})` } : undefined}
-            className={page?.clipboardEnabled && (!zoom || editing.selecting) ? "drag-select" : undefined}
+            className={(mobile || page?.clipboardEnabled) && (!zoom || editing.selecting) ? "drag-select" : undefined}
             onKeyDown={keyDown} {...editing.bindings} />
           {failure ? <p role="alert">{failure}</p> : paused ?
             <div className="browser-paused">
@@ -1259,8 +1346,8 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
         </div>
         <div className="browser-actions">
           {!paused && editing.fileInput}
-          {editing.toolbar(zoom, loading || finishing)}
-          {mobile && origin && !failure && <fieldset disabled={loading || finishing} className="browser-controls" aria-label="Page controls">
+          {editing.toolbar(loading || finishing)}
+          {mobile && origin && !failure && <fieldset disabled={loading || finishing || filling} className="browser-controls" aria-label="Page controls">
             <div className="browser-keys">
               <button type="button" onClick={() => setZoom(value => !value)} aria-label={zoom ? "Fit page" : "Zoom in"}>
                 {zoom ? <ZoomOut size={18} /> : <ZoomIn size={18} />}</button>
@@ -1273,6 +1360,10 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
                 <CornerDownLeft size={17} /></button>
             </div>
             <div className="browser-typing">
+              {androidFill && <button type="button" className="browser-fill" title="Fill field with Android" aria-label="Fill field"
+                onClick={event => { if (event.isTrusted) void fillField(); }}>
+                {filling ? <LoaderCircle size={17} className="spin" /> : <KeyRound size={17} />}
+              </button>}
               <input ref={draft} type="password" aria-label="Text for selected field" autoComplete="off" autoCorrect="off"
                 autoCapitalize="off" spellCheck={false} maxLength={8192} disabled={finishing} enterKeyHint="send"
                 placeholder="Tap a field, then type here" onKeyDown={event => {
@@ -1287,7 +1378,7 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
               Check the site before signing in. Your Sprite can use this page afterward.
               {!mobile && <span> Press Esc to return to Solar’s controls.</span>}
             </>}</p>
-            {!failure && <button className="button button-primary" type="button" disabled={!preview || loading || finishing || editing.busy}
+            {!failure && <button className="button button-primary" type="button" disabled={!preview || loading || finishing || editing.busy || filling}
               onClick={() => void finish()}><Check size={15} /> {onDone ? "Done and resume" : "Hand back"}</button>}
             {failure && <button className="button button-quiet" type="button" onClick={dismiss}>Close</button>}
           </footer>

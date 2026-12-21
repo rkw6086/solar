@@ -1,21 +1,24 @@
-//! Host-local vault. Only the launcher manages values. Tool calls resolve
+//! Host-local vault. Paired clients manage only Sprite-scoped entries. Tools resolve
 //! names after access checks and never serialize the resolved values.
 
+use crate::engine::Engine;
+use crate::relay_vault::VaultGrant;
 use base64::{Engine as _, engine::general_purpose};
 use cap_std::fs::{Dir, OpenOptions};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
 };
-use rusqlite::{Connection, OpenFlags};
-#[cfg(any(feature = "desktop", test))]
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use solar_relay_protocol::SecretChange;
+pub(crate) use solar_relay_protocol::SecretKind as VaultKind;
 use std::{
     collections::BTreeSet,
     io::{ErrorKind, Read, Write},
     path::Path,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -23,22 +26,15 @@ use zeroize::{Zeroize, Zeroizing};
 pub(crate) const VAULT_DIRECTORY: &str = "vault";
 const VAULT_DATABASE: &str = "vault.sqlite";
 const KEY_FILE: &str = "master.key";
-#[cfg(any(feature = "desktop", test))]
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_FILE: usize = 2 * 1024 * 1024;
-#[cfg(any(feature = "desktop", test))]
 const MAX_ENTRIES: usize = 128;
 const MAX_BINDINGS: usize = 8;
 const STORAGE_ERROR: &str = "Solar could not access its local secrets vault.";
 const INVALID_RECORD: &str = "A saved entry in Solar's secrets vault is invalid.";
 const UNAVAILABLE: &str = "That vault reference is unavailable for this Sprite.";
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum VaultKind {
-    Text,
-    File,
-}
+const CHANGED: &str =
+    "This secret changed or is no longer available. Refresh Secrets and try again.";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -62,7 +58,6 @@ impl VaultEntry {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg(any(feature = "desktop", test))]
 pub(crate) struct VaultDraft {
     id: Option<String>,
     name: String,
@@ -104,11 +99,31 @@ impl SealedEntry {
     }
 }
 
+// Every persisted change seals the entry with a fresh random nonce.
+// Hash that nonce to produce a revision independent of the plaintext.
+fn revision(nonce: &[u8; 24]) -> String {
+    general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(nonce))
+}
+
+#[derive(Clone, Copy)]
+struct RemoteEdit<'a> {
+    sprite_id: &'a str,
+    revision: &'a str,
+}
+
+impl RemoteEdit<'_> {
+    fn check(self, entry: &VaultEntry, nonce: &[u8; 24]) -> Result<(), String> {
+        if entry.sprite_ids.as_slice() != [self.sprite_id] || revision(nonce) != self.revision {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct SecretVault {
     directory: Dir,
     database: Mutex<Connection>,
     pub(crate) tool_gate: tokio::sync::RwLock<()>,
-    #[cfg(feature = "desktop")]
     mutations: Mutex<()>,
 }
 
@@ -165,15 +180,14 @@ impl SecretVault {
             directory,
             database: Mutex::new(database),
             tool_gate: tokio::sync::RwLock::new(()),
-            #[cfg(feature = "desktop")]
             mutations: Mutex::new(()),
         })
     }
 
-    pub(crate) fn list(&self) -> Result<Vec<VaultEntry>, String> {
+    fn metadata(&self) -> Result<Vec<(VaultEntry, [u8; 24])>, String> {
         let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
         let mut statement = database
-            .prepare("SELECT id,name,metadata FROM vault_entries ORDER BY name")
+            .prepare("SELECT id,name,metadata,nonce FROM vault_entries ORDER BY name")
             .map_err(|_| STORAGE_ERROR.to_owned())?;
         let rows = statement
             .query_map([], |row| {
@@ -181,14 +195,38 @@ impl SecretVault {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, [u8; 24]>(3)?,
                 ))
             })
             .map_err(|_| STORAGE_ERROR.to_owned())?;
         rows.map(|row| {
-            let (id, name, metadata) = row.map_err(|_| STORAGE_ERROR.to_owned())?;
-            parse_entry(&id, &name, &metadata)
+            let (id, name, metadata, nonce) = row.map_err(|_| STORAGE_ERROR.to_owned())?;
+            Ok((parse_entry(&id, &name, &metadata)?, nonce))
         })
         .collect()
+    }
+
+    pub(crate) fn list(&self) -> Result<Vec<VaultEntry>, String> {
+        Ok(self
+            .metadata()?
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect())
+    }
+
+    pub(crate) fn relay_references(
+        &self,
+        sprite_id: &str,
+    ) -> Result<Vec<(VaultEntry, Option<String>)>, String> {
+        Ok(self
+            .metadata()?
+            .into_iter()
+            .filter(|(entry, _)| entry.sprite_ids.iter().any(|id| id == sprite_id))
+            .map(|(entry, nonce)| {
+                let revision = (entry.sprite_ids.len() == 1).then(|| revision(&nonce));
+                (entry, revision)
+            })
+            .collect())
     }
 
     pub(crate) fn available_for(&self, participants: &[String]) -> Result<Vec<VaultEntry>, String> {
@@ -239,12 +277,15 @@ impl SecretVault {
             .map(|record| {
                 let bytes = record.reveal(&cipher)?;
                 let secret = match record.entry.kind {
-                    VaultKind::Text => VaultSecret::Text(Zeroizing::new(
+                    VaultKind::Text | VaultKind::Password => VaultSecret::Text(Zeroizing::new(
                         std::str::from_utf8(&bytes)
                             .map_err(|_| INVALID_RECORD.to_owned())?
                             .to_owned(),
                     )),
                     VaultKind::File => VaultSecret::File(bytes),
+                    VaultKind::Otp => VaultSecret::Text(crate::otp::code(
+                        std::str::from_utf8(&bytes).map_err(|_| INVALID_RECORD.to_owned())?,
+                    )?),
                 };
                 Ok(ResolvedVaultSecret {
                     name: record.entry.name,
@@ -254,8 +295,34 @@ impl SecretVault {
             .collect()
     }
 
-    #[cfg(any(feature = "desktop", test))]
-    fn save(&self, mut draft: VaultDraft) -> Result<(VaultEntry, Vec<String>), String> {
+    fn otp_code(
+        &self,
+        id: &str,
+        edit: Option<RemoteEdit<'_>>,
+    ) -> Result<Zeroizing<String>, String> {
+        let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let record = find_entry(&database, "id", id)?.ok_or(CHANGED)?;
+        if let Some(edit) = edit {
+            edit.check(&record.entry, &record.nonce)?;
+        }
+        if record.entry.kind != VaultKind::Otp {
+            return Err(CHANGED.into());
+        }
+        let bytes = record.reveal(&self.cipher(false)?)?;
+        crate::otp::code(std::str::from_utf8(&bytes).map_err(|_| INVALID_RECORD.to_owned())?)
+    }
+
+    #[cfg(test)]
+    fn save(&self, draft: VaultDraft) -> Result<(VaultEntry, Vec<String>), String> {
+        self.save_checked(draft, None, |_, _| Ok(()))
+    }
+
+    fn save_checked<T>(
+        &self,
+        mut draft: VaultDraft,
+        edit: Option<RemoteEdit<'_>>,
+        before_write: impl FnOnce(&[String], bool) -> Result<T, String>,
+    ) -> Result<(VaultEntry, Vec<String>), String> {
         let name = normalize_name(&draft.name)?;
         draft.sprite_ids.sort();
         draft.sprite_ids.dedup();
@@ -266,65 +333,76 @@ impl SecretVault {
             .sprite_ids
             .iter()
             .try_for_each(|id| crate::engine::validate_id(id))?;
-
-        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
-        let transaction = database
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        let id = match &draft.id {
-            Some(id) if valid_id(id) => id.clone(),
+        let original = self.metadata()?;
+        let prior = match &draft.id {
+            Some(id) if valid_id(id) => {
+                Some(original.iter().find(|(e, _)| e.id == *id).ok_or(CHANGED)?)
+            }
             Some(_) => return Err("Invalid vault entry ID.".into()),
-            None => crate::model::id(),
+            None => None,
         };
-        let prior = if draft.id.is_some() {
-            Some(find_entry(&transaction, "id", &id)?.ok_or("Vault entry no longer exists.")?)
-        } else {
-            None
-        };
-        let count: usize = transaction
-            .query_row("SELECT count(*) FROM vault_entries", [], |row| row.get(0))
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        if prior.is_none() && count >= MAX_ENTRIES {
+        if let Some(edit) = edit {
+            let (entry, nonce) = prior.ok_or(CHANGED)?;
+            edit.check(entry, nonce)?;
+            if entry.kind != draft.kind || draft.sprite_ids != entry.sprite_ids {
+                return Err(CHANGED.into());
+            }
+        }
+        if prior.is_none() && original.len() >= MAX_ENTRIES {
             return Err("Solar's secrets vault can hold up to 128 entries.".into());
         }
-        let conflict: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM vault_entries WHERE name=?1 AND id<>?2)",
-                params![name, id],
-                |row| row.get(0),
-            )
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        if conflict {
+        if original
+            .iter()
+            .any(|(entry, _)| entry.name == name && Some(&entry.id) != draft.id.as_ref())
+        {
             return Err("A vault entry already uses that name.".into());
         }
-
-        let (file_name, replacement) = draft_payload(&draft, prior.as_ref())?;
+        let (file_name, replacement) = draft_payload(&draft, prior.map(|(entry, _)| entry))?;
         let entry = VaultEntry {
-            id,
+            id: draft.id.unwrap_or_else(crate::model::id),
             name,
             kind: draft.kind,
             file_name,
             sprite_ids: draft.sprite_ids,
         };
-        if replacement.is_none() && prior.as_ref().is_some_and(|old| old.entry == entry) {
-            return Ok((entry, Vec::new()));
+        if replacement.is_none() {
+            if prior.is_none_or(|(old, _)| old.kind != entry.kind) {
+                return Err("Enter a new value or file for this vault entry.".into());
+            }
+            if prior.is_some_and(|(old, _)| old == &entry) {
+                return Ok((entry, Vec::new()));
+            }
         }
         let affected = prior
-            .iter()
-            .flat_map(|old| &old.entry.sprite_ids)
+            .into_iter()
+            .flat_map(|(old, _)| &old.sprite_ids)
             .chain(&entry.sprite_ids)
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .collect();
+            .collect::<Vec<_>>();
+
+        // Validate the entire draft before interrupting any running tools. Don't
+        // hold SQLite while waiting for the tools that read this same vault.
+        let _guard = before_write(&affected, original.is_empty())?;
+        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let current = find_entry(&transaction, "id", &entry.id)?;
+        if current.as_ref().map(|r| (&r.entry, r.nonce)) != prior.map(|(e, n)| (e, *n)) {
+            return Err(CHANGED.into());
+        }
+        let count: usize = transaction
+            .query_row("SELECT count(*) FROM vault_entries", [], |row| row.get(0))
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        if count != original.len() {
+            return Err(CHANGED.into());
+        }
         let cipher = self.cipher(count == 0)?;
         let plaintext = match replacement {
             Some(bytes) => bytes,
-            None => prior
-                .as_ref()
-                .filter(|record| record.entry.kind == entry.kind)
-                .ok_or("Enter a new value or file for this vault entry.")?
-                .reveal(&cipher)?,
+            None => current.ok_or(CHANGED)?.reveal(&cipher)?,
         };
         let nonce = random_bytes::<24>()?;
         let ciphertext = cipher
@@ -349,23 +427,46 @@ impl SecretVault {
         Ok((entry, affected))
     }
 
-    #[cfg(any(feature = "desktop", test))]
+    #[cfg(test)]
     fn delete(&self, id: &str) -> Result<Vec<String>, String> {
+        self.delete_checked(id, None, |_| Ok(()))
+    }
+
+    fn delete_checked<T>(
+        &self,
+        id: &str,
+        edit: Option<RemoteEdit<'_>>,
+        before_write: impl FnOnce(&[String]) -> Result<T, String>,
+    ) -> Result<Vec<String>, String> {
         if !valid_id(id) {
             return Err("Invalid vault entry ID.".into());
         }
-        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
-        let transaction = database
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        let Some(record) = find_entry(&transaction, "id", id)? else {
-            return Ok(Vec::new());
+        let Some((entry, nonce)) = self
+            .metadata()?
+            .into_iter()
+            .find(|(entry, _)| entry.id == id)
+        else {
+            return if edit.is_some() {
+                Err(CHANGED.into())
+            } else {
+                Ok(Vec::new())
+            };
         };
-        transaction
-            .execute("DELETE FROM vault_entries WHERE id=?1", [id])
+        if let Some(edit) = edit {
+            edit.check(&entry, &nonce)?;
+        }
+        let _guard = before_write(&entry.sprite_ids)?;
+        let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let removed = database
+            .execute(
+                "DELETE FROM vault_entries WHERE id=?1 AND nonce=?2",
+                params![id, nonce.as_slice()],
+            )
             .map_err(|_| STORAGE_ERROR.to_owned())?;
-        transaction.commit().map_err(|_| STORAGE_ERROR.to_owned())?;
-        Ok(record.entry.sprite_ids)
+        if removed == 0 {
+            return Err(CHANGED.into());
+        }
+        Ok(entry.sprite_ids)
     }
 
     pub(crate) fn redactor(&self) -> Result<VaultRedactor, String> {
@@ -377,9 +478,21 @@ impl SecretVault {
         let mut values = Vec::new();
         if let Some(row) = rows.next().map_err(|_| STORAGE_ERROR.to_owned())? {
             let cipher = self.cipher(false)?;
-            values.push(read_sealed_entry(row)?.reveal(&cipher)?);
-            while let Some(row) = rows.next().map_err(|_| STORAGE_ERROR.to_owned())? {
-                values.push(read_sealed_entry(row)?.reveal(&cipher)?);
+            let mut next = Some(row);
+            while let Some(row) = next {
+                let record = read_sealed_entry(row)?;
+                let bytes = record.reveal(&cipher)?;
+                if record.entry.kind == VaultKind::Otp {
+                    let seed =
+                        std::str::from_utf8(&bytes).map_err(|_| INVALID_RECORD.to_owned())?;
+                    values.extend(
+                        crate::otp::redactions(seed)
+                            .into_iter()
+                            .map(|code| Zeroizing::new(code.as_bytes().to_vec())),
+                    );
+                }
+                values.push(bytes);
+                next = rows.next().map_err(|_| STORAGE_ERROR.to_owned())?;
             }
         }
         // If one credential is a substring of another, scrub the longer one first.
@@ -541,7 +654,6 @@ fn normalize_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
-#[cfg(any(feature = "desktop", test))]
 fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut output = [0; N];
     getrandom::fill(&mut output)
@@ -598,13 +710,11 @@ fn find_entry(db: &Connection, key: &str, value: &str) -> Result<Option<SealedEn
         .transpose()
 }
 
-#[cfg(any(feature = "desktop", test))]
 type DraftPayload = (Option<String>, Option<Zeroizing<Vec<u8>>>);
 
-#[cfg(any(feature = "desktop", test))]
-fn draft_payload(draft: &VaultDraft, prior: Option<&SealedEntry>) -> Result<DraftPayload, String> {
+fn draft_payload(draft: &VaultDraft, prior: Option<&VaultEntry>) -> Result<DraftPayload, String> {
     match draft.kind {
-        VaultKind::Text => {
+        VaultKind::Text | VaultKind::Password | VaultKind::Otp => {
             if draft.file_name.is_some() || draft.data_base64.is_some() {
                 return Err("Provide a text value for this vault entry.".into());
             }
@@ -618,6 +728,11 @@ fn draft_payload(draft: &VaultDraft, prior: Option<&SealedEntry>) -> Result<Draf
                                 .to_owned(),
                         );
                     }
+                    if draft.kind == VaultKind::Otp {
+                        return Ok(Zeroizing::new(
+                            crate::otp::normalize(value)?.as_bytes().to_vec(),
+                        ));
+                    }
                     Ok(Zeroizing::new(value.as_bytes().to_vec()))
                 })
                 .transpose()?;
@@ -630,7 +745,7 @@ fn draft_payload(draft: &VaultDraft, prior: Option<&SealedEntry>) -> Result<Draf
             let name = draft
                 .file_name
                 .clone()
-                .or_else(|| prior.and_then(|record| record.entry.file_name.clone()))
+                .or_else(|| prior.and_then(|record| record.file_name.clone()))
                 .ok_or("Choose a file for this vault entry.")?;
             if name.is_empty()
                 || name.len() > 255
@@ -719,7 +834,7 @@ fn replace(text: &mut String, pattern: &str) {
 }
 
 #[cfg(feature = "desktop")]
-type AppState<'a> = tauri::State<'a, std::sync::Arc<crate::engine::Engine>>;
+type AppState<'a> = tauri::State<'a, Arc<Engine>>;
 
 #[cfg(feature = "desktop")]
 fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -729,7 +844,6 @@ fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "desktop")]
 fn invalidate_vault_access(
     engine: &crate::engine::Engine,
     affected: &[String],
@@ -772,92 +886,173 @@ pub(crate) async fn list_vault_secrets(
     engine.vault.list()
 }
 
+type VaultWriteGuard<'a> = (
+    tokio::sync::RwLockWriteGuard<'a, ()>,
+    Option<std::sync::MutexGuard<'a, ()>>,
+);
+
+impl Engine {
+    async fn write_vault<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _operation = engine.reset_operations.blocking_read();
+            let _mutation = engine
+                .vault
+                .mutations
+                .lock()
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+            engine.ensure_running()?;
+            operation(&engine)
+        })
+        .await
+        .map_err(|_| STORAGE_ERROR.to_owned())?
+    }
+
+    fn vault_write_gate(
+        &self,
+        affected: &[String],
+        first_entry: bool,
+        grant: Option<&VaultGrant>,
+    ) -> Result<VaultWriteGuard<'_>, String> {
+        // Tools hold the read gate through host execution. Cancel existing
+        // work before waiting for the writer that makes the new grants durable.
+        invalidate_vault_access(self, affected, first_entry)?;
+        let guard = self.vault.tool_gate.blocking_write();
+        self.ensure_running()?;
+        if first_entry {
+            #[cfg(feature = "desktop")]
+            self.terminals.clear();
+            // These sessions may have started with unrestricted account access.
+            tokio::runtime::Handle::current().block_on(self.tools.invalidate_workspace_sessions());
+        }
+        // Take sharing last, after all waits on running tools. Hold it until
+        // the write commits so a Relay revocation cannot race the mutation.
+        let sharing = match grant {
+            Some(grant) => grant.acquire(self)?,
+            None => None,
+        };
+        Ok((guard, sharing))
+    }
+
+    fn store_secret(
+        &self,
+        draft: VaultDraft,
+        edit: Option<RemoteEdit<'_>>,
+        grant: Option<&VaultGrant>,
+    ) -> Result<VaultEntry, String> {
+        for sprite_id in &draft.sprite_ids {
+            crate::engine::validate_id(sprite_id)?;
+            self.orbit(sprite_id)?;
+        }
+        let (entry, _) = self.vault.save_checked(draft, edit, |affected, first| {
+            self.vault_write_gate(affected, first, grant)
+        })?;
+        Ok(entry)
+    }
+
+    fn remove_secret(
+        &self,
+        id: &str,
+        edit: Option<RemoteEdit<'_>>,
+        grant: Option<&VaultGrant>,
+    ) -> Result<(), String> {
+        self.vault.delete_checked(id, edit, |affected| {
+            self.vault_write_gate(affected, false, grant)
+        })?;
+        Ok(())
+    }
+
+    // Authorization for the route is checked by the desktop/worker before
+    // dispatch. The client can never supply an audience or alter shared grants.
+    pub(crate) async fn relay_change_secret(
+        self: &Arc<Self>,
+        grant: VaultGrant,
+        mut change: SecretChange,
+    ) -> Result<(), String> {
+        self.write_vault(move |engine| {
+            // The reset and mutation locks may have queued this request.
+            // Check before invalidating sessions, then drop before waiting.
+            drop(grant.acquire(engine)?);
+            let sprite_id = &grant.sprite_id;
+            match &mut change {
+                SecretChange::Save {
+                    id,
+                    revision,
+                    name,
+                    kind,
+                    value,
+                    file_name,
+                    data_base64,
+                } => {
+                    if id.is_some() != revision.is_some() {
+                        return Err(CHANGED.into());
+                    }
+                    let edit = revision.as_deref().map(|revision| RemoteEdit {
+                        sprite_id,
+                        revision,
+                    });
+                    let draft = VaultDraft {
+                        id: id.take(),
+                        name: std::mem::take(name),
+                        kind: *kind,
+                        file_name: file_name.take(),
+                        sprite_ids: vec![sprite_id.clone()],
+                        value: value.take().map(Zeroizing::new),
+                        data_base64: data_base64.take().map(Zeroizing::new),
+                    };
+                    engine.store_secret(draft, edit, Some(&grant))?;
+                }
+                SecretChange::Delete { id, revision } => {
+                    crate::engine::validate_id(sprite_id)?;
+                    engine.orbit(sprite_id)?;
+                    engine.remove_secret(
+                        id,
+                        Some(RemoteEdit {
+                            sprite_id,
+                            revision,
+                        }),
+                        Some(&grant),
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) fn relay_secret_code(
+        self: &Arc<Self>,
+        sprite_id: &str,
+        id: &str,
+        revision: &str,
+    ) -> Result<Zeroizing<String>, String> {
+        self.ensure_running()?;
+        crate::engine::validate_id(sprite_id)?;
+        self.orbit(sprite_id)?;
+        self.vault.otp_code(
+            id,
+            Some(RemoteEdit {
+                sprite_id,
+                revision,
+            }),
+        )
+    }
+}
+
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn save_vault_secret(
     window: tauri::WebviewWindow,
     engine: AppState<'_>,
-    mut draft: VaultDraft,
+    draft: VaultDraft,
 ) -> Result<VaultEntry, String> {
     require_main(&window)?;
-    let engine = engine.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        let _operation = engine.reset_operations.blocking_read();
-        let _mutation = engine
-            .vault
-            .mutations
-            .lock()
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        engine.ensure_running()?;
-        draft.name = normalize_name(&draft.name)?;
-        draft.sprite_ids.sort();
-        draft.sprite_ids.dedup();
-        if draft.sprite_ids.len() > MAX_ENTRIES {
-            return Err("Choose up to 128 Sprites for a vault entry.".into());
-        }
-        for sprite_id in &draft.sprite_ids {
-            crate::engine::validate_id(sprite_id)?;
-            engine.orbit(sprite_id)?;
-        }
-        let original = engine.vault.list()?;
-        let prior = draft
-            .id
-            .as_ref()
-            .map(|id| {
-                original
-                    .iter()
-                    .find(|entry| &entry.id == id)
-                    .ok_or("Vault entry no longer exists.")
-            })
-            .transpose()?;
-        if original
-            .iter()
-            .any(|entry| entry.name == draft.name && Some(&entry.id) != draft.id.as_ref())
-        {
-            return Err("A vault entry already uses that name.".into());
-        }
-        if let Some(prior) = prior
-            && prior.name == draft.name
-            && prior.kind == draft.kind
-            && prior.sprite_ids == draft.sprite_ids
-            && draft
-                .file_name
-                .as_ref()
-                .is_none_or(|name| Some(name) == prior.file_name.as_ref())
-            && draft.value.is_none()
-            && draft.data_base64.is_none()
-        {
-            return Ok(prior.clone());
-        }
-        let affected: Vec<_> = prior
-            .iter()
-            .flat_map(|entry| &entry.sprite_ids)
-            .chain(&draft.sprite_ids)
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let first_entry = original.is_empty();
-        // Tools hold the read gate through host execution. Cancel existing
-        // work before waiting for the writer that makes the new grants durable.
-        invalidate_vault_access(&engine, &affected, first_entry)?;
-        let _tools = engine.vault.tool_gate.blocking_write();
-        engine.ensure_running()?;
-        if first_entry {
-            engine.terminals.clear();
-            // Drain cached host processes while new tool calls are blocked.
-            // These sessions may have started with unrestricted account access.
-            tokio::runtime::Handle::current()
-                .block_on(engine.tools.invalidate_workspace_sessions());
-        }
-        let (entry, actual_affected) = engine.vault.save(draft)?;
-        if actual_affected.iter().any(|id| !affected.contains(id)) {
-            invalidate_vault_access(&engine, &actual_affected, false)?;
-        }
-        Ok(entry)
-    })
-    .await
-    .map_err(|_| STORAGE_ERROR.to_owned())?
+    engine
+        .write_vault(move |engine| engine.store_secret(draft, None, None))
+        .await
 }
 
 #[cfg(feature = "desktop")]
@@ -868,37 +1063,21 @@ pub(crate) async fn delete_vault_secret(
     secret_id: String,
 ) -> Result<(), String> {
     require_main(&window)?;
-    let engine = engine.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        let _operation = engine.reset_operations.blocking_read();
-        let _mutation = engine
-            .vault
-            .mutations
-            .lock()
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        engine.ensure_running()?;
-        if !valid_id(&secret_id) {
-            return Err("Invalid vault entry ID.".into());
-        }
-        let Some(entry) = engine
-            .vault
-            .list()?
-            .into_iter()
-            .find(|entry| entry.id == secret_id)
-        else {
-            return Ok(());
-        };
-        invalidate_vault_access(&engine, &entry.sprite_ids, false)?;
-        let _tools = engine.vault.tool_gate.blocking_write();
-        engine.ensure_running()?;
-        let affected = engine.vault.delete(&secret_id)?;
-        if affected.iter().any(|id| !entry.sprite_ids.contains(id)) {
-            invalidate_vault_access(&engine, &affected, false)?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| STORAGE_ERROR.to_owned())?
+    engine
+        .write_vault(move |engine| engine.remove_secret(&secret_id, None, None))
+        .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn vault_secret_code(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    secret_id: String,
+) -> Result<String, String> {
+    require_main(&window)?;
+    engine.ensure_running()?;
+    Ok(engine.vault.otp_code(&secret_id, None)?.to_string())
 }
 
 #[cfg(test)]
@@ -960,6 +1139,335 @@ mod tests {
             engine.relay_secrets_page("alpha", None).unwrap()["items"],
             serde_json::json!([])
         );
+    }
+
+    fn change(
+        name: &str,
+        kind: VaultKind,
+        value: Option<&str>,
+        entry: Option<&serde_json::Value>,
+    ) -> SecretChange {
+        SecretChange::Save {
+            id: entry.map(|e| e["id"].as_str().unwrap().into()),
+            revision: entry.map(|e| e["revision"].as_str().unwrap().into()),
+            name: name.into(),
+            kind,
+            value: value.map(str::to_owned),
+            data_base64: None,
+            file_name: None,
+        }
+    }
+
+    fn delete(entry: &serde_json::Value) -> SecretChange {
+        SecretChange::Delete {
+            id: entry["id"].as_str().unwrap().into(),
+            revision: entry["revision"].as_str().unwrap().into(),
+        }
+    }
+
+    fn direct(sprite_id: &str) -> VaultGrant {
+        VaultGrant {
+            sprite_id: sprite_id.to_owned(),
+            expires_at: chrono::Utc::now().timestamp() + 30,
+            relay: None,
+        }
+    }
+
+    async fn pending_save(
+        engine: &Arc<Engine>,
+        expires_at: i64,
+        relay: Option<(String, bool)>,
+    ) -> tokio::task::JoinHandle<Result<solar_relay_protocol::Payload, String>> {
+        use solar_relay_protocol::{Payload, SecretAction};
+        let request = Payload::Secret {
+            sprite_id: "assistant".into(),
+            expires_at,
+            action: SecretAction::Change(Box::new(change(
+                "TOKEN",
+                VaultKind::Text,
+                Some("fixture"),
+                None,
+            ))),
+        };
+        let writer = engine.clone();
+        let save = tokio::spawn(async move {
+            writer
+                .relay_vault_request("assistant", "test", request, relay)
+                .await
+        });
+        // The caller holds a read permit. Tokio blocks new readers once
+        // the writer is queued, which gives us a deterministic race window.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while engine.vault.tool_gate.try_read().is_ok() {
+                assert!(!save.is_finished());
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        save
+    }
+
+    #[tokio::test]
+    async fn expired_request_cannot_write_after_waiting_for_a_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let tool = engine.vault.tool_gate.read().await;
+        let expires_at = chrono::Utc::now().timestamp() + 2;
+        let save = pending_save(&engine, expires_at, None).await;
+        while chrono::Utc::now().timestamp() < expires_at {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        drop(tool);
+        assert!(save.await.unwrap().is_err());
+        assert!(engine.vault.list().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn unsharing_during_a_tool_prevents_a_queued_relay_write() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let share = |enabled| {
+            crate::relay_sharing::set_sprite_sharing(&engine, "work", false, "assistant", enabled)
+                .unwrap()
+        };
+        share(true);
+        let tool = engine.vault.tool_gate.read().await;
+        let save = pending_save(
+            &engine,
+            chrono::Utc::now().timestamp() + 30,
+            Some(("work".into(), false)),
+        )
+        .await;
+        share(false);
+        drop(tool);
+        assert!(save.await.unwrap().is_err());
+        assert!(engine.vault.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn relay_edits_are_scoped_and_revision_checked_and_never_echo_values() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let mut other = engine.orbit("assistant").unwrap();
+        other.id = "other".into();
+        other.name = "Other".into();
+        engine.save_orbit(other).unwrap();
+        let page = || engine.relay_secrets_page("assistant", None).unwrap();
+        assert_eq!(page()["canManageSecrets"], true);
+
+        let password = "synthetic-password";
+        let create = change("login", VaultKind::Password, Some(password), None);
+        engine
+            .relay_change_secret(direct("assistant"), create.clone())
+            .await
+            .unwrap();
+        let first = page()["items"][0].clone();
+        assert_eq!(first["kind"], "password");
+        assert_eq!(first["name"], "LOGIN");
+        assert!(!page().to_string().contains(password));
+        assert_eq!(
+            engine.relay_secrets_page("other", None).unwrap()["items"],
+            serde_json::json!([])
+        );
+        assert!(
+            engine
+                .relay_change_secret(direct("other"), create)
+                .await
+                .is_err()
+        );
+        let renamed = change("NEW_LOGIN", VaultKind::Password, None, Some(&first));
+        assert_eq!(
+            engine
+                .relay_change_secret(direct("other"), renamed.clone())
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(
+            engine
+                .relay_change_secret(direct("other"), delete(&first))
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        engine
+            .relay_change_secret(direct("assistant"), renamed.clone())
+            .await
+            .unwrap();
+        let second = page()["items"][0].clone();
+        assert_eq!(first["id"], second["id"]);
+        assert_ne!(first["revision"], second["revision"]);
+        assert_eq!(
+            engine
+                .relay_change_secret(direct("assistant"), renamed)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(
+            engine
+                .relay_change_secret(direct("assistant"), delete(&first))
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        let resolve = || {
+            engine
+                .vault
+                .resolve(&["assistant".into()], &["NEW_LOGIN".into()])
+                .unwrap()
+                .remove(0)
+                .secret
+        };
+        assert!(matches!(resolve(), VaultSecret::Text(v) if *v == password));
+        let replacement = change(
+            "NEW_LOGIN",
+            VaultKind::Password,
+            Some("rotated"),
+            Some(&second),
+        );
+        engine
+            .relay_change_secret(direct("assistant"), replacement)
+            .await
+            .unwrap();
+        let current = page()["items"][0].clone();
+        assert_ne!(second["revision"], current["revision"]);
+        assert!(matches!(resolve(), VaultSecret::Text(v) if *v == "rotated"));
+        engine
+            .relay_change_secret(direct("assistant"), delete(&current))
+            .await
+            .unwrap();
+        assert!(engine.vault.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn relay_files_omit_filenames_and_multiple_grants_are_host_managed() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let file = b"secret-file-fixture-\x00\xff";
+        let encoded = general_purpose::STANDARD.encode(file);
+        let create = SecretChange::Save {
+            id: None,
+            revision: None,
+            name: "CREDENTIALS".into(),
+            kind: VaultKind::File,
+            file_name: Some("private-filename.txt".into()),
+            value: None,
+            data_base64: Some(encoded.clone()),
+        };
+        engine
+            .relay_change_secret(direct("assistant"), create)
+            .await
+            .unwrap();
+        let reference =
+            || engine.relay_secrets_page("assistant", None).unwrap()["items"][0].clone();
+        let first = reference();
+        assert!(!first.to_string().contains("private-filename"));
+        assert!(!first.to_string().contains(&encoded));
+        engine
+            .relay_change_secret(
+                direct("assistant"),
+                change("KEY", VaultKind::File, None, Some(&first)),
+            )
+            .await
+            .unwrap();
+        let resolved = engine
+            .vault
+            .resolve(&["assistant".into()], &["KEY".into()])
+            .unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::File(bytes) if bytes.as_slice() == file)
+        );
+
+        let mut old = reference();
+        engine
+            .vault
+            .save(VaultDraft {
+                id: Some(old["id"].as_str().unwrap().into()),
+                name: "KEY".into(),
+                kind: VaultKind::File,
+                file_name: None,
+                data_base64: None,
+                value: None,
+                sprite_ids: vec!["assistant".into(), "second".into()],
+            })
+            .unwrap();
+        assert!(reference().get("revision").is_none());
+        // Even an otherwise valid revision cannot widen the remote authority.
+        old["revision"] = revision(&engine.vault.metadata().unwrap()[0].1).into();
+        assert_eq!(
+            engine
+                .relay_change_secret(direct("assistant"), delete(&old))
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        let rename = change("RENAME", VaultKind::File, None, Some(&old));
+        assert_eq!(
+            engine
+                .relay_change_secret(direct("assistant"), rename)
+                .await
+                .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(
+            engine.vault.list().unwrap()[0].sprite_ids,
+            ["assistant", "second"]
+        );
+    }
+
+    #[tokio::test]
+    async fn otp_references_resolve_and_redact_only_codes_while_seeds_stay_encrypted() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open_headless(root.path().into()).unwrap();
+        crate::test_support::add_assistant(&engine);
+        let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let invalid = change("MFA", VaultKind::Otp, Some("!!!"), None);
+        assert!(
+            engine
+                .relay_change_secret(direct("assistant"), invalid)
+                .await
+                .is_err()
+        );
+        assert!(engine.vault.list().unwrap().is_empty());
+        engine
+            .relay_change_secret(
+                direct("assistant"),
+                change("MFA", VaultKind::Otp, Some(seed), None),
+            )
+            .await
+            .unwrap();
+        let page = engine.relay_secrets_page("assistant", None).unwrap();
+        assert!(!page.to_string().contains(seed));
+        let entry = &page["items"][0];
+        let id = entry["id"].as_str().unwrap();
+        let revision = entry["revision"].as_str().unwrap();
+        let code = engine.relay_secret_code("assistant", id, revision).unwrap();
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(
+            engine
+                .relay_secret_code("assistant", id, "stale")
+                .unwrap_err(),
+            CHANGED
+        );
+        assert!(engine.vault.otp_code(id, None).is_ok());
+        let resolved = engine
+            .vault
+            .resolve(&["assistant".into()], &["MFA".into()])
+            .unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::Text(code) if code.len()==6 && code.bytes().all(|b| b.is_ascii_digit()))
+        );
+        let mut output = format!("{} {seed}", code.as_str());
+        engine.vault.redactor().unwrap().scrub(&mut output);
+        assert_eq!(output, "<redacted> <redacted>");
     }
 
     #[test]

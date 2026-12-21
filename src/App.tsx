@@ -1171,7 +1171,7 @@ export function App() {
               </div>
             )}
             {page === "secrets" && <div className="page-content">
-              <PageHeading title="Secrets" description="Store sensitive text and files locally. Give trusted Sprites a reference they can use in code." />
+              <PageHeading title="Secrets" description="Store credentials on this computer or a remote Sprite’s host. Give trusted Sprites a reference they can use in code." />
               <SecretsVault sprites={data.orbits} remoteSprites={remoteSprites} />
             </div>}
             {page === "connections" && (

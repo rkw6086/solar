@@ -30,7 +30,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
             },
             "secrets": {
                 "type": "array", "maxItems": 8, "items": {"type":"string"},
-                "description": "Optional names returned by vault_list. Reference each as SOLAR_SECRET_<NAME> in the command. Text is passed through the process environment, files through a temporary file path. Output is withheld from chat for these commands. Never write, print, or copy the secret itself."
+                "description": "Optional names returned by vault_list. Reference each as SOLAR_SECRET_<NAME> in the command. Text and passwords are environment values. A file yields a temporary path. An OTP yields only the current one-time code and expires within 30 seconds. Output is withheld from chat for these commands. Never write, print, or copy the secret itself."
             }
         }),
         &["command"],

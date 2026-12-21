@@ -4,7 +4,7 @@ import { Modal } from "./Modal";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import { RemoteProjectCard, RemoteProjectDiff } from "./RemoteProjects";
 import { remoteRoutineTitle, RemoteRoutineCard, RemoteRoutineHistory } from "./RemoteRoutines";
-import { RemoteSecretCard } from "./RemoteSecretCard";
+import { RemoteSecrets } from "./RemoteSecrets";
 import { remoteResourceSource, RemoteResourceControls, RemoteResourceMarkdown, RemoteResourceSource, useRemoteResources } from "./remoteResources";
 import type { RemoteSprite } from "./remoteSprites";
 
@@ -32,6 +32,7 @@ export function MobileSpriteResources({ sprite, hostSprites, onClose, onOpenThre
           </div>
           {!sprite.online ? <p className="muted" role="status">Shared details are unavailable while this Sprite is offline.</p>
             : section === "projects" ? <MobileProjectFeed sprite={sprite} hostSprites={hostSprites} onReview={project => setDetail({ project })} />
+            : section === "secrets" ? <RemoteSecrets sprites={hostSprites} target={sprite} mobile />
             : <MobileResourceFeed key={section} kind={section} sprite={sprite} hostSprites={hostSprites} onBrowse={routine => setDetail({ routine })} />}
         </div>
       </Modal>
@@ -62,20 +63,17 @@ function MobileProjectFeed({ sprite, hostSprites, onReview }: {
 }
 
 function MobileResourceFeed({ kind, sprite, hostSprites, onBrowse }: {
-  kind: Exclude<Section, "projects">;
+  kind: Exclude<Section, "projects" | "secrets">;
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   onBrowse: (routine: Routine) => void;
 }) {
   const feed = useRemoteResources(kind, hostSprites, sprite);
   const [expanded, setExpanded] = useState<string>();
-  const label = kind === "secrets" ? "secret references" : kind;
-
-  return <section aria-label={`Remote ${label}`} className="mobile-resource-feed">
-    {!feed.loading && !feed.error && !feed.items.length && <p className="muted">No shared {label} for this Sprite.</p>}
+  return <section aria-label={`Remote ${kind}`} className="mobile-resource-feed">
+    {!feed.loading && !feed.error && !feed.items.length && <p className="muted">No shared {kind} for this Sprite.</p>}
     {feed.items.map(({ key, item, sprites }) => {
       if ("trigger" in item) return <RemoteRoutineCard key={key} routine={item} sprite={sprite} onBrowse={() => onBrowse(item)} />;
-      if ("kind" in item) return <RemoteSecretCard key={key} secret={item} sprite={sprite} />;
       const skill = "instructions" in item ? item : undefined;
       return <article className="mobile-resource-card" key={key}>
         <RemoteResourceSource sprites={sprites} />

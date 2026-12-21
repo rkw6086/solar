@@ -187,13 +187,25 @@ impl RelayHost {
                     sprite: &sprite,
                     team: None,
                 };
+                let (_, legacy) = self.connection.as_ref().ok_or("No Relay connection.")?;
+                if matches!(*payload, Payload::Secret { .. }) {
+                    return self
+                        .engine
+                        .relay_vault_request(
+                            &sprite_id,
+                            request_id,
+                            *payload,
+                            Some((relay.audience.clone(), *legacy)),
+                        )
+                        .await
+                        .map(Some);
+                }
                 let browser_peer = || crate::relay_browser::Peer {
                     relay: relay.audience.clone(),
                     host: host.id.clone(),
                     device: sender.id.clone(),
                     sprite: sprite_id.clone(),
                 };
-                let (_, legacy) = self.connection.as_ref().ok_or("No Relay connection.")?;
                 if let Payload::OpenTunnel {
                     expires_at,
                     session_id,
@@ -272,6 +284,7 @@ impl RelayHost {
                         | Payload::Terminal { .. }
                         | Payload::Browser { .. }
                         | Payload::OpenTunnel { .. }
+                        | Payload::Secret { .. }
                 ) {
                     return Err("Open the shared Sprite to view its resources.".into());
                 }

@@ -610,3 +610,47 @@ fn worker_settings_are_direct_encrypted_requests_with_a_write_only_key() {
         );
     }
 }
+
+#[test]
+fn secret_changes_and_codes_stay_with_the_target_user_and_out_of_debug() {
+    let client = Identity::generate(Role::Client);
+    let host = Identity::generate(Role::Owner);
+    let sample = "disposable-private-seed";
+    let request = Payload::Secret {
+        sprite_id: "one".into(),
+        expires_at: 30,
+        action: SecretAction::Change(Box::new(SecretChange::Save {
+            id: None,
+            revision: None,
+            name: "KEY".into(),
+            kind: SecretKind::Password,
+            file_name: None,
+            data_base64: None,
+            value: Some(sample.into()),
+        })),
+    };
+    assert!(Payload::for_team("team".into(), request.clone()).is_err());
+    let request = Payload::for_sprite("one".into(), request).unwrap();
+    assert!(!format!("{request:?}").contains(sample));
+    let sent = client.seal(host.public(), RELAY, &request).unwrap();
+    assert!(!serde_json::to_string(&sent).unwrap().contains(sample));
+    assert_eq!(host.open(&sent, client.public(), RELAY).unwrap(), request);
+    let reply = Payload::SecretResult {
+        sprite_id: "one".into(),
+        request_id: sent.id.clone(),
+        code: Some(SecretCode {
+            value: "818204".into(),
+            expires_at: 30,
+        }),
+    };
+    assert_eq!(reply.response_to(), Some(sent.id.as_str()));
+    assert!(!format!("{reply:?}").contains("818204"));
+    let sent = host.seal(client.public(), RELAY, &reply).unwrap();
+    assert_eq!(client.open(&sent, host.public(), RELAY).unwrap(), reply);
+    assert!(
+        serde_json::from_value::<SecretChange>(serde_json::json!({
+            "action":"save","kind":"text","name":"KEY","value":sample,"spriteIds":["other"]
+        }))
+        .is_err()
+    );
+}

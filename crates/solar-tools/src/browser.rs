@@ -82,6 +82,7 @@ mod protected_test;
 pub use failure::{browser_failure_kind, failure as browser_failure};
 use failure::{failure, navigation_failure};
 mod clipboard;
+mod field;
 pub use clipboard::{ClipboardItem, clipboard_mime, validate_clipboard};
 mod navigation;
 mod presentation;

@@ -276,6 +276,7 @@ async function run() {
   expect(calls.some(call=>call.command==="relay_remote_resources" && call.args.kind==="secrets" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Secrets did not use the selected Sprite and host");
   expect(document.querySelectorAll(".remote-secret-card .remote-sprite-badge").length===2 &&
     !["test-secret-value","private-file.fixture","dGVzdC1maWxl","OTHER_TOKEN"].some(text=>words().includes(text)),"Mobile revealed secret contents or an ungranted reference");
+  expect(!button("Add secret") && !find(".remote-secret-card button"),"An older host without secret management offered write controls");
   click(button("Projects"));
   const projectCard=await wait(()=>find(".remote-project-card"),"Assigned remote project was unavailable");
   expect(projectCard.textContent?.includes("Field notes") && projectCard.querySelector(".remote-sprite-badge")?.textContent==="Remote" &&

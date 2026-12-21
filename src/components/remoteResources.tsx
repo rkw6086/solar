@@ -12,7 +12,7 @@ import "./remoteResources.css";
 interface ResourceKinds { memories: Memory; skills: Skill; routines: Routine; secrets: RemoteSecretReference; projects: RemoteProject }
 type ResourceKind = keyof ResourceKinds;
 type ResourceTarget = Pick<RemoteSprite, "hostId" | "spriteId">;
-interface ResourcePage<T> { items: T[]; nextCursor?: string }
+interface ResourcePage<T> { items: T[]; nextCursor?: string; canManageSecrets?: boolean }
 interface ResourcePages<T> {
   kind: ResourceKind;
   targetKey: string;
@@ -75,11 +75,12 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
             const next = await api<ResourcePage<ResourceKinds[K]>>("relay_remote_resources", { ...route, kind, before });
             const joined = [...(previous?.items ?? []), ...next.items];
             pages.set(key, { items: [...new Map(joined.map(item => [item.id, item])).values()],
+              canManageSecrets: next.canManageSecrets === true,
               nextCursor: next.nextCursor !== before ? next.nextCursor : undefined });
             errors.delete(key);
           } catch (failure) {
             pages.delete(key);
-            errors.set(key, errorText(failure));
+            errors.set(key, kind === "secrets" ? "Check the Sprite’s connection and refresh." : errorText(failure));
           }
         }));
         publish();
@@ -115,6 +116,7 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
 
   return {
     items: [...items.values()],
+    secretAccess: (sprite: RemoteSprite) => current?.pages.get(remoteSpriteKey(sprite))?.canManageSecrets,
     active,
     loading: active && (!current || current.loading),
     error: current ? [...current.errors.values()][0] : undefined,

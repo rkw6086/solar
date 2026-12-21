@@ -22,6 +22,7 @@ import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import { ContainerSettingsButton } from "./ContainerSpriteSettings";
+import { RemoteSecretsButton } from "./RemoteSecrets";
 import { openViewer } from "./ViewerWindow";
 import { BrowserTakeover } from "./BrowserTakeover";
 import { BrowserTunnelButton } from "./BrowserTunnel";
@@ -115,6 +116,8 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       </div>
       <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>{sprite.container ? "Docker" : "Remote"}</span>
       <ContainerSettingsButton sprite={sprite} mobile={!!mobile} />
+      {desktop && native && !isTeam && sprite.hostId && getCurrentWindow().label === "main" &&
+        <RemoteSecretsButton key={JSON.stringify([sprite.hostId, sprite.spriteId])} sprite={sprite} />}
       {!isTeam && !sprite.container && sprite.hostId && native && getCurrentWindow().label === "main" &&
         <span className="remote-browser-slot" ref={setBrowserSlot} />}
       {!isTeam && sprite.hostId && <TerminalButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}

@@ -32,6 +32,96 @@ pub enum ResourceKind {
     Projects,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretKind {
+    Text,
+    File,
+    Password,
+    Otp,
+}
+
+/// A client cannot specify grants. The authenticated route selects exactly one Sprite.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SecretChange {
+    Save {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        name: String,
+        kind: SecretKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_base64: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_name: Option<String>,
+    },
+    Delete {
+        id: String,
+        revision: String,
+    },
+}
+
+impl std::fmt::Debug for SecretChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretChange")
+    }
+}
+
+impl Drop for SecretChange {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        if let Self::Save {
+            value,
+            data_base64,
+            file_name,
+            ..
+        } = self
+        {
+            value.zeroize();
+            data_base64.zeroize();
+            file_name.zeroize();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum SecretAction {
+    Change(Box<SecretChange>),
+    Code { id: String, revision: String },
+}
+
+/// The only permitted read of a vault value is the current time-limited code.
+/// The setup key never leaves the host after provisioning.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretCode {
+    pub value: String,
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for SecretCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretCode")
+    }
+}
+
+impl Drop for SecretCode {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.value.zeroize();
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContainerBusyMode {
@@ -408,6 +498,17 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
+    Secret {
+        sprite_id: String,
+        expires_at: i64,
+        action: SecretAction,
+    },
+    SecretResult {
+        request_id: String,
+        sprite_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<SecretCode>,
+    },
     /// Direct worker operation. It must never be routable inside ForSprite or ForTeam.
     ContainerSettings {
         sprite_id: String,
@@ -482,6 +583,7 @@ impl Payload {
             | Self::HostTeams { request_id, .. }
             | Self::Pong { request_id }
             | Self::TunnelReady { request_id, .. }
+            | Self::SecretResult { request_id, .. }
             | Self::BrowserResult { request_id, .. }
             | Self::ChatResult { request_id, .. } => Some(request_id),
             Self::State { request_id, .. } | Self::File { request_id, .. } => request_id.as_deref(),
@@ -499,6 +601,7 @@ impl Payload {
                 | Self::Threads { .. }
                 | Self::RoutineThreads { .. }
                 | Self::SpriteResources { .. }
+                | Self::Secret { .. }
                 | Self::OpenTunnel { .. }
                 | Self::Browser { .. }
                 | Self::Terminal { .. }
@@ -526,6 +629,7 @@ impl Payload {
             || matches!(
                 payload,
                 Self::SpriteResources { .. }
+                    | Self::Secret { .. }
                     | Self::RoutineThreads { .. }
                     | Self::OpenTunnel { .. }
                     | Self::Browser { .. }

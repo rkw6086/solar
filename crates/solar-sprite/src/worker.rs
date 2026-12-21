@@ -628,6 +628,11 @@ impl Worker {
                     "attentionItems": state.attention_items,
                 }))
             }
+            request @ Payload::Secret { .. } => self
+                .engine
+                .relay_vault_request(&self.sprite.id, id, request, None)
+                .await
+                .map_err(as_error)?,
             Payload::ContainerSettings {
                 sprite_id,
                 expires_at,
@@ -857,5 +862,71 @@ fn error_response(id: &str, error: &str) -> Payload {
         conversation_id: None,
         text: String::new(),
         error: Some(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+    use solar_relay_protocol::{Identity, SecretAction, SecretChange, SecretKind};
+    const RELAY: &str = "https://relay.example.test";
+
+    #[tokio::test]
+    async fn paired_client_can_update_only_its_target_container_vault() {
+        let data = tempfile::tempdir().unwrap();
+        let host = Identity::generate(Role::Sprite);
+        let viewer = Identity::generate(Role::Client);
+        let id = &host.public().id;
+        let mut worker = Worker::open_with(data.path(), id, |_, _| Ok(()), None)
+            .await
+            .unwrap();
+        let change = |target: &str, change: SecretChange| Payload::Secret {
+            sprite_id: target.into(),
+            expires_at: chrono::Utc::now().timestamp() + 30,
+            action: SecretAction::Change(Box::new(change)),
+        };
+        let exec = async |worker: &mut Worker, payload: Payload| {
+            let message = viewer.seal(host.public(), RELAY, &payload).unwrap();
+            let request = host.open(&message, viewer.public(), RELAY).unwrap();
+            worker.handle(&message, request).await
+        };
+        let save = SecretChange::Save {
+            id: None,
+            revision: None,
+            name: "API".into(),
+            kind: SecretKind::Password,
+            value: Some("fixture-only-password".into()),
+            data_base64: None,
+            file_name: None,
+        };
+        assert!(
+            exec(&mut worker, change("another", save.clone()))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            exec(&mut worker, change(id, save)).await.unwrap(),
+            Some(Payload::SecretResult { code: None, .. })
+        ));
+        let list = Payload::SpriteResources {
+            kind: ResourceKind::Secrets,
+            before: None,
+        };
+        let Some(Payload::State { details, .. }) = exec(&mut worker, list).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(details["canManageSecrets"], true);
+        assert_eq!(details["items"][0]["name"], "API");
+        assert!(!details.to_string().contains("fixture-only-password"));
+        let delete = SecretChange::Delete {
+            id: details["items"][0]["id"].as_str().unwrap().into(),
+            revision: details["items"][0]["revision"].as_str().unwrap().into(),
+        };
+        exec(&mut worker, change(id, delete)).await.unwrap();
+        assert_eq!(
+            worker.engine.relay_secrets_page(id, None).unwrap()["items"],
+            json!([])
+        );
+        worker.engine.shutdown_for_exit().await;
     }
 }

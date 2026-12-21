@@ -256,7 +256,8 @@ async fn pair_fixture(root: &Path, engine: Arc<Engine>) -> Fixture {
 #[tokio::test]
 #[ignore = "requires a fresh loopback Relay with a trusted TLS certificate"]
 async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_relay() {
-    timeout(Duration::from_secs(50), async {
+    // Includes the paired mailbox test with each vault type and stale-write checks.
+    timeout(Duration::from_secs(110), async {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().join("engine")).unwrap();
         let (endpoint, model) = mock_model().await;

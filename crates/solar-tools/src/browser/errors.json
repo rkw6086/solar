@@ -27,6 +27,7 @@
   "document_changed": "The page changed during this operation. Inspect the current page before continuing.",
   "script_failed": "The browser couldn’t run the page interaction. Inspect the page before repeating any action.",
   "interaction_unavailable": "This control doesn’t support the requested action. Inspect the page and choose another control.",
+  "field_changed": "Solar couldn’t verify the selected field. Check the address and tap a visible field on a secure page again.",
   "field_readonly": "This control is disabled or read-only. Choose an editable control.",
   "embedded_frame": "The preview can’t control an embedded frame. Open its page directly if available.",
   "snapshot_failed": "The browser couldn’t capture a preview. Wait for the page to finish loading and reopen the preview.",

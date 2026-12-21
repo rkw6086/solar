@@ -10,6 +10,12 @@ pub use chat_upload::AttachmentUpload;
     all(feature = "relay-mobile", not(feature = "desktop")),
     all(feature = "desktop", test)
 ))]
+mod android_browser_field;
+#[cfg_attr(feature = "desktop", allow(dead_code))]
+#[cfg(any(
+    all(feature = "relay-mobile", not(feature = "desktop")),
+    all(feature = "desktop", test)
+))]
 mod android_notifications;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -66,6 +72,10 @@ mod tunnel_browser;
 mod validation;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 pub use relay_mobile::run;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod otp;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod relay_vault;
 #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod remote_attention;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]

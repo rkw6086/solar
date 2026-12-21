@@ -120,6 +120,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             .push((host.to_owned(), items, approvals));
     }));
     let stage = Cell::new("mutual discovery");
+    let vault_writes = Cell::new(0);
 
     let verify = async {
         // Separate device identities must discover and control each other even
@@ -147,6 +148,8 @@ pub(crate) async fn verify_pairing_mailboxes(
             stage.set("encrypted browser tunnel and revocation");
             verify_browser_tunnel(&viewer, &owner_peer, expected_sprite, engine).await;
         }
+        stage.set("encrypted Sprite vault changes and OTP");
+        vault_writes.set(verify_secret_changes(&viewer, &owner_peer, expected_sprite).await);
         stage.set("correlated history and thread requests");
         let (status, threads) = tokio::try_join!(
             sprite_call(
@@ -479,7 +482,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             viewer.wait_for_work(super::POLL_INTERVAL).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(Duration::from_secs(90), async {
         tokio::select! {
             () = verify => (),
             _ = owner_pump => unreachable!(),
@@ -493,15 +496,15 @@ pub(crate) async fn verify_pairing_mailboxes(
             stage.get()
         )
     });
-    for endpoint in [&owner, &viewer] {
+    for (endpoint, expected) in [(&owner, vault_writes.get()), (&viewer, 0)] {
         let database =
             rusqlite::Connection::open(endpoint.connection.data.join("mailbox.sqlite3")).unwrap();
         let receipts: u32 = database
             .query_row("SELECT COUNT(*) FROM relay_receipts", [], |row| row.get(0))
             .unwrap();
         assert_eq!(
-            receipts, 0,
-            "read-only requests must not accumulate receipts"
+            receipts, expected,
+            "only vault mutations should have replay receipts, never OTP or inventory reads"
         );
     }
     viewer_engine.shutdown_for_exit().await;
@@ -861,4 +864,140 @@ async fn verify_browser_tunnel(
         .await
         .unwrap();
     crate::tunnel::verify_paired_proxy(stream, id, &keys, || permission(false)).await;
+}
+
+async fn verify_secret_changes(
+    viewer: &Session,
+    host: &solar_relay_protocol::PublicDevice,
+    sprite: &str,
+) -> u32 {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use solar_relay_protocol::{SecretAction, SecretChange, SecretKind};
+    let writes = Cell::new(0);
+    let get = async || {
+        let payload = sprite_call(
+            viewer,
+            host,
+            sprite,
+            Payload::SpriteResources {
+                kind: ResourceKind::Secrets,
+                before: None,
+            },
+        )
+        .await
+        .unwrap();
+        let page: super::RemoteResources =
+            super::state_details(payload, "spriteResources").unwrap();
+        assert_eq!(page.can_manage_secrets, Some(true));
+        page.items
+    };
+    let send = async |action| {
+        if matches!(action, SecretAction::Change(_)) {
+            writes.set(writes.get() + 1);
+        }
+        sprite_call(
+            viewer,
+            host,
+            sprite,
+            Payload::Secret {
+                sprite_id: sprite.into(),
+                expires_at: chrono::Utc::now().timestamp() + 30,
+                action,
+            },
+        )
+        .await
+    };
+    for (kind, initial, replacement) in [
+        (SecretKind::Password, "fixture-login", "rotated-login"),
+        (SecretKind::Text, "fixture-key", "rotated-key"),
+        (SecretKind::File, "fixture-file\0", "rotated-file\0"),
+        (
+            SecretKind::Otp,
+            "JBSWY3DPEHPK3PXP",
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        ),
+    ] {
+        let file = kind == SecretKind::File;
+        let save = |id, revision, name: &str, value: &str| {
+            SecretAction::Change(Box::new(SecretChange::Save {
+                id,
+                revision,
+                name: name.into(),
+                kind,
+                value: (!file).then(|| value.into()),
+                data_base64: file.then(|| STANDARD.encode(value)),
+                file_name: file.then(|| "example.fixture".to_owned()),
+            }))
+        };
+        assert!(get().await.is_empty());
+        let create = save(None, None, "GATE", initial);
+        if kind == SecretKind::Otp {
+            for (id, time) in [("other", chrono::Utc::now().timestamp() + 30), (sprite, 0)] {
+                writes.set(writes.get() + 1);
+                assert!(
+                    sprite_call(
+                        viewer,
+                        host,
+                        sprite,
+                        Payload::Secret {
+                            sprite_id: id.into(),
+                            expires_at: time,
+                            action: create.clone()
+                        }
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+        }
+        assert!(matches!(
+            send(create).await.unwrap(),
+            Payload::SecretResult { code: None, .. }
+        ));
+        let saved = get().await;
+        assert_eq!(saved.len(), 1);
+        let inventory = serde_json::to_string(&saved).unwrap();
+        assert!(
+            !inventory.contains(initial)
+                && !inventory.contains(&STANDARD.encode(initial))
+                && !inventory.contains("example.fixture")
+        );
+        assert_eq!(saved[0]["kind"], serde_json::to_value(kind).unwrap());
+        let id = saved[0]["id"].as_str().unwrap().to_owned();
+        let rev = saved[0]["revision"].as_str().unwrap().to_owned();
+        let code = send(SecretAction::Code {
+            id: id.clone(),
+            revision: rev.clone(),
+        })
+        .await;
+        if kind == SecretKind::Otp {
+            assert!(
+                matches!(code.unwrap(), Payload::SecretResult {code:Some(c), ..} if c.value.len() == 6 && c.value.bytes().all(|b| b.is_ascii_digit()))
+            );
+        } else {
+            assert!(code.is_err());
+        }
+        send(save(
+            Some(id.clone()),
+            Some(rev.clone()),
+            "REPLACED",
+            replacement,
+        ))
+        .await
+        .unwrap();
+        let delete = |revision| {
+            SecretAction::Change(Box::new(SecretChange::Delete {
+                id: id.clone(),
+                revision,
+            }))
+        };
+        assert!(send(delete(rev)).await.is_err());
+        let changed = get().await;
+        assert_eq!(changed[0]["name"], "REPLACED");
+        send(delete(changed[0]["revision"].as_str().unwrap().to_owned()))
+            .await
+            .unwrap();
+        assert!(get().await.is_empty());
+    }
+    writes.get()
 }

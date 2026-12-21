@@ -35,6 +35,8 @@ pub struct BrowserFrame {
     engine: &'static str,
     ephemeral: bool,
     clipboard_enabled: bool,
+    field_input_enabled: bool,
+    touch_enabled: bool,
     context_menu_enabled: bool,
     #[serde(flatten)]
     controls: super::navigation::Controls,
@@ -54,6 +56,8 @@ impl BrowserFrame {
         self.origin.hash(&mut digest);
         self.url.hash(&mut digest);
         self.foreground.hash(&mut digest);
+        self.field_input_enabled.hash(&mut digest);
+        self.touch_enabled.hash(&mut digest);
         (self.width, self.height).hash(&mut digest);
         serde_json::to_vec(&self.controls)
             .unwrap_or_default()
@@ -146,6 +150,10 @@ pub enum BrowserInput {
         x: u32,
         y: u32,
     },
+    Tap {
+        x: u32,
+        y: u32,
+    },
     Hover {
         x: u32,
         y: u32,
@@ -182,6 +190,12 @@ pub enum BrowserInput {
         delta_x: f64,
         delta_y: f64,
     },
+    FocusedField,
+    FillField {
+        field_id: String,
+        origin: String,
+        text: String,
+    },
     Text {
         text: String,
     },
@@ -195,6 +209,7 @@ pub(super) struct Lease {
     sprite: String,
     token: String,
     last_active: Instant,
+    field: Option<super::field::Focus>,
 }
 
 impl Lease {
@@ -218,6 +233,22 @@ impl BrowserManager {
             .ok_or(EXPIRED)?;
         lease.last_active = Instant::now();
         Ok(())
+    }
+
+    // A new discovery or a fill consumes any prior token. Read-only
+    // frame polling leaves it alone, and a new lease always starts empty.
+    async fn replace_field(
+        &self,
+        sprite: &str,
+        token: &str,
+        focus: Option<super::field::Focus>,
+    ) -> Result<Option<super::field::Focus>, String> {
+        let mut current = self.manual.lock().await;
+        let lease = current
+            .as_mut()
+            .filter(|l| l.matches(sprite, token))
+            .ok_or(EXPIRED)?;
+        Ok(std::mem::replace(&mut lease.field, focus))
     }
 
     // Maintain slot -> manual lock order. An old timer must never hide a
@@ -322,6 +353,7 @@ impl ToolBroker {
             sprite: sprite.to_owned(),
             token: lease.clone(),
             last_active: Instant::now(),
+            field: None,
         });
         let manager = std::sync::Arc::downgrade(&self.browser);
         let id = sprite.to_owned();
@@ -415,7 +447,8 @@ impl ToolBroker {
             }
             let blank = origin == "null";
             match &event {
-                Hover { x, y } | Select { x, y, .. } | CopyAt { x, y } | Click { x, y }
+                Tap { .. } if session.session_id.is_empty() => return Err(failure("invalid_request")),
+                Hover { x, y } | Select { x, y, .. } | CopyAt { x, y } | Click { x, y } | Tap { x, y }
                 | ContextMenu { x, y } | OpenLink { x, y } | CopyLink { x, y }
                     if *x >= session.width || *y >= session.height =>
                 {
@@ -429,6 +462,23 @@ impl ToolBroker {
                 _ => {}
             }
             match event {
+                FocusedField => {
+                    self.browser.replace_field(sprite, lease, None).await?;
+                    let Some((focus, reply)) = session.focused_field(document_id, &origin).await? else {
+                        return Ok(Value::Null);
+                    };
+                    self.browser.check_session(session)?;
+                    self.browser.replace_field(sprite, lease, Some(focus)).await?;
+                    return Ok(reply);
+                }
+                FillField { field_id, origin: expected, text } => {
+                    let focus = self.browser.replace_field(sprite, lease, None).await?
+                        .ok_or_else(|| failure("field_changed"))?;
+                    if expected != origin || field_id != focus.id {
+                        return Err(failure("field_changed"));
+                    }
+                    return session.fill_field(document_id, &origin, focus, text).await;
+                }
                 Hover { x, y } => {
                     if blank {
                         return Ok(json!({"cursor":"default"}));
@@ -496,7 +546,7 @@ impl ToolBroker {
                     }
                     return session.selection(document_id, json!({"mode":"all"})).await;
                 }
-                Click { x, y } if !blank => {
+                Click { x, y } | Tap { x, y } if !blank => {
                     session
                         .selection(document_id, json!({"mode":"target","x":x,"y":y}))
                         .await?;
@@ -769,6 +819,8 @@ impl BrowserSession {
             jpeg,
             paused,
             document_id: self.view_id(&before.0, &before.2),
+            field_input_enabled: !paused && self.field_input_enabled(&before.0, &before.1),
+            touch_enabled: !paused && !self.session_id.is_empty(),
             page_id: before.0,
             origin: before.1,
             url: before.2,
@@ -796,8 +848,18 @@ impl BrowserSession {
 impl BrowserInput {
     fn commands(self, width: u32, height: u32) -> Result<Vec<(&'static str, Value)>, String> {
         let mouse = "Input.dispatchMouseEvent";
+        let touch = "Input.dispatchTouchEvent";
         let key_event = "Input.dispatchKeyEvent";
         let commands = match self {
+            // Chrome generates the compatibility click itself unless the site
+            // cancels it. Never follow this with mouse events or a retry.
+            Self::Tap { x, y } if x < width && y < height => vec![
+                (
+                    touch,
+                    json!({"type":"touchStart","touchPoints":[{"x":x,"y":y}]}),
+                ),
+                (touch, json!({"type":"touchEnd","touchPoints":[]})),
+            ],
             Self::Click { x, y } if x < width && y < height => ["mousePressed", "mouseReleased"]
                 .into_iter()
                 .map(|kind| {
@@ -881,6 +943,8 @@ mod tests {
     fn browser_input_is_a_small_typed_protocol() {
         for input in [
             json!({"kind":"click","x":1280,"y":17}),
+            json!({"kind":"tap","x":0,"y":800}),
+            json!({"kind":"tap","x":0,"y":0,"type":"touchMove"}),
             json!({"kind":"scroll","x":0,"y":800,"deltaX":0,"deltaY":1}),
             json!({"kind":"text","text":""}),
             json!({"kind":"text","text":"x".repeat(32_769)}),
@@ -899,6 +963,20 @@ mod tests {
         let (method, params) = wheel.commands(WIDTH, HEIGHT).unwrap().pop().unwrap();
         assert_eq!(method, "Input.dispatchMouseEvent");
         assert_eq!(params["deltaY"], 250.);
+        let tap: BrowserInput = serde_json::from_value(json!({"kind":"tap","x":7,"y":9})).unwrap();
+        assert_eq!(
+            tap.commands(WIDTH, HEIGHT).unwrap(),
+            vec![
+                (
+                    "Input.dispatchTouchEvent",
+                    json!({"type":"touchStart","touchPoints":[{"x":7,"y":9}]})
+                ),
+                (
+                    "Input.dispatchTouchEvent",
+                    json!({"type":"touchEnd","touchPoints":[]})
+                ),
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -908,6 +986,7 @@ mod tests {
             sprite: "alpha".into(),
             token: "original".into(),
             last_active: Instant::now(),
+            field: None,
         });
         assert!(!manager.in_use(Some("other")).await);
         assert!(manager.renew("other", "original").await.is_err());
@@ -956,6 +1035,7 @@ mod tests {
         }
         for invalid in [
             Hover { x: WIDTH, y: 10 },
+            Tap { x: WIDTH, y: 10 },
             CopyAt { x: 0, y: HEIGHT },
             Select {
                 x: 0,
@@ -1003,10 +1083,39 @@ mod tests {
                 .await
                 .unwrap()
         };
-        if frame.engine == "chrome" {
+        assert_eq!(frame.touch_enabled, frame.engine == "chrome");
+        if frame.touch_enabled {
             assert_eq!(
                 probe("document.getElementById('link').dataset.moved").await,
                 "yes"
+            );
+            probe(
+                r#"(() => {
+                    window.taps = [];
+                    for (const type of ['touchstart', 'touchend', 'click']) {
+                        document.addEventListener(type, e => {
+                            if (e.isTrusted) window.taps.push(type);
+                        }, {passive:true});
+                    }
+                    return true;
+                })()"#,
+            )
+            .await;
+            broker
+                .browser_input(id, lease, doc, Tap { x: 950, y: 540 })
+                .await
+                .unwrap();
+            assert_eq!(
+                probe("new Promise(resolve => setTimeout(() => resolve(taps), 100))").await,
+                json!(["touchstart", "touchend", "click"])
+            );
+        } else {
+            assert_eq!(
+                broker
+                    .browser_input(id, lease, doc, Tap { x: 950, y: 540 })
+                    .await
+                    .unwrap_err(),
+                failure("invalid_request")
             );
         }
         assert_eq!(probe("typeof window.siteProperty").await, "undefined");
@@ -1844,6 +1953,19 @@ mod tests {
         // Ensure a real navigation after the frame was displayed cannot
         // redirect pending typing or paste into the new page.
         let previous = broker.browser_take_over(id).await.unwrap();
+        assert!(!previous.frame.field_input_enabled);
+        assert_eq!(
+            broker
+                .browser_input(
+                    id,
+                    &previous.lease,
+                    &previous.frame.document_id,
+                    BrowserInput::FocusedField
+                )
+                .await
+                .unwrap(),
+            Value::Null
+        );
         {
             let mut slot = broker.browser.existing(id).await.unwrap();
             let session = slot.session.as_mut().unwrap();
@@ -1869,6 +1991,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, failure("document_changed"));
         broker.browser_release(id, &previous.lease).await;
+        #[cfg(unix)]
+        if access == LocalAccess::UserAccount {
+            super::super::field::exercise_form(&broker, id).await;
+        }
         if access == LocalAccess::GuardedAccount {
             let mut slot = broker.browser.existing(id).await.unwrap();
             let session = slot.session.as_mut().unwrap();

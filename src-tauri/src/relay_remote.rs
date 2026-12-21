@@ -3,6 +3,8 @@
 mod companion;
 #[path = "relay_mailbox.rs"]
 mod mailbox;
+#[path = "relay_secret_client.rs"]
+pub(crate) mod secrets;
 #[path = "relay_sync.rs"]
 pub(crate) mod synchronization;
 #[cfg(all(test, feature = "desktop"))]
@@ -637,6 +639,8 @@ pub(crate) async fn relay_remote_threads(
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteResources {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_manage_secrets: Option<bool>,
     items: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<String>,

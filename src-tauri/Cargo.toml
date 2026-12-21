@@ -16,15 +16,15 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "tauri/tray-icon", "tauri/image-png", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
-relay-mobile = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-barcode-scanner", "dep:solar-relay-client", "dep:solar-relay-protocol", "dep:qrcode", "dep:anyhow"]
+desktop = ["dep:tauri", "tauri/tray-icon", "tauri/image-png", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:solar-relay-client", "dep:qrcode", "dep:anyhow", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+relay-mobile = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-barcode-scanner", "dep:solar-relay-client", "dep:qrcode", "dep:anyhow"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 solar-relay-client = { path = "../crates/solar-relay-client", optional = true }
-solar-relay-protocol = { path = "../crates/solar-relay-protocol", optional = true }
+solar-relay-protocol = { path = "../crates/solar-relay-protocol" }
 anyhow = { version = "1", optional = true }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
@@ -64,6 +64,7 @@ rmcp = { version = "=3.5.0", default-features = false, features = ["auth", "clie
 rusqlite = { version = "0.37", features = ["bundled"] }
 sqlite-vec = "=0.1.9"
 tokio-util = "0.7"
+totp-rs = { version = "=6.0.0", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = { version = "1", features = ["serde"] }
 croner = { version = "4.0.3", features = ["chrono"] }
 pdf-extract = "=0.12.1"

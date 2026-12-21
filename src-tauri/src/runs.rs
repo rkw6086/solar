@@ -2638,7 +2638,7 @@ impl Engine {
             ),
             (
                 "vault_list",
-                "List names of secrets granted to all Sprites in this task. Use names in shell_run.secrets and refer to the SOLAR_SECRET_<NAME> environment variable. File variables contain an ephemeral file path. Never ask for, print, store, or send the secret value in chat.",
+                "List names of secrets granted to all Sprites in this task. Use names in shell_run.secrets and refer to the SOLAR_SECRET_<NAME> environment variable. File variables contain an ephemeral path. OTP variables hold a current one-time code. Request one immediately before use. Never ask for the setup key. Never ask for, print, store, or send the secret value in chat.",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
             ),
             (
