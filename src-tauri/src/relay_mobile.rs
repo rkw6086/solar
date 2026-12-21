@@ -28,7 +28,10 @@ fn open_external_url(
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(crate::android_notifications::init());
+    let builder = builder
+        .plugin(crate::android_notifications::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_dialog::init());
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -81,6 +84,8 @@ pub fn run() {
             crate::relay_remote::relay_remote_resources,
             crate::relay_remote::secrets::relay_remote_change_secret,
             crate::relay_remote::secrets::relay_remote_secret_code,
+            crate::relay_remote::secrets::relay_remote_reveal_secret,
+            crate::relay_remote::secrets::relay_remote_download_secret,
             crate::relay_remote::relay_remote_project_diff,
             crate::relay_remote::relay_remote_history,
             crate::relay_remote::relay_remote_send,

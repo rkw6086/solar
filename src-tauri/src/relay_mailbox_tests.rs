@@ -872,7 +872,7 @@ async fn verify_secret_changes(
     sprite: &str,
 ) -> u32 {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use solar_relay_protocol::{SecretAction, SecretChange, SecretKind};
+    use solar_relay_protocol::{SecretAction, SecretChange, SecretContent, SecretKind};
     let writes = Cell::new(0);
     let get = async || {
         let payload = sprite_call(
@@ -957,14 +957,49 @@ async fn verify_secret_changes(
         let saved = get().await;
         assert_eq!(saved.len(), 1);
         let inventory = serde_json::to_string(&saved).unwrap();
-        assert!(
-            !inventory.contains(initial)
-                && !inventory.contains(&STANDARD.encode(initial))
-                && !inventory.contains("example.fixture")
+        assert!(!inventory.contains(initial) && !inventory.contains(&STANDARD.encode(initial)));
+        assert_eq!(
+            saved[0]["fileName"].as_str(),
+            file.then_some("example.fixture")
         );
+        assert_eq!(saved[0]["canReveal"], kind != SecretKind::Otp);
         assert_eq!(saved[0]["kind"], serde_json::to_value(kind).unwrap());
         let id = saved[0]["id"].as_str().unwrap().to_owned();
         let rev = saved[0]["revision"].as_str().unwrap().to_owned();
+        let reveal = || SecretAction::Reveal {
+            id: id.clone(),
+            revision: rev.clone(),
+            kind,
+        };
+        let read = send(reveal()).await;
+        if kind == SecretKind::Otp {
+            assert!(read.is_err());
+        } else {
+            let Payload::SecretValue {
+                sprite_id,
+                id: returned_id,
+                revision,
+                content,
+                ..
+            } = read.unwrap()
+            else {
+                panic!("Expected a private value response")
+            };
+            assert_eq!(sprite_id, sprite);
+            assert_eq!(returned_id, id);
+            assert_eq!(revision, rev);
+            match (kind, &content) {
+                (SecretKind::Text, SecretContent::Text { value })
+                | (SecretKind::Password, SecretContent::Password { value }) => {
+                    assert_eq!(value, initial)
+                }
+                (SecretKind::File, SecretContent::File { name, data }) => {
+                    assert_eq!(name, "example.fixture");
+                    assert_eq!(STANDARD.decode(data).unwrap(), initial.as_bytes());
+                }
+                _ => panic!("Reply did not match the card type"),
+            }
+        }
         let code = send(SecretAction::Code {
             id: id.clone(),
             revision: rev.clone(),
@@ -991,6 +1026,7 @@ async fn verify_secret_changes(
                 revision,
             }))
         };
+        assert!(send(reveal()).await.is_err());
         assert!(send(delete(rev)).await.is_err());
         let changed = get().await;
         assert_eq!(changed[0]["name"], "REPLACED");

@@ -23,6 +23,7 @@ async function check() {
   const data = { orbits: [sprite], projects: [project], projectDenials: [] } as unknown as Bootstrap;
   let saved: Project | undefined, grant: Record<string, unknown> | undefined, fileSaved = false, textSaved = false, metadataOnly = false;
   let entries: VaultSecret[] = [];
+  const reads: Record<string, unknown>[] = [], downloads: Record<string, unknown>[] = [];
   const fakeValue = "synthetic-vault-fixture-value";
   const remoteValue = "synthetic-remote-vault-value";
   const remoteFile = "synthetic-remote-file-name.pem";
@@ -45,6 +46,8 @@ async function check() {
       if (command === "resolve_project_directory") return { directory: "/projects/example", name: "example", isGitRoot: true };
       if (command === "save_project") { saved = args.project as Project; return saved; }
       if (command === "list_vault_secrets") return entries;
+      if (command === "reveal_vault_secret") { reads.push(args); return fakeValue; }
+      if (command === "download_vault_secret") { downloads.push(args); return true; }
       if (command === "relay_remote_resources") {
         expect(args.kind === "secrets" && args.hostId !== inactive.hostId, "Vault requested the wrong resource or contacted an offline host");
         return { items: [{ id: "same-id", name: args.hostId === work.hostId ? "WORK_DEPLOY" : "HOME_DEPLOY",
@@ -113,7 +116,14 @@ async function check() {
   click(button("Add secret")); text(document.querySelector("input[data-dialog-initial-focus]")!, "deploy");
   text(document.querySelector("textarea")!, fakeValue); click(button("Save secret"));
   await wait(() => textSaved && button("Edit DEPLOY"), "No text reference saved");
-  expect(!document.body.textContent?.includes(fakeValue) && !JSON.stringify(localStorage).includes(fakeValue), "Secret displayed or stored in browser storage");
+  expect(!reads.length && !document.body.textContent?.includes(fakeValue), "Listing secrets automatically fetched or showed text");
+  click(button("Show text for DEPLOY"));
+  await wait(() => document.body.textContent?.includes(fakeValue), "Text was unavailable on its card");
+  expect(reads.length === 1 && reads[0].secretId === "DEPLOY" && reads[0].kind === "text" &&
+    !document.querySelector(".vault-form") && !JSON.stringify([localStorage, sessionStorage]).includes(fakeValue),
+    "Showing text opened the editor, used the wrong secret or persisted a value");
+  click(button("Hide text for DEPLOY"));
+  expect(!document.body.innerHTML.includes(fakeValue), "Hiding text left the saved value in the DOM");
   click(button("Edit DEPLOY")); expect(document.querySelector("textarea")?.value === "", "Stored value was echoed back");
   click(document.querySelector('input[type="checkbox"]')); click(button("Save secret"));
   await wait(() => metadataOnly && document.body.textContent?.includes("Shared with Halo"), "Grant change failed");
@@ -122,6 +132,11 @@ async function check() {
   const list = new DataTransfer(); list.items.add(new File(["fixture"], "config.txt"));
   document.querySelector<HTMLInputElement>('input[type="file"]')!.files = list.files; click(button("Save secret"));
   await wait(() => fileSaved && button("Delete DEPLOY_FILE"), "File reference was not saved");
+  expect(!downloads.length && document.body.textContent?.includes("config.txt"), "The file name was missing or caused an automatic download");
+  click(button("Download file for DEPLOY_FILE"));
+  await wait(() => downloads.length === 1 && !button("Download file for DEPLOY_FILE")?.disabled, "The file download did not complete");
+  expect(downloads[0].secretId === "DEPLOY_FILE" && Object.keys(downloads[0]).length === 1 && !document.querySelector(".vault-form"),
+    "Download must send only the ID without opening the editor");
   click(button("Delete DEPLOY_FILE")); expect(entries.length === 2, "Delete bypassed confirmation");
   click(button("Delete secret")); await wait(() => !button("Delete DEPLOY_FILE") && entries.length === 1, "Delete didn't remove the selected reference");
   vault([home]);

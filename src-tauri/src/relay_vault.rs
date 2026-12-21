@@ -75,6 +75,17 @@ impl Engine {
                 self.relay_change_secret(grant, *change).await?;
                 None
             }
+            SecretAction::Reveal { id, revision, kind } => {
+                let _sharing = grant.acquire(self)?;
+                let content = self.relay_secret_content(&sprite_id, &id, &revision, kind)?;
+                return Ok(Payload::SecretValue {
+                    request_id: request_id.into(),
+                    sprite_id,
+                    id,
+                    revision,
+                    content,
+                });
+            }
             SecretAction::Code { id, revision } => {
                 let _sharing = grant.acquire(self)?;
                 let value = self.relay_secret_code(&sprite_id, &id, &revision)?;

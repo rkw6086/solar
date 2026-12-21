@@ -1,5 +1,5 @@
-import { useRef, useState, type FormEvent } from "react";
-import { LoaderCircle } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Eye, EyeOff, File, LoaderCircle } from "lucide-react";
 import { api } from "../api";
 import { errorText, type Orbit, type RemoteSecretReference, type SecretKind } from "../types";
 import { Modal } from "./Modal";
@@ -45,13 +45,30 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
   const unavailable = destination.remote && !target && !!targetKey;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [selectedFile, setSelectedFile] = useState("");
+  const savedFile = destination.remote && !destination.secret?.canReveal ? undefined : secret?.fileName;
+  const inputId = useId();
   const textInput = useRef<HTMLTextAreaElement>(null);
-  const passwordInput = useRef<HTMLInputElement>(null);
+  const singleLine = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
 
+  useEffect(() => {
+    if (!showPassword) return;
+    const mask = () => setShowPassword(false);
+    window.addEventListener("blur", mask);
+    document.addEventListener("visibilitychange", mask);
+    return () => {
+      window.removeEventListener("blur", mask);
+      document.removeEventListener("visibilitychange", mask);
+    };
+  }, [showPassword]);
+
   function clearInputs() {
-    for (const input of [textInput.current, passwordInput.current, fileInput.current]) {
+    setShowPassword(false);
+    setSelectedFile("");
+    for (const input of [textInput.current, singleLine.current, fileInput.current]) {
       if (input) input.value = "";
     }
   }
@@ -65,13 +82,14 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
     event.preventDefault();
     if (saving.current || (destination.remote && !target)) return;
     saving.current = true;
+    setShowPassword(false);
     setBusy(true);
     setError("");
     try {
       const draft: { id?: string; name: string; kind: SecretKind; value?: string; dataBase64?: string; fileName?: string } =
         { id: secret?.id, name, kind };
       if (!deleting && kind !== "file") {
-        const value = textInput.current?.value || passwordInput.current?.value;
+        const value = textInput.current?.value || singleLine.current?.value;
         if (value && new TextEncoder().encode(value).byteLength > 65536) {
           setError("Values can contain up to 64 KiB. For larger credentials, choose File.");
           return;
@@ -142,24 +160,39 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
           </label>)}
         </fieldset>}
         {kind === "file" ? <label className="field"><span>{secret ? "Replace file (optional)" : "Secret file"}</span>
-          <input type="file" ref={fileInput} required={!secret} disabled={busy} />
-          <small>{!destination.remote && destination.secret?.fileName && `Saved file: ${destination.secret.fileName}. `}
-            {secret && "Leave empty to keep it. "}Up to 2 MiB.</small>
-        </label> : <label className="field">
-          <span>{secret ? "Replace value (optional)" : kind === "otp" ? "OTP setup key or link" : kind === "password" ? "Password" : "Secret value"}</span>
+          <span className="vault-file-picker">
+            <File size={16} aria-hidden="true" />
+            <span className="secret-file-name">{selectedFile || savedFile || "No file selected"}</span>
+            <span className="button button-secondary button-small">Choose file</span>
+            <input type="file" ref={fileInput} required={!secret} disabled={busy}
+              onChange={event => setSelectedFile(event.target.files?.[0]?.name ?? "")} />
+          </span>
+          <small>{secret && "Leave empty to keep the saved file. "}Up to 2 MiB.</small>
+        </label> : <div className="field">
+          <label htmlFor={inputId}>{secret ? "Replace value (optional)" : kind === "otp" ? "OTP setup key or link" : kind === "password" ? "Password" : "Secret value"}</label>
           {kind === "text"
-            ? <textarea ref={textInput} rows={3} className="vault-value" required={!secret} disabled={busy} spellCheck={false}
+            ? <textarea id={inputId} ref={textInput} rows={3} className="vault-value" required={!secret} disabled={busy} spellCheck={false}
                 autoComplete="off" autoCorrect="off" autoCapitalize="off" placeholder={secret ? "Leave empty to keep the saved value" : "Paste your secret here"} />
-            : <input key={kind} type="password" ref={passwordInput} autoComplete="off" autoCorrect="off" autoCapitalize="off"
-                spellCheck={false} required={!secret} disabled={busy} placeholder={secret ? "Leave empty to keep the saved value" : ""} />}
+            : <div className={kind === "password" ? "vault-password" : undefined}>
+              <input key={kind} id={inputId} type={kind === "password" && !showPassword ? "password" : "text"}
+                className={kind === "otp" ? "vault-otp-key" : undefined} ref={singleLine} autoComplete="off"
+                autoCorrect="off" autoCapitalize="off" spellCheck={false} required={!secret} disabled={busy}
+                placeholder={secret ? "Leave empty to keep the saved value" : ""} />
+              {kind === "password" && <button type="button" className="icon-button" disabled={busy}
+                aria-label={showPassword ? "Hide password" : "Show password"} aria-controls={inputId}
+                title={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}>
+                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>}
+            </div>}
           <small>{kind === "otp" ? "Use a Base32 key of at least 16 characters or a 30-second otpauth://totp/ link. The Sprite receives only the current code."
-            : "Up to 64 KiB. Saved values cannot be viewed here."}</small>
-        </label>}
+            : "Up to 64 KiB. Use Show on the secret card to view the saved value."}</small>
+        </div>}
         {destination.remote ? <p className="vault-notice">
           Solar encrypts this secret and stores it on {target ? `${target.name}’s host` : "the selected host"} for this Sprite alone.
-          Paired devices with access to this Sprite can manage its secrets and generate one-time codes.
+          Paired users with access to this Sprite can view its passwords and text, download files and generate one-time codes.
         </p> : <fieldset className="vault-grants" disabled={busy}><legend>Sprites that may use this secret</legend>
           <small>Access is off until you choose a Sprite. Every participating Sprite needs access to use the secret in a team chat.</small>
+          {grants.length === 1 && <small>If you share this Sprite, paired users can view this secret or get its current one-time code.</small>}
           {destination.sprites.length ? destination.sprites.map(sprite => <label key={sprite.id}><input type="checkbox" checked={grants.includes(sprite.id)}
             onChange={event => setGrants(previous => event.target.checked ? [...previous, sprite.id] : previous.filter(id => id !== sprite.id))} />{sprite.name}</label>)
             : <small>You can grant access after creating your first Sprite.</small>}

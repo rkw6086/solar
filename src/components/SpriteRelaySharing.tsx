@@ -215,7 +215,7 @@ export function SpriteRelaySharing({ spriteId, onConnections }: { spriteId: stri
   return <section className="orbit-settings-data sprite-relay-sharing">
     <h3>Relay sharing</h3>
     {paired.length ? <>
-      <p>Paired devices can open this Sprite’s chats and its shared memories and skills. Stopping access also unshares Teams that use this Sprite on that Relay.</p>
+      <p>Paired devices can open this Sprite’s chats, memories and skills. For secrets granted only to this Sprite, paired users can reveal passwords and text, download files and generate one-time codes. Stopping access also unshares Teams that use this Sprite on that Relay.</p>
       <ul>{paired.map(relay => <SharingToggle key={JSON.stringify([spriteId, relay.id])} spriteId={spriteId} relay={relay} />)}</ul>
     </> : error ? <><p role="alert">{error}</p><button type="button" className="button button-secondary" onClick={refresh}>Retry</button></>
       : !loaded ? <p role="status">Checking Relay connections…</p> : <>

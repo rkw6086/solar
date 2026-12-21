@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, FileKey2, KeyRound, LoaderCircle, LockKeyhole, Pencil, Timer, Trash2 } from "lucide-react";
+import { Download, Eye, EyeOff, File, FileKey2, KeyRound, LoaderCircle, LockKeyhole, Pencil, Timer, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { RemoteSecretReference, SecretKind } from "../types";
 import { RemoteResourceSource } from "./remoteResources";
@@ -15,82 +15,145 @@ const kinds = {
 } satisfies Record<SecretKind, unknown>;
 
 type Secret = VaultSecret | RemoteSecretReference;
+type Access = { secret: Secret; sprite?: RemoteSprite };
 
-function CurrentCode({ secret, sprite }: { secret: Secret; sprite?: RemoteSprite }) {
-  const [code, setCode] = useState("");
+function FileDownload({ secret, sprite }: Access) {
+  const [status, setStatus] = useState<"ready" | "busy" | "saved" | "exists" | "failed">("ready");
+  async function download() {
+    setStatus("busy");
+    try {
+      // File contents and the path chosen in the save dialog stay in native code.
+      const saved = sprite
+        ? await api<boolean>("relay_remote_download_secret", { hostId: sprite.hostId, spriteId: sprite.spriteId,
+            secretId: secret.id, revision: "revision" in secret ? secret.revision : undefined })
+        : await api<boolean>("download_vault_secret", { secretId: secret.id });
+      setStatus(saved ? "saved" : "ready");
+    } catch (error) {
+      setStatus(error === "That file already exists. Choose a new name or another location." ? "exists" : "failed");
+    }
+  }
+  return <div className="secret-actions">
+    <div className="secret-filename"><File size={16} aria-hidden="true" />
+      <bdi className="secret-file-name">{secret.fileName}</bdi>
+    </div>
+    <button type="button" className="button button-secondary button-small" disabled={status === "busy"}
+      aria-label={`Download file for ${secret.name}`} onClick={() => void download()}>
+      {status === "busy" ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}
+      Download file
+    </button>
+    {status === "saved" && <small role="status">File saved</small>}
+    {status === "exists" && <p className="form-error" role="alert">That file already exists. Choose a new name or another location.</p>}
+    {status === "failed" && <p className="form-error" role="alert">Couldn’t save this file. Refresh Secrets and try again.</p>}
+  </div>;
+}
+
+function SecretPreview({ secret, sprite }: Access) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
   const [seconds, setSeconds] = useState(0);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const request = useRef(0);
-  const interval = useRef<number>(undefined);
+  const container = useRef<HTMLDivElement>(null);
+  const { id: secretId, kind } = secret;
+  const revision = "revision" in secret ? secret.revision : undefined;
+  const code = kind === "otp";
+  const remote = !!sprite;
+  const hostId = sprite?.hostId;
+  const spriteId = sprite?.spriteId;
 
   function hide() {
-    request.current++;
-    window.clearInterval(interval.current);
-    setCode("");
-    setBusy(false);
+    setOpen(false);
+    setValue("");
   }
 
   useEffect(() => {
-    function visibility() { if (document.hidden) hide(); }
-    window.addEventListener("blur", hide);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      request.current++;
-      window.clearInterval(interval.current);
-      window.removeEventListener("blur", hide);
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  }, []);
-
-  async function reveal() {
-    const id = ++request.current;
-    setError("");
-    setBusy(true);
-    // Reject a late reply across an OTP boundary rather than display an old code.
-    const ends = (Math.floor(Date.now() / 30_000) + 1) * 30_000;
-    try {
-      const revision = "revision" in secret ? secret.revision : undefined;
-      if (sprite && !revision) throw new Error();
-      const value = sprite
-        ? await api<string>("relay_remote_secret_code", { hostId: sprite.hostId, spriteId: sprite.spriteId,
-            secretId: secret.id, revision })
-        : await api<string>("vault_secret_code", { secretId: secret.id });
-      if (id !== request.current || document.hidden) return;
-      if (typeof value !== "string" || !/^(?:\d{6}|\d{8})$/.test(value)) throw new Error();
-      if (Date.now() >= ends) {
-        setError("The code expired. Select Show code to get a new one.");
-        return;
-      }
-      const tick = () => {
-        const left = Math.ceil((ends - Date.now()) / 1000);
-        if (left <= 0) hide();
-        else setSeconds(left);
-      };
-      setCode(value);
-      interval.current = window.setInterval(tick, 250);
-      tick();
-    } catch {
-      if (id === request.current) setError("Couldn’t get a current code. Refresh Secrets and try again.");
-    } finally {
-      if (id === request.current) setBusy(false);
+    if (!open) return;
+    let active = true;
+    let timer: number;
+    function dismiss() {
+      active = false;
+      window.clearTimeout(timer);
+      hide();
     }
-  }
+    function focus(event: FocusEvent) {
+      const dialog = event.target instanceof Element && event.target.closest('[role="dialog"]');
+      if (dialog && dialog !== container.current?.closest('[role="dialog"]')) dismiss();
+    }
+    async function read(retryRollover = true) {
+      if (!active) return;
+      if (document.hidden) return dismiss();
+      const ends = (Math.floor(Date.now() / 30_000) + 1) * 30_000;
+      try {
+        const args = code ? { secretId } : { secretId, kind };
+        const result = remote
+          ? await api<string>(code ? "relay_remote_secret_code" : "relay_remote_reveal_secret", { hostId, spriteId, revision, ...args })
+          : await api<string>(code ? "vault_secret_code" : "reveal_vault_secret", args);
+        if (!active) return;
+        if (document.hidden) return dismiss();
+        if (typeof result !== "string" || !result) throw new Error();
+        if (code) {
+          const left = ends - Date.now();
+          if (!/^(?:\d{6}|\d{8})$/.test(result) || left <= 0 || left > 30_000) throw new Error();
+          const tick = (remaining = ends - Date.now()) => {
+            if (remaining <= 0 || remaining > 30_000) {
+              // Discard the expired code before requesting the next one.
+              setValue("");
+              void read();
+              return;
+            }
+            setSeconds(Math.ceil(remaining / 1000));
+            timer = window.setTimeout(tick, Math.min(remaining, 250));
+          };
+          tick(left);
+        }
+        setValue(result);
+      } catch {
+        if (!active) return;
+        // The Relay can return or reject a code just after the period ends.
+        // Retry once for the new period without displaying the stale reply.
+        if (code && retryRollover && Date.now() >= ends) {
+          void read(false);
+          return;
+        }
+        dismiss();
+        setError(code ? "Couldn’t get a current code. Refresh Secrets and try again."
+          : "Couldn’t show this secret. Refresh Secrets and try again.");
+      }
+    }
+    window.addEventListener("blur", dismiss);
+    document.addEventListener("visibilitychange", dismiss);
+    document.addEventListener("focusin", focus);
+    void read();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener("blur", dismiss);
+      document.removeEventListener("visibilitychange", dismiss);
+      document.removeEventListener("focusin", focus);
+    };
+  }, [open, code, remote, hostId, spriteId, revision, secretId, kind]);
 
-  const label = code ? "Hide code" : "Show code";
-  return <div className="secret-otp">
+  const label = `${open ? "Hide" : "Show"} ${code ? "code" : kind}`;
+  return <div ref={container} className={`secret-actions${code ? " secret-otp" : ""}`}>
     <button type="button" className="button button-secondary button-small" aria-label={`${label} for ${secret.name}`}
-      disabled={busy} onClick={() => code ? hide() : void reveal()}>
-      {busy ? <LoaderCircle className="spin" size={14} /> : code ? <EyeOff size={14} /> : <Eye size={14} />}{label}
+      aria-expanded={open} onClick={() => { setError(""); if (open) hide(); else setOpen(true); }}>
+      {open && !value ? <LoaderCircle className="spin" size={14} /> : open ? <EyeOff size={14} /> : <Eye size={14} />}{label}
     </button>
-    {code && <><strong>{code}</strong><small>{seconds}s left</small></>}
+    {open && value && (code ? <div className="secret-countdown">
+      <strong>{value}</strong>
+      <small role="timer">
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18">
+          <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2" opacity=".25" />
+          <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2"
+            pathLength="30" strokeDasharray="30" strokeDashoffset={30 - seconds} transform="rotate(-90 10 10)" />
+        </svg>
+        {seconds}s left
+      </small>
+    </div> : <pre className="secret-value" translate="no">{value}</pre>)}
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
 }
 
-export function SecretCard({ secret, sprite, sharedWith, hostOnly, onEdit, onDelete }: {
-  secret: Secret;
-  sprite?: RemoteSprite;
+export function SecretCard({ secret, sprite, sharedWith, hostOnly, onEdit, onDelete }: Access & {
   sharedWith?: string[];
   hostOnly?: boolean;
   onEdit?: () => void;
@@ -98,6 +161,7 @@ export function SecretCard({ secret, sprite, sharedWith, hostOnly, onEdit, onDel
 }) {
   const { label, icon: Icon } = kinds[secret.kind] ?? kinds.text;
   const name = sprite ? `${secret.name} for ${sprite.name}` : secret.name;
+  const reveal = !sprite || secret.kind === "otp" || ("canReveal" in secret && secret.canReveal === true);
   return <article className={`surface-card vault-card${sprite ? " remote-secret-card" : ""}`}>
     <div className="surface-card-title">
       <span><Icon size={18} aria-hidden="true" />{label}</span>
@@ -108,11 +172,11 @@ export function SecretCard({ secret, sprite, sharedWith, hostOnly, onEdit, onDel
     </div>
     <h3>{secret.name}</h3>
     <code>SOLAR_SECRET_{secret.name}</code>
-    {sprite ? <div className="remote-secret-source"><RemoteResourceSource sprites={[sprite]} /></div> : <>
-      {secret.kind === "file" && "fileName" in secret && secret.fileName && <p>{secret.fileName}</p>}
-      <p>{sharedWith?.length ? `Shared with ${sharedWith.join(", ")}` : "No Sprites have access."}</p>
-    </>}
+    {sprite ? <div className="remote-secret-source"><RemoteResourceSource sprites={[sprite]} /></div>
+      : <p>{sharedWith?.length ? `Shared with ${sharedWith.join(", ")}` : "No Sprites have access."}</p>}
     {hostOnly && <p>Shared across Sprites. Manage this secret on its host.</p>}
-    {secret.kind === "otp" && onEdit && <CurrentCode secret={secret} sprite={sprite} />}
+    {onEdit && (!reveal ? <p>Update this Sprite’s host to {secret.kind === "file" ? "download files" : "show saved values"}.</p>
+      : secret.kind === "file" ? <FileDownload secret={secret} sprite={sprite} />
+      : <SecretPreview secret={secret} sprite={sprite} />)}
   </article>;
 }

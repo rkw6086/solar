@@ -20,6 +20,10 @@ struct SecretReference<'a> {
     kind: VaultKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_reveal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
     sprite_id: &'a str,
 }
 
@@ -99,6 +103,8 @@ impl Engine {
                     id: entry.id,
                     name: entry.name,
                     kind: entry.kind,
+                    can_reveal: revision.as_ref().map(|_| entry.kind != VaultKind::Otp),
+                    file_name: entry.file_name.filter(|_| revision.is_some()),
                     revision,
                     sprite_id,
                 });

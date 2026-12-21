@@ -242,6 +242,8 @@ export interface RemoteSecretReference {
   kind: SecretKind;
   spriteId: string;
   revision?: string;
+  canReveal?: boolean;
+  fileName?: string;
 }
 
 export interface RemoteProject {

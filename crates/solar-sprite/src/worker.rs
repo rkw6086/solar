@@ -868,7 +868,7 @@ fn error_response(id: &str, error: &str) -> Payload {
 #[cfg(test)]
 mod vault_tests {
     use super::*;
-    use solar_relay_protocol::{Identity, SecretAction, SecretChange, SecretKind};
+    use solar_relay_protocol::{Identity, SecretAction, SecretChange, SecretContent, SecretKind};
     const RELAY: &str = "https://relay.example.test";
 
     #[tokio::test]
@@ -917,12 +917,42 @@ mod vault_tests {
         };
         assert_eq!(details["canManageSecrets"], true);
         assert_eq!(details["items"][0]["name"], "API");
+        assert_eq!(details["items"][0]["canReveal"], true);
         assert!(!details.to_string().contains("fixture-only-password"));
+        let read = |target: &str, kind, expires_at| Payload::Secret {
+            sprite_id: target.to_owned(),
+            expires_at,
+            action: SecretAction::Reveal {
+                id: details["items"][0]["id"].as_str().unwrap().into(),
+                revision: details["items"][0]["revision"].as_str().unwrap().into(),
+                kind,
+            },
+        };
+        let expires = chrono::Utc::now().timestamp() + 30;
+        for request in [
+            read("another", SecretKind::Password, expires),
+            read(id, SecretKind::Password, 0),
+            read(id, SecretKind::Text, expires),
+        ] {
+            assert!(exec(&mut worker, request).await.is_err());
+        }
+        let reply = exec(&mut worker, read(id, SecretKind::Password, expires))
+            .await
+            .unwrap();
+        assert!(matches!(&reply, Some(Payload::SecretValue {
+            content: SecretContent::Password { value }, ..
+        }) if value == "fixture-only-password"));
+        assert!(!format!("{reply:?}").contains("fixture-only-password"));
         let delete = SecretChange::Delete {
             id: details["items"][0]["id"].as_str().unwrap().into(),
             revision: details["items"][0]["revision"].as_str().unwrap().into(),
         };
         exec(&mut worker, change(id, delete)).await.unwrap();
+        assert!(
+            exec(&mut worker, read(id, SecretKind::Password, expires))
+                .await
+                .is_err()
+        );
         assert_eq!(
             worker.engine.relay_secrets_page(id, None).unwrap()["items"],
             json!([])

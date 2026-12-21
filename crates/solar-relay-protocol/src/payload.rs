@@ -97,11 +97,46 @@ impl Drop for SecretChange {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum SecretAction {
     Change(Box<SecretChange>),
-    Code { id: String, revision: String },
+    Code {
+        id: String,
+        revision: String,
+    },
+    Reveal {
+        id: String,
+        revision: String,
+        kind: SecretKind,
+    },
 }
 
-/// The only permitted read of a vault value is the current time-limited code.
-/// The setup key never leaves the host after provisioning.
+/// Paired-user reply only. An OTP setup key has no representation here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SecretContent {
+    Text { value: String },
+    Password { value: String },
+    File { name: String, data: String },
+}
+
+impl std::fmt::Debug for SecretContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretContent")
+    }
+}
+
+impl Drop for SecretContent {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        match self {
+            Self::Text { value } | Self::Password { value } => value.zeroize(),
+            Self::File { name, data } => {
+                name.zeroize();
+                data.zeroize();
+            }
+        }
+    }
+}
+
+/// An OTP read only returns the time-limited code.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecretCode {
@@ -509,6 +544,13 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<SecretCode>,
     },
+    SecretValue {
+        request_id: String,
+        sprite_id: String,
+        id: String,
+        revision: String,
+        content: SecretContent,
+    },
     /// Direct worker operation. It must never be routable inside ForSprite or ForTeam.
     ContainerSettings {
         sprite_id: String,
@@ -584,6 +626,7 @@ impl Payload {
             | Self::Pong { request_id }
             | Self::TunnelReady { request_id, .. }
             | Self::SecretResult { request_id, .. }
+            | Self::SecretValue { request_id, .. }
             | Self::BrowserResult { request_id, .. }
             | Self::ChatResult { request_id, .. } => Some(request_id),
             Self::State { request_id, .. } | Self::File { request_id, .. } => request_id.as_deref(),

@@ -612,6 +612,58 @@ fn worker_settings_are_direct_encrypted_requests_with_a_write_only_key() {
 }
 
 #[test]
+fn a_revealed_value_is_a_private_response_and_cannot_be_routed_as_an_action() {
+    let viewer = Identity::generate(Role::Client);
+    let host = Identity::generate(Role::Owner);
+    let request = Payload::Secret {
+        sprite_id: "one".into(),
+        expires_at: 30,
+        action: SecretAction::Reveal {
+            id: "entry".into(),
+            revision: "current".into(),
+            kind: SecretKind::File,
+        },
+    };
+    assert!(Payload::for_team("team".into(), request.clone()).is_err());
+    let request = Payload::for_sprite("one".into(), request).unwrap();
+    let envelope = viewer.seal(host.public(), RELAY, &request).unwrap();
+    assert_eq!(
+        host.open(&envelope, viewer.public(), RELAY).unwrap(),
+        request
+    );
+    for content in [
+        SecretContent::Password {
+            value: "private-fixture".into(),
+        },
+        SecretContent::Text {
+            value: "private-fixture".into(),
+        },
+        SecretContent::File {
+            name: "private-fixture.pem".into(),
+            data: "private-fixture-contents".into(),
+        },
+    ] {
+        let reply = Payload::SecretValue {
+            request_id: envelope.id.clone(),
+            sprite_id: "one".into(),
+            id: "entry".into(),
+            revision: "current".into(),
+            content,
+        };
+        assert_eq!(reply.response_to(), Some(envelope.id.as_str()));
+        assert!(!reply.is_sprite_request());
+        assert!(!format!("{reply:?}").contains("private-fixture"));
+        let sent = host.seal(viewer.public(), RELAY, &reply).unwrap();
+        assert!(
+            !serde_json::to_string(&sent)
+                .unwrap()
+                .contains("private-fixture")
+        );
+        assert_eq!(viewer.open(&sent, host.public(), RELAY).unwrap(), reply);
+    }
+}
+
+#[test]
 fn secret_changes_and_codes_stay_with_the_target_user_and_out_of_debug() {
     let client = Identity::generate(Role::Client);
     let host = Identity::generate(Role::Owner);

@@ -12,8 +12,8 @@ use chacha20poly1305::{
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use solar_relay_protocol::SecretChange;
 pub(crate) use solar_relay_protocol::SecretKind as VaultKind;
+use solar_relay_protocol::{SecretChange, SecretContent};
 use std::{
     collections::BTreeSet,
     io::{ErrorKind, Read, Write},
@@ -295,20 +295,56 @@ impl SecretVault {
             .collect()
     }
 
-    fn otp_code(
+    /// Match the card's type and (when remote) exclusive grant and revision
+    /// against the very same record that will be decrypted.
+    fn read_checked(
         &self,
         id: &str,
+        kind: VaultKind,
         edit: Option<RemoteEdit<'_>>,
-    ) -> Result<Zeroizing<String>, String> {
+    ) -> Result<(VaultEntry, Zeroizing<Vec<u8>>), String> {
         let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
         let record = find_entry(&database, "id", id)?.ok_or(CHANGED)?;
         if let Some(edit) = edit {
             edit.check(&record.entry, &record.nonce)?;
         }
-        if record.entry.kind != VaultKind::Otp {
+        if record.entry.kind != kind {
             return Err(CHANGED.into());
         }
         let bytes = record.reveal(&self.cipher(false)?)?;
+        Ok((record.entry, bytes))
+    }
+
+    fn read_text(
+        &self,
+        id: &str,
+        kind: VaultKind,
+        edit: Option<RemoteEdit<'_>>,
+    ) -> Result<String, String> {
+        if !matches!(kind, VaultKind::Text | VaultKind::Password) {
+            return Err(CHANGED.into());
+        }
+        let (_, bytes) = self.read_checked(id, kind, edit)?;
+        std::str::from_utf8(&bytes)
+            .map(str::to_owned)
+            .map_err(|_| INVALID_RECORD.to_owned())
+    }
+
+    fn read_file(
+        &self,
+        id: &str,
+        edit: Option<RemoteEdit<'_>>,
+    ) -> Result<(String, Zeroizing<Vec<u8>>), String> {
+        let (entry, bytes) = self.read_checked(id, VaultKind::File, edit)?;
+        Ok((entry.file_name.ok_or(INVALID_RECORD)?, bytes))
+    }
+
+    fn otp_code(
+        &self,
+        id: &str,
+        edit: Option<RemoteEdit<'_>>,
+    ) -> Result<Zeroizing<String>, String> {
+        let (_, bytes) = self.read_checked(id, VaultKind::Otp, edit)?;
         crate::otp::code(std::str::from_utf8(&bytes).map_err(|_| INVALID_RECORD.to_owned())?)
     }
 
@@ -1023,6 +1059,38 @@ impl Engine {
         .await
     }
 
+    pub(crate) fn relay_secret_content(
+        &self,
+        sprite_id: &str,
+        id: &str,
+        revision: &str,
+        kind: VaultKind,
+    ) -> Result<SecretContent, String> {
+        self.ensure_running()?;
+        crate::engine::validate_id(sprite_id)?;
+        self.orbit(sprite_id)?;
+        let edit = Some(RemoteEdit {
+            sprite_id,
+            revision,
+        });
+        match kind {
+            VaultKind::Text => Ok(SecretContent::Text {
+                value: self.vault.read_text(id, kind, edit)?,
+            }),
+            VaultKind::Password => Ok(SecretContent::Password {
+                value: self.vault.read_text(id, kind, edit)?,
+            }),
+            VaultKind::File => {
+                let (name, bytes) = self.vault.read_file(id, edit)?;
+                Ok(SecretContent::File {
+                    name,
+                    data: general_purpose::STANDARD.encode(&*bytes),
+                })
+            }
+            VaultKind::Otp => Err(CHANGED.into()),
+        }
+    }
+
     pub(crate) fn relay_secret_code(
         self: &Arc<Self>,
         sprite_id: &str,
@@ -1066,6 +1134,32 @@ pub(crate) async fn delete_vault_secret(
     engine
         .write_vault(move |engine| engine.remove_secret(&secret_id, None, None))
         .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn reveal_vault_secret(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    secret_id: String,
+    kind: VaultKind,
+) -> Result<String, String> {
+    require_main(&window)?;
+    engine.ensure_running()?;
+    engine.vault.read_text(&secret_id, kind, None)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn download_vault_secret(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    secret_id: String,
+) -> Result<bool, String> {
+    require_main(&window)?;
+    engine.ensure_running()?;
+    let (name, bytes) = engine.vault.read_file(&secret_id, None)?;
+    crate::secret_download::save(&window, &name, &bytes).await
 }
 
 #[cfg(feature = "desktop")]
@@ -1346,7 +1440,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relay_files_omit_filenames_and_multiple_grants_are_host_managed() {
+    async fn only_exclusive_files_offer_names_and_downloads_to_managing_devices() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open_headless(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
@@ -1368,7 +1462,8 @@ mod tests {
         let reference =
             || engine.relay_secrets_page("assistant", None).unwrap()["items"][0].clone();
         let first = reference();
-        assert!(!first.to_string().contains("private-filename"));
+        assert_eq!(first["fileName"], "private-filename.txt");
+        assert_eq!(first["canReveal"], true);
         assert!(!first.to_string().contains(&encoded));
         engine
             .relay_change_secret(
@@ -1399,8 +1494,26 @@ mod tests {
             })
             .unwrap();
         assert!(reference().get("revision").is_none());
+        assert!(reference().get("fileName").is_none());
+        assert!(reference().get("canReveal").is_none());
         // Even an otherwise valid revision cannot widen the remote authority.
         old["revision"] = revision(&engine.vault.metadata().unwrap()[0].1).into();
+        let id = old["id"].as_str().unwrap();
+        assert_eq!(
+            engine
+                .relay_secret_content(
+                    "assistant",
+                    id,
+                    old["revision"].as_str().unwrap(),
+                    VaultKind::File,
+                )
+                .unwrap_err(),
+            CHANGED
+        );
+        let (name, content) = engine.vault.read_file(id, None).unwrap();
+        assert_eq!(name, "private-filename.txt");
+        assert_eq!(content.as_slice(), file);
+        assert!(engine.vault.read_text(id, VaultKind::Text, None).is_err());
         assert_eq!(
             engine
                 .relay_change_secret(direct("assistant"), delete(&old))

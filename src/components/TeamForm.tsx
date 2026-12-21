@@ -215,6 +215,7 @@ export function TeamRelaySharing({ teamId, orbits, onConnections, onClose }: {
     <div className="form-body team-relay-sharing">
       {permission ? <>
         <p>People paired with <strong>{permission.name || permission.url}</strong> will be able to open this team’s chat history and the direct chats of these Sprites.</p>
+        <p>They can also reveal passwords and text, download files and generate one-time codes for secrets granted to just one of these Sprites.</p>
         {permissionNames.every(Boolean) ? <ul className="team-share-permissions">{permissionNames.map((name, i) => <li key={permission.unsharedSpriteIds[i]}>{name}</li>)}</ul>
           : <p role="status">The team has changed. Reopen sharing to review its current Sprites.</p>}
         <div className="button-row">

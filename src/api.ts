@@ -826,6 +826,8 @@ export async function api<T = void>(
         command.startsWith("tunnel_") || command === "relay_tunnel_access" || command === "relay_set_tunnel_access" ||
         command === "relay_terminal_access" || command === "relay_set_terminal_access" ||
         command === "relay_remote_change_secret" || command === "relay_remote_secret_code" ||
+        command === "relay_remote_reveal_secret" || command === "relay_remote_download_secret" ||
+        command === "reveal_vault_secret" || command === "download_vault_secret" ||
         command === "vault_secret_code" || command === "android_browser_field" ||
         (command === "relay_remote_resources" && args.kind === "secrets")) throw error;
       const sensitive = command.endsWith("_vault_secret") || command === "list_vault_secrets"

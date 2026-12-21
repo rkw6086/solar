@@ -1,4 +1,15 @@
 fn main() {
+    #[cfg(feature = "relay-mobile")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=mobile/ios/SecretDownload.m");
+        // Xcode links Solar's static archive. Keep framework autolinking
+        // information in the Objective-C object for that final link.
+        cc::Build::new()
+            .file("mobile/ios/SecretDownload.m")
+            .flags(["-fobjc-arc", "-fblocks", "-fmodules"])
+            .compile("solar_secret_download");
+        println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+    }
     println!("cargo:rerun-if-env-changed=SOLAR_BUILD_CHANNEL");
     let channel = std::env::var("SOLAR_BUILD_CHANNEL").unwrap_or_else(|_| "development".into());
     println!("cargo:rustc-env=SOLAR_BUILD_CHANNEL={channel}");

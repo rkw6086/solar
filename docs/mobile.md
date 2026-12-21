@@ -10,7 +10,11 @@ Open **Chats** to see **Direct messages** for individual Sprites and **Teams** f
 
 ## Manage credentials
 
-In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace or remove a password, text, file or OTP setup key](user-guide.md#manage-sprite-secrets) for an online Sprite. Its desktop or container must also be updated. Choose **Show code** to display a temporary authenticator code.
+In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace or remove a password, text, file or OTP setup key](user-guide.md#manage-sprite-secrets) for an online Sprite. Update both the app and the Sprite’s desktop or container. Every approved user device that can manage that Sprite’s secrets can use the card actions.
+
+- Tap **Show password** or **Show text** to view a saved value. Switching away hides it.
+- Tap **Download file** beside the filename. Choose a destination on Android or select a folder in Files on iOS. The saved copy is outside Solar’s vault.
+- Tap **Show code** for the one-time code and countdown. The code refreshes while it stays open.
 
 ## Control a shared browser
 

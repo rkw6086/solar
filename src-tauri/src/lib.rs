@@ -88,6 +88,8 @@ mod reset;
 mod routines;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod runs;
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
+mod secret_download;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod secret_vault;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]

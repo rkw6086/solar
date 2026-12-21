@@ -31,8 +31,8 @@ pub use pairing::{
 pub use payload::{
     Attachment, BrowserAction, BrowserReply, ContainerBusyMode, ContainerSettings,
     ContainerSettingsUpdate, DISCOVERY_TTL_SECS, HostedSprite, HostedTeam, Payload, RelayAttention,
-    ResourceKind, SecretAction, SecretChange, SecretCode, SecretKind, TaskAction, TerminalAction,
-    TerminalDirectory, TunnelKeys,
+    ResourceKind, SecretAction, SecretChange, SecretCode, SecretContent, SecretKind, TaskAction,
+    TerminalAction, TerminalDirectory, TunnelKeys,
 };
 
 mod pairing;
