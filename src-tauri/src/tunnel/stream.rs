@@ -19,6 +19,7 @@ const HELLO: &[u8] = b"solar/http2/1";
 const DEAD: Duration = Duration::from_secs(40);
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
+#[cfg(feature = "desktop")]
 pub(super) fn fresh_keys() -> Result<TunnelKeys> {
     let mut keys = TunnelKeys {
         to_host: [0; 32],
@@ -139,7 +140,7 @@ impl Link {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(feature = "desktop", test))]
 mod tests {
     use super::*;
     #[test]

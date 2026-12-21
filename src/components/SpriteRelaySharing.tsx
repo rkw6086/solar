@@ -125,7 +125,7 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
         {grant.enabled && <button type="button" className="button button-secondary" disabled={busy}
           aria-label={`Disable browser tunnel on ${name}`} onClick={() => void save({ ...grant, enabled: false })}>Disable</button>}
       </div>}
-    {grant && !editing && <div className="sprite-device-consent"><p>Let paired desktops browse through this computer’s network using a profile on their own device.</p></div>}
+    {grant && !editing && <div className="sprite-device-consent"><p>Let paired desktops and Android devices browse through this computer’s network in their own browser.</p></div>}
     {grant && editing && <fieldset className="sprite-device-consent tunnel-hosts" disabled={busy}>
       <legend>Which hosts can paired devices connect to?</legend>
       <label><input type="radio" name={scope} checked={!allHosts} onChange={() => setAllHosts(false)} />Allowed hosts</label>
@@ -141,7 +141,7 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
       <p>Rules apply to connection targets on web ports (HTTP 80 and 8080, HTTPS 443 and 8443). Loopback, link-local and cloud metadata addresses stay blocked.</p>
       <p className="tunnel-consent">Every user device paired with <bdi>{name}</bdi>, now or later, can connect to
         {" "}{allHosts ? "all reachable hosts, including the intranet" : "the listed hosts, including any internal sites"} through
-        this computer. Only allow trusted desktops. Other apps on a connected desktop may be able to use its local proxy.</p>
+        this computer. Only allow trusted devices. Other apps on a connected desktop may be able to use its local proxy.</p>
       <p>Keep Solar running and this computer awake. Solar doesn’t copy your browser cookies or passwords.</p>
       <div className="button-row">
         <button type="button" className="button button-quiet" onClick={() => { setEditing(false); setError(""); }}>Cancel</button>

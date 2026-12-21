@@ -332,6 +332,8 @@ With protected files, Solar blocks browser uploads, downloads and automation of 
 
 #### Browse through another computer’s network
 
+On Android, open the Sprite’s direct chat, tap its name and choose [**Browser VPN**](mobile.md#android-browser-vpn). The same host access rules apply to Android and desktop.
+
 Use **Browser** in a remote Sprite’s direct chat on desktop to open a browser on the computer in front of you. The Sprite’s host resolves website addresses and opens connections. The browser, tabs, downloads, keyboard shortcuts and sign-ins stay on your computer. The host screen can be locked. Keep Solar running and the host awake, online and connected to any required VPN. Some employers disconnect VPNs on lock or require a managed device to sign in. Use this only on networks you’re authorized to use.
 
 1. Update both desktop apps and [Solar Relay](relay.md#browser-tunnel). On the host, open the Sprite’s settings and find **Relay sharing**. Share the Sprite on the intended Relay.

@@ -10,12 +10,14 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import android.webkit.WebView
+import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -23,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import app.tauri.PermissionState
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
@@ -37,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 import net.solar.orbits.MainActivity
 import net.solar.orbits.R
 import net.solar.orbits.widgets.SolarWidgets
+import org.json.JSONArray
 
 private const val NOTIFICATIONS = "notifications"
 private const val MAX_SPRITE_CHANNELS = 64
@@ -85,6 +89,106 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun status(invoke: Invoke) = invoke.resolve(settings())
+
+    @Command
+    fun vpnBrowsers(invoke: Invoke) {
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val browsers = JSONArray()
+        if (supported) {
+            for (browser in VpnBrowser.installed(context)) {
+                browsers.put(JSObject().apply {
+                    put("id", browser.id)
+                    put("name", browser.name)
+                    put("isDefault", browser.isDefault)
+                })
+            }
+        }
+        invoke.resolve(JSObject().apply {
+            put("supported", supported)
+            put("browsers", browsers)
+        })
+    }
+
+    @Command
+    fun vpnPrepare(invoke: Invoke) {
+        activity.runOnUiThread {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                invoke.reject("Browser VPN requires Android 10 or newer.")
+                return@runOnUiThread
+            }
+            try {
+                val id = invoke.getArgs().getString("browser")
+                check(VpnBrowser.installed(context).any { it.id == id })
+                val consent = VpnService.prepare(activity)
+                if (consent == null) invoke.resolve(JSObject())
+                else startActivityForResult(invoke, consent, "vpnConsent")
+            } catch (_: Exception) {
+                invoke.reject("Android couldn’t request browser VPN permission.")
+            }
+        }
+    }
+
+    @ActivityCallback
+    fun vpnConsent(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode == Activity.RESULT_OK && runCatching { VpnService.prepare(activity) == null }.getOrDefault(false)) {
+            invoke.resolve(JSObject())
+        } else invoke.reject("Android VPN permission was declined.")
+    }
+
+    @Command
+    fun vpnStart(invoke: Invoke) {
+        activity.runOnUiThread {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                invoke.reject("Browser VPN requires Android 10 or newer.")
+                return@runOnUiThread
+            }
+            try {
+                val args = invoke.getArgs()
+                val id = args.getString("sessionId")
+                val browser = VpnBrowser.installed(context).first { it.id == args.getString("browser") }
+                check(VpnService.prepare(activity) == null)
+                SolarBrowserVpn.start(context, browser, id, args.getInt("port"), args.getString("spriteName")) { ready ->
+                    if (ready && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
+                        runCatching { activity.startActivity(browser.launch()) }.isSuccess) {
+                        invoke.resolve(JSObject())
+                    } else {
+                        SolarBrowserVpn.stop(id)
+                        invoke.reject("Android couldn’t open this browser on the VPN. Keep Solar in front and retry.")
+                    }
+                }
+            } catch (_: Exception) {
+                invoke.reject("Android couldn’t start the browser VPN.")
+            }
+        }
+    }
+
+    @Command
+    fun vpnStatus(invoke: Invoke) {
+        val id = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            SolarBrowserVpn.status(invoke.getArgs().getString("sessionId")) else null
+        invoke.resolve(JSObject().apply {
+            put("active", id != null)
+            if (id != null) put("sessionId", id)
+        })
+    }
+
+    @Command
+    fun vpnClient(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val allowed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            SolarBrowserVpn.accepts(args.getString("sessionId"), args.optInt("sourcePort"))
+        invoke.resolve(JSObject().apply { put("allowed", allowed) })
+    }
+
+    @Command
+    fun vpnStop(invoke: Invoke) {
+        activity.runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                SolarBrowserVpn.stop(invoke.getArgs().getString("sessionId"))
+            }
+            invoke.resolve(JSObject())
+        }
+    }
 
     override fun load(webView: WebView) {
         mainView = webView

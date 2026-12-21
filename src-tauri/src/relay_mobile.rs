@@ -53,6 +53,8 @@ pub fn run() {
             app.manage(connections.clone());
             app.manage(RemoteAttention::default());
             app.manage(remote.clone());
+            #[cfg(target_os = "android")]
+            app.manage(crate::android_vpn::Vpn::default());
             #[cfg(any(target_os = "android", target_os = "ios"))]
             app.state::<RemoteAttention>()
                 .set_foreground(app.handle(), true);
@@ -65,6 +67,14 @@ pub fn run() {
             crate::android_notifications::android_delivery_settings,
             crate::android_notifications::configure_android_delivery,
             crate::android_notifications::take_android_widget_target,
+            #[cfg(target_os = "android")]
+            crate::android_vpn::android_vpn_browsers,
+            #[cfg(target_os = "android")]
+            crate::android_vpn::android_vpn_status,
+            #[cfg(target_os = "android")]
+            crate::android_vpn::android_vpn_start,
+            #[cfg(target_os = "android")]
+            crate::android_vpn::android_vpn_stop,
             crate::relay_connections::relay_connections,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,

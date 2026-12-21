@@ -1,27 +1,33 @@
-//! User-controlled desktop networking. Never exposed as a Sprite tool.
+//! User-controlled browser networking. Never exposed as a Sprite tool.
 //! Grants and revocation are independent of terminal access.
+#[cfg(feature = "desktop")]
 mod policy;
 mod proxy;
 mod stream;
 
+use crate::relay_remote::RelayRemote;
+#[cfg(feature = "desktop")]
 use crate::{
     engine::Engine,
-    relay_remote::RelayRemote,
     relay_sharing::read_locked,
     relay_terminal::require_desktop,
     tunnel_browser::{Browser, browsers},
 };
+#[cfg(feature = "desktop")]
 pub(crate) use policy::Policy;
+#[cfg(feature = "desktop")]
 use serde::Serialize;
+#[cfg(feature = "desktop")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "desktop")]
 use solar_relay_client::Relay;
+#[cfg(feature = "desktop")]
 use solar_relay_protocol::TunnelKeys;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+#[cfg(feature = "desktop")]
+use std::{collections::HashMap, sync::Mutex};
+use std::{sync::Arc, time::Duration};
 use stream::Link;
+#[cfg(feature = "desktop")]
 use tauri::{State, WebviewWindow};
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +41,7 @@ pub(crate) struct Peer {
     pub sprite: String,
 }
 
-pub(crate) const UNAVAILABLE: &str = "Couldn’t connect to this Sprite’s network. Check access on the host and update both desktops and the Relay. The Relay must support WebSockets.";
+pub(crate) const UNAVAILABLE: &str = "Couldn’t connect to this Sprite’s network. Check access on the host and update both apps and the Relay. The Relay must support WebSockets.";
 pub(crate) const MISSING_ROUTE: &str = "The Relay couldn’t find its browser connection endpoint (404). Update Solar Relay and check WebSocket forwarding for /v1/browser-stream.";
 
 pub(crate) fn stream_error(error: anyhow::Error) -> &'static str {
@@ -45,9 +51,63 @@ pub(crate) fn stream_error(error: anyhow::Error) -> &'static str {
     }
 }
 
+// The browser must prove it received the VPN proxy setting by fetching our
+// reserved start page. Until that happens no destination traffic can pass.
+#[cfg(target_os = "android")]
+pub(crate) async fn open_android_proxy(
+    remote: &RelayRemote,
+    host: &str,
+    sprite: &str,
+    cancel: CancellationToken,
+    app: tauri::AppHandle,
+    session_id: Uuid,
+) -> Result<(u16, oneshot::Receiver<()>), String> {
+    let cleanup = cancel.clone().drop_guard();
+    let connect = async {
+        let (peer, socket, keys) = remote.connect_tunnel(host, sprite, session_id).await?;
+        remote
+            .register_android_tunnel(&peer, cancel.clone())
+            .await?;
+        let mut link = Link::new(socket, session_id, &keys, false);
+        drop(keys);
+        link.handshake().await.map_err(|_| UNAVAILABLE)?;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let port = listener.local_addr().map_err(|_| UNAVAILABLE)?.port();
+        Ok::<_, String>((link, Arc::new(listener), port))
+    };
+    let (link, listener, port) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(UNAVAILABLE.into()),
+        open = timeout(Duration::from_secs(60), connect) => open.map_err(|_| UNAVAILABLE)??,
+    };
+    let (ready, started) = oneshot::channel();
+    tokio::spawn(async move {
+        // Closing either endpoint also closes the listener, in-flight browser
+        // connections and the VPN service watched by the Android bridge.
+        let _cleanup = cleanup;
+        let (net, local) = tokio::io::duplex(256 * 1024);
+        let owner = move |source_port| {
+            let app = app.clone();
+            async move { crate::android_vpn::client_allowed(&app, session_id, source_port).await }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => (),
+            _ = link.pump(net) => (),
+            _ = proxy::checked_client(local, listener, ready, cancel.clone(), owner) => (),
+        }
+    });
+    Ok((port, started))
+}
+
+#[cfg(feature = "desktop")]
 const STOPPED: &str = "The browser connection ended. Check the host and Relay, then reconnect.";
+#[cfg(feature = "desktop")]
 const START_FAILED: &str = "The browser didn’t confirm its proxy settings. Close the work profile and try another supported browser.";
 
+#[cfg(feature = "desktop")]
 #[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TunnelStatus {
@@ -63,12 +123,14 @@ pub(crate) struct TunnelStatus {
     error: Option<String>,
 }
 
+#[cfg(feature = "desktop")]
 struct Client {
     id: Uuid,
     peer: Option<Peer>,
     cancel: CancellationToken,
     status: TunnelStatus,
 }
+#[cfg(feature = "desktop")]
 #[derive(Default)]
 struct Sessions {
     client: Option<Client>,
@@ -76,9 +138,11 @@ struct Sessions {
     opened: HashMap<Uuid, i64>,
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Default)]
 pub(crate) struct Tunnels(Mutex<Sessions>);
 
+#[cfg(feature = "desktop")]
 impl Tunnels {
     fn state(&self) -> std::sync::MutexGuard<'_, Sessions> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
@@ -143,6 +207,7 @@ impl Tunnels {
     }
 }
 
+#[cfg(feature = "desktop")]
 impl Engine {
     // No network I/O under the sharing lock. Register the session first
     // so a concurrent unshare, permission edit or reset cancels the opening.
@@ -219,11 +284,13 @@ impl Engine {
     }
 }
 
+#[cfg(feature = "desktop")]
 struct HostLease {
     engine: std::sync::Weak<Engine>,
     session: Uuid,
     cancel: CancellationToken,
 }
+#[cfg(feature = "desktop")]
 impl Drop for HostLease {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -233,6 +300,7 @@ impl Drop for HostLease {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn tunnel_browsers(
     window: WebviewWindow,
@@ -244,8 +312,10 @@ pub(crate) async fn tunnel_browsers(
         .map_err(|_| "Could not list installed browsers.".into())
 }
 
+#[cfg(feature = "desktop")]
 const CHOICES: &str = "tunnel_profile_choices";
 
+#[cfg(feature = "desktop")]
 fn profile_scope(host: &str, sprite: &str) -> Result<String, String> {
     // The desktop host ID already includes the Relay. Never use a remote
     // identifier or a profile name as a directory component.
@@ -254,15 +324,18 @@ fn profile_scope(host: &str, sprite: &str) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(format!("{host}\0{sprite}"))))
 }
 
+#[cfg(feature = "desktop")]
 fn choice_key(scope: &str, browser: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{scope}\0{browser}")))
 }
 
+#[cfg(feature = "desktop")]
 fn supported_browser(browser_id: &str) -> Result<Browser, String> {
     browsers().into_iter().find(|b|if browser_id=="default" {b.is_default} else {b.id==browser_id})
         .ok_or_else(|| "Choose an installed Zen, Firefox or Chromium-based browser. This default browser can’t isolate its network settings.".into())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn tunnel_profiles(
     window: WebviewWindow,
@@ -287,6 +360,7 @@ pub(crate) async fn tunnel_profiles(
     .map_err(|_| "Could not list browser profiles.")?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) fn tunnel_status(
     window: WebviewWindow,
@@ -296,6 +370,7 @@ pub(crate) fn tunnel_status(
     Ok(engine.tunnels.status())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) fn tunnel_stop(
     window: WebviewWindow,
@@ -309,6 +384,7 @@ pub(crate) fn tunnel_stop(
 // A personal browser may keep tabs open after Stop. Keep its old proxy port
 // reserved and close new requests until the browser exits. Never send a kill
 // signal to a personal browser or redirect its traffic to a new session.
+#[cfg(feature = "desktop")]
 async fn watch_browser(
     mut child: tokio::process::Child,
     personal_listener: Option<Arc<TcpListener>>,
@@ -331,6 +407,7 @@ async fn watch_browser(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn tunnel_open(
@@ -470,7 +547,7 @@ pub(crate) async fn tunnel_open(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 pub(crate) async fn verify_paired_proxy(
     stream: solar_relay_client::BrowserStream,
     id: Uuid,
@@ -526,7 +603,7 @@ pub(crate) async fn verify_paired_proxy(
     cancel.cancel();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

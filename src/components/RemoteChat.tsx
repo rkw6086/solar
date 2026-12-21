@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -38,6 +38,7 @@ interface MobileChatOptions {
   threadId?: string;
   onThread: (threadId?: string) => void;
   onDetails?: () => void;
+  renderDetails?: (tunnelEnabled?: boolean) => ReactNode;
   enterToSend: boolean;
 }
 export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId, onBack, onOpenDiffs, mobile }: {
@@ -147,11 +148,11 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       onOpen={row => closePicker(() => selectThread(row.mainThread ? undefined : row.id))} />}
     <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread}
       enterToSend={mobile?.enterToSend ?? true} mobile={!!mobile} relayOffline={mobile?.relayOnline === false}
-      tunnelSlot={tunnelSlot} onThreadState={updateThreadState} />
+      tunnelSlot={tunnelSlot} renderDetails={mobile?.renderDetails} onThreadState={updateThreadState} />
   </section>;
 }
 
-function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, tunnelSlot, onThreadState }: {
+function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, tunnelSlot, renderDetails, onThreadState }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   requestedThread?: string;
@@ -159,6 +160,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   mobile: boolean;
   relayOffline: boolean;
   tunnelSlot: HTMLSpanElement | null;
+  renderDetails?: MobileChatOptions["renderDetails"];
   onThreadState: (threadId: string | undefined, snapshot: RemoteHistory) => void;
 }) {
   const [snapshot, setSnapshot] = useState<RemoteHistory>();
@@ -206,7 +208,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   useRemoteChatPresence(sprite.hostId, currentId);
   const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.spriteId)) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
-  const tunnelEnabled = !mobile && !!tunnelSlot && !isTeam && !sprite.container && snapshot?.tunnelEnabled === true;
+  const tunnelEnabled = !isTeam && !sprite.container && snapshot?.tunnelEnabled === true;
   useThreadRead({ ...target, conversationId: snapshot?.conversationId, messages: snapshot?.messages, tasks, approvals, pane });
   const activeRuns = tasks.filter(activeTask);
   const queuedCount = activeRuns.filter(task => task.status === "queued").length;
@@ -421,7 +423,8 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }, [mobile, sprite.online, target]);
 
   return <>
-    {tunnelEnabled && createPortal(<BrowserTunnelButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
+    {renderDetails?.(!snapshot && !readError ? undefined : tunnelEnabled && !relayOffline && !readError)}
+    {!mobile && !!tunnelSlot && tunnelEnabled && createPortal(<BrowserTunnelButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
       sprite={sprite} online={sprite.online && !readError} />, tunnelSlot)}
     {nextBefore && <div className="remote-history-control">
       <button type="button" className="button button-quiet button-small" disabled={readingEarlier || !sprite.online} onClick={() => void loadEarlier()}>

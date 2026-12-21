@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta, verifyAndroidScanner, verifyAndroidWidgets } from "./mobile-build.mjs";
+import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta, verifyAndroidScanner, verifyAndroidVpn, verifyAndroidWidgets } from "./mobile-build.mjs";
 
 test("the signed APK must retain each QR scanner registrar's public no-argument constructor", () => {
   const found = { status: 0, stdout: ".method public constructor <init>()V\n    .registers 1\n.end method\n" };
@@ -70,6 +70,27 @@ test("Android delivery adds opt-in notification components exactly once", () => 
   assert.match(configured, /android:authorities="\$\{applicationId\}\.sprite-sounds"/);
   assert.match(configured, /<activity \/>/);
   assert.throws(() => androidDeliveryManifest("<manifest/>"), /generated Android application/);
+});
+
+test("the per-browser VPN is opt-in, bound by Android and available in the signed APK", () => {
+  const source = androidDeliveryManifest("<manifest><application></application></manifest>");
+  assert.equal(androidDeliveryManifest(source), source);
+  assert.match(source, /<queries>[\s\S]*?android.intent.category.BROWSABLE[\s\S]*?android:scheme="https"/);
+  assert.doesNotMatch(source, /QUERY_ALL_PACKAGES/);
+  assert.match(source, /android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED/);
+  assert.match(source, /android.permission.ACCESS_NETWORK_STATE/);
+  const merged = source.replaceAll('android:name=".notifications.', 'android:name="net.solar.orbits.notifications.')
+    .replace('android:foregroundServiceType="systemExempted"', 'android:foregroundServiceType="0x400"');
+  const verify = (manifest, status = 0) => verifyAndroidVpn("apkanalyzer", "solar.apk", manifest, (_, args) => {
+    assert.equal(args[3], "net.solar.orbits.notifications.SolarBrowserVpn");
+    return { status, stdout: ".method public constructor <init>()V\n" };
+  });
+  verify(merged);
+  for (const missing of ["0x400", "BIND_VPN_SERVICE", 'android:value="false"', 'android:name="android.net.VpnService"']) {
+    assert.throws(() => verify(merged.replace(missing, "")), /browser VPN service/);
+  }
+  assert.throws(() => verify(merged.replaceAll('android:exported="false"', 'android:exported="true"')), /browser VPN service/);
+  assert.throws(() => verify(merged, 1), /VPN service constructor/);
 });
 
 test("the Sun and Sprite register separately and only the Sprite picker is exported", () => {

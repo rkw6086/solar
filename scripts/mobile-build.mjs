@@ -26,6 +26,8 @@ const deliveryPermissions = [
   "android.permission.POST_NOTIFICATIONS",
   "android.permission.FOREGROUND_SERVICE",
   "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
+  "android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED",
+  "android.permission.ACCESS_NETWORK_STATE",
 ];
 
 const widgets = [
@@ -41,6 +43,31 @@ export function androidDeliveryManifest(source) {
   if (permissions.length) {
     const entries = permissions.map(name => `<uses-permission android:name="${name}" />`);
     source = source.replace("<application", `${entries.join("\n    ")}\n\n    <application`);
+  }
+  if (!source.includes('android:name=".notifications.SolarBrowserVpn"')) {
+    // Visibility of browsers only. The plugin also checks the chosen package
+    // and refuses aliases that share Solar's own UID.
+    source = source.replace("<application", `<queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <application`);
+    source = source.replace("</application>", `    <service
+            android:name=".notifications.SolarBrowserVpn"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false"
+            android:foregroundServiceType="systemExempted"
+            android:stopWithTask="true">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+        </service>
+    </application>`);
   }
   if (!source.includes('android:name=".notifications.SolarRelayService"')) {
     source = source.replace("</application>", `    <service
@@ -237,6 +264,21 @@ export function verifyAndroidWidgets(analyzer, apk, manifest, resources, inspect
   verifyConstructor(analyzer, apk, picker, "widget", inspect);
 }
 
+export function verifyAndroidVpn(analyzer, apk, manifest, inspect = spawnSync) {
+  const name = "net.solar.orbits.notifications.SolarBrowserVpn";
+  const service = manifest.split(/(?=<service\s)/).find(block => block.includes(`android:name="${name}"`))
+    ?.split("</service>")[0];
+  if (!service || !["android.permission.BIND_VPN_SERVICE", "android.net.VpnService",
+    "android.net.VpnService.SUPPORTS_ALWAYS_ON"].every(value => service.includes(`"${value}"`)) ||
+    !/android:foregroundServiceType="(?:systemExempted|0x400|1024)"/.test(service) ||
+    !/<meta-data\s(?=[^>]*android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON")[^>]*android:value="false"/.test(service) ||
+    !service.includes('android:exported="false"') ||
+    !service.includes('android:stopWithTask="true"')) {
+    throw new Error("The Android APK is missing the protected browser VPN service.");
+  }
+  verifyConstructor(analyzer, apk, name, "browser VPN service", inspect);
+}
+
 function signAndroidBeta(signer, unsigned, apk) {
   const keystore = process.env.SOLAR_ANDROID_BETA_KEYSTORE;
   const password = process.env.SOLAR_ANDROID_BETA_PASSWORD;
@@ -319,6 +361,7 @@ export function main(mode = process.argv[2]) {
       throw new Error("The beta APK is missing the launcher or Sprite alert icon.");
     }
     verifyAndroidWidgets(analyzer, apk, manifest.stdout, resources.stdout);
+    verifyAndroidVpn(analyzer, apk, manifest.stdout);
     recordArtifact(apk, artifact.info);
     console.log(`Installable Android beta: ${apk}`);
   } else {

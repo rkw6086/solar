@@ -4,6 +4,7 @@ import { api, native } from "../api";
 import { errorText } from "../types";
 import { Planet } from "./Planet";
 import { MobileNotificationSettings } from "./MobileNotificationSettings";
+import { AndroidVpnProvider } from "./AndroidVpn";
 import { MobileSpriteResources } from "./MobileSpriteResources";
 import { RelayPairingPanel, type PairingStatus } from "./RelayPairingPanel";
 import { RemoteChat } from "./RemoteChat";
@@ -232,14 +233,14 @@ function Directory({ route, preferences, connection, notices }: {
       </div>
     </section>
     {hasSprites && <div className="mobile-conversation">
-      {chatSprite && mainChat && route.page === "chat" ? <>
+      {chatSprite && mainChat && route.page === "chat" ?
         <RemoteChat key={selectedKey} sprite={chatSprite} hostSprites={hostSprites}
           mobile={{ threadId: route.threadId, relayOnline: connected, backToInbox, enterToSend: preferences.enterToSend,
-            onThread: openThread, onDetails: chatSprite.kind !== "team" ? () => setDetailsKey(selectedKey) : undefined }}
+            onThread: openThread, onDetails: chatSprite.kind !== "team" ? () => setDetailsKey(selectedKey) : undefined,
+            renderDetails: tunnelEnabled => detailsOpen && <MobileSpriteResources sprite={chatSprite} hostSprites={hostSprites}
+              tunnelEnabled={tunnelEnabled} onClose={() => closeDetails()} onOpenThread={threadId => closeDetails(() => openThread(threadId))} />,
+          }}
           onBack={() => backToMobile(route.threadId && !backToInbox ? mainChat : inbox)} />
-        {detailsOpen && <MobileSpriteResources sprite={chatSprite} hostSprites={hostSprites} onClose={() => closeDetails()}
-          onOpenThread={threadId => closeDetails(() => openThread(threadId))} />}
-      </>
         : <div className="mobile-conversation-empty">
           <Empty icon={<MessageCircle />} title="Choose a chat">Select a Sprite or Team in your inbox.</Empty>
         </div>}
@@ -295,7 +296,9 @@ export function MobileApp({ routeHash }: { routeHash: string }) {
     setPreferenceError(writeMobileChatSettings(next) ? "" : "This preference applies until Solar closes. Device storage is unavailable.");
   }
   return <main ref={surface} className={'mobile-companion' + (preferences.largerText ? ' large-chat-text' : '')}>
-    {route.page === "settings" ? <MobileSettings preferences={preferences} change={change} preferenceError={preferenceError} onStatus={connection.accept} />
-      : <Directory notices={notices} route={route} connection={connection} preferences={preferences} />}
+    <AndroidVpnProvider>
+      {route.page === "settings" ? <MobileSettings preferences={preferences} change={change} preferenceError={preferenceError} onStatus={connection.accept} />
+        : <Directory notices={notices} route={route} connection={connection} preferences={preferences} />}
+    </AndroidVpnProvider>
   </main>;
 }

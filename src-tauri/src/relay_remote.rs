@@ -108,6 +108,8 @@ impl RelayRemote {
                                     let running = Arc::new(RunningRelay {
                                         session,
                                         synchronization: Synchronization::new(relay_id.clone()),
+                                        #[cfg(target_os = "android")]
+                                        vpn: Default::default(),
                                     });
                                     remote
                                         .0
@@ -160,7 +162,7 @@ impl RelayRemote {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", target_os = "android"))]
     pub(crate) fn try_sprites(&self) -> Option<Vec<RemoteSprite>> {
         let sessions = self.0.sessions.try_read().ok()?;
         Some(sprite_directory(&sessions))
@@ -184,7 +186,51 @@ impl RelayRemote {
         Err("This Sprite’s Relay or host is unavailable.".into())
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(target_os = "android")]
+    pub(crate) fn vpn_sprite_name(&self, host: &str, sprite: &str) -> Option<String> {
+        self.try_sprites()?
+            .into_iter()
+            .find(|s| {
+                s.host_id == host
+                    && s.sprite_id == sprite
+                    && s.online
+                    && s.kind != Some("team")
+                    && !s.container
+            })
+            .map(|s| s.name)
+    }
+
+    // Bind the network session to the local pairing as well as the host grant.
+    // Changing the local Relay account must not keep a previous tunnel alive.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn register_android_tunnel(
+        &self,
+        peer: &crate::tunnel::Peer,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), String> {
+        let connections = self.0.sessions.read().await;
+        let running = connections
+            .get(&peer.relay)
+            .ok_or(crate::tunnel::UNAVAILABLE)?;
+        let session = &running.session;
+        let mut active = running.vpn.lock().map_err(|_| crate::tunnel::UNAVAILABLE)?;
+        if session.connection.relay.identity.public().id != peer.device
+            || !session.connection.is_current()
+            || !session
+                .authorized_hosts()
+                .is_some_and(|hosts| hosts.contains(&peer.host))
+            || session.is_team(&peer.host, &peer.sprite)
+            || active
+                .as_ref()
+                .is_some_and(|(_, current)| !current.is_cancelled())
+        {
+            return Err(crate::tunnel::UNAVAILABLE.into());
+        }
+        *active = Some((peer.host.clone(), cancel));
+        Ok(())
+    }
+
+    #[cfg(any(feature = "desktop", target_os = "android"))]
     pub(crate) async fn connect_tunnel(
         &self,
         host_id: &str,
@@ -243,6 +289,22 @@ impl RelayRemote {
 struct RunningRelay {
     session: Arc<Session>,
     synchronization: Synchronization,
+    #[cfg(target_os = "android")]
+    vpn: std::sync::Mutex<Option<(String, tokio_util::sync::CancellationToken)>>,
+}
+
+#[cfg(target_os = "android")]
+impl RunningRelay {
+    fn retain_vpn_peer(&self, hosts: &[String]) {
+        let mut active = self.vpn.lock().unwrap_or_else(|e| e.into_inner());
+        if active
+            .as_ref()
+            .is_some_and(|(host, token)| token.is_cancelled() || !hosts.contains(host))
+            && let Some((_, token)) = active.take()
+        {
+            token.cancel();
+        }
+    }
 }
 
 fn qualified_host(relay_id: &str, host_id: &str) -> String {
@@ -335,12 +397,16 @@ async fn run_session(
                     host.retain_control_peers(&[]);
                 }
                 session.clear_cached_peers(&notify).await;
+                #[cfg(target_os = "android")]
+                running.retain_vpn_peer(&[]);
                 app.state::<RemoteAttention>()
                     .retain_hosts(app, relay_id, &[]);
             }
             delay = (delay * 2).min(Duration::from_secs(20));
         } else {
             if let Some(hosts) = session.authorized_hosts() {
+                #[cfg(target_os = "android")]
+                running.retain_vpn_peer(&hosts);
                 #[cfg(feature = "desktop")]
                 if let LocalHost::Desktop(host) = &host {
                     host.retain_control_peers(&hosts);
@@ -361,6 +427,8 @@ async fn run_session(
     if let LocalHost::Desktop(host) = &host {
         host.retain_control_peers(&[]);
     }
+    #[cfg(target_os = "android")]
+    running.retain_vpn_peer(&[]);
     session.retire(&notify);
     app.state::<RemoteAttention>()
         .retain_hosts(app, relay_id, &[]);

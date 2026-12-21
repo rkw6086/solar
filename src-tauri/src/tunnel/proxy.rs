@@ -1,18 +1,24 @@
 //! A loopback-only browser proxy. HTTP/2 is the multiplexer between paired
 //! endpoints. The host validates each HTTP request / TLS CONNECT independently.
-//! No system routes, CA certificates or browser cookies are installed by Solar.
+//! Only the paired desktop host opens destination sockets. Each client
+//! can bind admission to its selected browser before reading any request.
+#[cfg(feature = "desktop")]
 use super::Policy;
 use anyhow::{Result, ensure};
-use http_body_util::{BodyExt, Empty, Full, combinators::UnsyncBoxBody};
+use http_body_util::Empty;
+#[cfg(feature = "desktop")]
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
+#[cfg(feature = "desktop")]
 use hyper::{
-    Method, Request, Response, StatusCode, Version,
-    body::{Bytes, Incoming},
+    Method, Response, StatusCode,
+    body::Incoming,
     header::{self, HeaderValue},
     http::uri::Authority,
     service::service_fn,
 };
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use hyper::{Request, Version, body::Bytes};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncWriteExt, DuplexStream, copy_bidirectional},
     net::{TcpListener, TcpStream},
@@ -20,11 +26,15 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
+#[cfg(feature = "desktop")]
+use {hyper_util::rt::TokioTimer, std::convert::Infallible};
 
 const MAX_CONNECTIONS: usize = 96;
 const OPEN: Duration = Duration::from_secs(15);
+#[cfg(feature = "desktop")]
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 
+#[cfg(feature = "desktop")]
 fn reply(code: StatusCode, text: &'static str) -> Response<Body> {
     let mut response = Response::new(
         Full::new(Bytes::from_static(text.as_bytes()))
@@ -38,6 +48,7 @@ fn reply(code: StatusCode, text: &'static str) -> Response<Body> {
     response
 }
 
+#[cfg(feature = "desktop")]
 fn strip_hops(headers: &mut header::HeaderMap) {
     let nominated: Vec<_> = headers
         .get_all(header::CONNECTION)
@@ -71,6 +82,7 @@ fn supervised(token: CancellationToken, task: impl Future<Output = ()> + Send + 
 }
 
 // Keep destination policy outside the connector, including in loopback tests.
+#[cfg(feature = "desktop")]
 trait Connector: Clone + Send + Sync + 'static {
     fn connect(
         &self,
@@ -78,14 +90,17 @@ trait Connector: Clone + Send + Sync + 'static {
         port: u16,
     ) -> impl Future<Output = std::io::Result<TcpStream>> + Send;
 }
+#[cfg(feature = "desktop")]
 #[derive(Clone)]
 struct HostNetwork;
+#[cfg(feature = "desktop")]
 impl Connector for HostNetwork {
     async fn connect(&self, host: String, port: u16) -> std::io::Result<TcpStream> {
         super::policy::connect(&host, port).await
     }
 }
 
+#[cfg(feature = "desktop")]
 async fn forward(
     network: impl Connector,
     mut request: Request<Incoming>,
@@ -176,6 +191,7 @@ async fn forward(
     Ok(response.map(BodyExt::boxed_unsync))
 }
 
+#[cfg(feature = "desktop")]
 pub(super) async fn host(
     io: DuplexStream,
     policy: Policy,
@@ -184,6 +200,7 @@ pub(super) async fn host(
     serve(io, policy, cancel, HostNetwork).await
 }
 
+#[cfg(feature = "desktop")]
 async fn serve(
     io: DuplexStream,
     policy: Policy,
@@ -287,12 +304,29 @@ async fn welcome(mut browser: TcpStream, notify: tokio::sync::mpsc::Sender<()>) 
     }
 }
 
+#[cfg(feature = "desktop")]
 pub(super) async fn client(
     io: DuplexStream,
     listener: Arc<TcpListener>,
     ready: oneshot::Sender<()>,
     cancel: CancellationToken,
 ) -> Result<()> {
+    checked_client(io, listener, ready, cancel, |_| std::future::ready(true)).await
+}
+
+// Android's per-app routes do not make a loopback port private. Ask Android
+// about the owner of this exact live TCP connection before either the start
+// page or an HTTP/2 stream can be opened. A missing or slow answer denies it.
+pub(super) async fn checked_client<F>(
+    io: DuplexStream,
+    listener: Arc<TcpListener>,
+    ready: oneshot::Sender<()>,
+    cancel: CancellationToken,
+    check_owner: impl Fn(u16) -> F + Clone + Send + 'static,
+) -> Result<()>
+where
+    F: Future<Output = bool> + Send + 'static,
+{
     let (sender, conn) =
         hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(io)).await?;
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -308,33 +342,43 @@ pub(super) async fn client(
                 }
                 pair=listener.accept()=> {
                     let (socket,addr)=pair?;
-                    ensure!(addr.ip().is_loopback());
-                    if ready.is_some() {
-                        // Do not forward startup traffic unless the chosen browser
-                        // actually requested our reserved page through this proxy.
-                        let tx=tx.clone();
-                        supervised(cancel.clone(),async move {
-                            let _permit=permit;
-                            let _=timeout(Duration::from_secs(4),welcome(socket,tx)).await;
-                        });
-                    } else {
-                        let sender=sender.clone();
-                        supervised(cancel.clone(),async move {
-                            let _permit=permit;
-                            let _=bridge(socket,sender).await;
-                        });
+                    // Android looks up the owner of the four-tuple on 127.0.0.1.
+                    // A different loopback alias must never match that lookup.
+                    if addr.ip() != std::net::Ipv4Addr::LOCALHOST {
+                        continue;
                     }
+                    let owner = check_owner.clone();
+                    let startup = ready.is_some().then(|| tx.clone());
+                    let sender = sender.clone();
+                    supervised(cancel.clone(), async move {
+                        let _permit = permit;
+                        if !matches!(timeout(Duration::from_secs(3), owner(addr.port())).await, Ok(true)) {
+                            return;
+                        }
+                        if let Some(tx) = startup {
+                            // Only the reserved page can be served before the
+                            // selected browser confirms its proxy settings.
+                            let _ = timeout(Duration::from_secs(4), welcome(socket, tx)).await;
+                        } else {
+                            let _ = bridge(socket, sender).await;
+                        }
+                    });
                 }
             }
         }
     };
-    tokio::select! { result=conn=>Ok(result?), result=serve=>result }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Ok(()),
+        result = conn => Ok(result?),
+        result = serve => result,
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(feature = "desktop", test))]
 mod redirect_test;
 
-#[cfg(test)]
+#[cfg(all(feature = "desktop", test))]
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
@@ -347,6 +391,63 @@ mod tests {
             assert!(matches!(port, 80 | 443));
             TcpStream::connect(self.0).await
         }
+    }
+
+    #[tokio::test]
+    async fn android_proxy_checks_the_browser_for_every_connection() {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use tokio::net::TcpSocket;
+
+        timeout(Duration::from_secs(8), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (net, local) = tokio::io::duplex(64 * 1024);
+            let cancel = CancellationToken::new();
+            let _guard = cancel.clone().drop_guard();
+            let (signal, mut ready) = oneshot::channel();
+            let server = tokio::spawn(host(net, Policy::default(), cancel.clone()));
+            let allowed = Arc::new(AtomicU16::new(0));
+            let approved = allowed.clone();
+            let client = tokio::spawn(checked_client(
+                local,
+                Arc::new(listener),
+                signal,
+                cancel.clone(),
+                move |source_port| std::future::ready(approved.load(Ordering::Acquire) == source_port),
+            ));
+
+            // Simulate the Android UID lookup with an exact, pre-bound source port.
+            let request = |selected: bool, request: &'static [u8]| {
+                let allowed = allowed.clone();
+                async move {
+                    let socket = TcpSocket::new_v4().unwrap();
+                    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+                    let port = socket.local_addr().unwrap().port();
+                    allowed.store(if selected { port } else { 0 }, Ordering::Release);
+                    let mut stream = socket.connect(addr).await.unwrap();
+                    let mut bytes = Vec::new();
+                    // Closing a local socket before reading can signal reset or EOF.
+                    let _ = stream.write_all(request).await;
+                    let _ = stream.read_to_end(&mut bytes).await;
+                    bytes
+                }
+            };
+            let start = b"GET http://start.solar.invalid/ HTTP/1.1\r\nHost: start.solar.invalid\r\n\r\n";
+            let site = b"GET http://elsewhere.invalid/ HTTP/1.1\r\nHost: elsewhere.invalid\r\nConnection: close\r\n\r\n";
+            assert!(request(false, start).await.is_empty());
+            assert!(matches!(ready.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+            assert!(request(true, site).await.is_empty());
+            assert!(request(true, start).await.starts_with(b"HTTP/1.1 200"));
+            ready.await.unwrap();
+            assert!(request(false, site).await.is_empty());
+            assert!(request(true, site).await.starts_with(b"HTTP/1.1 403"));
+            cancel.cancel();
+            client.await.unwrap().unwrap();
+            assert!(TcpStream::connect(addr).await.is_err());
+            server.abort();
+        })
+        .await
+        .expect("browser authorization stalled");
     }
 
     #[tokio::test]

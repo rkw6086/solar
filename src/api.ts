@@ -822,7 +822,7 @@ export async function api<T = void>(
       return await invoke<T>(command, args);
     } catch (error) {
       if (command.startsWith("browser_") || command.endsWith("sprite_shell_access") || command === "local_terminal" || command === "relay_remote_terminal" ||
-        command.startsWith("tunnel_") || command === "relay_tunnel_access" || command === "relay_set_tunnel_access" ||
+        command.startsWith("tunnel_") || command.startsWith("android_vpn_") || command === "relay_tunnel_access" || command === "relay_set_tunnel_access" ||
         command === "relay_terminal_access" || command === "relay_set_terminal_access" ||
         command === "relay_remote_change_secret" || command === "relay_remote_secret_code" ||
         command === "relay_remote_reveal_secret" || command === "relay_remote_download_secret" ||

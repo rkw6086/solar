@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { RemoteProject, Routine } from "../types";
 import { Modal } from "./Modal";
+import { BrowserVpnPanel, useBrowserVpn } from "./AndroidVpn";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import { RemoteProjectCard, RemoteProjectDiff } from "./RemoteProjects";
 import { remoteRoutineTitle, RemoteRoutineCard, RemoteRoutineHistory } from "./RemoteRoutines";
@@ -9,16 +10,18 @@ import { remoteResourceSource, RemoteResourceControls, RemoteResourceMarkdown, R
 import type { RemoteSprite } from "./remoteSprites";
 
 const sections = { routines: "Routines", memories: "Memories", skills: "Skills", secrets: "Secrets", projects: "Projects" } as const;
-type Section = keyof typeof sections;
+type Section = keyof typeof sections | "vpn";
 type ResourceDetail = { routine: Routine } | { project: RemoteProject };
 
-export function MobileSpriteResources({ sprite, hostSprites, onClose, onOpenThread }: {
+export function MobileSpriteResources({ sprite, hostSprites, tunnelEnabled, onClose, onOpenThread }: {
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
+  tunnelEnabled?: boolean;
   onClose: () => void;
   onOpenThread: (threadId: string) => void;
 }) {
   const [section, setSection] = useState<Section>("routines");
+  const vpn = useBrowserVpn(sprite);
   const [detail, setDetail] = useState<ResourceDetail>();
   const closeDetail = useMobileDialogHistory(!!detail, () => setDetail(undefined));
 
@@ -27,10 +30,13 @@ export function MobileSpriteResources({ sprite, hostSprites, onClose, onOpenThre
       <Modal title={`${sprite.name}’s details`} subtitle={remoteResourceSource(sprite)} onClose={onClose}>
         <div className="mobile-sprite-resources">
           <div className="mobile-resource-sections" role="group" aria-label="Shared Sprite details">
-            {(Object.keys(sections) as Section[]).map(kind => <button key={kind} type="button"
+            {(Object.keys(sections) as (keyof typeof sections)[]).map(kind => <button key={kind} type="button"
               className="button button-quiet" aria-pressed={kind === section} onClick={() => setSection(kind)}>{sections[kind]}</button>)}
+            {vpn && <button type="button" className="button button-quiet" aria-pressed={section === "vpn"} onClick={() => setSection("vpn")}>
+              {vpn.here && <span className="mobile-light on" />}Browser VPN</button>}
           </div>
-          {!sprite.online ? <p className="muted" role="status">Shared details are unavailable while this Sprite is offline.</p>
+          {section === "vpn" ? <BrowserVpnPanel sprite={sprite} enabled={tunnelEnabled} />
+            : !sprite.online ? <p className="muted" role="status">Shared details are unavailable while this Sprite is offline.</p>
             : section === "projects" ? <MobileProjectFeed sprite={sprite} hostSprites={hostSprites} onReview={project => setDetail({ project })} />
             : section === "secrets" ? <RemoteSecrets sprites={hostSprites} target={sprite} mobile />
             : <MobileResourceFeed key={section} kind={section} sprite={sprite} hostSprites={hostSprites} onBrowse={routine => setDetail({ routine })} />}
@@ -63,7 +69,7 @@ function MobileProjectFeed({ sprite, hostSprites, onReview }: {
 }
 
 function MobileResourceFeed({ kind, sprite, hostSprites, onBrowse }: {
-  kind: Exclude<Section, "projects" | "secrets">;
+  kind: Exclude<keyof typeof sections, "projects" | "secrets">;
   sprite: RemoteSprite;
   hostSprites: RemoteSprite[];
   onBrowse: (routine: Routine) => void;

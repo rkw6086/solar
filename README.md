@@ -239,7 +239,7 @@ Source and downloads are available on [GitHub](https://github.com/rkw6086/solar)
 
 ## Architecture and license
 
-The [desktop browser tunnel](docs/user-guide.md#browse-through-another-computers-network) opens your local browser using a shared Sprite’s network. Your sign-ins stay in that local profile. The host can stay locked while Solar runs and the network remains available.
+The [desktop browser tunnel](docs/user-guide.md#browse-through-another-computers-network) opens your local browser using a shared Sprite’s network. On Android 10 or later, use [Browser VPN](docs/mobile.md#android-browser-vpn) in the Sprite’s details to route one browser app. Your sign-ins stay in that local profile. The host can stay locked while Solar runs and the network remains available.
 
 Mac and Linux desktop Sprites offer an [interactive terminal](docs/user-guide.md#open-a-terminal) in direct chats. You can also enable it for paired phones and desktops separately for each Sprite and Relay.
 

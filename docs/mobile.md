@@ -20,7 +20,18 @@ In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace o
 
 If a Sprite asks you to complete a step in Chrome, use the Chrome window on that Sprite’s computer. Return to chat and tap **Continue** when you’re finished, or **Cancel** if you’re away. Keep passwords and verification codes out of chat.
 
-The mobile apps do not display the host’s tabs or route your phone’s browser through a Sprite. You can [use the browser tunnel on a paired desktop](user-guide.md#browse-through-another-computers-network).
+A browser VPN uses your phone’s browser and its own signed-in accounts. A sign-in there won’t complete a request in the Sprite’s Chrome window. The [desktop browser tunnel](user-guide.md#browse-through-another-computers-network) also uses a separate local browser.
+
+## Android browser VPN
+
+On Android 10 or later you can use a shared desktop Sprite’s network for **one installed browser**. Every tab in that browser app is affected. Other apps keep their usual network. Android allows one VPN per user or work profile. Turning this on may replace an existing VPN, including a work VPN. Check your workplace rules first.
+
+1. On the Sprite’s computer, open **Sprite settings → Relay sharing**. Enable **Browser tunnel** for this Sprite and Relay. Prefer **Allowed hosts** and include the sign-in and supporting sites you need. This grant applies to the Relay’s approved user devices. Keep the computer awake, connected and running Solar. It can be locked.
+2. On your phone, open the Sprite’s direct chat, tap its name, and choose **Browser VPN**. Select a browser such as Chrome. Tap **Turn on VPN and open browser** and approve Android’s VPN request if prompted.
+3. Wait for **Your browser is connected** before entering an address. Solar uses a reserved test page to confirm the chosen browser is using its proxy. If the page doesn’t load, return to Solar and check the status. Complete any browser first-run prompts, then retry. Browsers that ignore Android’s proxy setting won’t work.
+4. To turn it off, use **Stop** in Solar or **Disconnect** in the Android VPN notification. To change Sprites, disconnect first. The browser stays open and can use the phone’s usual network when the VPN ends. Close sensitive tabs first. Solar does not automatically reconnect.
+
+Only supported HTTP and HTTPS connections, including WebSockets, go through the encrypted Relay tunnel. The desktop host checks each destination and its port. The VPN does not relay general IP traffic. Other traffic from the chosen browser, including direct UDP, is blocked while the VPN is active. Sessions end on lost connectivity, revoked access, 15 minutes of tunnel inactivity or eight hours total. Your phone still needs to meet any device trust and sign-in requirements. Docker Sprites, Teams and iOS do not offer this switch.
 
 ## Put Solar on your Android home screen
 

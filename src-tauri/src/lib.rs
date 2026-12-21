@@ -11,6 +11,11 @@ pub use chat_upload::AttachmentUpload;
     all(feature = "desktop", test)
 ))]
 mod android_notifications;
+#[cfg(any(
+    all(feature = "relay-mobile", target_os = "android"),
+    all(test, feature = "desktop")
+))]
+mod android_vpn;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod checklist;
@@ -57,7 +62,10 @@ mod relay_sharing;
 mod relay_terminal;
 #[cfg(feature = "desktop")]
 mod shell_access;
-#[cfg(feature = "desktop")]
+#[cfg(any(
+    feature = "desktop",
+    all(target_os = "android", feature = "relay-mobile")
+))]
 mod tunnel;
 #[cfg(feature = "desktop")]
 mod tunnel_browser;
