@@ -314,27 +314,30 @@ These settings choose when actions need approval; local file access uses your ac
 
 Tool cards explain what is happening. Shell cards show the command, working folder, live output, and exit status. Web cards summarize searches and sources. MCP cards identify the service and command. File diffs are available for supported changes in accessible Git projects.
 
-### Background browsing
+### Sprite browsing
 
-Open the **globe** in a Sprite’s direct chat. You can start with a blank tab or take over the page the Sprite was using. Solar uses a dedicated browser for each desktop Sprite. Your personal Chrome windows, profile picker and extensions stay separate.
+A desktop Sprite opens a **visible Chrome window** on its computer when it needs to interact with a site. Anyone at the unlocked computer can see the page. For static pages, the Sprite can use `web_fetch` without opening a window. Docker Sprites can fetch pages but cannot open a desktop browser.
 
-The desktop viewer opens in its own resizable window. You can keep chat and a terminal open beside it. On phones use **Expand page** to hide the controls and **Show browser controls** to restore them. The page adapts to the viewer when you resize the window or rotate the phone. Use **Zoom in** to examine a fixed layout and **Fit page** to resume automatic sizing.
+1. Install Google Chrome or Chromium on the Sprite’s computer. Ask the Sprite to open or search for a page. Solar uses a dedicated profile for that Sprite.
+2. For a sign-in, verification or another manual step, stop screen sharing and wait for the Sprite’s request. Solar pauses the Sprite’s browser tools, screen capture and desktop control during the handoff. Use the **Chrome window on the host**. Keep passwords and codes out of chat.
+3. Check which page and account the Sprite can access. Choose **Continue** in chat when the Sprite may interact with the signed-in page, or **Cancel** to decline. You can answer from a paired device. The window itself stays on the host.
 
-1. Enter a site in the address bar and press Enter. Solar assumes HTTPS unless you specify HTTP. Use **Back**, **Forward**, **Reload** and **+** to navigate. The address bar omits query strings and fragments after loading. Use Reload to refresh the exact page.
-2. Open the profile menu to switch accounts. Each Sprite has a **Default** profile. Add up to three temporary profiles with separate cookies and up to twelve tabs each. Switching back restores that profile’s tabs. Removing a profile closes its tabs and discards its sign-ins. All temporary profiles disappear when the Sprite’s browser stops.
-3. To sign in, use the page directly. If the Sprite asks for help, select **Take over**. Stop screen sharing first. During manual control, Solar pauses the Sprite’s browser tools and blocks built-in screen capture and desktop control. Keep passwords and verification codes out of chat.
-4. Choose **Done and resume** for a requested handoff, or **Hand back** if you opened the browser yourself. The Sprite can read and interact with the selected tab and signed-in account afterward. Return to the intended profile and page before handing back. Closing a requested handoff without confirming leaves the request pending. Select **Decline** to refuse it.
+After **five minutes** without Sprite browser actions or input on the page, Solar closes that Sprite’s Chrome session, even if a handoff is waiting. This also closes any tabs in that session. Reading a page, typing in Chrome’s address bar or using an unrelated tab won’t reset the timer. Save work before stepping away. Your regular Chrome windows and desktop browser tunnel are separate. If the window closed, ask the Sprite to reopen the page.
 
-On the host, open **Sprite settings → Relay sharing**, share the Sprite with a trusted Relay, then choose **Enable browser… → Allow browser access**. This gives every paired user device on that Relay access to the Sprite’s browser, including signed-in pages in all profiles. Use the globe in the remote direct chat on a phone or desktop. Both apps need browser sharing support and the host must stay awake and online. Only one person can control a host browser at a time. Choose **Disable browser** on the host to revoke access. Browser and terminal permissions are independent. Docker workers and widgets have no interactive browser control.
+Closing Chrome may leave a site signed in. Sign out of sensitive sites when finished. Linux and protected sessions use temporary cookies. On macOS the automation profile avoids Keychain prompts. Avoid saving credentials in that profile.
+
+If startup fails, check that Chrome is up to date, a graphical desktop is available and local browser automation is permitted. For a nonstandard installation set `SOLAR_BROWSER_EXECUTABLE` to the absolute path to the executable in Solar’s launch environment. Keep Chrome’s sandbox enabled.
+
+With protected files, Solar blocks browser uploads, downloads and automation of local file pages. On macOS, install Chrome or Chromium in **Applications**. Solar ignores custom browser paths in this mode. Chrome runs with its native sandbox and a private profile. A person using the Mac still has normal account access. On Linux, Chrome must also be able to start its sandbox inside Bubblewrap. If local policy prevents this, the Sprite can still use `web_fetch` for public pages.
 
 #### Browse through another computer’s network
 
 Use **Browser** in a remote Sprite’s direct chat on desktop to open a browser on the computer in front of you. The Sprite’s host resolves website addresses and opens connections. The browser, tabs, downloads, keyboard shortcuts and sign-ins stay on your computer. The host screen can be locked. Keep Solar running and the host awake, online and connected to any required VPN. Some employers disconnect VPNs on lock or require a managed device to sign in. Use this only on networks you’re authorized to use.
 
 1. Update both desktop apps and [Solar Relay](relay.md#browser-tunnel). On the host, open the Sprite’s settings and find **Relay sharing**. Share the Sprite on the intended Relay.
-2. Under **Browser tunnel** choose **Enable tunnel…**. This permission starts off and applies to all current and future paired user devices on that Relay. The regular browser viewer and terminal have independent permissions.
+2. Under **Browser tunnel** choose **Enable tunnel…**. This permission starts off and applies to all current and future paired user devices on that Relay. Terminal access has its own permission.
 3. Choose **Allowed hosts** for up to 128 hostnames or addresses. For example, use separate entries for `example.com` and `*.example.com`. The wildcard covers subdomains only. Include the hosts used for sign-in, redirects, APIs, images and other resources. Leave out schemes, ports and paths. **All hosts** also permits connections to reachable intranet sites. Choose **Allow browser tunnel** to confirm.
-4. On the other desktop, open the Sprite’s direct chat. **Browser** launches your supported default browser with its last successful profile for this Sprite and host. The arrow beside **Browser** opens **Browser and profile**. If the default is Safari or another unsupported browser, Solar opens the picker automatically. The globe still opens the Sprite’s own browser viewer.
+4. On the other desktop, open the Sprite’s direct chat. **Browser** launches your supported default browser with its last successful profile for this Sprite and host. The arrow beside **Browser** opens **Browser and profile**. If the default is Safari or another unsupported browser, Solar opens the picker automatically.
 5. For a separate sign-in, pick **+ New Solar profile…** and enter a name like Work. Finish any first-run prompts in the browser. Wait for the Solar connection page before entering a site in the address bar. If setup stalls, check for a first-run dialog or a locked system keyring, then use **Cancel** in Solar to retry.
 6. Save unfinished work and select **Stop** at the top of Solar. Changing the grant, unsharing the Sprite, losing the connection or revoking the device also ends the tunnel. Sessions expire after 15 minutes of inactivity or eight hours total.
 
@@ -349,36 +352,8 @@ The tunnel supports HTTP on ports 80 and 8080 and HTTPS on 443 and 8443, includi
 **Troubleshooting sign-in**
 
 - If Solar reports a missing browser connection endpoint (404), check that the [Relay supports the browser tunnel](relay.md#browser-tunnel) and forwards WebSocket connections to `/v1/browser-stream`. Chat can keep working on an older Relay.
-- If sign-in works while the host is unlocked, try **Browser** with the host awake and locked. Complete verification in the local browser and check that it returns to your app. The session stays in that browser profile. A Sprite using the globe viewer won’t inherit the login.
-- To diagnose the globe viewer, try a harmless page with a popup or redirect while the host is unlocked, first in the viewer and then with **Show on host**. Repeat in the viewer after locking the host. A popup or redirect timeout means the new page didn’t arrive. A preview timeout means Solar couldn’t get an image. Check the current tab before submitting anything again. Waiting for you on an already loaded verification page won’t trigger a navigation timeout.
+- If sign-in works while the host is unlocked, try **Browser** with the host awake and locked. Complete verification in the local browser and check that it returns to your app. The session stays in that browser profile. The Sprite’s Chrome session stays separate.
 - If your organization requires a managed device, client certificate or local verification app, use its approved sign-in method. The tunnel supplies network access only.
-
-#### Show a window on the host
-
-If a sign-in page asks you to refresh or requires an active tab, select **Show on host** (**Show window** for a local Sprite), then confirm **Show browser**. Anyone at the host computer can see and interact with the window. Use it only when the host desktop is private. The site still uses the host’s network, DNS and VPN. The viewer shows the selected page. System dialogs and other desktop windows stay on the host.
-
-- **Chrome or Chromium** opens a separate foreground profile for that Sprite. It starts blank the first time. Enter the site address there. **Hide on host** returns to the original background tabs. Solar keeps sign-ins in their respective profiles.
-- **Protected WebKit on Mac** brings the current page forward. Reload if necessary. **Hide on host** hides the window while preserving the page. Closing the shared WebKit window on the Mac ends its private session.
-
-To let the Sprite continue on the visible page, choose **Hand back** or **Done and resume** while that page is selected. Solar hides or minimizes the host window. On reconnect, choose **Show on host** to resume a minimized Chrome session, or **Use background tabs** to return to the other profile. A foreground window requires a graphical desktop on the host. Work policies, hardware keys and native sign-in prompts may still require someone there.
-
-#### Popup tabs and redirects
-
-When a page opens a web popup, Solar shows it as a tab. Finish the step in that tab. When it closes, Solar returns to the tab that opened it. Redirects refresh the address and preview automatically. Solar discards input meant for an older page. If a redirect interrupts typing or pasting, check the destination before trying again.
-
-#### Clipboard and pointer
-
-Right-click on desktop or press and hold on a touchscreen. If the site handles the event, you’ll see its menu. Otherwise, Solar offers actions for what you clicked, such as **Open link in new tab**, **Copy link address**, **Copy media**, **Copy selection**, **Paste** and **Reload**. Menus that require a native window or a hardware mouse event may only work on the host.
-
-While you control the page, the pointer follows common page cursors. Drag across text and choose **Copy**. Click the destination field and choose **Paste**. With the preview focused, you can also use ⌘C and ⌘V on a Mac or Ctrl+C and Ctrl+V elsewhere. **Files** lets you choose attachments for a site that accepts them.
-
-Solar only transfers what you explicitly copy or paste. On Mac, pasting Finder files requires confirmation. Copied text and images go to your clipboard. For a video or other file, choose a new filename when prompted. Solar copies the saved file to your clipboard so you can paste it in Finder. The limit is 1 MiB of plain text or up to eight files totaling 10 MiB. Some sites reject pasted files or restrict media access. Streams, protected media, password-field copying and app-specific clipboard formats are unsupported. Check the page before pasting sensitive data. The site receives what you paste, and the Sprite may see it when you hand back control.
-
-Manual inputs and preview frames stay out of chat and model requests. A remote session sends them through the encrypted Relay. The browser still connects to sites from the host. Prefer HTTPS. When Solar detects an HTTPS page referencing insecure resources during a Sprite inspection, **Continue** lets the Sprite work with the loaded page. **Decline** stops it from using that document. Continuing leaves browser protections in place. Missing scripts, embedded frames or other HTTP resources may still require the site owner to fix the page.
-
-Solar normally uses an installed Chrome or Chromium with a separate data folder per Sprite. Linux uses a private session that forgets cookies on exit. On macOS the Chrome automation profile avoids Keychain prompts. Avoid saving passwords in this profile. When a Mac has secrets in its vault or a Sprite has a blocked project, Solar uses private WebKit instead. Even the default WebKit profile forgets sign-ins when the helper exits. WebKit allows HTTP and HTTPS pages and blocks local files, file pickers, downloads and links that launch other apps. Some sign-ins that require native dialogs or hardware security keys may still need a regular browser.
-
-If startup fails, check that Chrome is installed, up to date and allowed to use local debugging. For a nonstandard installation set `SOLAR_BROWSER_EXECUTABLE` to the absolute path to the executable in Solar's launch environment. If an operating-system policy blocks Chrome from running inside an additional workspace sandbox, ask the Sprite to read public pages with `web_fetch`. Keep Chrome’s sandbox enabled.
 
 ### Screen sharing and computer control
 

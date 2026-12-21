@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-/** Keep the webview alive until the terminal or browser has released its session. */
+/** Keep the webview alive until the terminal has released its session. */
 export function useViewerClose(standalone: boolean | undefined, dismiss: () => void) {
   const latest = useRef(dismiss);
   useLayoutEffect(() => { latest.current = dismiss; }, [dismiss]);

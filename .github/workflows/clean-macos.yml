@@ -97,15 +97,17 @@ jobs:
           cargo fmt --all -- --check
           cargo test -p solar-tools --lib --locked account_ -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/solar-account-tests.log"
           cargo test -p solar-tools --lib --locked terminal:: -- --test-threads=1
-      - name: Exercise Chrome and protected WebKit with live handoff
+      - name: Exercise visible Chrome with file protections and live handoff
         if: ${{ inputs.account_tests_only }}
         shell: bash
         timeout-minutes: 5
         run: |
           set -euo pipefail
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-          cargo test -p solar-tools --lib --locked protected_browser_keeps_file_boundaries -- --test-threads=1
-          cargo test -p solar-tools --lib --locked chrome_handoff_ -- --ignored --test-threads=1
+          cargo test -p solar-tools --lib --locked protected_browser_keeps_file_boundaries -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/protected_browser_keeps_file_boundaries.log"
+          grep -Eq 'test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/protected_browser_keeps_file_boundaries.log"
+          cargo test -p solar-tools --lib --locked chrome_handoff_ -- --ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/chrome_handoff_.log"
+          grep -Eq 'test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/chrome_handoff_.log"
       - name: Report shell crash summaries
         if: ${{ failure() }}
         run: |

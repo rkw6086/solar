@@ -5,14 +5,6 @@ use super::{
     Value, failure, json,
 };
 
-fn web_title(target: &Value) -> Option<String> {
-    let url = target["url"].as_str()?;
-    if url == "about:blank" {
-        return Some("New tab".into());
-    }
-    crate::http_url(url).ok()?.host_str().map(str::to_owned)
-}
-
 impl ChromeProfile {
     // openerId is present even on implicit noopener anchors. Do not try to
     // match by URL or title, both of which are controlled by the site.
@@ -38,16 +30,16 @@ impl ChromeProfile {
         Some((child, opener))
     }
 
-    fn popup<'a>(
-        &self,
-        target: &'a Value,
-        targets: &[Value],
-    ) -> Option<(&'a str, &'a str, String)> {
+    fn popup<'a>(&self, target: &'a Value, targets: &[Value]) -> Option<(&'a str, &'a str)> {
         let (child, opener) = self.owned_child(target, targets)?;
         if target["attached"] == true {
             return None;
         }
-        Some((child, opener, web_title(target)?))
+        let raw = target["url"].as_str()?;
+        if raw != "about:blank" {
+            crate::http_url(raw).ok()?;
+        }
+        Some((child, opener))
     }
 
     fn refresh(&mut self, targets: &[Value]) {
@@ -56,13 +48,8 @@ impl ChromeProfile {
         };
         let selected = active.target.clone();
         let opener = active.opener.clone();
-        self.tabs.retain_mut(|tab| {
-            let Some(target) = targets.iter().find(|t| t["targetId"] == tab.target) else {
-                return false;
-            };
-            tab.title = web_title(target).unwrap_or_else(|| "New tab".into());
-            true
-        });
+        self.tabs
+            .retain(|tab| targets.iter().any(|t| t["targetId"] == tab.target));
         self.selected = self
             .tabs
             .iter()
@@ -81,7 +68,7 @@ impl ChromeTabs {
     // safe to adopt it as a web tab yet. Don't keep returning the opener's
     // unchanged pixels forever if the destination never sends headers.
     fn watch_popup(&mut self, targets: &[Value]) -> Result<(), String> {
-        let profile = self.current();
+        let profile = &self.profile;
         let selected = &profile.tabs[profile.selected].target;
         let pending = targets.iter().filter_map(|target| {
             let (id, opener) = profile.owned_child(target, targets)?;
@@ -116,11 +103,11 @@ impl ChromeTabs {
 }
 
 impl BrowserSession {
-    // The viewer can close between a click and the next refresh. Include
-    // pending child windows when hiding, without attaching to their contents.
-    pub(super) async fn include_pending_windows(
+    // A popup may open or return to its opener during a manual sign-in.
+    // Never deliver clicks or input meant for the old document to the new tab.
+    pub(in crate::browser) async fn sync_chrome_tabs(
         &mut self,
-        ids: &mut Vec<String>,
+        polling: bool,
     ) -> Result<(), String> {
         let response = self
             .send_command("Target.getTargets", json!({}), true)
@@ -128,95 +115,38 @@ impl BrowserSession {
         let targets = response["targetInfos"]
             .as_array()
             .ok_or_else(|| failure("tab_unavailable"))?;
-        ids.retain(|id| targets.iter().any(|target| target["targetId"] == *id));
-        for target in targets {
-            if let Some((id, _)) = self
-                .chrome_tabs
-                .profiles
-                .iter()
-                .find_map(|profile| profile.owned_child(target, targets))
-            {
-                ids.push(id.to_owned());
-            }
-        }
-        Ok(())
-    }
-    // Only the interactive viewer may discover and select new page targets.
-    pub(in crate::browser) async fn sync_chrome_tabs(&mut self) -> Result<(), String> {
-        if self.session_id.is_empty() {
-            return Ok(());
-        }
-        self.refresh_targets(!self.headed || self.foreground).await
-    }
-
-    // A callback can close after handback. Recover the opener without ever
-    // automatically delivering the old tab's action to it.
-    pub(in crate::browser) async fn recover_chrome_popup(&mut self) -> Result<bool, String> {
-        if self.session_id.is_empty() {
-            return Ok(false);
-        }
-        let profile = self.chrome_tabs.current();
-        if !profile
-            .tabs
-            .get(profile.selected)
-            .is_some_and(|tab| tab.opener.is_some())
-        {
-            return Ok(false);
-        }
-        let old = self.session_id.clone();
-        self.refresh_targets(false).await?;
-        Ok(old != self.session_id)
-    }
-
-    async fn refresh_targets(&mut self, discover: bool) -> Result<(), String> {
-        let response = self
-            .send_command("Target.getTargets", json!({}), true)
-            .await?;
-        let targets = response["targetInfos"]
-            .as_array()
-            .ok_or_else(|| failure("tab_unavailable"))?;
-        for profile in &mut self.chrome_tabs.profiles {
-            profile.refresh(targets);
-        }
-        let profile = self.chrome_tabs.current();
-        let Some(current) = profile.tabs.get(profile.selected) else {
+        let profile = &mut self.chrome_tabs.profile;
+        profile.refresh(targets);
+        if profile.tabs.is_empty() {
             return Err(failure("tab_unavailable"));
-        };
-        if current.session != self.session_id {
-            self.activate_chrome_tab(self.chrome_tabs.active, profile.selected)
-                .await?;
         }
-        if !discover {
-            self.chrome_tabs.opening = None;
-            return Ok(());
+        if !polling {
+            self.chrome_tabs.watch_popup(targets)?;
+            self.chrome_tabs.check_navigation()?;
         }
-        self.chrome_tabs.watch_popup(targets)?;
         for target in targets {
-            let profile = self.chrome_tabs.current();
-            let Some((id, opener, title)) = profile.popup(target, targets) else {
+            let profile = &self.chrome_tabs.profile;
+            let Some((id, opener)) = profile.popup(target, targets) else {
                 continue;
             };
             if profile.tabs.len() >= MAX_TABS {
-                // Only ever close an identified child of a controlled page.
-                let _ = self
-                    .send_command("Target.closeTarget", json!({"targetId":id}), true)
-                    .await;
-                continue;
+                break;
             }
             let select = profile.tabs[profile.selected].target == opener;
-            let Ok(mut tab) = self.attach_chrome_tab(id, Some(opener.into())).await else {
-                // Some callbacks already closed between discovery and attach.
+            let Ok(tab) = self.attach_chrome_tab(id, Some(opener.into())).await else {
+                // Some callbacks close between discovery and attach.
                 continue;
             };
-            tab.title = title;
-            let profile = self.chrome_tabs.current_mut();
-            let index = profile.tabs.len();
-            profile.tabs.push(tab);
+            let profile = &mut self.chrome_tabs.profile;
             if select {
-                self.activate_chrome_tab(self.chrome_tabs.active, index)
-                    .await?;
+                profile.selected = profile.tabs.len();
             }
+            profile.tabs.push(tab);
         }
+        let profile = &self.chrome_tabs.profile;
+        let current = &profile.tabs[profile.selected];
+        self.chrome_tabs.changed |= current.session != self.session_id;
+        self.session_id.clone_from(&current.session);
         Ok(())
     }
 }
@@ -228,18 +158,14 @@ mod tests {
 
     fn tab(id: &str, opener: Option<&str>) -> ChromeTab {
         ChromeTab {
-            id: format!("opaque-{id}"),
             target: id.into(),
             session: format!("session-{id}"),
             opener: opener.map(str::to_string),
-            title: String::new(),
         }
     }
 
     fn profile() -> ChromeProfile {
         ChromeProfile {
-            id: "default".into(),
-            name: "Default".into(),
             context: json!({"url":"about:blank"}),
             tabs: vec![tab("owner", None), tab("other", None)],
             selected: 0,
@@ -252,10 +178,7 @@ mod tests {
         let snapshot = [json!({"targetId":"owner","browserContextId":"private"})];
         let child = json!({"type":"page","targetId":"child","browserContextId":"private",
             "openerId":"owner","canAccessOpener":false,"url":"https://login.test/go?token=sensitive#value"});
-        assert_eq!(
-            profile.popup(&child, &snapshot),
-            Some(("child", "owner", "login.test".into()))
-        );
+        assert_eq!(profile.popup(&child, &snapshot), Some(("child", "owner")));
         for (key, value) in [
             ("targetId", json!("owner")),
             ("type", json!("iframe")),
@@ -289,7 +212,7 @@ mod tests {
             json!({"targetId":"child","url":"https://callback.test/ok?private"}),
         ];
         profile.refresh(&targets);
-        assert_eq!(profile.tabs[profile.selected].title, "callback.test");
+        assert_eq!(profile.tabs[profile.selected].target, "child");
         profile.refresh(&targets[..2]);
         assert_eq!(profile.tabs[profile.selected].target, "owner");
         profile.refresh(&targets[1..2]);
@@ -299,7 +222,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_an_uncommitted_popup_from_the_selected_page_can_expire() {
         let mut tabs = ChromeTabs {
-            profiles: vec![profile()],
+            profile: profile(),
             ..Default::default()
         };
         let mut targets = [
@@ -316,11 +239,11 @@ mod tests {
 
         targets[2]["url"] = json!("");
         tabs.watch_popup(&targets).unwrap();
-        tabs.current_mut().selected = 1;
+        tabs.profile.selected = 1;
         tokio::time::advance(COMMIT_TIMEOUT).await;
         tabs.watch_popup(&targets).unwrap();
         assert!(tabs.opening.is_none());
-        tabs.current_mut().selected = 0;
+        tabs.profile.selected = 0;
         tabs.watch_popup(&targets).unwrap();
         tokio::time::advance(COMMIT_TIMEOUT).await;
         assert_eq!(tabs.watch_popup(&targets), Err(failure("popup_timeout")));

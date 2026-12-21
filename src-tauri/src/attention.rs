@@ -57,7 +57,7 @@ fn opening_sentence(reply: &str) -> Option<&str> {
 
 pub(crate) fn approval_title(tool: &str) -> &'static str {
     match tool {
-        "browser_handoff" => "Finish a step in the Sprite’s browser.",
+        "browser_handoff" => "Finish a step in Chrome on the Sprite’s computer.",
         "browser_mixed_content" => "Review a page that mixes HTTPS and HTTP.",
         "shell_run" => "Review a shell command before it runs.",
         "memory_save" => "Review a memory before saving it.",

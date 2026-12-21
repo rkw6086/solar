@@ -45,6 +45,7 @@
 .tool-approval-details { margin: 12px 0; }
 .tool-approval-details > p:first-child { display: grid; gap: 5px; color: #bfc9c4; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
 .tool-approval-details > p:first-child strong { color: #dfcfb0; font-weight: 550; }
+.approval-card .browser-instruction { margin-bottom: 14px; color: #bac6cc; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .approval-card .tool-command { padding: 12px; color: #e0cfaf; }
 .chat-compact .tool-activity > summary { padding: 11px 10px; gap: 7px; }
 .chat-compact .tool-activity-body { padding: 0 10px 11px; }

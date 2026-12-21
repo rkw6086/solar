@@ -1,20 +1,16 @@
-//! Exercise the real macOS protected browser over the public tool and takeover APIs.
-use super::BrowserInput;
+//! Live Chrome on an isolated loopback fixture. No sign-in or external site.
 use crate::{LocalAccess, ToolBroker, ToolContext};
 use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    time::{Duration, sleep, timeout},
+    time::{Duration, Instant, sleep, timeout},
 };
 
 const PAGE: &str = r#"<!doctype html><title>Protected fixture</title>
 <input id="field" autocomplete="off">
 <button id="verify" onclick="if (document.getElementById('field').value==='fixture-entry') document.title='Form accepted'">Check</button>
-<input id="manual" type="password" autocomplete="off" style="position:absolute;left:20px;top:100px;width:200px;height:50px">
-<button style="position:absolute;left:20px;top:200px;width:200px;height:50px"
- onclick="if (document.getElementById('manual').value==='fixture-manual') document.title='Manual step done'">Finish</button>
-<a href="/stall?fixture=private" target="_blank" style="position:absolute;left:20px;top:320px;width:200px;height:50px">Open tab</a>"#;
+<input id="upload" type="file"><a id="popup" href="/redirect" target="_blank">Open sign-in tab</a>"#;
 
 async fn serve(listener: TcpListener, private_url: url::Url) {
     while let Ok((socket, _)) = listener.accept().await {
@@ -26,14 +22,9 @@ async fn serve(listener: TcpListener, private_url: url::Url) {
                 return;
             }
             let (headers, body) = match line.split_whitespace().nth(1) {
-                Some("/slow-redirect") => ("302 Found\r\nLocation: /stall?fixture=private".into(), ""),
-                Some("/stall?fixture=private") => {
-                    // Keep the connection open beyond Solar's native deadline.
-                    sleep(Duration::from_secs(35)).await;
-                    return;
-                }
+                Some("/redirect") => ("302 Found\r\nLocation: /signed-in".into(), ""),
+                Some("/signed-in") => ("200 OK\r\nContent-Type: text/html".into(), "<title>Sign in finished</title>"),
                 Some("/private") => (format!("302 Found\r\nLocation: {private_url}"), ""),
-                Some("/external") => ("302 Found\r\nLocation: solar-test-only://example.invalid/".into(), ""),
                 Some("/attachment") => (
                     "200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fixture.bin".into(),
                     "fixture-download",
@@ -58,8 +49,7 @@ async fn serve(listener: TcpListener, private_url: url::Url) {
     }
 }
 
-#[tokio::test]
-async fn protected_browser_keeps_file_boundaries() {
+async fn exercise_chrome(access: LocalAccess, protected: bool) {
     let root = tempfile::tempdir().unwrap();
     let base = root.path().canonicalize().unwrap();
     let data_directory = base.join("sprite");
@@ -75,13 +65,13 @@ async fn protected_browser_keeps_file_boundaries() {
     let server = tokio::spawn(serve(listener, private_url.clone()));
     let broker = ToolBroker::new(base).unwrap();
     let ctx = ToolContext {
-        local_access: LocalAccess::GuardedAccount,
+        local_access: access,
         sprite_id: "protected".into(),
         data_directory,
         allowed_roots: vec![workspace.clone()],
         workspace,
         mounts: vec![],
-        denied_roots: vec![denied],
+        denied_roots: if protected { vec![denied] } else { vec![] },
         allow_host_execution: true,
         screen_share_allowed: false,
         cancellation: Default::default(),
@@ -93,11 +83,10 @@ async fn protected_browser_keeps_file_boundaries() {
         .await
         .unwrap();
     assert!(opened.content.contains("Protected fixture"));
-    // Chrome prepares this profile before it can attempt to start.
     assert!(
-        !ctx.data_directory
+        ctx.data_directory
             .join("browser/Default/Preferences")
-            .exists()
+            .is_file()
     );
     broker
         .execute(
@@ -123,137 +112,145 @@ async fn protected_browser_keeps_file_boundaries() {
     assert_eq!(shot.images[0].mime_type, "image/png");
     assert!(shot.images[0].data.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    let takeover = json!(broker.browser_take_over(id).await.unwrap());
-    let frame = &takeover["frame"];
-    let lease = takeover["lease"].as_str().unwrap();
-    let document = frame["documentId"].as_str().unwrap();
-    assert_eq!(frame["origin"], origin);
-    assert!(frame["jpeg"].as_str().unwrap().starts_with("/9j/"));
-    assert!(
-        broker
-            .execute("browser_inspect", json!({}), &ctx)
-            .await
-            .is_err()
-    );
-    assert!(
-        broker
-            .execute("browser_screenshot", json!({}), &ctx)
-            .await
-            .is_err()
-    );
-    assert!(
-        broker
-            .browser_input(id, lease, "stale", BrowserInput::Click { x: 120, y: 125 })
-            .await
-            .is_err()
-    );
-    for event in [
-        BrowserInput::Click { x: 120, y: 125 },
-        BrowserInput::Text {
-            text: "fixture-manual".into(),
-        },
-        BrowserInput::Click { x: 120, y: 225 },
-    ] {
-        broker
-            .browser_input(id, lease, document, event)
-            .await
-            .unwrap();
-        broker.browser_frame(id, lease).await.unwrap();
+    for name in ["browser_click", "browser_type"] {
+        assert!(
+            broker
+                .execute(name, json!({"selector":"#upload","text":"ignored"}), &ctx)
+                .await
+                .is_err()
+        );
     }
-    broker.browser_release(id, lease).await;
-    // Native input is delivered asynchronously to WebKit's content process.
-    timeout(Duration::from_secs(8), async {
-        loop {
-            let page = broker
-                .execute("browser_inspect", json!({}), &ctx)
+    if protected {
+        for blocked in [
+            private_url.to_string(),
+            format!("{origin}/private"),
+            format!("{origin}/attachment"),
+        ] {
+            assert!(
+                broker
+                    .execute("browser_open", json!({"url":blocked}), &ctx)
+                    .await
+                    .is_err()
+            );
+            assert!(!ctx.workspace.join("fixture.bin").exists());
+            let opened = broker
+                .execute("browser_open", json!({"url":origin}), &ctx)
                 .await
                 .unwrap();
-            assert!(!page.content.contains("fixture-manual"));
-            if page.content.contains("Manual step done") {
+            assert!(opened.content.contains("Protected fixture"));
+        }
+    }
+    let reservation = broker.reserve_browser(id).await.unwrap();
+    assert!(broker.browser_in_use().await);
+    for name in ["browser_inspect", "browser_screenshot", "browser_open"] {
+        assert_eq!(
+            broker
+                .execute(name, json!({"url":origin}), &ctx)
+                .await
+                .unwrap_err(),
+            super::IN_USE
+        );
+    }
+    {
+        let mut slot = broker.browser.existing(id).await.unwrap();
+        let session = slot.session.as_mut().unwrap();
+        assert_eq!(
+            session.evaluate("document.visibilityState").await.unwrap(),
+            "visible"
+        );
+        sleep(Duration::from_millis(1100)).await;
+        session.last_activity = Instant::now() - super::activity::IDLE;
+        // Simulate a real input through Chrome. Nothing about the keystroke is
+        // sent to the activity binding, even on a private sign-in page.
+        session
+            .call(
+                "Input.dispatchKeyEvent",
+                json!({"type":"keyDown","key":"Shift","code":"ShiftLeft"}),
+            )
+            .await
+            .unwrap();
+        sleep(Duration::from_millis(100)).await;
+        assert!(!session.close_if_idle().await);
+        session
+            .call(
+                "Runtime.evaluate",
+                json!({"expression":"document.querySelector('#popup').click()","userGesture":true}),
+            )
+            .await
+            .unwrap();
+    }
+    drop(reservation);
+    assert!(!broker.browser_in_use().await);
+    broker
+        .execute("browser_handoff", json!({"reason":"Fixture"}), &ctx)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if broker
+                .execute("browser_inspect", json!({}), &ctx)
+                .await
+                .is_ok_and(|result| result.content.contains("Sign in finished"))
+            {
                 break;
             }
-            sleep(Duration::from_millis(80)).await;
+            sleep(Duration::from_millis(100)).await;
         }
     })
     .await
-    .expect("The protected browser did not handle manual input");
-
-    assert!(
-        broker
-            .execute("files_read", json!({"path":file}), &ctx)
-            .await
-            .is_err()
-    );
-    for url in [
-        private_url.to_string(),
-        format!("{origin}/private"),
-        format!("{origin}/external"),
-        format!("{origin}/attachment"),
-    ] {
-        let err = broker
-            .execute("browser_open", json!({"url":url}), &ctx)
-            .await
-            .expect_err("Unsafe navigation succeeded");
-        assert!(!err.contains("fixture-private-file"));
-        if url.ends_with("/attachment") {
-            assert_eq!(err, super::failure("blocked_download"));
-        }
-        // Reject a crash or broken transport masquerading as a blocked navigation.
-        let restored = broker
-            .execute("browser_open", json!({"url":origin}), &ctx)
+    .unwrap();
+    let reservation = broker.reserve_browser(id).await.unwrap();
+    {
+        let mut slot = broker.browser.existing(id).await.unwrap();
+        let session = slot.session.as_mut().unwrap();
+        // Synthetic DOM events must not keep an abandoned window open.
+        session
+            .evaluate("window.dispatchEvent(new KeyboardEvent('keydown'))")
             .await
             .unwrap();
-        assert!(restored.content.contains("Protected fixture"));
+        session.last_activity = Instant::now() - super::activity::IDLE;
     }
-    assert!(!ctx.workspace.join("fixture.bin").exists());
-    check_stalled_loads(&broker, id, &origin).await;
-    broker.invalidate_workspace_sessions().await;
-    assert!(broker.browser_take_over(id).await.is_err());
-    broker.shutdown().await;
+    timeout(
+        Duration::from_secs(12),
+        reservation.expiration().cancelled(),
+    )
+    .await
+    .unwrap();
+    assert!(reservation.is_expired());
+    drop(reservation);
+    assert_eq!(
+        broker
+            .execute("browser_handoff", json!({}), &ctx)
+            .await
+            .unwrap_err(),
+        super::NO_PAGE
+    );
     server.abort();
 }
 
-async fn check_stalled_loads(broker: &ToolBroker, id: &str, origin: &str) {
-    let (lease, frame) = broker.browser_take_over(id).await.unwrap().into_parts();
-    let input = async |frame: &serde_json::Value, event| {
-        broker
-            .browser_input(id, &lease, frame["documentId"].as_str().unwrap(), event)
-            .await
-    };
-    let navigation = BrowserInput::Navigate {
-        url: format!("{origin}/slow-redirect"),
-    };
-    let error = timeout(Duration::from_secs(27), input(&json!(frame), navigation))
-        .await
-        .expect("WebKit did not time out an uncommitted redirect")
-        .unwrap_err();
-    assert_eq!(error, super::failure("redirect_timeout"));
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn protected_browser_keeps_file_boundaries() {
+    exercise_chrome(LocalAccess::GuardedAccount, true).await;
+}
 
-    // A popup has no pending Page.navigate caller. Its first failed load
-    // must reach the frame loop without exposing the URL in diagnostics.
-    let opener = json!(broker.browser_frame(id, &lease).await.unwrap());
-    assert_eq!(opener["origin"], origin);
-    input(&opener, BrowserInput::Click { x: 65, y: 340 })
-        .await
-        .unwrap();
-    let error = timeout(Duration::from_secs(27), async {
-        loop {
-            if let Err(error) = broker.browser_frame(id, &lease).await {
-                break error;
-            }
-            sleep(Duration::from_millis(300)).await;
-        }
-    })
-    .await
-    .expect("WebKit did not report the stalled popup");
-    assert_eq!(error, super::failure("popup_timeout"));
-    // The notice is consumed once. The current tab remains usable.
-    let popup = json!(broker.browser_frame(id, &lease).await.unwrap());
-    assert_eq!(popup["tabs"].as_array().unwrap().len(), 2);
-    input(&popup, BrowserInput::Navigate { url: origin.into() })
-        .await
-        .unwrap();
-    let recovered = json!(broker.browser_frame(id, &lease).await.unwrap());
-    assert_eq!(recovered["origin"], origin);
-    broker.browser_release(id, &lease).await;
+// Cover the CDP protections independently of Bubblewrap on hosts that
+// prevent Chromium from creating nested user namespaces.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "Requires a graphical desktop and installed Chrome"]
+async fn chrome_protected_cdp() {
+    exercise_chrome(LocalAccess::UserAccount, true).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a graphical desktop and installed Chrome"]
+async fn chrome_handoff_account() {
+    exercise_chrome(LocalAccess::UserAccount, false).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a graphical desktop and installed Chrome"]
+async fn chrome_handoff_guarded() {
+    exercise_chrome(LocalAccess::GuardedAccount, true).await;
 }

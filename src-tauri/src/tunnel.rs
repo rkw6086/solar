@@ -1,12 +1,11 @@
 //! User-controlled desktop networking. Never exposed as a Sprite tool.
-//! Grants and revocation are independent of tab control and terminal access.
+//! Grants and revocation are independent of terminal access.
 mod policy;
 mod proxy;
 mod stream;
 
 use crate::{
     engine::Engine,
-    relay_browser::Peer,
     relay_remote::RelayRemote,
     relay_sharing::read_locked,
     relay_terminal::require_desktop,
@@ -27,6 +26,14 @@ use tauri::{State, WebviewWindow};
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Peer {
+    pub relay: String,
+    pub host: String,
+    pub device: String,
+    pub sprite: String,
+}
 
 pub(crate) const UNAVAILABLE: &str = "Couldn’t connect to this Sprite’s network. Check access on the host and update both desktops and the Relay. The Relay must support WebSockets.";
 pub(crate) const MISSING_ROUTE: &str = "The Relay couldn’t find its browser connection endpoint (404). Update Solar Relay and check WebSocket forwarding for /v1/browser-stream.";

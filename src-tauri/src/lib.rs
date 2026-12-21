@@ -10,12 +10,6 @@ pub use chat_upload::AttachmentUpload;
     all(feature = "relay-mobile", not(feature = "desktop")),
     all(feature = "desktop", test)
 ))]
-mod android_browser_field;
-#[cfg_attr(feature = "desktop", allow(dead_code))]
-#[cfg(any(
-    all(feature = "relay-mobile", not(feature = "desktop")),
-    all(feature = "desktop", test)
-))]
 mod android_notifications;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -49,8 +43,6 @@ mod project_access;
 mod project_location;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod project_observation;
-#[cfg(feature = "desktop")]
-mod relay_browser;
 #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod relay_connections;
 #[cfg(feature = "desktop")]
@@ -130,14 +122,10 @@ mod attention_geometry;
     all(feature = "relay-mobile", target_os = "android")
 ))]
 mod attention_sound;
-#[cfg(all(feature = "desktop", any(target_os = "macos", all(unix, test))))]
-mod browser_clipboard;
 #[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(feature = "desktop")]
 mod desktop_attention;
-#[cfg(feature = "desktop")]
-mod desktop_browser;
 #[cfg(feature = "desktop")]
 mod desktop_chat;
 #[cfg(feature = "desktop")]

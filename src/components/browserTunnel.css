@@ -1,3 +1,4 @@
+.remote-tunnel-slot { display: contents; }
 .tunnel-action {
   display: flex; flex-shrink: 0; align-items: stretch; border: 1px solid #5e5340; border-radius: 7px;
   color: #f3ce94; background: #302b23; font-size: 12px; font-weight: 550;

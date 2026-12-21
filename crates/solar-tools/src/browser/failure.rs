@@ -25,12 +25,7 @@ pub fn browser_failure_kind(error: &str) -> Option<&'static str> {
 
 pub(super) fn command_timeout(method: &str) -> String {
     failure(match method {
-        "Page.navigate"
-        | "Page.navigateToHistoryEntry"
-        | "Page.reload"
-        | "Solar.back"
-        | "Solar.forward"
-        | "Solar.reload" => "navigation_timeout",
+        "Page.navigate" => "navigation_timeout",
         "Page.captureScreenshot" => "snapshot_timeout",
         _ => "renderer_timeout",
     })
@@ -61,7 +56,6 @@ mod tests {
     fn timeouts_name_the_phase_without_reflecting_browser_data() {
         for (method, code) in [
             ("Page.navigate", "navigation_timeout"),
-            ("Solar.reload", "navigation_timeout"),
             ("Page.captureScreenshot", "snapshot_timeout"),
             ("Runtime.evaluate", "renderer_timeout"),
             ("private input", "renderer_timeout"),

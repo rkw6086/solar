@@ -15,7 +15,6 @@ pub(super) struct BrowserPipe {
     writer: Option<Sender>,
     reader: BufReader<Receiver>,
     partial: Vec<u8>,
-    delimiter: u8,
 }
 
 fn child_end(fd: &impl AsRawFd) -> io::Result<OwnedFd> {
@@ -38,7 +37,6 @@ impl BrowserPipe {
             writer: Some(Sender::from_owned_fd(writer.into())?),
             reader: BufReader::new(Receiver::from_owned_fd(reader.into())?),
             partial: Vec::new(),
-            delimiter: 0,
         };
         let read = child_end(&input)?;
         let write = child_end(&output)?;
@@ -57,27 +55,12 @@ impl BrowserPipe {
         Ok((command.spawn()?, pipe))
     }
 
-    // WebKit uses the bundled native helper's newline-framed, anonymous
-    // standard I/O channels. No listening sockets or shared desktop bridge.
-    #[cfg(any(target_os = "macos", test))]
-    pub(super) fn webkit(mut command: Command) -> io::Result<(Child, Self)> {
-        let (input, writer) = io::pipe()?;
-        let (reader, output) = io::pipe()?;
-        let pipe = Self {
-            writer: Some(Sender::from_owned_fd(writer.into())?),
-            reader: BufReader::new(Receiver::from_owned_fd(reader.into())?),
-            partial: Vec::new(),
-            delimiter: b'\n',
-        };
-        Ok((command.stdin(input).stdout(output).spawn()?, pipe))
-    }
-
     pub(super) async fn send(&mut self, message: &Value) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(message).map_err(|_| "Cannot encode browser request")?;
         if bytes.len() >= MAX_FRAME {
             return Err("Browser request too large".into());
         }
-        bytes.push(self.delimiter);
+        bytes.push(0);
         // A cancelled partial write must close this connection, or a later
         // command could be appended to the incomplete JSON document.
         let mut writer = self.writer.take().ok_or(CLOSED)?;
@@ -92,10 +75,10 @@ impl BrowserPipe {
         let remaining = MAX_FRAME - self.partial.len();
         let read = (&mut self.reader)
             .take(remaining as u64)
-            .read_until(self.delimiter, &mut self.partial)
+            .read_until(0, &mut self.partial)
             .await
             .map_err(|_| CLOSED)?;
-        if read == 0 || self.partial.last() != Some(&self.delimiter) {
+        if read == 0 || self.partial.last() != Some(&0) {
             self.writer.take();
             return Err(if self.partial.len() == MAX_FRAME {
                 "Browser response too large"
@@ -126,21 +109,10 @@ mod tests {
                 writer: Some(tx),
                 reader: BufReader::new(rx),
                 partial: Vec::new(),
-                delimiter: 0,
             },
             input,
             output,
         )
-    }
-
-    #[tokio::test]
-    async fn webkit_private_pipe_preserves_quoted_lines_and_detects_shutdown() {
-        let (mut child, mut pipe) = BrowserPipe::webkit(Command::new("/bin/cat")).unwrap();
-        let message = json!({"id":1,"params":{"text":"first\nsecond"}});
-        pipe.send(&message).await.unwrap();
-        assert_eq!(pipe.receive().await.unwrap(), message);
-        child.kill().await.unwrap();
-        assert!(pipe.receive().await.is_err());
     }
 
     #[tokio::test]

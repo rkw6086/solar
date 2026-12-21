@@ -378,58 +378,6 @@ impl std::fmt::Debug for TunnelKeys {
     }
 }
 
-/// Direct, human-operated control of the host browser. Event validation is
-/// delegated to the same fixed input protocol as the local browser.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum BrowserAction {
-    Open {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        approval_id: Option<String>,
-    },
-    Frame {
-        lease: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        previous: Option<String>,
-    },
-    Input {
-        lease: String,
-        document_id: String,
-        event: serde_json::Value,
-        sequence: u64,
-    },
-    Release {
-        lease: String,
-    },
-}
-
-impl std::fmt::Debug for BrowserAction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Open { .. } => "BrowserOpen",
-            Self::Frame { .. } => "BrowserFrame",
-            Self::Input { .. } => "BrowserInput",
-            Self::Release { .. } => "BrowserRelease",
-        })
-    }
-}
-
-/// Keep private browser pixels and capabilities out of general State payloads.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct BrowserReply(pub serde_json::Value);
-
-impl std::fmt::Debug for BrowserReply {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BrowserReply")
-    }
-}
-
 /// Endpoint-to-endpoint message. Serialize this only inside an encrypted envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -566,14 +514,6 @@ pub enum Payload {
         request_id: String,
         keys: Box<TunnelKeys>,
     },
-    Browser {
-        expires_at: i64,
-        action: BrowserAction,
-    },
-    BrowserResult {
-        request_id: String,
-        reply: BrowserReply,
-    },
     Terminal {
         expires_at: i64,
         action: TerminalAction,
@@ -627,7 +567,6 @@ impl Payload {
             | Self::TunnelReady { request_id, .. }
             | Self::SecretResult { request_id, .. }
             | Self::SecretValue { request_id, .. }
-            | Self::BrowserResult { request_id, .. }
             | Self::ChatResult { request_id, .. } => Some(request_id),
             Self::State { request_id, .. } | Self::File { request_id, .. } => request_id.as_deref(),
             _ => None,
@@ -646,7 +585,6 @@ impl Payload {
                 | Self::SpriteResources { .. }
                 | Self::Secret { .. }
                 | Self::OpenTunnel { .. }
-                | Self::Browser { .. }
                 | Self::Terminal { .. }
                 | Self::ProjectDiff { .. }
                 | Self::AttachmentRequest { .. }
@@ -675,7 +613,6 @@ impl Payload {
                     | Self::Secret { .. }
                     | Self::RoutineThreads { .. }
                     | Self::OpenTunnel { .. }
-                    | Self::Browser { .. }
                     | Self::Terminal { .. }
                     | Self::ProjectDiff { .. }
             )
@@ -734,28 +671,26 @@ fn terminal_input_uses_direct_encrypted_dispatch_only_and_debug_is_redacted() {
 }
 
 #[test]
-fn browser_is_direct_only_and_debug_omits_pixels_and_input() {
-    let action: BrowserAction = serde_json::from_value(serde_json::json!({
-        "kind":"input","lease":"private-lease","documentId":"private-document",
-        "sequence":1,"event":{"kind":"text","text":"private-text"}
-    }))
-    .unwrap();
-    let request = Payload::Browser {
-        expires_at: 123,
-        action,
-    };
-    assert!(Payload::for_team("team".into(), request.clone()).is_err());
-    let routed = Payload::for_sprite("alpha".into(), request).unwrap();
-    let reply = Payload::BrowserResult {
-        request_id: "envelope".into(),
-        reply: BrowserReply(serde_json::json!({"jpeg":"private-pixels","lease":"private-lease"})),
-    };
-    assert_eq!(reply.response_to(), Some("envelope"));
-    for payload in [routed, reply] {
-        assert!(!format!("{payload:?}").contains("private-"));
-        assert_eq!(
-            payload,
-            serde_json::from_slice(&serde_json::to_vec(&payload).unwrap()).unwrap()
-        );
+fn retired_browser_control_is_rejected_without_affecting_the_network_tunnel() {
+    use serde_json::json;
+    let control = json!({"type":"browser", "expiresAt":123, "action":{"kind":"open"}});
+    for retired in [
+        control.clone(),
+        json!({"type":"forSprite", "spriteId":"alpha", "payload":control}),
+        json!({"type":"forTeam", "teamId":"team", "payload":control}),
+        json!({"type":"browserResult", "requestId":"envelope", "reply":{"jpeg":"frame"}}),
+    ] {
+        assert!(serde_json::from_value::<Payload>(retired).is_err());
     }
+
+    let tunnel = Payload::OpenTunnel {
+        expires_at: 123,
+        session_id: "session".into(),
+    };
+    assert!(Payload::for_team("team".into(), tunnel.clone()).is_err());
+    let routed = Payload::for_sprite("alpha".into(), tunnel).unwrap();
+    assert_eq!(
+        routed,
+        serde_json::from_slice(&serde_json::to_vec(&routed).unwrap()).unwrap()
+    );
 }

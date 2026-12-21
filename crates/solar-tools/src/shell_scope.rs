@@ -201,8 +201,50 @@ pub(crate) fn process_argument_path_allowed(
         && scope.reads.iter().any(|root| target.starts_with(root)))
 }
 
-/// Chromium needs its own nested sandbox. The live browser view is rendered
-/// through CDP, so no X11 cookies, Wayland sockets or display mounts are needed.
+#[cfg(target_os = "macos")]
+pub(crate) const PROTECTED_CHROME: &[&str] = &[
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+];
+
+/// Chrome cannot initialize its own sandbox inside macOS sandbox-exec.
+/// Restrict protected launches to a fixed desktop installation. Its private
+/// browser context refuses downloads, uploads and local document automation.
+/// Shell, MCP and file tools still enforce the original file scope.
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_command(
+    executable: &Path,
+    arguments: &[OsString],
+    context: &ToolContext,
+    extra_writable: &[PathBuf],
+) -> Result<tokio::process::Command, String> {
+    if context.local_access == crate::LocalAccess::UserAccount && context.denied_roots.is_empty() {
+        return command(executable, arguments, context, extra_writable);
+    }
+    let canonical = executable
+        .canonicalize()
+        .map_err(|_| "Chrome is unavailable")?;
+    if !PROTECTED_CHROME
+        .iter()
+        .any(|path| Path::new(path) == canonical)
+        || context.denied_roots.iter().any(|root| {
+            canonical.starts_with(root)
+                || root.canonicalize().is_ok_and(|p| canonical.starts_with(p))
+        })
+    {
+        return Err(
+            "Protected browsing requires Google Chrome or Chromium installed in Applications."
+                .into(),
+        );
+    }
+    let mut command = tokio::process::Command::new(canonical);
+    command.args(arguments).env_clear();
+    Ok(command)
+}
+
+/// Chromium retains its own sandbox inside Linux's filesystem namespace.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn browser_command(
     executable: &Path,
     arguments: &[OsString],
@@ -244,15 +286,49 @@ pub(crate) fn browser_command(
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    for value in ["/Library/Fonts", "/Library/ColorSync/Profiles"] {
-        if let Some(path) = existing(Path::new(value)) {
-            scope.reads.push(path);
-        }
+    #[cfg(target_os = "linux")]
+    if context.local_access == crate::LocalAccess::GuardedAccount && context.allow_host_execution {
+        add_browser_display(&mut scope);
     }
     let mut command = scoped_command(&executable, arguments, &scope, true, &[])?;
     command.env_clear();
     Ok(command)
+}
+
+// A guarded desktop has the account filesystem, including /tmp/.X11-unix,
+// except for a private /run. Restore only the selected display endpoint and
+// Xauthority file hidden by this mount. Denied project masks apply last.
+#[cfg(target_os = "linux")]
+fn add_browser_display(scope: &mut Scope) {
+    use std::os::unix::fs::FileTypeExt;
+    let socket = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+    };
+    if let Some(display) = std::env::var_os("WAYLAND_DISPLAY") {
+        let path = Path::new(&display);
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        if let Some(runtime) = runtime.filter(|p| p.starts_with("/run")) {
+            let path = runtime.join(path);
+            if path.parent() == Some(runtime.as_path()) && socket(&path) {
+                scope.readonly.push(path);
+            }
+        }
+    }
+    if let Ok(display) = std::env::var("DISPLAY")
+        && let Some(local) = display
+            .strip_prefix(':')
+            .or_else(|| display.strip_prefix("unix:"))
+        && local
+            .split('.')
+            .next()
+            .is_some_and(|s| s.parse::<u16>().is_ok())
+        && let Some(path) = std::env::var_os("XAUTHORITY").map(PathBuf::from)
+        && path.starts_with("/run")
+        && path.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        scope.readonly.push(path);
+    }
 }
 
 fn resolve_executable(value: &Path) -> Result<PathBuf, String> {

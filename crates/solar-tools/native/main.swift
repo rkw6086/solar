@@ -235,38 +235,6 @@ struct SolarNativeMain {
     static func main() {
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
-        if CommandLine.arguments.dropFirst().first == "--chrome-window" {
-            // Only the private browser process launched in its own process
-            // group. Never match all Chrome windows by bundle identifier.
-            let args = CommandLine.arguments
-            guard args.count == 4, let pid = pid_t(args[2]), pid > 1, getpgid(pid) == pid,
-                  let browser = NSRunningApplication(processIdentifier: pid),
-                  let name = browser.executableURL?.lastPathComponent,
-                  name.hasPrefix("Google Chrome") || name == "Chromium",
-                  args[3] == "hide" || args[3] == "show" else { exit(1) }
-            let hide = args[3] == "hide"
-            if browser.isHidden != hide {
-                if hide { _ = browser.hide() } else { _ = browser.unhide() }
-                let deadline = Date(timeIntervalSinceNow: 1)
-                while browser.isHidden != hide && !browser.isTerminated && Date() < deadline {
-                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
-                }
-            }
-            exit(!browser.isTerminated && browser.isHidden == hide ? 0 : 1)
-        }
-        if CommandLine.arguments.dropFirst().elementsEqual(["--protected-browser"]) {
-            // A browser process never creates the screen capture or desktop service.
-            let browser = ProtectedBrowser()
-            Task.detached {
-                while let line = readLine() {
-                    let reply = await browser.reply(to: line)
-                    FileHandle.standardOutput.write(reply)
-                }
-                await MainActor.run { NSApplication.shared.terminate(nil) }
-            }
-            application.run()
-            return
-        }
         let service = NativeService()
         Task.detached {
             while let line = readLine() {

@@ -25,10 +25,6 @@ pub struct Engine {
     pub(crate) terminals: crate::relay_terminal::Terminals,
     #[cfg(feature = "desktop")]
     pub(crate) tunnels: crate::tunnel::Tunnels,
-    #[cfg(feature = "desktop")]
-    pub(crate) remote_browser: crate::relay_browser::RemoteBrowser,
-    #[cfg(feature = "desktop")]
-    pub(crate) browser_popups: crate::desktop_browser::Popups,
     pub(crate) tools: ToolBroker,
     pub(crate) data_dir: PathBuf,
     pub(crate) events: broadcast::Sender<AppEvent>,
@@ -198,10 +194,6 @@ impl Engine {
             terminals: Default::default(),
             #[cfg(feature = "desktop")]
             tunnels: Default::default(),
-            #[cfg(feature = "desktop")]
-            remote_browser: Default::default(),
-            #[cfg(feature = "desktop")]
-            browser_popups: Default::default(),
             tools: ToolBroker::new(data_dir.clone())?,
             data_dir,
             events,
@@ -327,10 +319,7 @@ impl Engine {
 
     pub(crate) fn invalidate_workspace_sessions(&self) {
         #[cfg(feature = "desktop")]
-        {
-            self.terminals.clear();
-            self.remote_browser.clear();
-        }
+        self.terminals.clear();
         let cleanup = self.tools.invalidate_workspace_sessions();
         if let Ok(runtime) = background_runtime() {
             runtime.spawn(cleanup);
@@ -1436,91 +1425,24 @@ impl Engine {
         Ok(())
     }
 
-    #[cfg(feature = "desktop")]
-    pub(crate) async fn take_over_browser(
+    pub(crate) async fn reserve_browser_handoff(
         &self,
         sprite_id: &str,
-    ) -> Result<solar_tools::BrowserTakeover, String> {
-        self.take_over_browser_for(sprite_id, None).await
-    }
-
-    #[cfg(feature = "desktop")]
-    pub(crate) async fn take_over_browser_for(
-        &self,
-        sprite_id: &str,
-        approval_id: Option<&str>,
-    ) -> Result<solar_tools::BrowserTakeover, String> {
-        let _operation = self.reset_operations.read().await;
-        // Match the order in execute_tool. Wait out previous input and screen
-        // capture before showing any private page, including on a manual open.
+    ) -> Result<solar_tools::BrowserReservation, String> {
+        // Drain in-flight computer input and screen capture before bringing Chrome
+        // forward. The reservation then protects input while approval is pending.
         let _computer = self.computer_action_gate.lock().await;
         let _sharing = self.screen_share_gate.lock().await;
         self.ensure_running()?;
-        validate_id(sprite_id)?;
-        if !self.orbit(sprite_id)?.enabled
-            || self
-                .resetting_orbits
-                .lock()
-                .map_err(|_| "Sprite reset state unavailable")?
-                .contains(sprite_id)
-        {
-            return Err("This Sprite is unavailable.".into());
-        }
         if self.screen_share_matches(None, None)? {
-            return Err("Stop screen sharing before opening a Sprite’s browser.".into());
+            return Err("Stop screen sharing before signing in with Chrome.".into());
         }
-        if self.headless {
-            return Err("Browser takeover requires a desktop Sprite.".into());
-        }
-        let denied = self.protected_roots_for(&[sprite_id.to_owned()])?;
-        let handoff = self
-            .approvals
-            .lock()
-            .map_err(|_| "Approvals are unavailable.")?
-            .values()
-            .any(|(approval, _)| {
-                approval.sprite_id == sprite_id
-                    && approval.tool == "browser_handoff"
-                    && approval_id.is_none_or(|id| approval.id == id)
-            });
-        if approval_id.is_some() && !handoff {
-            return Err("This browser handoff is no longer pending.".into());
-        }
-        // A handoff must use the original page. Never replace it silently if it closed.
-        if handoff {
-            return self
-                .tools
-                .browser_take_over_scoped(
-                    sprite_id,
-                    cfg!(target_os = "macos") && !denied.is_empty(),
-                )
-                .await;
-        }
-        let workspace = self.workspace(sprite_id)?;
-        std::fs::create_dir_all(&workspace).map_err(|_| "The Sprite workspace is unavailable.")?;
-        let context = solar_tools::ToolContext {
-            local_access: if denied.is_empty() {
-                solar_tools::LocalAccess::UserAccount
-            } else {
-                solar_tools::LocalAccess::GuardedAccount
-            },
-            sprite_id: sprite_id.to_owned(),
-            data_directory: self.store.orbit_dir(sprite_id)?,
-            allowed_roots: vec![workspace.clone()],
-            workspace,
-            mounts: self.sync_workspace(sprite_id).unwrap_or_default(),
-            denied_roots: denied,
-            allow_host_execution: true,
-            screen_share_allowed: false,
-            cancellation: Default::default(),
-            progress: None,
-        };
-        self.tools.open_browser_for_user(&context).await
+        self.tools.reserve_browser(sprite_id).await
     }
 
     pub(crate) async fn private_browser_active(&self) -> bool {
         #[cfg(feature = "desktop")]
-        if self.browser_popups.active(None) || self.tunnels.client_active() {
+        if self.tunnels.client_active() {
             return true;
         }
         self.tools.browser_in_use().await
@@ -1555,7 +1477,10 @@ impl Engine {
             );
         }
         if self.private_browser_active().await {
-            return Err("Close the private browser view before sharing your screen.".into());
+            return Err(
+                "Finish the Chrome handoff or close the browser tunnel before sharing your screen."
+                    .into(),
+            );
         }
         self.tools.start_screen_share(sprite_id).await?;
         *self
@@ -1867,7 +1792,6 @@ impl Engine {
         #[cfg(feature = "desktop")]
         {
             self.terminals.clear();
-            self.remote_browser.clear();
             self.tunnels.clear();
         }
         self.tools.shutdown().await;
@@ -1880,6 +1804,21 @@ impl Engine {
 #[cfg(test)]
 mod screen_share_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn browser_handoff_cannot_expose_sign_in_during_another_sprites_screen_share() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        *engine.sharing.lock().unwrap() = Some(ScreenShare {
+            sprite_id: "other".into(),
+            conversation_id: "other-thread".into(),
+        });
+        assert!(matches!(
+            engine.reserve_browser_handoff("sprite").await,
+            Err(reason) if reason.contains("Stop screen sharing")
+        ));
+        assert!(engine.screen_share_active("other", "other-thread").unwrap());
+    }
 
     #[tokio::test]
     async fn screen_share_cleanup_stays_with_its_thread_during_replacement() {

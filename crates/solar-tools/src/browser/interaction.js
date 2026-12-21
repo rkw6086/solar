@@ -3,6 +3,7 @@
   try { e = document.querySelector(selector); }
   catch { return {failure:'invalid_selector'}; }
   if (!e) return {failure:'element_missing'};
+  if (e.type === 'file' || e.control?.type === 'file') return {failure:'interaction_unavailable'};
   if (e.disabled || e.matches(':disabled') || e.getAttribute('aria-disabled') === 'true')
     return {failure:'field_readonly'};
   if (text === null) {

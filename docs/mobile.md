@@ -16,13 +16,11 @@ In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace o
 - Tap **Download file** beside the filename. Choose a destination on Android or select a folder in Files on iOS. The saved copy is outside Solar’s vault.
 - Tap **Show code** for the one-time code and countdown. The code refreshes while it stays open.
 
-## Control a shared browser
+## Browser requests
 
-Tap the globe in a direct chat. Tap a control, swipe to scroll, or hold for the context menu. When zoomed in, drag to pan the preview. Turn on selection to drag across text.
+If a Sprite asks you to complete a step in Chrome, use the Chrome window on that Sprite’s computer. Return to chat and tap **Continue** when you’re finished, or **Cancel** if you’re away. Keep passwords and verification codes out of chat.
 
-On Android, tap a visible input on a secure page, then choose **Fill field**. Check the site shown in the Android dialog. Choose a suggestion, use **Autofill** to ask your configured password manager, or enter a value. Tap **Fill field** to send it to that field on the remote computer. Solar does not press the website’s submit button. Websites may process input immediately.
-
-Only the HTTPS origin, input type and an optional short field identifier are provided for matching. Each password manager decides which suggestions to offer. Solar rejects a changed destination and excludes embedded frames. Autofill needs an updated desktop host and Android 8 or later. Use only a trusted host. The website and the host browser receive the value, and the signed-in page remains available to the Sprite after handoff.
+The mobile apps do not display the host’s tabs or route your phone’s browser through a Sprite. You can [use the browser tunnel on a paired desktop](user-guide.md#browse-through-another-computers-network).
 
 ## Put Solar on your Android home screen
 

@@ -36,7 +36,6 @@ async function check() {
   const changes: Record<string, unknown>[] = [];
   const sharedSprites = new Set<string>();
   const spriteChanges: Record<string, unknown>[] = [];
-  const browserChanges: Record<string, unknown>[] = [];
   const tunnelChanges: Record<string, unknown>[] = [];
   const terminalChanges: Record<string, unknown>[] = [];
   const deletions: string[] = [];
@@ -56,11 +55,6 @@ async function check() {
         case "relay_remote_sprites": case "get_remote_attention": case "get_messages": case "get_thread_tasks": return [];
         case "relay_connections": return relays;
         case "relay_sprite_sharing": return sharedSprites.has(JSON.stringify([args.spriteId, args.relayId]));
-        case "relay_browser_access": return { supported: true, enabled: browserChanges.at(-1)?.enabled ?? false };
-        case "relay_set_browser_access": {
-          browserChanges.push(args);
-          return args.enabled;
-        }
         case "tunnel_status": return { active: false };
         case "relay_tunnel_access": return { supported: true, enabled: false, allHosts: false, allowedHosts: [] };
         case "relay_set_tunnel_access": {
@@ -160,21 +154,9 @@ async function check() {
   const stopSharing = await until(() => button("Stop sharing with Work Relay"), "Sharing Nova did not update the Work Relay row");
   expect(button("Share with Home Relay")?.closest("li")?.querySelector('[role="status"]')?.textContent === "Private",
     "Sharing Nova changed Home Relay");
-  expect(!button("Enable browser on Home Relay"), "Browser available on an unshared Relay");
-  click(await until(() => button("Enable browser on Work Relay"), "Missing browser opt-in"));
-  expect(!browserChanges.length && document.body.textContent?.includes("including signed-in pages"),
-    "Browser enabled before consent");
-  click(button("Cancel"));
-  expect(!browserChanges.length && !button("Allow browser access"), "Cancel enabled browser access");
-  click(button("Enable browser on Work Relay"));
-  click(button("Allow browser access"));
-  click(await until(() => button("Disable browser on Work Relay"), "Browser opt-in was not saved"));
-  await until(() => button("Enable browser on Work Relay"), "Could not revoke browser access");
-  expect(!terminalChanges.length && browserChanges.length === 2 && browserChanges.every((item, index) =>
-    item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index === 0)),
-    "Browser access changed another capability, Sprite or Relay");
-  expect(!tunnelChanges.length && !button("Enable browser tunnel on Home Relay"), "A browser grant also enabled network access");
-  click(await until(() => button("Enable browser tunnel on Work Relay"), "Missing separate tunnel opt-in"));
+  expect(!tunnelChanges.length && !button("Enable browser tunnel on Home Relay"), "Tunnel offered on an unshared Relay");
+  click(await until(() => button("Enable browser tunnel on Work Relay"), "Missing tunnel opt-in"));
+  expect(!button("Enable browser on Work Relay"), "Sprite offered remote browser control");
   const tunnel = () => document.querySelector<HTMLElement>('[aria-label="Browser tunnel for Work Relay"]')!;
   const hosts = () => tunnel().querySelector<HTMLTextAreaElement>("textarea")!;
   const scope = () => tunnel().querySelectorAll<HTMLInputElement>("input[type=radio]");
@@ -207,7 +189,7 @@ async function check() {
     && JSON.stringify(tunnelChanges[1]?.allowedHosts) === JSON.stringify(tunnelChanges[0]?.allowedHosts)
     && tunnelChanges.every((item, index) =>
     item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index !== 2))
-    && browserChanges.length === 2 && !terminalChanges.length, "Tunnel controls changed another grant, Sprite or Relay");
+    && !terminalChanges.length, "Tunnel controls changed another grant, Sprite or Relay");
   expect(!button("Enable terminal on Home Relay"), "Terminal available on an unshared Relay");
   click(await until(() => button("Enable terminal on Work Relay"), "Missing terminal opt-in on shared Sprite"));
   expect(!terminalChanges.length && document.body.textContent?.includes("run shell commands as your user"),

@@ -30,7 +30,7 @@ export async function runBrowserFixture(t, entry, virtualTimeMs = 0) {
   });
   const html = join(dir, "index.html");
   await writeFile(html, '<meta charset="utf-8"><link rel="stylesheet" href="check.css"><div id="root"></div><script src="check.js"></script>');
-  if (["frames", "gestures", "touch"].includes(virtualTimeMs)) return runWithFrames(chrome, dir, html, virtualTimeMs);
+  if (virtualTimeMs === "frames") return runWithFrames(chrome, dir, html);
   const { stdout } = await promisify(execFile)(chrome, ["--headless", "--disable-gpu",
     ...(virtualTimeMs ? ["--virtual-time-budget=" + virtualTimeMs] : []),
     "--disable-background-networking", "--no-first-run", "--user-data-dir=" + join(dir, "profile"),
@@ -41,7 +41,7 @@ export async function runBrowserFixture(t, entry, virtualTimeMs = 0) {
 // Scroll events, ResizeObserver and animation frames use the compositor's
 // clock. --dump-dom can advance JS timers past those frames. Use Chromium's
 // private debugging pipe for layout tests; it opens no listening port.
-async function runWithFrames(chrome, dir, html, mode) {
+async function runWithFrames(chrome, dir, html) {
   const child = spawn(chrome, ["--headless", "--disable-gpu", "--remote-debugging-pipe",
     "--disable-background-networking", "--no-first-run", "--user-data-dir=" + join(dir, "profile"), "about:blank"],
     { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
@@ -82,41 +82,9 @@ async function runWithFrames(chrome, dir, html, mode) {
     const test = async () => {
       const target = await send("Target.createTarget", { url: pathToFileURL(html).href });
       const { sessionId } = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
-      if (mode === "touch") await send("Emulation.setTouchEmulationEnabled", { enabled: true }, sessionId);
       while (true) {
         const result = await send("Runtime.evaluate", { expression: "document.body?.dataset.testResult", returnByValue: true }, sessionId);
         if (result.result.value) return result.result.value;
-        // A synthetic .click() must never grant a clipboard gesture. Permit
-        // only these keys in opt-in fixtures that mock the device clipboard.
-        if (mode === "gestures" || mode === "touch") {
-          const pending = await send("Runtime.evaluate", { expression: "document.body?.dataset.testKey", returnByValue: true }, sessionId);
-          const key = pending.result.value;
-          if (key) {
-            assert.ok(["Enter", "c", "v"].includes(key));
-            const windowsVirtualKeyCode = key === "Enter" ? 13 : key.toUpperCase().charCodeAt(0);
-            for (const type of [key === "Enter" ? "keyDown" : "rawKeyDown", "keyUp"]) {
-              await send("Input.dispatchKeyEvent", { type, key, windowsVirtualKeyCode, modifiers: key === "Enter" ? 0 : 2,
-                ...(type === "keyDown" && { text: "\r" }) }, sessionId);
-            }
-            await send("Runtime.evaluate", { expression: "delete document.body.dataset.testKey" }, sessionId);
-          }
-        }
-        // Synthetic PointerEvents cannot exercise the compositor's native
-        // pan, pointer cancellation, or compatibility click after a tap.
-        if (mode === "touch") {
-          const pending = await send("Runtime.evaluate", { expression: "document.body?.dataset.testTouch", returnByValue: true }, sessionId);
-          if (pending.result.value) {
-            const { kind, x, y } = JSON.parse(pending.result.value);
-            assert.ok(["tap", "swipe"].includes(kind) && Number.isFinite(x) && Number.isFinite(y));
-            const touch = (type, i) => send("Input.dispatchTouchEvent", {
-              type, touchPoints: type === "touchEnd" ? [] : [{ x: x - 9 * i, y: y - 10 * i }],
-            }, sessionId);
-            await touch("touchStart", 0);
-            if (kind === "swipe") for (let i = 1; i <= 5; i++) await touch("touchMove", i);
-            await touch("touchEnd");
-            await send("Runtime.evaluate", { expression: "delete document.body.dataset.testTouch" }, sessionId);
-          }
-        }
         await new Promise(resolve => setTimeout(resolve, 50));
       }
     };

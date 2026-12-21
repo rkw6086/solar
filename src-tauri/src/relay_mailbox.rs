@@ -719,9 +719,6 @@ impl Session {
                                 | Payload::SpriteResources { .. }
                                 | Payload::Secret { action: solar_relay_protocol::SecretAction::Code { .. } | solar_relay_protocol::SecretAction::Reveal { .. }, .. }
                                 | Payload::ProjectDiff { .. }
-                                // Browser leases and input sequence checks live only in memory.
-                                // No preview frames or input enter the delivery journal.
-                                | Payload::Browser { .. }
                                 | Payload::OpenTunnel { .. }
                                 // Only Open needs a durable replay receipt. All terminal I/O
                                 // is scoped to an in-memory session and monotonic sequence.

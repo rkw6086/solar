@@ -91,7 +91,6 @@ impl RelayHost {
     pub(crate) fn retain_control_peers(&self, peers: &[String]) {
         if let Some((relay, _)) = &self.connection {
             self.engine.terminals.retain_peers(relay, peers);
-            self.engine.remote_browser.retain_peers(relay, peers);
             self.engine.tunnels.retain_peers(relay, peers);
         }
     }
@@ -105,7 +104,7 @@ impl RelayHost {
     }
 
     /// The mailbox pump validates the current roster and opens the authenticated
-    /// envelope before dispatch. Live terminal and browser traffic skips journals.
+    /// envelope before dispatch. Live terminal and network tunnel traffic skips journals.
     pub(crate) async fn handle(
         &self,
         relay: &Relay,
@@ -200,64 +199,25 @@ impl RelayHost {
                         .await
                         .map(Some);
                 }
-                let browser_peer = || crate::relay_browser::Peer {
-                    relay: relay.audience.clone(),
-                    host: host.id.clone(),
-                    device: sender.id.clone(),
-                    sprite: sprite_id.clone(),
-                };
                 if let Payload::OpenTunnel {
                     expires_at,
                     session_id,
                 } = *payload
                 {
+                    let peer = crate::tunnel::Peer {
+                        relay: relay.audience.clone(),
+                        host: host.id.clone(),
+                        device: sender.id.clone(),
+                        sprite: sprite_id.clone(),
+                    };
                     let keys = self
                         .engine
-                        .open_host_tunnel(relay, browser_peer(), *legacy, session_id, expires_at)
+                        .open_host_tunnel(relay, peer, *legacy, session_id, expires_at)
                         .await?;
                     return Ok(Some(Payload::TunnelReady {
                         request_id: request_id.to_owned(),
                         keys: Box::new(keys),
                     }));
-                }
-                if let Payload::Browser { expires_at, action } = *payload {
-                    if let solar_relay_protocol::BrowserAction::Open {
-                        approval_id: Some(id),
-                    } = &action
-                        && !self.pending_handoff(target, id)?
-                    {
-                        return Err("That approval is not a browser handoff.".into());
-                    }
-                    let reply = self
-                        .engine
-                        .remote_browser_action(
-                            &browser_peer(),
-                            *legacy,
-                            request_id,
-                            expires_at,
-                            action,
-                        )
-                        .await?;
-                    return Ok(Some(Payload::BrowserResult {
-                        request_id: request_id.to_owned(),
-                        reply,
-                    }));
-                }
-                if let Payload::Approval {
-                    approval_id,
-                    allow: true,
-                } = payload.as_ref()
-                    && self.pending_handoff(target, approval_id)?
-                {
-                    self.engine
-                        .approve_remote_browser(&browser_peer(), *legacy, approval_id)?;
-                    return Ok(Some(state(
-                        target,
-                        request_id,
-                        json!({
-                            "kind":"approvalResolved","spriteId":sprite_id,"approvalId":approval_id,
-                        }),
-                    )));
                 }
                 let mut reply = self
                     .handle_target(target, sender, request_id, *payload, journal)
@@ -270,8 +230,6 @@ impl RelayHost {
                     details["tunnelEnabled"] = json!(
                         !self.engine.headless && scope.tunnel(&sprite_id, &host.id).is_some()
                     );
-                    details["browserEnabled"] =
-                        json!(!self.engine.headless && scope.permits_browser(&sprite_id, &host.id));
                 }
                 Ok(reply)
             }
@@ -282,7 +240,6 @@ impl RelayHost {
                         | Payload::RoutineThreads { .. }
                         | Payload::ProjectDiff { .. }
                         | Payload::Terminal { .. }
-                        | Payload::Browser { .. }
                         | Payload::OpenTunnel { .. }
                         | Payload::Secret { .. }
                 ) {
@@ -997,9 +954,9 @@ impl RelayHost {
         Ok(task)
     }
 
-    fn pending_handoff(&self, target: Target<'_>, approval_id: &str) -> Result<bool, String> {
+    fn approve(&self, target: Target<'_>, approval_id: &str, allow: bool) -> Result<(), String> {
         validate_id(approval_id)?;
-        let (task_id, handoff) = self
+        let task_id = self
             .engine
             .approvals
             .lock()
@@ -1007,19 +964,9 @@ impl RelayHost {
             .get(approval_id)
             .map(|(approval, _)| approval)
             .filter(|approval| target.contains(&approval.sprite_id))
-            .map(|approval| (approval.task_id.clone(), approval.tool == "browser_handoff"))
+            .map(|approval| approval.task_id.clone())
             .ok_or("That approval does not belong to this chat or is no longer pending.")?;
         self.selected_task(target, &task_id)?;
-        Ok(handoff)
-    }
-
-    fn approve(&self, target: Target<'_>, approval_id: &str, allow: bool) -> Result<(), String> {
-        let handoff = self.pending_handoff(target, approval_id)?;
-        // Older clients may display a generic Allow button. They cannot
-        // complete a takeover of the host's local browser on the user's behalf.
-        if allow && handoff {
-            return Err("Finish browser control on the Sprite’s desktop.".into());
-        }
         self.engine.resolve_approval(approval_id, allow)
     }
 }
@@ -1487,13 +1434,10 @@ mod tests {
             .lock()
             .unwrap()
             .insert(handoff.id.clone(), (handoff.clone(), decision));
-        assert!(
-            host.approve(a, &handoff.id, true)
-                .unwrap_err()
-                .contains("desktop")
-        );
-        host.approve(a, &handoff.id, false).unwrap();
-        assert!(!receive.await.unwrap());
+        assert!(host.approve(b, &handoff.id, true).is_err());
+        assert!(host.approve(team, &handoff.id, true).is_err());
+        host.approve(a, &handoff.id, true).unwrap();
+        assert!(receive.await.unwrap());
     }
 
     #[tokio::test]

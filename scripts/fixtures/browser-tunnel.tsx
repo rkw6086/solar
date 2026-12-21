@@ -36,13 +36,13 @@ async function check() {
   const choose = "Choose a browser and profile";
   const open = "Open browser";
   const close = async () => { click(stop); await until(() => !button(stop), "Tunnel did not disconnect"); };
-  let enabled = false, viewer = true, status: Record<string, unknown> = { active: false };
+  let enabled = false, status: Record<string, unknown> = { active: false };
   let browsers = [{ id: "zen", name: "Zen", isDefault: true }];
   let resume: (() => void) | undefined;
   let finishSetup: (() => void) | undefined;
   let cancelSetup: (() => void) | undefined;
   let stall = false;
-  let hold = false, failed = false, checks = 0, views = 0, stops = 0, history = 0;
+  let hold = false, failed = false, checks = 0, stops = 0, history = 0;
   const opened: Record<string, unknown>[] = [];
   const saved = new Map<string, string>();
   const named = new Map<string, string>();
@@ -58,9 +58,8 @@ async function check() {
         case "plugin:event|listen": return args.handler;
         case "relay_remote_history":
           history++;
-          return { conversationId: "chat", messages: [], tasks: [], approvals: [], browserEnabled: viewer,
+          return { conversationId: "chat", messages: [], tasks: [], approvals: [],
             terminalEnabled: true, tunnelEnabled: enabled };
-        case "open_viewer": views++; return;
         case "tunnel_browsers":
           checks++;
           if (hold) await new Promise<void>(resolve => { resume = resolve; });
@@ -112,16 +111,14 @@ async function check() {
   }
 
   await show();
-  expect(!button(oneClick) && !checks, "Browser viewer grant alone offered a tunnel");
-  click("Open Nova’s browser");
-  expect(views === 1 && !opened.length, "Existing viewer was replaced");
+  expect(!button(oneClick) && !checks && !opened.length, "A disabled tunnel was offered or opened");
   enabled = true;
   for (const mode of ["mobile", "container", "team", "offline"] as const) {
     await show(mode);
     expect(!button(oneClick) && !checks, "Tunnel exposed in " + mode);
   }
   await show();
-  expect(button("Open Nova’s browser") && !checks, "New access replaced viewer or scanned before user intent");
+  expect(button(oneClick) && !checks, "Tunnel was unavailable or scanned before user intent");
   const header = document.querySelector<HTMLElement>(".chat-header")!;
   expect(header.scrollWidth <= header.clientWidth, "Browser controls overflowed the chat");
   click(oneClick);
@@ -138,7 +135,6 @@ async function check() {
   expect(document.querySelector(".tunnel-status")?.textContent?.includes("Zen via Work Mac"), "No active session away from chat");
   click(stop);
   await until(() => !button(stop), "Stop did not update global status");
-  viewer = false;
   browsers = [{ id: "zen", name: "Zen", isDefault: false }];
   await show();
   expect(!button("Open Nova’s browser"), "Tunnel enabled viewer control");

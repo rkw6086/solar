@@ -64,12 +64,6 @@ internal class NoticeArgs {
     Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = NOTIFICATIONS)
 ])
 class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
-    private val browserPrompt = BrowserFieldPrompt(activity)
-    @Command
-    fun browserField(invoke: Invoke) = browserPrompt.show(invoke)
-
-    override fun onDestroy(activity: AppCompatActivity) = browserPrompt.dismiss()
-
     private val context = activity.applicationContext
     private val widgetTarget = AtomicReference(target(activity.intent))
     private var mainView: WebView? = null

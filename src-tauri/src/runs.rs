@@ -1967,7 +1967,7 @@ impl Engine {
                                 biased;
                                 _ = ctx.token.cancelled() => return Err("Cancelled".into()),
                                 _ = redirect => None,
-                                result = self.tools.reserve_browser(&ctx.task.sprite_id) => Some(result),
+                                result = self.reserve_browser_handoff(&ctx.task.sprite_id) => Some(result),
                             }
                         } else {
                             None
@@ -1981,11 +1981,25 @@ impl Engine {
                         {
                             true
                         } else {
-                            self.authorize(ctx, call, review).await?
+                            self.authorize(
+                                ctx,
+                                call,
+                                review,
+                                reservation
+                                    .as_ref()
+                                    .and_then(|r| r.as_ref().ok())
+                                    .map(solar_tools::BrowserReservation::expiration),
+                            )
+                            .await?
                         };
                         // Release the reservation on every decision, including a
-                        // denial or steer. A live user lease remains independent.
-                        let handoff_error = reservation.and_then(Result::err);
+                        // denial or steer.
+                        let handoff_error = reservation.and_then(|result| match result {
+                            Err(error) => Some(error),
+                            Ok(handoff) => handoff.is_expired().then(|| {
+                                "The Sprite’s Chrome window closed before handoff finished. Stop here and tell the user. Reopen it only when requested.".to_owned()
+                            }),
+                        });
                         if ctx.token.is_cancelled() {
                             return Err("Cancelled".into());
                         }
@@ -2107,7 +2121,9 @@ impl Engine {
                                 result
                             }
                         } else {
-                            Err("Permission denied for this tool or task scope".into())
+                            Err(handoff_error.unwrap_or_else(|| {
+                                "Permission denied for this tool or task scope".into()
+                            }))
                         };
                         scrub_tool_result(&vault_redactor, &mut result);
                         if let Some((changes, observation)) = changes
@@ -2938,13 +2954,8 @@ impl Engine {
         }
         if !self.headless {
             preamble.push_str(
-                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing. Report only the browser failure actually observed. Never infer a policy block from an unknown failure. If the user declines mixed content, stop. Never bypass browser protections.",
+                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Interactive tools open visible Chrome on the Sprite’s host, in the Sprite’s own profile. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait for the user to finish in Chrome on the host. A desktop network tunnel uses a separate browser and cannot complete a handoff. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing. Report only the browser failure actually observed. Never infer a policy block from an unknown failure. If the user declines mixed content, stop. Never bypass browser protections.",
             );
-            if cfg!(target_os = "macos") && !self.protected_tool_roots(ctx)?.is_empty() {
-                preamble.push_str("\nInteractive browsing uses a private WebKit session. HTTP(S) pages and browser_handoff work. Local files, uploads, downloads, popups and external app launches are blocked. Keep file protections in place. Never bypass them with another browser.");
-            }
-        }
-        if !self.headless {
             let (participants, projects) = self.skill_audience(ctx)?;
             let index = self.skill_index(&participants, &projects)?;
             if !index.is_empty() {
@@ -3012,6 +3023,7 @@ impl Engine {
         ctx: &mut RunContext,
         call: &ToolCall,
         review: Option<Value>,
+        expires: Option<CancellationToken>,
     ) -> Result<bool, String> {
         let participants = self.scope_orbits(ctx)?;
         let orbit = self.orbit(&ctx.task.sprite_id)?;
@@ -3076,10 +3088,14 @@ impl Engine {
             }),
         );
         drop(computer_gate);
+        // A closed browser can no longer use a handoff or mixed-content approval.
+        // Follow the regular cleanup path so paired clients lose the prompt too.
+        let expires = expires.unwrap_or_default();
         let allowed = tokio::select! {
             biased;
             _ = ctx.token.cancelled() => false,
             _ = &mut redirect => false,
+            _ = expires.cancelled() => false,
             response = rx => response.unwrap_or(false),
         };
         self.approvals
@@ -3173,7 +3189,11 @@ impl Engine {
                     name: "browser_mixed_content".into(),
                     arguments: json!({"url":review.origin, "failed":review.failed}),
                 };
-                let decision = self.authorize(ctx, &consent, None).await;
+                let expires = self
+                    .tools
+                    .browser_review_expiration(&ctx.task.sprite_id, &review)
+                    .await?;
+                let decision = self.authorize(ctx, &consent, None, Some(expires)).await;
                 let _gate = self.vault.tool_gate.read().await;
                 let scope = self.scope_orbits(ctx);
                 let allow =
@@ -3292,11 +3312,12 @@ impl Engine {
                     "Computer control is paused while Solar awaits a human approval".into(),
                 );
             }
-            // A manual takeover can also start without a tool approval.
-            // Serialize with its start so even a different Sprite cannot
-            // inspect the user's input or click through the handback UI.
+            // Handoff reservations and network tunnels start under the same
+            // gate, including those for another Sprite on this desktop.
             if self.private_browser_active().await {
-                return Err("Desktop tools are paused while you control a Sprite browser.".into());
+                return Err(
+                    "Desktop tools are paused during a Chrome handoff or browser tunnel.".into(),
+                );
             }
             Some(guard)
         } else {
@@ -4171,10 +4192,8 @@ mod tests {
         assert!(prompt.contains("web_fetch"));
         assert!(tools.iter().any(|tool| tool.name == "browser_open"));
         assert!(prompt.contains("browser_handoff"));
-        assert_eq!(
-            prompt.contains("private WebKit session"),
-            cfg!(target_os = "macos")
-        );
+        assert!(prompt.contains("visible Chrome"));
+        assert!(prompt.contains("Sprite’s own profile"));
     }
 
     #[tokio::test]
@@ -4200,10 +4219,16 @@ mod tests {
             (&call, json!({"reason":"Please sign in."})),
             (&mixed, json!({"url":"https://example.test","failed":true})),
         ] {
-            for answer in [Some(true), Some(false), None] {
+            for (answer, closed) in [
+                (Some(true), false),
+                (Some(false), false),
+                (None, false),
+                (None, true),
+            ] {
                 let mut ctx = activity_test_context(&engine);
                 let token = ctx.token.clone();
-                let decision = engine.authorize(&mut ctx, call, None);
+                let expires = CancellationToken::new();
+                let decision = engine.authorize(&mut ctx, call, None, Some(expires.clone()));
                 tokio::pin!(decision);
                 let approval = tokio::select! {
                     result = &mut decision => panic!("Handoff bypassed approval: {result:?}"),
@@ -4231,10 +4256,16 @@ mod tests {
                 }
                 if let Some(allow) = answer {
                     engine.resolve_approval(&approval.id, allow).unwrap();
+                } else if closed {
+                    expires.cancel();
                 } else {
                     token.cancel();
                 }
                 assert_eq!(decision.await.unwrap(), answer == Some(true));
+                if closed {
+                    assert!(!token.is_cancelled());
+                    assert!(engine.resolve_approval(&approval.id, true).is_err());
+                }
                 assert!(engine.approvals.lock().unwrap().is_empty());
             }
         }
@@ -4294,7 +4325,7 @@ mod tests {
         };
         let review = json!({"files":[{"source":"~/.zshrc","destination":"private/.zshrc","bytes":12,"replace":true,"dependency":false}]});
         let mut events = engine.subscribe();
-        let decision = engine.authorize(&mut ctx, &call, Some(review.clone()));
+        let decision = engine.authorize(&mut ctx, &call, Some(review.clone()), None);
         tokio::pin!(decision);
         tokio::select! {
             result = &mut decision => panic!("Import bypassed approval: {result:?}"),

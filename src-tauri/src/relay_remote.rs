@@ -192,7 +192,7 @@ impl RelayRemote {
         id: uuid::Uuid,
     ) -> Result<
         (
-            crate::relay_browser::Peer,
+            crate::tunnel::Peer,
             solar_relay_client::BrowserStream,
             Box<solar_relay_protocol::TunnelKeys>,
         ),
@@ -203,7 +203,7 @@ impl RelayRemote {
             return Err("Choose a shared desktop Sprite to use its network.".into());
         }
         let relay = &session.connection.relay;
-        let route = crate::relay_browser::Peer {
+        let route = crate::tunnel::Peer {
             relay: relay.audience.clone(),
             host: peer.id.clone(),
             device: relay.identity.public().id.clone(),
@@ -487,13 +487,12 @@ async fn sprite_call(
     request: Payload,
 ) -> Result<Payload, String> {
     session.target(&peer.id, sprite_id).await?;
-    let wait = if matches!(request, Payload::Browser { .. }) {
-        Duration::from_secs(45)
-    } else {
-        REQUEST_WAIT
-    };
     let reply = session
-        .call(peer, route(session, peer, sprite_id, request)?, wait)
+        .call(
+            peer,
+            route(session, peer, sprite_id, request)?,
+            REQUEST_WAIT,
+        )
         .await?;
     if let Payload::ChatResult {
         error: Some(error), ..
@@ -720,8 +719,6 @@ pub(crate) struct RemoteHistory {
     #[serde(default)]
     terminal_enabled: bool,
     #[serde(default)]
-    browser_enabled: bool,
-    #[serde(default)]
     tunnel_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<String>,
@@ -900,42 +897,6 @@ pub(crate) async fn relay_remote_action(
     Ok(())
 }
 
-/// Human input and preview pixels use private, transient, correlated envelopes.
-#[tauri::command]
-pub(crate) async fn relay_remote_browser(
-    window: WebviewWindow,
-    remote: State<'_, RelayRemote>,
-    host_id: String,
-    sprite_id: String,
-    action: solar_relay_protocol::BrowserAction,
-) -> Result<Value, String> {
-    #[cfg(feature = "desktop")]
-    let permit =
-        crate::desktop_viewer::Permit::remote_browser(&window, &host_id, &sprite_id, &action)?;
-    #[cfg(not(feature = "desktop"))]
-    require_main(&window)?;
-    let (session, peer) = remote.target(&host_id, &sprite_id).await?;
-    if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
-        return Err("Open a shared desktop Sprite to control its browser.".into());
-    }
-    #[cfg(feature = "desktop")]
-    let engine = window.state::<Arc<crate::engine::Engine>>();
-    #[cfg(feature = "desktop")]
-    let popup = crate::desktop_browser::RemotePopup::begin(&window, &engine, &action).await?;
-    let request = Payload::Browser {
-        expires_at: chrono::Utc::now().timestamp() + 30,
-        action,
-    };
-    match sprite_call(&session, &peer, &sprite_id, request).await? {
-        Payload::BrowserResult { reply, .. } => {
-            #[cfg(feature = "desktop")]
-            popup.complete(&reply.0, &permit)?;
-            Ok(reply.0)
-        }
-        _ => Err("The remote Sprite did not return a browser response.".into()),
-    }
-}
-
 /// This route is for an explicit user action in a direct desktop Sprite chat.
 /// It never submits keystrokes to chat, the agent tool dispatcher or model.
 #[tauri::command]
@@ -976,47 +937,24 @@ pub(crate) async fn relay_remote_approval(
     allow: bool,
 ) -> Result<(), String> {
     require_main(&window)?;
-    remote
-        .answer_approval(&host_id, &sprite_id, approval_id, allow)
-        .await
+    validate_id(&approval_id)?;
+    let reply = remote
+        .request(
+            &host_id,
+            &sprite_id,
+            Payload::Approval { approval_id, allow },
+        )
+        .await?;
+    state_details::<Value>(reply, "approvalResolved")?;
+    Ok(())
 }
 
+#[cfg(feature = "desktop")]
 impl RelayRemote {
-    pub(crate) async fn answer_approval(
-        &self,
-        host: &str,
-        sprite: &str,
-        approval_id: String,
-        allow: bool,
-    ) -> Result<(), String> {
-        validate_id(&approval_id)?;
-        let reply = self
-            .request(host, sprite, Payload::Approval { approval_id, allow })
-            .await?;
-        state_details::<Value>(reply, "approvalResolved")?;
-        Ok(())
-    }
-
-    #[cfg(feature = "desktop")]
-    pub(crate) async fn close_viewer(
-        &self,
-        host: &str,
-        sprite: &str,
-        kind: crate::desktop_viewer::Kind,
-        id: String,
-    ) {
-        use crate::desktop_viewer::Kind;
-        use solar_relay_protocol::{BrowserAction, TerminalAction};
-        let expires_at = chrono::Utc::now().timestamp() + 25;
-        let request = match kind {
-            Kind::Browser => Payload::Browser {
-                expires_at,
-                action: BrowserAction::Release { lease: id },
-            },
-            Kind::Terminal => Payload::Terminal {
-                expires_at,
-                action: TerminalAction::Close { session_id: id },
-            },
+    pub(crate) async fn close_terminal(&self, host: &str, sprite: &str, id: String) {
+        let request = Payload::Terminal {
+            expires_at: chrono::Utc::now().timestamp() + 25,
+            action: solar_relay_protocol::TerminalAction::Close { session_id: id },
         };
         let _ = self.request(host, sprite, request).await;
     }

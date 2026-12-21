@@ -340,7 +340,7 @@ export const tools = [
   {
     id: "browser",
     name: "Browser",
-    description: "Navigate and inspect a dedicated browser",
+    description: "Open and inspect pages in a separate Chrome window",
   },
   {
     id: "shell",

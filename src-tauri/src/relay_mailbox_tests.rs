@@ -140,10 +140,6 @@ pub(crate) async fn verify_pairing_mailboxes(
         assert!(owner.sprites().iter().any(|sprite| {
             sprite.host_id == viewer_id && sprite.sprite_id == "assistant" && sprite.online
         }));
-        if std::env::var_os("SOLAR_BROWSER_EXECUTABLE").is_some() {
-            stage.set("encrypted manual browser and lease revocation");
-            verify_remote_browser(&viewer, &owner_peer, expected_sprite, engine).await;
-        }
         if std::env::var_os("SOLAR_TEST_BROWSER_TUNNEL").is_some() {
             stage.set("encrypted browser tunnel and revocation");
             verify_browser_tunnel(&viewer, &owner_peer, expected_sprite, engine).await;
@@ -279,7 +275,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             id: "shared-approval".to_owned(),
             task_id: "shared-task".to_owned(),
             sprite_id: "assistant".to_owned(),
-            tool: "fixture".to_owned(),
+            tool: "browser_handoff".to_owned(),
             arguments: serde_json::json!({}),
         };
         viewer_engine
@@ -339,9 +335,21 @@ pub(crate) async fn verify_pairing_mailboxes(
         .expect("paired owner received a scoped approval alert even after local dismissal");
         assert!(owner.authorized_hosts().unwrap().contains(&viewer_id));
         received.lock().unwrap().clear();
-        stage.set("resolved approval notification");
-        viewer_engine.resolve_approval(&approval.id, false).unwrap();
-        assert!(!response.await.unwrap());
+        stage.set("confirm host sign-in from a paired device");
+        let reply = sprite_call(
+            &owner,
+            &viewer_peer,
+            &approval.sprite_id,
+            Payload::Approval {
+                approval_id: approval.id.clone(),
+                allow: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(reply, Payload::State { details, .. }
+            if details["kind"] == "approvalResolved" && details["approvalId"] == approval.id));
+        assert!(response.await.unwrap());
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if received.lock().unwrap().iter().any(|(host, items, ids)| {
@@ -496,7 +504,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             stage.get()
         )
     });
-    for (endpoint, expected) in [(&owner, vault_writes.get()), (&viewer, 0)] {
+    for (endpoint, expected) in [(&owner, vault_writes.get()), (&viewer, 1)] {
         let database =
             rusqlite::Connection::open(endpoint.connection.data.join("mailbox.sqlite3")).unwrap();
         let receipts: u32 = database
@@ -504,318 +512,10 @@ pub(crate) async fn verify_pairing_mailboxes(
             .unwrap();
         assert_eq!(
             receipts, expected,
-            "only vault mutations should have replay receipts, never OTP or inventory reads"
+            "only vault mutations and the handoff decision should have replay receipts"
         );
     }
     viewer_engine.shutdown_for_exit().await;
-}
-
-// Only run with the explicitly selected fixture browser. The receipt assertion
-// above covers all of these exchanges on the actual authenticated mailbox.
-async fn verify_remote_browser(
-    viewer: &Session,
-    host: &solar_relay_protocol::PublicDevice,
-    sprite: &str,
-    engine: &Arc<Engine>,
-) {
-    use crate::relay_sharing::set_browser_access;
-    use serde_json::json;
-    use solar_relay_protocol::BrowserAction;
-
-    let relay = &viewer.connection.relay.audience;
-    let permission =
-        |enabled| set_browser_access(engine, relay, true, &host.id, sprite, enabled).unwrap();
-    let send = |action| {
-        sprite_call(
-            viewer,
-            host,
-            sprite,
-            Payload::Browser {
-                action,
-                expires_at: chrono::Utc::now().timestamp() + 30,
-            },
-        )
-    };
-    let open = BrowserAction::Open { approval_id: None };
-    assert!(send(open.clone()).await.is_err());
-    permission(true);
-    let status = sprite_call(
-        viewer,
-        host,
-        sprite,
-        Payload::Status {
-            conversation_id: None,
-            before: None,
-            limit: Some(1),
-        },
-    )
-    .await
-    .unwrap();
-    let history = super::state_details::<super::RemoteHistory>(status, "status").unwrap();
-    assert!(history.browser_enabled && !history.terminal_enabled);
-    let Payload::BrowserResult { reply, .. } = send(open.clone()).await.unwrap() else {
-        panic!("no browser frame")
-    };
-    let lease = reply.0["lease"].as_str().unwrap().to_owned();
-    let document = reply.0["frame"]["documentId"].as_str().unwrap().to_owned();
-    assert!(
-        reply.0["frame"]["jpeg"]
-            .as_str()
-            .is_some_and(|jpeg| !jpeg.is_empty())
-    );
-    assert!(send(open.clone()).await.is_err());
-    let input = |sequence, document_id: String| BrowserAction::Input {
-        lease: lease.clone(),
-        sequence,
-        document_id,
-        event: json!({"kind":"newTab"}),
-    };
-    assert!(send(input(2, document.clone())).await.is_err());
-    let error = send(input(1, "outdated".into())).await.unwrap_err();
-    assert_eq!(
-        solar_tools::browser_failure_kind(&error),
-        Some("document_changed")
-    );
-    let new_tab = input(2, document);
-    send(new_tab.clone()).await.unwrap();
-    assert!(send(new_tab).await.is_err());
-    let frame = BrowserAction::Frame {
-        previous: None,
-        lease: lease.clone(),
-    };
-    let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
-        panic!("browser refresh failed")
-    };
-    assert_eq!(reply.0["tabs"].as_array().unwrap().len(), 2);
-    assert_eq!(reply.0["streamEnabled"], true);
-    assert_eq!(reply.0["resizable"], true);
-    let unchanged = send(BrowserAction::Frame {
-        lease: lease.clone(),
-        previous: Some(reply.0["frameId"].as_str().unwrap().to_owned()),
-    })
-    .await
-    .unwrap();
-    assert!(matches!(unchanged,Payload::BrowserResult{reply,..} if reply.0.is_null()));
-    let input = |sequence, event| BrowserAction::Input {
-        lease: lease.clone(),
-        sequence,
-        event,
-        document_id: reply.0["documentId"].as_str().unwrap().into(),
-    };
-    let refusal = send(input(
-        3,
-        json!({"kind":"navigate","url":"file:///private-fixture"}),
-    ))
-    .await
-    .unwrap_err();
-    assert_eq!(
-        solar_tools::browser_failure_kind(&refusal),
-        Some("invalid_url")
-    );
-    send(input(4, json!({"kind":"newProfile","name":"Review"})))
-        .await
-        .unwrap();
-    let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
-        panic!("browser profile unavailable")
-    };
-    assert_eq!(reply.0["profiles"].as_array().unwrap().len(), 2);
-    assert_eq!(reply.0["tabs"].as_array().unwrap().len(), 1);
-
-    // Exercise cursor feedback and the two clipboard directions without ever
-    // touching the test machine's actual clipboard or an external page.
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/", server.local_addr().unwrap());
-    let serving = tokio::spawn(async move {
-        while let Ok((mut socket, _)) = server.accept().await {
-            tokio::spawn(async move {
-                let mut data = [0u8; 2048];
-                let _ = socket.read(&mut data).await;
-                let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<input style='width:400px;height:100px;cursor:text' oninput='this.select()'>").await;
-            });
-        }
-    });
-    send(BrowserAction::Input {
-        sequence: 5,
-        lease: lease.clone(),
-        document_id: reply.0["documentId"].as_str().unwrap().to_owned(),
-        event: json!({"kind":"navigate","url":address}),
-    })
-    .await
-    .unwrap();
-    let Payload::BrowserResult { reply, .. } = send(frame.clone()).await.unwrap() else {
-        panic!("fixture page unavailable")
-    };
-    let input = |sequence, event| BrowserAction::Input {
-        lease: lease.clone(),
-        sequence,
-        event,
-        document_id: reply.0["documentId"].as_str().unwrap().to_owned(),
-    };
-    let Payload::BrowserResult { reply: cursor, .. } =
-        send(input(6, json!({"kind":"hover","x":40,"y":30})))
-            .await
-            .unwrap()
-    else {
-        panic!("no hover response")
-    };
-    assert!(cursor.0["cursor"] == "text");
-    send(input(7, json!({"kind":"click","x":40,"y":30})))
-        .await
-        .unwrap();
-    let items = json!([{"name":"","mime":"text/plain","data":"dGVzdA=="}]);
-    send(input(8, json!({"kind":"paste","items":items})))
-        .await
-        .unwrap();
-    let result = send(input(9, json!({"kind":"copy"}))).await.unwrap();
-    assert!(!format!("{result:?}").contains("dGVzdA=="));
-    assert!(matches!(result,Payload::BrowserResult{reply,..} if reply.0["items"]==items));
-    send(input(10, json!({"kind":"resize","width":412,"height":728})))
-        .await
-        .unwrap();
-    let Payload::BrowserResult { reply: resized, .. } = send(frame.clone()).await.unwrap() else {
-        panic!("missing phone-sized browser frame")
-    };
-    assert_eq!(resized.0["width"], 412);
-    assert_eq!(resized.0["height"], 728);
-    assert_eq!(resized.0["pageId"], reply.0["pageId"]);
-    assert_ne!(resized.0["documentId"], reply.0["documentId"]);
-    assert!(
-        send(input(11, json!({"kind":"click","x":40,"y":30})))
-            .await
-            .is_err()
-    );
-    let presenting =
-        resized.0["foreground"] == false && std::env::var_os("SOLAR_TEST_FOREGROUND").is_some();
-    if presenting {
-        send(BrowserAction::Input {
-            lease: lease.clone(),
-            document_id: resized.0["documentId"].as_str().unwrap().to_owned(),
-            sequence: 12,
-            event: json!({"kind":"setForeground","enabled":true}),
-        })
-        .await
-        .unwrap();
-        let Payload::BrowserResult { reply: visible, .. } = send(frame.clone()).await.unwrap()
-        else {
-            panic!("missing foreground browser frame")
-        };
-        assert_eq!(visible.0["foreground"], true);
-        assert_eq!(visible.0["width"], 412);
-    }
-    serving.abort();
-    send(BrowserAction::Release { lease }).await.unwrap();
-    assert!(send(frame).await.is_err());
-
-    // A handoff cannot be approved from a different peer, before release,
-    // or by a device that never took over the pending request.
-    let thread = engine.open_main_thread(sprite).unwrap();
-    let task = engine
-        .relay_thread_tasks(sprite, &thread.id)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let approval = Approval {
-        id: "browser-handoff".into(),
-        sprite_id: sprite.into(),
-        task_id: task.id,
-        arguments: json!({}),
-        tool: "browser_handoff".into(),
-    };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    engine
-        .approvals
-        .lock()
-        .unwrap()
-        .insert(approval.id.clone(), (approval.clone(), tx));
-    let peer = crate::relay_browser::Peer {
-        relay: relay.clone(),
-        host: host.id.clone(),
-        device: viewer.connection.relay.identity.public().id.clone(),
-        sprite: sprite.into(),
-    };
-    let other = crate::relay_browser::Peer {
-        device: "other".into(),
-        ..peer.clone()
-    };
-    let confirm = |device| engine.approve_remote_browser(device, true, &approval.id);
-    let Payload::BrowserResult { reply, .. } = send(BrowserAction::Open {
-        approval_id: Some(approval.id.clone()),
-    })
-    .await
-    .unwrap() else {
-        panic!("handoff unavailable")
-    };
-    let lease = reply.0["lease"].as_str().unwrap().to_owned();
-    if presenting && reply.0["frame"]["engine"] == "chrome" {
-        let frame = &reply.0["frame"];
-        assert_eq!(frame["paused"], true);
-        assert_eq!(frame["jpeg"], "");
-        let document = frame["documentId"].as_str().unwrap();
-        let action = |sequence, event| BrowserAction::Input {
-            lease: lease.clone(),
-            document_id: document.into(),
-            event,
-            sequence,
-        };
-        assert!(
-            send(action(1, json!({"kind":"click","x":40,"y":30})))
-                .await
-                .is_err()
-        );
-        send(action(2, json!({"kind":"setForeground","enabled":true})))
-            .await
-            .unwrap();
-        let Payload::BrowserResult { reply: resumed, .. } = send(BrowserAction::Frame {
-            lease: lease.clone(),
-            previous: None,
-        })
-        .await
-        .unwrap() else {
-            panic!("no frame after resuming");
-        };
-        assert_eq!(resumed.0["paused"], false);
-        assert_eq!(resumed.0["pageId"], frame["pageId"]);
-        assert_ne!(resumed.0["jpeg"], "");
-    }
-    let now = chrono::Utc::now().timestamp();
-    let release = BrowserAction::Release { lease };
-    assert!(
-        engine
-            .remote_browser_action(&other, true, "foreign", now + 10, release.clone())
-            .await
-            .is_err()
-    );
-    assert!(
-        engine
-            .remote_browser_action(&peer, true, "stale", now - 1, release.clone())
-            .await
-            .is_err()
-    );
-    assert!(confirm(&peer).is_err());
-    send(release).await.unwrap();
-    assert!(confirm(&other).is_err());
-    confirm(&peer).unwrap();
-    assert!(rx.await.unwrap());
-    assert!(confirm(&peer).is_err());
-
-    let Payload::BrowserResult { reply, .. } = send(open).await.unwrap() else {
-        panic!("second lease unavailable")
-    };
-    permission(false);
-    permission(true);
-    assert!(
-        send(BrowserAction::Frame {
-            previous: None,
-            lease: reply.0["lease"].as_str().unwrap().to_owned()
-        })
-        .await
-        .is_err()
-    );
-    permission(false);
 }
 
 async fn verify_browser_tunnel(

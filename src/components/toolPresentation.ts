@@ -202,7 +202,7 @@ function failureSummary(activity: ToolActivity): string | undefined {
     if (text.includes("other browser using this sprite")) return "Close the other browser using this Sprite’s profile and try again.";
     if (text.includes("browser exited during startup") || text.includes("did not open its local automation endpoint"))
       return "Check that Chrome is installed, up to date and allowed to run local browser automation.";
-    if (text.includes("user has control")) return "The browser is in manual control. Hand it back before trying again.";
+    if (text.includes("user has control")) return "Finish the step in Chrome, then choose Continue in the chat.";
     if (text.includes("no open web page")) return "Ask the Sprite to open the page before taking over.";
   }
   if (/timed? out|timeout/.test(text)) {
@@ -308,7 +308,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   }
   if (name === "browser_handoff") {
     return { ...base, category: "web", title: "Browser handoff",
-      summary: compact(args.reason, 300) || "Take over in the Sprite’s browser." };
+      summary: compact(args.reason, 300) || "This step needs your help in Chrome." };
   }
   if (name === "web_fetch" || name.startsWith("browser_")) {
     const source = sourceUrl(args.url) || sourceUrl(result.url);

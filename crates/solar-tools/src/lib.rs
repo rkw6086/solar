@@ -1,15 +1,12 @@
 //! Local capabilities owned by Solar's permission broker.
 //!
 //! Callers authorize every operation before dispatch. File operations use
-//! directory capabilities. Agent-owned shells, browsers, and stdio MCP servers
-//! use the workspace filesystem allowlist. HTTP MCP services and native desktop
+//! directory capabilities. Shell and stdio MCP sessions use the configured
+//! file scope. Browser automation targets only web documents in Sprite profiles. HTTP MCP services and native desktop
 //! automation are separate external authority boundaries.
 
 mod browser;
-pub use browser::{
-    BrowserFrame, BrowserInput, BrowserReservation, BrowserTakeover, ClipboardItem,
-    MixedContentReview, browser_failure, browser_failure_kind, clipboard_mime, validate_clipboard,
-};
+pub use browser::{BrowserReservation, MixedContentReview, browser_failure, browser_failure_kind};
 mod files;
 mod home_import;
 mod mcp;

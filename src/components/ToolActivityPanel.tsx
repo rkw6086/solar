@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { ArrowDown, Check, ChevronDown, CircleAlert, CircleStop, FileCode2, Files, Globe2, History, ListChecks, LoaderCircle, Network, Repeat2, Terminal, Users, Wrench, X } from "lucide-react";
+import { ArrowDown, Check, ChevronDown, CircleAlert, CircleStop, FileCode2, Files, Globe2, History, ListChecks, LoaderCircle, Network, Repeat2, ShieldCheck, Terminal, Users, Wrench, X } from "lucide-react";
 import type { ComponentType } from "react";
-import type { McpServer, Message, ToolFileDiff } from "../types";
+import type { Approval, McpServer, Message, ToolFileDiff } from "../types";
 import { diffCounts, diffLineKind, presentApproval, presentTool } from "./toolPresentation";
 import type { ToolCategory } from "./toolPresentation";
 import "./toolActivity.css";
@@ -84,7 +84,34 @@ export function ToolActivityPanel({ message, servers = [], expansion }: { messag
   </details>;
 }
 
-export function ToolApprovalDetails({ name, args, servers = [] }: { name: string; args: unknown; servers?: McpServer[] }) {
+export function ToolApprovalCard({ approval, name, servers, host = "this computer", disabled, onResolve }: {
+  approval: Approval;
+  name: string;
+  servers?: McpServer[];
+  host?: string;
+  disabled?: boolean;
+  onResolve: (allow: boolean) => void;
+}) {
+  const handoff = approval.tool === "browser_handoff";
+  return <div className="approval-card">
+    <div className="approval-title">
+      <ShieldCheck size={17} />
+      <strong>{name} {handoff ? "needs your help in Chrome" : "would like permission"}</strong>
+    </div>
+    <ToolApprovalDetails name={approval.tool} args={approval.arguments} servers={servers} />
+    {handoff && <p className="browser-instruction">Finish this step in the Sprite’s Chrome window on {host}, then choose Continue.</p>}
+    <div className="button-row">
+      <button type="button" className="button button-quiet" disabled={disabled} onClick={() => onResolve(false)}>
+        {handoff ? "Cancel" : "Decline"}
+      </button>
+      <button type="button" className="button button-primary" disabled={disabled} onClick={() => onResolve(true)}>
+        <Check size={14} /> {handoff || approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
+      </button>
+    </div>
+  </div>;
+}
+
+function ToolApprovalDetails({ name, args, servers = [] }: { name: string; args: unknown; servers?: McpServer[] }) {
   const view = presentApproval(name, args, servers);
   const importReview = name === "pull_from_user_home" && args && typeof args === "object" ? args as {
     links?: { source: string; destination: string; directory: boolean; writable?: boolean; replace?: boolean }[];

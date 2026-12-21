@@ -119,7 +119,7 @@ Rust panics use a separate priority delivery attempt capped at 700 milliseconds.
 
 ## Tools and permissions
 
-Solar advertises its built-in tools alongside those discovered from connected MCP servers. Built-in tools cover file listing, reading, writing and search, HTTP retrieval, a dedicated Chromium browser, shell commands, screen capture, macOS application inspection/control, projects, Sprite collaboration, conversation history, memory, and routines. Desktop Sprites use built-in background browsing with a separate Chrome or Chromium profile per Sprite. On macOS, Sprites with protected files use private WebKit sessions that support interactive pages and handoff while blocking file access. Install Chrome or Chromium on the host. No browser MCP server is required. Use the globe in a direct chat to [take over the live tab](docs/user-guide.md#background-browsing), select text and transfer supported clipboard items or files. A paired device needs browser permission from the host.
+Solar advertises its built-in tools alongside those discovered from connected MCP servers. Built-in tools cover file listing, reading, writing and search, HTTP retrieval, a dedicated Chromium browser, shell commands, screen capture, macOS application inspection/control, projects, Sprite collaboration, conversation history, memory, and routines. For interactive pages, desktop Sprites open a [visible Chrome or Chromium window](docs/user-guide.md#sprite-browsing) on the Sprite’s computer. Each Sprite has its own profile. The window closes after five idle minutes. Install Chrome or Chromium on the host. Solar can fetch static pages without opening Chrome.
 
 Solar's dedicated automation browser also avoids macOS Safe Storage prompts using Chromium's documented automation switch. Its profile remains private to the Sprite, and password/passkey saving is disabled. On macOS, cookie storage uses Chromium’s mock keychain and has no vault protection. On Linux the tab runs in a private context with in-memory cookies to avoid hidden keyring prompts. You may need to sign in again after closing a session. Your normal browser profile is not changed. HTTPS still validates certificates against the platform's trusted roots.
 
@@ -174,8 +174,7 @@ Solar stores its managed files in `~/.solar`:
     workspace/                # Agent-created working files
     skills/                   # Sprite-specific skill files
     memory/                   # Additional local memory files
-    browser/                  # Background browser profile
-    browser-foreground/       # Separate foreground Chrome profile, created on demand
+    browser/                  # Dedicated Chrome profile for this Sprite
     cache/                    # Tool caches (config/data/state/tmp are created as needed)
 ```
 
@@ -240,7 +239,7 @@ Source and downloads are available on [GitHub](https://github.com/rkw6086/solar)
 
 ## Architecture and license
 
-The [browser viewer](docs/user-guide.md#background-browsing) and terminal open in independent, resizable desktop windows. A paired desktop or phone can bring a browser window forward on the Sprite’s computer using **Show on host**. The host handles site traffic and people at that computer can see the window.
+The [desktop browser tunnel](docs/user-guide.md#browse-through-another-computers-network) opens your local browser using a shared Sprite’s network. Your sign-ins stay in that local profile. The host can stay locked while Solar runs and the network remains available.
 
 Mac and Linux desktop Sprites offer an [interactive terminal](docs/user-guide.md#open-a-terminal) in direct chats. You can also enable it for paired phones and desktops separately for each Sprite and Relay.
 

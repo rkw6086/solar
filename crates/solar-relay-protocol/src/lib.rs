@@ -29,10 +29,10 @@ pub use pairing::{
     valid_pairing_id,
 };
 pub use payload::{
-    Attachment, BrowserAction, BrowserReply, ContainerBusyMode, ContainerSettings,
-    ContainerSettingsUpdate, DISCOVERY_TTL_SECS, HostedSprite, HostedTeam, Payload, RelayAttention,
-    ResourceKind, SecretAction, SecretChange, SecretCode, SecretContent, SecretKind, TaskAction,
-    TerminalAction, TerminalDirectory, TunnelKeys,
+    Attachment, ContainerBusyMode, ContainerSettings, ContainerSettingsUpdate, DISCOVERY_TTL_SECS,
+    HostedSprite, HostedTeam, Payload, RelayAttention, ResourceKind, SecretAction, SecretChange,
+    SecretCode, SecretContent, SecretKind, TaskAction, TerminalAction, TerminalDirectory,
+    TunnelKeys,
 };
 
 mod pairing;
