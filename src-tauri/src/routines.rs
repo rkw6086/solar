@@ -870,6 +870,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
+        let before = engine.store.list::<Conversation>("conversations").unwrap();
+        assert!(matches!(before.as_slice(), [main] if main.main_thread));
         let saved = engine.save_routine(routine("routine")).unwrap();
         assert!(
             engine
@@ -878,12 +880,12 @@ mod tests {
                 .contains("runtime")
         );
         assert!(engine.store.list::<Task>("tasks").unwrap().is_empty());
-        assert!(
-            engine
-                .store
-                .list::<Conversation>("conversations")
-                .unwrap()
-                .is_empty()
+        // Creating the Sprite already created its main thread. A failed launch
+        // must leave that thread unchanged and create no routine conversation.
+        assert_eq!(
+            serde_json::to_value(engine.store.list::<Conversation>("conversations").unwrap())
+                .unwrap(),
+            serde_json::to_value(before).unwrap()
         );
         assert_eq!(
             engine

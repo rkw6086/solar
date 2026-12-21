@@ -74,6 +74,7 @@ fn write_launcher(path: &std::path::Path, command: &str) -> Result<(), String> {
     result
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn open(engine: &Engine, sprite_id: &str) -> Result<(), String> {
     let (setup, launcher) = prepare(engine, sprite_id)?;
     write_launcher(&launcher, &setup.command)?;
