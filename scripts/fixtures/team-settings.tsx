@@ -161,7 +161,7 @@ async function check() {
   const hosts = () => tunnel().querySelector<HTMLTextAreaElement>("textarea")!;
   const scope = () => tunnel().querySelectorAll<HTMLInputElement>("input[type=radio]");
   expect(scope()[0].checked && button("Allow browser tunnel")?.disabled && tunnel().textContent?.includes("computer awake")
-    && tunnel().textContent?.includes("trusted desktops"),
+    && tunnel().textContent?.includes("trusted desktops and Android devices"),
     "Tunnel did not default to explicit hosts or lacked a warning");
   setField(hosts(), "https://code.example/path");
   expect(button("Allow browser tunnel")?.disabled, "Tunnel allowed a full URL");
