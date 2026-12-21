@@ -326,6 +326,13 @@ Use trusted desktops. Solar leaves system network settings unchanged. Other soft
 
 The tunnel supports HTTP on ports 80 and 8080 and HTTPS on 443 and 8443, including WebSockets. Host rules apply to connection destinations. Solar does not decrypt HTTPS or filter individual pages within a site. Loopback, link-local and known cloud metadata addresses are excluded. Browser features that need direct UDP, such as some video calls, may be unavailable. If a site loads only partly, check its required domains and ports. If the tunnel cannot start, check the Relay version and WebSocket forwarding, then close any old work profile before retrying.
 
+**Troubleshooting sign-in**
+
+- If Solar reports a missing browser connection endpoint (404), check that the [Relay supports the browser tunnel](relay.md#browser-tunnel) and forwards WebSocket connections to `/v1/browser-stream`. Chat can keep working on an older Relay.
+- If sign-in works while the host is unlocked, try **Browser** with the host awake and locked. Complete verification in the local browser and check that it returns to your app. The session stays in that browser profile. A Sprite using the globe viewer won’t inherit the login.
+- To diagnose the globe viewer, try a harmless page with a popup or redirect while the host is unlocked, first in the viewer and then with **Show on host**. Repeat in the viewer after locking the host. A popup or redirect timeout means the new page didn’t arrive. A preview timeout means Solar couldn’t get an image. Check the current tab before submitting anything again. Waiting for you on an already loaded verification page won’t trigger a navigation timeout.
+- If your organization requires a managed device, client certificate or local verification app, use its approved sign-in method. The tunnel supplies network access only.
+
 #### Show a window on the host
 
 If a sign-in page asks you to refresh or requires an active tab, select **Show on host** (**Show window** for a local Sprite), then confirm **Show browser**. Anyone at the host computer can see and interact with the window. Use it only when the host desktop is private. The site still uses the host’s network, DNS and VPN. The viewer shows the selected page. System dialogs and other desktop windows stay on the host.

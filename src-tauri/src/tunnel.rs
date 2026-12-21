@@ -29,6 +29,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(crate) const UNAVAILABLE: &str = "Couldn’t connect to this Sprite’s network. Check access on the host and update both desktops and the Relay. The Relay must support WebSockets.";
+pub(crate) const MISSING_ROUTE: &str = "The Relay couldn’t find its browser connection endpoint (404). Update Solar Relay and check WebSocket forwarding for /v1/browser-stream.";
+
+pub(crate) fn stream_error(error: anyhow::Error) -> &'static str {
+    match error.downcast_ref::<solar_relay_client::RelayStatus>() {
+        Some(status) if status.0.as_u16() == 404 => MISSING_ROUTE,
+        _ => UNAVAILABLE,
+    }
+}
+
 const STOPPED: &str = "The browser connection ended. Check the host and Relay, then reconnect.";
 const START_FAILED: &str = "The browser didn’t confirm its proxy settings. Close the work profile and try another supported browser.";
 
@@ -187,7 +196,7 @@ impl Engine {
             biased;
             _=cancel.cancelled()=>return Err(UNAVAILABLE.into()),
             ready=timeout(Duration::from_secs(8),relay.connect_browser_stream(&peer.device,&session_id))=>
-                ready.map_err(|_|UNAVAILABLE)?.map_err(|_|UNAVAILABLE)?,
+                ready.map_err(|_|UNAVAILABLE)?.map_err(stream_error)?,
         };
         let mut link = Link::new(socket, session, &keys, true);
         tokio::spawn(async move {
@@ -513,6 +522,24 @@ pub(crate) async fn verify_paired_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_stream_route_is_distinct_from_peer_and_transport_errors() {
+        use reqwest::StatusCode;
+        use solar_relay_client::RelayStatus;
+        assert_eq!(
+            stream_error(RelayStatus(StatusCode::NOT_FOUND).into()),
+            MISSING_ROUTE
+        );
+        assert_eq!(
+            stream_error(RelayStatus(StatusCode::FORBIDDEN).into()),
+            UNAVAILABLE
+        );
+        assert_eq!(
+            stream_error(anyhow::anyhow!("404 from another service")),
+            UNAVAILABLE
+        );
+    }
 
     #[test]
     fn browser_choices_are_scoped_to_a_host_sprite_and_browser() {

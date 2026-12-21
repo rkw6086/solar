@@ -98,6 +98,50 @@ function pageChanged(error: unknown) {
     || message === browserFailureMessage("Browser [document_changed]"));
 }
 
+// Bound outstanding operations only. An unchanged page (including a sign-in
+// waiting for MFA) is a healthy response. The host normally reports its own
+// more specific failure first, including the 45 second Relay reply deadline.
+type ViewerStep = "open" | "frame" | "draw" | "input" | "navigate" | "release";
+const viewerTimeouts = {
+  open: "The browser didn’t open in time. Check the Sprite’s desktop and try again.",
+  frame: "The host didn’t return a browser preview in time. Check the connection and reopen the viewer.",
+  draw: "Solar couldn’t display the preview image in time. Reopen the viewer.",
+  input: "The browser didn’t confirm your action in time. Check the page before repeating it.",
+  navigate: "The browser didn’t confirm the page change in time. Check the current tab before trying again.",
+  release: "Solar couldn’t confirm the handoff in time. Check the Sprite before continuing.",
+};
+class ViewerTimeout extends Error {
+  constructor(step: ViewerStep) { super(viewerTimeouts[step]); }
+}
+
+async function viewerReply<T>(step: ViewerStep, request: Promise<T>, remote: boolean, late?: (value: T) => void): Promise<T> {
+  const budget = step === "draw" ? 5000 : remote ? 50000 : step === "frame" ? 12000 : 35000;
+  let expired = false;
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      request.then(value => {
+        if (expired) late?.(value);
+        return value;
+      }),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => {
+          expired = true;
+          reject(new ViewerTimeout(step));
+        }, budget);
+      }),
+    ]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : error;
+    if (remote && message === "The remote Sprite did not respond. Refresh its history before retrying a message or action.") {
+      throw new ViewerTimeout(step);
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 function webAddress(raw: string) {
   const address = raw.trim();
   if (!address || /[\\\u0000-\u001f\u007f]/.test(address)) return;
@@ -146,6 +190,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   let navigating = false;
   let inputRevision = 0;
   let frameChanges = 0;
+  let recoveringNavigation = false;
   let displayedUrl: string | undefined;
   let displayedPage: string | undefined;
   let pageKey = "";
@@ -211,6 +256,11 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     show();
   }
 
+  function releaseLease(token: string) {
+    return viewerReply("release", hostId ? remote<void>({ kind: "release", lease: token })
+      : api<void>("browser_release", { spriteId, lease: token }), !!hostId);
+  }
+
   // On Done, drain submitted actions before releasing. Dismissal and unmount
   // abandon unsent input and still release a lease that arrives late.
   function close(done = false) {
@@ -222,10 +272,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     window.removeEventListener("pagehide", onPageHide);
     canvas.removeEventListener("wheel", onWheel);
     release ??= sequence.then(async () => {
-      if (lease) {
-        if (hostId) await remote({ kind: "release", lease });
-        else await api("browser_release", { spriteId, lease });
-      }
+      if (lease) await releaseLease(lease);
       return !failed && !discard && !!lease;
     });
     return release;
@@ -237,7 +284,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
       if (discard) return;
       failed = true;
       clear();
-      fail(browserFailureMessage(error) ?? (lease
+      fail(error instanceof ViewerTimeout ? error.message : browserFailureMessage(error) ?? (lease
         ? "Browser control stopped. Check the current page before repeating an action."
         : "Couldn’t open the browser. Check your connection and the Sprite’s browser access."));
       void close().catch(() => {});
@@ -254,7 +301,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
         || frame.width <= 0 || frame.height <= 0 || frame.width > 4096 || frame.height > 4096) throw new Error();
       image = new Image();
       image.src = "data:image/jpeg;base64," + frame.jpeg;
-      await image.decode();
+      await viewerReply("draw", image.decode(), false);
       if (stopping || document.hidden || version !== visibility) return;
     }
     const page = pageInfo(frame);
@@ -292,11 +339,25 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     const options = previous ? { lease, previous } : { lease };
     let frame: Frame | null;
     try {
-      frame = hostId ? await remote<Frame | null>({ kind: "frame", ...options })
-        : await api<Frame | null>("browser_frame", { spriteId, ...options });
+      frame = await viewerReply("frame", hostId ? remote<Frame | null>({ kind: "frame", ...options })
+        : api<Frame | null>("browser_frame", { spriteId, ...options }), !!hostId);
     } catch (error) {
       if (stopping || document.hidden || version !== visibility) return;
-      if (!pageChanged(error) || ++frameChanges > 8) throw error;
+      if (!pageChanged(error)) {
+        // A stalled navigation is reported once by the host. Keep the tabs
+        // available if a fresh read succeeds, without repeating any input.
+        const raw = error instanceof Error ? error.message : error;
+        const warning = browserFailureMessage(error);
+        if (recoveringNavigation || !warning || typeof raw !== "string"
+          || !/^Browser \[(popup_timeout|redirect_timeout|navigation_timeout)\]/.test(raw)) throw error;
+        recoveringNavigation = true;
+        inputRevision++;
+        clear();
+        warn(warning);
+        delay = activeDelay;
+        return;
+      }
+      if (++frameChanges > 8) throw new Error("Browser [redirect_timeout]");
       // The host saw a redirect mid-capture. Drop the pixels and any input
       // aimed at them. Only the normal read-only frame loop may retry.
       inputRevision++;
@@ -306,6 +367,7 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
     }
     if (stopping || document.hidden || version !== visibility) return;
     frameChanges = 0;
+    recoveringNavigation = false;
     if (frame === null && previous) {
       // The entire frame (including its navigation controls) is unchanged.
       delay = Math.min(idleDelay, Math.ceil(delay * 1.7));
@@ -389,9 +451,10 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
         if (event.kind !== "text" && (target !== documentId || width !== canvas.width || height !== canvas.height)) return;
         if (event.kind === "hover" && hover !== hoverVersion) return;
         try {
-          if (hostId) {
-            result = await remote<InputResult>({ kind: "input", lease, documentId, event, sequence: inputSequence++ });
-          } else result = await api<InputResult>("browser_input", { spriteId, lease, documentId, event });
+          const action = hostId
+            ? remote<InputResult>({ kind: "input", lease, documentId, event, sequence: inputSequence++ })
+            : api<InputResult>("browser_input", { spriteId, lease, documentId, event });
+          result = await viewerReply(navigation ? "navigate" : "input", action, !!hostId);
           result ??= null;
         } catch (error) {
           if (!stopping && pageChanged(error)) {
@@ -441,8 +504,11 @@ function controlBrowser(spriteId: string, canvas: HTMLCanvasElement,
   enqueue(async () => {
     const version = visibility;
     type Taken = { lease: string; frame: Frame };
-    const taken = hostId ? await remote<Taken>({ kind: "open", ...(approvalId && { approvalId }) })
-      : await api<Taken>("browser_take_over", { spriteId });
+    const opening = hostId ? remote<Taken>({ kind: "open", ...(approvalId && { approvalId }) })
+      : api<Taken>("browser_take_over", { spriteId });
+    const taken = await viewerReply("open", opening, !!hostId, late => {
+      if (late?.lease) void releaseLease(late.lease).catch(() => {});
+    });
     if (!taken.lease) throw new Error();
     lease = taken.lease;
     await draw(taken.frame, version);
@@ -1051,7 +1117,7 @@ export function BrowserTakeover({ spriteId, name, onClose, onDone, hostId, hostN
         if (!standalone) onDone?.();
       }
     } catch (error) {
-      setFailure(browserFailureMessage(error) ??
+      setFailure(error instanceof ViewerTimeout ? error.message : browserFailureMessage(error) ??
         "Solar could not confirm the browser was released. Close this view and check the page before continuing.");
     } finally {
       closing.current = false;

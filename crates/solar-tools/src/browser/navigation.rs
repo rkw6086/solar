@@ -4,17 +4,36 @@ use super::{BrowserSession, failure, takeover::BrowserInput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 mod popups;
 
 const MAX_TABS: usize = 12;
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub(super) struct ChromeTabs {
     profiles: Vec<ChromeProfile>,
     active: usize,
     workspace: std::path::PathBuf,
+    page: Option<ActivePage>,
+    opening: Option<OpeningPopup>,
+}
+
+// Chrome keeps serving screenshots of the last committed page while a form
+// submission or redirect is waiting for response headers. Track only CDP
+// identities and elapsed time, never URLs, request bodies or page text.
+struct ActivePage {
+    session: String,
+    frame: String,
+    navigating: Option<Instant>,
+}
+
+struct OpeningPopup {
+    target: String,
+    // None once reported. A late response can still open the real tab.
+    deadline: Option<Instant>,
 }
 
 struct ChromeProfile {
@@ -26,6 +45,82 @@ struct ChromeProfile {
 }
 
 impl ChromeTabs {
+    pub(super) fn note_main_frame(&mut self, session: &str, frame: &str) {
+        if !self
+            .page
+            .as_ref()
+            .is_some_and(|page| page.session == session && page.frame == frame)
+        {
+            self.page = Some(ActivePage {
+                session: session.into(),
+                frame: frame.into(),
+                navigating: None,
+            });
+        }
+    }
+
+    pub(super) fn observe_navigation(&mut self, event: &Value, session: &str) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if page.session != session || event["sessionId"] != session {
+            return;
+        }
+        let params = &event["params"];
+        let method = event["method"].as_str();
+        if method == Some("Page.frameNavigated") {
+            // Stop at commit. Waiting for all subresources would time out
+            // streaming pages and forms legitimately waiting for the user.
+            if params["frame"]["parentId"].is_null() {
+                page.navigating = None;
+            }
+        } else if params["frameId"] == page.frame {
+            match method {
+                Some("Page.frameStartedNavigating")
+                    if !matches!(
+                        params["navigationType"].as_str(),
+                        Some("sameDocument" | "historySameDocument")
+                    ) =>
+                {
+                    page.navigating.get_or_insert_with(Instant::now);
+                }
+                Some(
+                    "Page.frameStoppedLoading"
+                    | "Page.navigatedWithinDocument"
+                    | "Page.frameDetached",
+                ) => page.navigating = None,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn timeout_phase(&self, session: &str, fallback: &'static str) -> &'static str {
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|page| page.session == session && page.navigating.is_some())
+        {
+            "redirect_timeout"
+        } else if self.opening.as_ref().is_some_and(|p| p.deadline.is_some()) {
+            "popup_timeout"
+        } else {
+            fallback
+        }
+    }
+
+    pub(super) fn check_navigation(&mut self) -> Result<(), String> {
+        if let Some(page) = &mut self.page
+            && page
+                .navigating
+                .is_some_and(|start| start.elapsed() >= COMMIT_TIMEOUT)
+        {
+            // Do not repeat a form submission or prevent reopening the tab.
+            page.navigating = None;
+            return Err(failure("redirect_timeout"));
+        }
+        Ok(())
+    }
+
     pub(super) fn initialize(&mut self, context: Value, workspace: &std::path::Path) {
         self.workspace = workspace.into();
         self.profiles.push(ChromeProfile {
@@ -570,5 +665,48 @@ impl BrowserSession {
             _ => return Err(failure("invalid_request")),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn navigation_deadline_ignores_idle_forms_other_frames_and_cancelled_loads() {
+        let mut tabs = ChromeTabs::default();
+        tabs.note_main_frame("viewer", "root");
+        let start = |session, frame, kind| {
+            json!({
+                "sessionId":session, "method":"Page.frameStartedNavigating",
+                "params":{"frameId":frame, "navigationType":kind}
+            })
+        };
+        for event in [
+            start("other", "root", "differentDocument"),
+            start("viewer", "ad", "differentDocument"),
+            start("viewer", "root", "sameDocument"),
+        ] {
+            tabs.observe_navigation(&event, "viewer");
+        }
+        tokio::time::advance(COMMIT_TIMEOUT).await;
+        tabs.check_navigation().unwrap();
+
+        let begin = start("viewer", "root", "differentDocument");
+        for done in [
+            json!({"sessionId":"viewer","method":"Page.frameNavigated","params":{"frame":{"id":"root"}}}),
+            json!({"sessionId":"viewer","method":"Page.frameStoppedLoading","params":{"frameId":"root"}}),
+        ] {
+            tabs.observe_navigation(&begin, "viewer");
+            tabs.observe_navigation(&done, "viewer");
+            tokio::time::advance(COMMIT_TIMEOUT).await;
+            tabs.check_navigation().unwrap();
+        }
+        tabs.observe_navigation(&begin, "viewer");
+        tokio::time::advance(COMMIT_TIMEOUT).await;
+        tabs.observe_navigation(&begin, "viewer");
+        tabs.note_main_frame("viewer", "root");
+        assert_eq!(tabs.check_navigation(), Err(failure("redirect_timeout")));
+        tabs.check_navigation().unwrap();
     }
 }

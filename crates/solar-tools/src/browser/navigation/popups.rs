@@ -1,6 +1,9 @@
 //! CDP owns opener relationships. Attaching to the actual child keeps POST
 //! bodies, window.opener, postMessage, temporary URLs and script close intact.
-use super::{BrowserSession, ChromeProfile, MAX_TABS, Value, failure, json};
+use super::{
+    BrowserSession, COMMIT_TIMEOUT, ChromeProfile, ChromeTabs, Instant, MAX_TABS, OpeningPopup,
+    Value, failure, json,
+};
 
 fn web_title(target: &Value) -> Option<String> {
     let url = target["url"].as_str()?;
@@ -70,6 +73,45 @@ impl ChromeProfile {
                     .position(|tab| Some(&tab.target) == opener.as_ref())
             })
             .unwrap_or_else(|| self.selected.min(self.tabs.len().saturating_sub(1)));
+    }
+}
+
+impl ChromeTabs {
+    // Before its first response a popup can have an empty CDP URL. It isn't
+    // safe to adopt it as a web tab yet. Don't keep returning the opener's
+    // unchanged pixels forever if the destination never sends headers.
+    fn watch_popup(&mut self, targets: &[Value]) -> Result<(), String> {
+        let profile = self.current();
+        let selected = &profile.tabs[profile.selected].target;
+        let pending = targets.iter().filter_map(|target| {
+            let (id, opener) = profile.owned_child(target, targets)?;
+            (opener == selected && target["attached"] != true && target["url"] == "").then_some(id)
+        });
+        // Preserve the original deadline if Chrome reorders targets.
+        let Some(id) =
+            pending.min_by_key(|id| self.opening.as_ref().is_none_or(|old| old.target != *id))
+        else {
+            self.opening = None;
+            return Ok(());
+        };
+        match &mut self.opening {
+            Some(popup) if popup.target == id => {
+                if popup
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    popup.deadline = None;
+                    return Err(failure("popup_timeout"));
+                }
+            }
+            _ => {
+                self.opening = Some(OpeningPopup {
+                    target: id.into(),
+                    deadline: Some(Instant::now() + COMMIT_TIMEOUT),
+                })
+            }
+        }
+        Ok(())
     }
 }
 
@@ -145,8 +187,10 @@ impl BrowserSession {
                 .await?;
         }
         if !discover {
+            self.chrome_tabs.opening = None;
             return Ok(());
         }
+        self.chrome_tabs.watch_popup(targets)?;
         for target in targets {
             let profile = self.chrome_tabs.current();
             let Some((id, opener, title)) = profile.popup(target, targets) else {
@@ -250,5 +294,40 @@ mod tests {
         assert_eq!(profile.tabs[profile.selected].target, "owner");
         profile.refresh(&targets[1..2]);
         assert_eq!(profile.tabs[profile.selected].target, "other");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_uncommitted_popup_from_the_selected_page_can_expire() {
+        let mut tabs = ChromeTabs {
+            profiles: vec![profile()],
+            ..Default::default()
+        };
+        let mut targets = [
+            json!({"targetId":"owner","browserContextId":"private"}),
+            json!({"targetId":"other","browserContextId":"private"}),
+            json!({"targetId":"popup","type":"page","browserContextId":"private",
+                   "openerId":"owner","url":""}),
+        ];
+        tabs.watch_popup(&targets).unwrap();
+        tokio::time::advance(COMMIT_TIMEOUT).await;
+        targets[2]["url"] = json!("about:blank");
+        tabs.watch_popup(&targets).unwrap();
+        assert!(tabs.opening.is_none());
+
+        targets[2]["url"] = json!("");
+        tabs.watch_popup(&targets).unwrap();
+        tabs.current_mut().selected = 1;
+        tokio::time::advance(COMMIT_TIMEOUT).await;
+        tabs.watch_popup(&targets).unwrap();
+        assert!(tabs.opening.is_none());
+        tabs.current_mut().selected = 0;
+        tabs.watch_popup(&targets).unwrap();
+        tokio::time::advance(COMMIT_TIMEOUT).await;
+        assert_eq!(tabs.watch_popup(&targets), Err(failure("popup_timeout")));
+        tabs.watch_popup(&targets).unwrap();
+        tokio::time::advance(COMMIT_TIMEOUT).await;
+        tabs.watch_popup(&targets).unwrap();
+        tabs.watch_popup(&targets[..2]).unwrap();
+        assert!(tabs.opening.is_none());
     }
 }

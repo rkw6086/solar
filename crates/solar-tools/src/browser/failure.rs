@@ -23,6 +23,19 @@ pub fn browser_failure_kind(error: &str) -> Option<&'static str> {
     (text == message).then_some(category)
 }
 
+pub(super) fn command_timeout(method: &str) -> String {
+    failure(match method {
+        "Page.navigate"
+        | "Page.navigateToHistoryEntry"
+        | "Page.reload"
+        | "Solar.back"
+        | "Solar.forward"
+        | "Solar.reload" => "navigation_timeout",
+        "Page.captureScreenshot" => "snapshot_timeout",
+        _ => "renderer_timeout",
+    })
+}
+
 pub(super) fn navigation_failure(reason: &str) -> String {
     failure(match reason {
         "net::ERR_NAME_NOT_RESOLVED" | "net::ERR_NAME_RESOLUTION_FAILED" => "navigation_dns",
@@ -44,6 +57,18 @@ pub(super) fn navigation_failure(reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timeouts_name_the_phase_without_reflecting_browser_data() {
+        for (method, code) in [
+            ("Page.navigate", "navigation_timeout"),
+            ("Solar.reload", "navigation_timeout"),
+            ("Page.captureScreenshot", "snapshot_timeout"),
+            ("Runtime.evaluate", "renderer_timeout"),
+            ("private input", "renderer_timeout"),
+        ] {
+            assert_eq!(browser_failure_kind(&command_timeout(method)), Some(code));
+        }
+    }
     #[test]
     fn browser_errors_only_relay_known_reasons() {
         for &code in MESSAGES.keys() {

@@ -7,6 +7,10 @@ private let defaultViewport = NSSize(width: 1280, height: 800)
 // and script exceptions may contain URLs, credentials, or typed input.
 private enum Failure: String, Error {
     case timeout = "navigation_timeout"
+    case redirectTimeout = "redirect_timeout"
+    case popupTimeout = "popup_timeout"
+    case rendererTimeout = "renderer_timeout"
+    case snapshotTimeout = "snapshot_timeout"
     case dns = "navigation_dns"
     case connection = "navigation_connection"
     case offline = "navigation_offline"
@@ -62,6 +66,31 @@ private enum Failure: String, Error {
         case .cannotDecodeContentData, .cannotDecodeRawData, .cannotParseResponse: return .unsupported
         default: return fallback
         }
+    }
+}
+
+/// A dropped WebKit completion must not block all later commands on the
+/// helper's serial pipe. Both the timer and completion run on the main actor.
+/// A late result is discarded. In particular, never replay user input.
+@MainActor
+private final class WebReply<Value> {
+    private var pending: CheckedContinuation<Value, Error>?
+    private var timer: Task<Void, Never>?
+
+    init(_ pending: CheckedContinuation<Value, Error>, after duration: Duration, failure: Failure) {
+        self.pending = pending
+        timer = Task { @MainActor in
+            do { try await Task.sleep(for: duration) } catch { return }
+            self.finish(.failure(failure))
+        }
+    }
+
+    func finish(_ result: Result<Value, Error>) {
+        guard let waiting = pending else { return }
+        pending = nil
+        timer?.cancel()
+        timer = nil
+        waiting.resume(with: result)
     }
 }
 
@@ -319,7 +348,9 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
     private var world: WKContentWorld { Self.isolatedWorld }
     private var document: (url: URL, id: String, navigation: WKNavigation)?
     private var documentFailure = Failure.noDocument
-    private var pending: (navigation: WKNavigation, completion: CheckedContinuation<Void, Error>)?
+    private var loading: (navigation: WKNavigation, redirected: Bool, timer: Task<Void, Error>,
+                          completion: CheckedContinuation<Void, Error>?)?
+    private var loadNotice: Failure?
 
     var canGoBack: Bool { view.canGoBack }
     var canGoForward: Bool { view.canGoForward }
@@ -342,7 +373,7 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         profile = nil
         view.navigationDelegate = nil
         view.uiDelegate = nil
-        failPending(.changed)
+        finishLoading(.changed)
         view.stopLoading()
         window.delegate = nil
         window.contentView = nil
@@ -491,9 +522,24 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let frame = action.targetFrame else { return permitsPopup(action) ? .allow : .cancel }
+        guard let frame = action.targetFrame else {
+            if permitsPopup(action) { return .allow }
+            if action.sourceFrame.isMainFrame, document != nil,
+               action.request.url?.absoluteString != "about:blank" {
+                loadNotice = action.shouldPerformDownload ? .download : restriction(action.request.url)
+            }
+            return .cancel
+        }
         if let failure = restriction(action.request.url) ?? (action.shouldPerformDownload ? Failure.download : nil) {
-            if frame.isMainFrame { failPending(failure) }
+            if frame.isMainFrame && action.request.url?.absoluteString != "about:blank" {
+                // An external-app link can be refused before a provisional
+                // navigation exists. Never report a blank popup reservation.
+                if loading == nil {
+                    loadNotice = failure
+                } else {
+                    finishLoading(failure)
+                }
+            }
             return .cancel
         }
         return .allow
@@ -504,7 +550,7 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         let download = disposition.lowercased().contains("attachment")
         if let failure = restriction(response.response.url) ?? (download ? Failure.download : nil)
             ?? (response.canShowMIMEType ? nil : Failure.unsupported) {
-            if response.isForMainFrame { failPending(failure) }
+            if response.isForMainFrame { finishLoading(failure) }
             return .cancel
         }
         return .allow
@@ -525,10 +571,28 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         return (.cancelAuthenticationChallenge, nil)
     }
 
-    private func failPending(_ failure: Failure) {
-        let waiting = pending
-        pending = nil
-        waiting?.completion.resume(throwing: failure)
+    private func finishLoading(_ failure: Failure? = nil) {
+        guard let current = loading else { return }
+        loading = nil
+        current.timer.cancel()
+        guard let failure else {
+            current.completion?.resume()
+            return
+        }
+        if let completion = current.completion {
+            completion.resume(throwing: failure)
+        } else if failure != .cancelled && failure != .changed {
+            // Script, link and popup navigations have no waiting Page.navigate
+            // caller. Surface their failure once without trapping the user
+            // on an inaccessible tab or discarding a still-valid opener.
+            loadNotice = failure
+        }
+    }
+
+    private var timeoutReason: Failure {
+        if loading?.redirected == true { return .redirectTimeout }
+        if openerID != nil && document == nil { return .popupTimeout }
+        return .timeout
     }
 
     private func requireDocument(_ id: String) throws {
@@ -545,12 +609,18 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         return current
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard let navigation, loading?.navigation !== navigation else { return }
+        watchNavigation(navigation)
+    }
+
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         // The URL can be temporarily absent mid-redirect. The action, response
         // and commit checks still require a permitted URL before use.
-        if let pending, pending.navigation !== navigation { return }
+        guard loading?.navigation === navigation else { return }
+        loading?.redirected = true
         if let url = webView.url, let failure = restriction(url) {
-            failPending(failure)
+            finishLoading(failure)
             webView.stopLoading()
         }
     }
@@ -559,41 +629,43 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         guard let url = webView.url, restriction(url) == nil, let navigation else {
             document = nil
             documentFailure = restriction(webView.url) ?? .noDocument
-            if pending?.navigation === navigation { failPending(documentFailure) }
+            if loading?.navigation === navigation { finishLoading(documentFailure) }
             webView.stopLoading()
             return
         }
         document = (url, UUID().uuidString, navigation)
         documentFailure = .noDocument
-        if let waiting = pending, waiting.navigation === navigation {
-            pending = nil
-            waiting.completion.resume()
-        }
+        loadNotice = nil
+        if loading?.navigation === navigation { finishLoading() }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if pending?.navigation === navigation { failPending(.classify(error, fallback: .navigation)) }
+        guard loading?.navigation === navigation else { return }
+        let failure = Failure.classify(error, fallback: .navigation)
+        finishLoading(failure == .timeout ? timeoutReason : failure)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         let failure = Failure.classify(error, fallback: .navigation)
         // A cancelled previous navigation can fail after a new document
         // committed. It must never invalidate the new page or its frame.
-        if document?.navigation === navigation {
+        if let navigation, document?.navigation === navigation {
             document = nil
             documentFailure = failure
+            if loading == nil && failure != .cancelled { loadNotice = failure }
         }
-        if pending?.navigation === navigation { failPending(failure) }
+        if loading?.navigation === navigation { finishLoading(failure) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if loading == nil && document != nil { loadNotice = .terminated }
         document = nil
         documentFailure = .terminated
-        failPending(.terminated)
+        finishLoading(.terminated)
     }
 
     private func navigate(_ method: String, _ params: [String: Any]) async throws {
-        guard pending == nil else { throw Failure.changed }
+        guard loading?.completion == nil else { throw Failure.changed }
         let attempt: WKNavigation?
         var historyItem: WKBackForwardListItem?
         switch method {
@@ -616,6 +688,17 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
             throw Failure.invalidRequest
         }
         guard let navigation = attempt else { throw Failure.navigation }
+        try await withCheckedThrowingContinuation { completion in
+            watchNavigation(navigation, historyItem: historyItem, completion: completion)
+        }
+    }
+
+    // Watch only uncommitted main-frame loads. A blank tab or an already
+    // rendered sign-in page waiting for the user has no deadline here.
+    private func watchNavigation(_ navigation: WKNavigation, historyItem: WKBackForwardListItem? = nil,
+                                 completion: CheckedContinuation<Void, Error>? = nil) {
+        finishLoading(.cancelled)
+        loadNotice = nil
         let timeout = Task { @MainActor [weak self, historyItem] in
             // In-page history traversal may finish without a commit callback.
             // Wait for WebKit's actual history selection, never just a URL
@@ -623,24 +706,30 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
             if let historyItem {
                 for _ in 0..<20 {
                     try await Task.sleep(for: .milliseconds(50))
-                    guard let self, let waiting = self.pending, waiting.navigation === navigation else { return }
+                    guard let self, self.loading?.navigation === navigation else { return }
                     if !self.view.isLoading, self.view.backForwardList.currentItem === historyItem,
                        let page = self.document, self.currentAddress(for: page.url) == historyItem.url {
-                        self.pending = nil
                         self.document?.id = UUID().uuidString
-                        waiting.completion.resume()
+                        self.finishLoading()
                         return
                     }
                 }
             }
-            try await Task.sleep(for: .seconds(historyItem == nil ? 24 : 23))
-            guard let self, self.pending?.navigation === navigation else { return }
-            self.failPending(.timeout)
+            try await Task.sleep(for: .seconds(historyItem == nil ? 20 : 19))
+            guard let self, self.loading?.navigation === navigation else { return }
+            self.finishLoading(self.timeoutReason)
             self.view.stopLoading()
         }
-        defer { timeout.cancel() }
+        loading = (navigation, false, timeout, completion)
+    }
+
+    private func evaluate(_ script: String, arguments: [String: Any],
+                          timeout: Duration = .seconds(3)) async throws -> Any {
         try await withCheckedThrowingContinuation { completion in
-            pending = (navigation, completion)
+            let reply = WebReply(completion, after: timeout, failure: .rendererTimeout)
+            view.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { result in
+                reply.finish(result)
+            }
         }
     }
 
@@ -649,7 +738,14 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         options.rect = view.bounds
         options.snapshotWidth = NSNumber(value: Int(view.bounds.width))
         options.afterScreenUpdates = true
-        let image = try await view.takeSnapshot(configuration: options)
+        let image: NSImage = try await withCheckedThrowingContinuation { completion in
+            let reply = WebReply(completion, after: .milliseconds(1800), failure: .snapshotTimeout)
+            view.takeSnapshot(with: options) { image, error in
+                if let error { reply.finish(.failure(error)) }
+                else if let image { reply.finish(.success(image)) }
+                else { reply.finish(.failure(Failure.snapshot)) }
+            }
+        }
         return try encode(image, format: format)
     }
 
@@ -676,6 +772,10 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
     }
 
     func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        if method == "Page.getFrameTree", let failure = loadNotice {
+            loadNotice = nil
+            throw failure
+        }
         switch method {
         case "Page.navigate", "Solar.back", "Solar.forward", "Solar.reload":
             try await navigate(method, params)
@@ -705,8 +805,8 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
         case "Page.getFrameTree":
             // Bind input to the same isolated JS global as the displayed frame,
             // including the race between an input request and a page redirect.
-            _ = try await view.callAsyncJavaScript("globalThis.solarDocument = token",
-                arguments: ["token": page.id], in: nil, contentWorld: world)
+            _ = try await evaluate("globalThis.solarDocument = token",
+                arguments: ["token": page.id], timeout: .milliseconds(1400))
             try requireDocument(page.id)
             let address = currentAddress(for: page.url)
             return ["frameTree": ["frame": ["url": address.absoluteString, "loaderId": page.id]]]
@@ -720,16 +820,17 @@ private final class ProtectedPage: NSObject, WKNavigationDelegate, WKUIDelegate,
                 if (expected && globalThis.solarDocument !== expected) return null;
                 return JSON.stringify((await (\(expression))) ?? null);
                 """
-            let result = try await view.callAsyncJavaScript(script,
-                arguments: ["expected": expected ?? ""], in: nil, contentWorld: world)
+            // Media copy can take up to twelve seconds in the clipboard script.
+            let result = try await evaluate(script, arguments: ["expected": expected ?? ""],
+                timeout: expression == "document.readyState" ? .seconds(3) : .seconds(16))
             try requireDocument(page.id)
             guard let json = result as? String else { throw Failure.changed }
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
             return ["result": ["value": value]]
         case "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent":
             guard params["documentId"] as? String == page.id else { throw Failure.changed }
-            let result = try await view.callAsyncJavaScript(Self.interact,
-                arguments: ["method": method, "event": params], in: nil, contentWorld: world)
+            let result = try await evaluate(Self.interact,
+                arguments: ["method": method, "event": params])
             if let reason = result as? String {
                 switch reason {
                 case "document_changed": throw Failure.changed

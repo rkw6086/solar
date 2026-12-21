@@ -213,14 +213,17 @@ impl RelayRemote {
         };
         let reply = sprite_call(&session, &peer, sprite_id, request)
             .await
-            .map_err(|_| crate::tunnel::UNAVAILABLE.to_string())?;
+            .map_err(|error| match error.as_str() {
+                crate::tunnel::MISSING_ROUTE => crate::tunnel::MISSING_ROUTE,
+                _ => crate::tunnel::UNAVAILABLE,
+            })?;
         let Payload::TunnelReady { keys, .. } = reply else {
             return Err(crate::tunnel::UNAVAILABLE.into());
         };
         let stream = relay
             .connect_browser_stream(&peer.id, &id.to_string())
             .await
-            .map_err(|_| crate::tunnel::UNAVAILABLE.to_string())?;
+            .map_err(crate::tunnel::stream_error)?;
         Ok((route, stream, keys))
     }
 

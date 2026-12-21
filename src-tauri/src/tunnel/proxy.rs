@@ -332,6 +332,9 @@ pub(super) async fn client(
 }
 
 #[cfg(test)]
+mod redirect_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;

@@ -376,6 +376,10 @@ impl ToolBroker {
                 | BrowserInput::CloseProfile { .. }
         );
         use BrowserInput::*;
+        let timeout_phase = match &event {
+            Navigate { .. } | OpenLink { .. } | Back | Forward | Reload => "navigation_timeout",
+            _ => "renderer_timeout",
+        };
         let budget = match &event {
             Copy | CopyAt { .. } | CopyLink { .. } | Paste { .. } => 25,
             OpenLink { .. } => 29,
@@ -517,11 +521,9 @@ impl ToolBroker {
         })
         .await
         .map_err(|_| {
-            if control {
-                failure("navigation_timeout")
-            } else {
-                OFFLINE.to_owned()
-            }
+            failure(slot.session.as_ref().map_or(timeout_phase, |session| {
+                session.chrome_tabs.timeout_phase(&session.session_id, timeout_phase)
+            }))
         })?
     }
 
@@ -633,6 +635,11 @@ impl BrowserSession {
             .await
             .map_err(preview_error)?;
         let frame = &tree["frameTree"]["frame"];
+        if !self.session_id.is_empty()
+            && let Some(id) = frame["id"].as_str()
+        {
+            self.chrome_tabs.note_main_frame(&self.session_id, id);
+        }
         let raw = frame["url"]
             .as_str()
             .filter(|raw| !raw.is_empty())
@@ -669,6 +676,7 @@ impl BrowserSession {
     }
 
     async fn frame(&mut self) -> Result<BrowserFrame, String> {
+        let mut phase = "renderer_timeout";
         timeout(Duration::from_secs(6), async {
             if self.session_id.is_empty() && self.version.is_none() {
                 let info = self
@@ -680,7 +688,7 @@ impl BrowserSession {
             // Only retry read-only frames. A redirect can replace the JS world
             // mid-snapshot. A script-closed popup can also detach its target.
             for delay in [25, 50, 100, 160, 250] {
-                match self.capture_frame().await {
+                match self.capture_frame(&mut phase).await {
                     Err(error)
                         if matches!(
                             browser_failure_kind(&error),
@@ -688,6 +696,7 @@ impl BrowserSession {
                                 "document_changed"
                                     | "no_document"
                                     | "snapshot_failed"
+                                    | "snapshot_timeout"
                                     | "tab_unavailable"
                                     | "script_failed"
                                     | "browser_failed"
@@ -699,16 +708,22 @@ impl BrowserSession {
                     result => return result,
                 }
             }
-            self.capture_frame().await
+            self.capture_frame(&mut phase).await
         })
         .await
-        .map_err(|_| OFFLINE)?
+        .map_err(|_| {
+            // Chrome may stop answering Page.getFrameTree until an in-flight
+            // navigation commits. Report the pending step when we know it.
+            failure(self.chrome_tabs.timeout_phase(&self.session_id, phase))
+        })?
     }
 
-    async fn capture_frame(&mut self) -> Result<BrowserFrame, String> {
+    async fn capture_frame(&mut self, phase: &mut &'static str) -> Result<BrowserFrame, String> {
+        *phase = "renderer_timeout";
         self.sync_chrome_tabs().await.map_err(preview_error)?;
         // Don't label a screenshot with another site's origin during a redirect.
         let before = self.document().await?;
+        self.chrome_tabs.check_navigation()?;
         let controls = self.controls().await?;
         // A minimized native Chrome surface may never answer a
         // capture request. Reconnect without disclosing stale pixels
@@ -725,6 +740,7 @@ impl BrowserSession {
             // or a redirect replaces a surface. Reserve time in the frame
             // budget to discover the current tab and request fresh pixels.
             let chrome = !self.session_id.is_empty();
+            *phase = "snapshot_timeout";
             let capture = self.call(
                 "Page.captureScreenshot",
                 json!({"format":"jpeg","quality":77,"captureBeyondViewport":false}),
@@ -732,11 +748,12 @@ impl BrowserSession {
             let mut result = if chrome {
                 timeout(Duration::from_secs(2), capture)
                     .await
-                    .map_err(|_| failure("snapshot_failed"))?
+                    .map_err(|_| failure("snapshot_timeout"))?
             } else {
                 capture.await
             }
             .map_err(preview_error)?;
+            *phase = "renderer_timeout";
             let Value::String(jpeg) = result["data"].take() else {
                 return Err(failure("snapshot_failed"));
             };
@@ -1256,7 +1273,42 @@ mod tests {
         broker.browser_release(id, &lease).await;
     }
 
-    async fn check_popup_navigation(broker: &ToolBroker, id: &str, origin: &str, foreground: bool) {
+    #[derive(Default)]
+    struct HeldRedirect {
+        arrived: tokio::sync::Notify,
+        resume: tokio::sync::Notify,
+    }
+
+    impl HeldRedirect {
+        async fn check_timeout(&self, broker: &ToolBroker, id: &str, lease: &str, code: &str) {
+            timeout(Duration::from_secs(8), self.arrived.notified())
+                .await
+                .expect("redirect never reached the local server");
+            // First read the old view while the destination is waiting to
+            // commit, then age the deadline without slowing the live fixture.
+            let error = match broker.browser_frame(id, lease).await {
+                // Some Chrome builds block reads during navigation. Others
+                // continue returning the last view. Both need a deadline.
+                Err(error) => Some(error),
+                Ok(_) => {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(21)).await;
+                    tokio::time::resume();
+                    broker.browser_frame(id, lease).await.err()
+                }
+            };
+            self.resume.notify_one();
+            assert_eq!(error, Some(failure(code)));
+        }
+    }
+
+    async fn check_popup_navigation(
+        broker: &ToolBroker,
+        id: &str,
+        origin: &str,
+        foreground: bool,
+        held: Option<&HeldRedirect>,
+    ) {
         use BrowserInput::*;
         use base64::{Engine, engine::general_purpose::STANDARD};
         let (lease, frame) = broker.browser_take_over(id).await.unwrap().into_parts();
@@ -1363,6 +1415,10 @@ mod tests {
         // The popup follows an HTTP redirect and a script redirect. A real
         // window.opener must survive both to deliver the callback.
         input(&opener, Click { x: 450, y: 585 }).await.unwrap();
+        if let Some(held) = held {
+            held.check_timeout(broker, id, &lease, "popup_timeout")
+                .await;
+        }
         let popup = until("callback", 2).await;
         assert_ne!(active_id(&opener), active_id(&popup));
         assert_eq!(
@@ -1385,13 +1441,29 @@ mod tests {
             input(&popup, Click { x: 450, y: 120 }).await.unwrap_err(),
             failure("document_changed")
         );
-        // Restore the original page and profile for the handback checks.
-        if foreground {
-            input(&returned, SetForeground { enabled: false })
-                .await
-                .unwrap();
+        let returned = if let Some(held) = held {
+            input(&returned, Click { x: 450, y: 686 }).await.unwrap();
+            held.check_timeout(broker, id, &lease, "redirect_timeout")
+                .await;
+            until("callback", 1).await
         } else {
-            input(&returned, Navigate { url: frame.url }).await.unwrap();
+            returned
+        };
+        // Restore the original page and profile for the handback checks.
+        let restored = if foreground {
+            control(
+                broker,
+                id,
+                &lease,
+                &returned,
+                SetForeground { enabled: false },
+            )
+            .await
+        } else {
+            returned
+        };
+        if !foreground || frame.engine == "webkit" {
+            input(&restored, Navigate { url: frame.url }).await.unwrap();
         }
         broker.browser_release(id, &lease).await;
     }
@@ -1540,6 +1612,9 @@ mod tests {
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
+        let held = (access == LocalAccess::UserAccount)
+            .then(|| std::sync::Arc::new(HeldRedirect::default()));
+        let server_gate = held.clone();
         let server = tokio::spawn(async move {
             let html = r#"<!doctype html><title>Solar browser test</title>
                 <script>
@@ -1566,8 +1641,10 @@ mod tests {
                     onpaste="this.textContent=Array.from(event.clipboardData.files,f=>f.name).join('|');event.preventDefault()"></div>
                 <a class="hit" href="/check" style="top:510px" target="_blank">Open</a>
                 <button class="hit" style="top:565px" onclick="window.open('/begin','_blank')">Popup</button>
+                <button class="hit" style="top:670px" onclick="location.assign('/begin')">Continue</button>
                 <button class="hit" style="top:625px" onclick="opener.postMessage('done',location.origin);window.close()">Return</button>"#;
             while let Ok((mut socket, _)) = listener.accept().await {
+                let gate = server_gate.clone();
                 tokio::spawn(async move {
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -1576,6 +1653,12 @@ mod tests {
                     );
                     let mut request = [0; 4096];
                     if socket.read(&mut request).await.is_ok() {
+                        if request.starts_with(b"GET /redirect ")
+                            && let Some(gate) = gate
+                        {
+                            gate.arrived.notify_one();
+                            gate.resume.notified().await;
+                        }
                         let bytes = if request.starts_with(b"GET /begin ") {
                             b"HTTP/1.1 302 Found\r\nLocation: /redirect\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".as_slice()
                         } else {
@@ -1592,11 +1675,12 @@ mod tests {
         check_controls(&broker, &ctx, &origin).await;
         super::super::clipboard::exercise_clipboard(&broker, &ctx, &origin).await;
         check_presentation(&broker, id).await;
-        check_popup_navigation(&broker, id, &origin, false).await;
-        if access == LocalAccess::UserAccount
-            && (cfg!(target_os = "macos") || std::env::var_os("SOLAR_TEST_FOREGROUND").is_some())
+        check_popup_navigation(&broker, id, &origin, false, held.as_deref()).await;
+        if cfg!(target_os = "macos")
+            || (access == LocalAccess::UserAccount
+                && std::env::var_os("SOLAR_TEST_FOREGROUND").is_some())
         {
-            check_popup_navigation(&broker, id, &origin, true).await;
+            check_popup_navigation(&broker, id, &origin, true, held.as_deref()).await;
         }
         // Exercise the decision boundary against a real document without
         // installing trust roots or disabling HTTPS validation in the fixture.

@@ -883,6 +883,8 @@ impl BrowserSession {
                     };
                     serde_json::from_str(&text).map_err(|e| e.to_string())?
                 };
+                self.chrome_tabs
+                    .observe_navigation(&value, &self.session_id);
                 if detached_session(&value, session) {
                     return Err(failure("document_changed"));
                 }
@@ -917,7 +919,7 @@ impl BrowserSession {
             }
         })
         .await
-        .map_err(|_| "Browser operation timed out".to_owned())?
+        .map_err(|_| failure::command_timeout(method))?
     }
 
     async fn evaluate(&mut self, expression: &str) -> Result<Value, String> {
@@ -982,6 +984,22 @@ impl BrowserSession {
         loader: Option<&str>,
         previous: Option<&str>,
     ) -> Result<(), String> {
+        // A lost JS world must not cost a full command timeout for every
+        // readiness probe. This budget ends once the document is available,
+        // well before someone might need time to type or approve a sign-in.
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            self.probe_document(loader, previous),
+        )
+        .await
+        .map_err(|_| failure("renderer_timeout"))?
+    }
+
+    async fn probe_document(
+        &mut self,
+        loader: Option<&str>,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
         let mut last = None;
         for _ in 0..40 {
             match self.evaluate("document.readyState").await {
@@ -1013,9 +1031,18 @@ impl BrowserSession {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        // Some streaming sites stay in "loading" indefinitely. A successful
-        // readiness probe still permits inspection of the current document.
-        last.map_or(Ok(()), Err)
+        if let Some(error) = last {
+            return Err(error);
+        }
+        // A streaming document can stay "loading" indefinitely. Allow it if
+        // it actually committed. Never report the previous page as success.
+        if let (Some(loader), Some(previous)) = (loader, previous) {
+            let (current, _, _) = self.document().await?;
+            if current == previous && current != loader {
+                return Err(failure("navigation_timeout"));
+            }
+        }
+        Ok(())
     }
 
     async fn inspect(&mut self) -> Result<ToolOutput, String> {
