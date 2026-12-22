@@ -308,11 +308,20 @@ Sprites can use tools for files, shell commands, web research, a dedicated brows
 | --- | --- |
 | **Ask** | Ask before each tool action. |
 | **Balanced** | Allow routine file tools and ask before shell, browser, and connected tools. |
-| **Trusted** | Allow tools automatically. Browser handoffs, mixed-content decisions and persistent home-folder shortcuts still require approval. |
+| **Trusted** | Allow tools automatically. Risky command reviews, browser handoffs, mixed-content decisions and persistent home-folder shortcuts still require approval. |
 
 These settings choose when actions need approval; local file access uses your account permissions. Project assignments select context and memories, and screen sharing still needs separate permission.
 
 Tool cards explain what is happening. Shell cards show the command, working folder, live output, and exit status. Web cards summarize searches and sources. MCP cards identify the service and command. File diffs are available for supported changes in accessible Git projects.
+
+### Review a risky command
+
+When a Sprite considers a shell command risky, Solar instructs it to open a **Risky command** card automatically. The card explains what could go wrong and shows the command, working folder and any requested vault references. For a remote Sprite, check the host name too.
+
+- **Approve and run** runs the displayed command once with the Sprite’s existing shell permissions. Read the entire command, since a script can perform several operations.
+- **Deny** skips the command and ends that run. You can send new instructions in the same chat.
+
+Update both the host and the device you use to approve commands. Older clients can decline a risky command but cannot approve it. The model chooses when to request review. If you want to review every shell command, use **Ask** or **Balanced**. Provider restrictions and host access rules still apply.
 
 ### Sprite browsing
 

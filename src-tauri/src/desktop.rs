@@ -618,8 +618,26 @@ fn get_resumable_task(
     engine.resumable_task(task)
 }
 #[tauri::command]
-fn resolve_approval(engine: AppState<'_>, id: String, allow: bool) -> Result<(), String> {
-    engine.resolve_approval(&id, allow)
+fn resolve_approval(
+    window: tauri::WebviewWindow,
+    engine: AppState<'_>,
+    id: String,
+    allow: bool,
+    reviewed_command: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        let task_id = engine
+            .approvals
+            .lock()
+            .map_err(|_| "Approval lock unavailable")?
+            .get(&id)
+            .map(|(approval, _)| approval.task_id.clone())
+            .ok_or("This approval is no longer pending")?;
+        let task = engine.task(&task_id)?.ok_or("Run not found")?;
+        crate::chat_attachments::require_chat_window(&window, &engine, &task.conversation_id)
+            .map_err(|_| "Review this request in its Solar chat.")?;
+    }
+    engine.resolve_reviewed_approval(&id, allow, reviewed_command.unwrap_or_default())
 }
 #[tauri::command]
 fn get_memories(

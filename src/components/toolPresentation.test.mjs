@@ -136,26 +136,32 @@ test("delegation cards reflect the linked task status even when the tool returne
   assert.equal(denied.status, "denied");
 });
 
-test("the rendered task card uses a warning or failure icon for unsuccessful linked work", async () => {
+async function withToolPanels(run) {
   const [{ createElement }, { renderToStaticMarkup }, { createServer }] = await Promise.all([
     import("react"), import("react-dom/server"), import("vite"),
   ]);
   const server = await createServer({ configFile: false, esbuild: { jsx: "automatic" },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } });
   try {
-    const { ToolActivityPanel } = await server.ssrLoadModule("/src/components/ToolActivityPanel.tsx");
+    const panels = await server.ssrLoadModule("/src/components/ToolActivityPanel.tsx");
+    await run(panels, (component, props) => renderToStaticMarkup(createElement(component, props)));
+  } finally {
+    await server.close();
+  }
+}
+
+test("the rendered task card uses a warning or failure icon for unsuccessful linked work", async () => {
+  await withToolPanels(({ ToolActivityPanel }, render) => {
     for (const [status, icon] of [["failed", "lucide-x"], ["blocked", "lucide-circle-alert"], ["interrupted", "lucide-circle-stop"]]) {
-      const html = renderToStaticMarkup(createElement(ToolActivityPanel, {
+      const html = render(ToolActivityPanel, {
         message: message("task_delegate", {}, JSON.stringify({ existing: true, status, error: "private child output" })),
         expansion: new Map([["m", true]]),
-      }));
+      });
       assert.ok(html.includes(`tool-status-${status}`) && html.includes(icon));
       assert.match(html, /Open Tasks and select the task title/);
       assert.doesNotMatch(html, /lucide-check\b|private child output/);
     }
-  } finally {
-    await server.close();
-  }
+  });
 });
 
 test("shell shows command and incremental output without JSON wrappers", () => {
@@ -218,6 +224,54 @@ test("approvals retain exact shell command and useful context without JSON", () 
   const view = presentApproval("shell_run", { command: "printf 'hello' && cargo test", workingDirectory: "/code" });
   assert.equal(view.command, "printf 'hello' && cargo test");
   assert.equal(view.directory, "/code");
+});
+
+test("risky command reviews show the full proposal and let the user deny an incomplete one", async () => {
+  const args = {
+    reason: "This rewrites <config>.",
+    command: "printf  hello\n" + "echo example\n".repeat(70) + "echo done",
+    workingDirectory: "/code/" + "a  b/".repeat(55) + "last", shell: "/bin/sh",
+    timeoutSeconds: 75, secrets: ["TOKEN_1"],
+  };
+  const review = presentApproval("risky_command", args);
+  assert.equal(review.command, args.command);
+  assert.equal(review.directory, args.workingDirectory);
+  assert.equal(review.commandReview.reason, args.reason);
+  for (const workingDirectory of [undefined, "."]) {
+    assert.equal(presentApproval("risky_command", { ...args, workingDirectory }).directory, "Sprite working folder");
+  }
+  for (const invalid of [{ command: "" }, { reason: "" }, { shell: 42 }, { timeoutSeconds: -1 },
+    { command: "echo hi\u202egit" }, { command: "\x1b]hidden\x07" }, { secrets: ["invisible reference"] }, { extra: true }]) {
+    assert.equal(presentApproval("risky_command", { ...args, ...invalid }).commandReview, undefined);
+  }
+  await withToolPanels(({ ToolApprovalCard }, render) => {
+    const card = (tool, data) => render(ToolApprovalCard, {
+      approval: { tool, arguments: data }, name: "Nova", host: "Work Mac", onResolve() {},
+    });
+    const html = card("risky_command", args);
+    for (const field of ["Risky command", "Nova", "once on", "Work Mac", "This rewrites &lt;config&gt;.",
+      args.command, args.workingDirectory, args.shell, "75 s", "TOKEN_1", "Approve and run", "Deny"]) {
+      assert.ok(html.includes(field), field);
+    }
+    assert.doesNotMatch(html, /<details|disabled|<config>/);
+    const invalid = card("risky_command", { command: "pwd" });
+    assert.match(invalid, /<button(?![^>]*disabled)[^>]*>Deny<\/button>/);
+    assert.match(invalid, /<button[^>]*disabled[^>]*>.*Approve and run<\/button>/);
+    const normal = card("shell_run", { command: "pwd" });
+    assert.match(normal, /Allow once/);
+    assert.doesNotMatch(normal, /Risky command|Approve and run/);
+  });
+});
+
+test("risky command history uses ordinary shell output and vault protections", () => {
+  const command = { command: "pwd", reason: "Review the working folder" };
+  const card = presentTool(message("risky_command", command, "/project", "running"));
+  assert.equal(card.category, "shell");
+  assert.equal(card.title, "Risky command");
+  assert.equal(card.output, "/project");
+  const secret = presentTool(message("risky_command", { ...command, secrets: ["KEY"] }, "hidden output"));
+  assert.match(secret.output, /withheld/);
+  assert.ok(!JSON.stringify(secret).includes("hidden output"));
 });
 
 test("memory saves show the stored audience, including updates that preserve it", () => {

@@ -10,6 +10,7 @@ export interface ToolPresentation {
   steps?: { title: string; status: string }[];
   command?: string;
   directory?: string;
+  commandReview?: { reason: string; shell?: string; timeoutSeconds?: number };
   output?: string;
   outcome?: string;
   failure?: string;
@@ -272,7 +273,8 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     diffs,
     diffsPartial: diffs.length > 0 && (activity.diffsPartial === true || diffs.length < savedDiffs.length),
   };
-  if (name === "shell_run") {
+  if (name === "shell_run" || name === "risky_command") {
+    const title = name === "risky_command" ? "Risky command" : "Shell command";
     const structured = !message.toolActivity && (typeof result.stdout === "string" || typeof result.stderr === "string");
     const stdout = string(result.stdout);
     const stderr = string(result.stderr);
@@ -281,14 +283,14 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     if (Array.isArray(args.secrets) && args.secrets.length) {
       const secretRefs = [...new Set(args.secrets.filter((item): item is string => typeof item === "string")
         .map(item => item.trim().toUpperCase()).filter(item => /^[A-Z][A-Z0-9_]{0,47}$/.test(item)))].slice(0, 8);
-      return { ...base, category: "shell", title: "Shell command with secrets", summary: compact(args.command, 160) || "Protected command",
+      return { ...base, category: "shell", title: `${title} with secrets`, summary: compact(args.command, 160) || "Protected command",
         command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), secretRefs, truncated: false, diffs: [], diffsPartial: false,
         failure: activity.status !== "failed" ? undefined : /vault reference is unavailable/i.test(activity.output)
           ? "Check this reference and its Sprite grants in Secrets." : /requires Bubblewrap|cannot start a protected secret command|protected vault commands are available on macOS and Linux/i.test(activity.output)
           ? "Protected shell commands require macOS or Linux with Bubblewrap installed." : undefined,
         output: "Output is withheld for commands using vault references.", outcome: outcome(activity.status, code) };
     }
-    return { ...base, category: "shell", title: "Shell command", summary: compact(args.command, 160) || "Command output", command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), output: cleanOutput(output), outcome: outcome(activity.status, code) };
+    return { ...base, category: "shell", title, summary: compact(args.command, 160) || "Command output", command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), output: cleanOutput(output), outcome: outcome(activity.status, code) };
   }
   if (name.startsWith("mcp__")) {
     const { service, command } = mcpName(name, servers);
@@ -428,8 +430,30 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   return base;
 }
 
+// An approval must display the entire proposed invocation. A transcript's
+// compact labels or console escape stripping can hide what would actually run.
+const commandFields = new Set(["command", "reason", "workingDirectory", "shell", "timeoutSeconds", "secrets"]);
+function reviewableText(value: unknown): value is string {
+  return typeof value === "string" && Boolean(value.trim()) &&
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(value);
+}
+
 export function presentApproval(name: string, args: unknown, servers: McpServer[] = []): ToolPresentation {
-  return presentTool({ id: "approval", conversationId: "", role: "tool", content: "", createdAt: "", toolActivity: { callId: "approval", name, arguments: args, output: "", status: "running", truncated: false, diffs: [] } }, servers);
+  const view = presentTool({ id: "approval", conversationId: "", role: "tool", content: "", createdAt: "", toolActivity: { callId: "approval", name, arguments: args, output: "", status: "running", truncated: false, diffs: [] } }, servers);
+  if (name !== "risky_command") return view;
+  const proposal = record(args);
+  const { command, reason, workingDirectory, shell, timeoutSeconds, secrets } = proposal;
+  if (Object.keys(proposal).some(key => !commandFields.has(key)) ||
+      !reviewableText(command) || !reviewableText(reason) ||
+      (workingDirectory !== undefined && !reviewableText(workingDirectory)) ||
+      (shell !== undefined && !reviewableText(shell)) ||
+      (timeoutSeconds !== undefined && (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 3600)) ||
+      (secrets != null && (!Array.isArray(secrets) || secrets.length > 8 ||
+        !secrets.every(item => typeof item === "string" && /^[A-Z][A-Z0-9_]{0,47}$/.test(item))))) {
+    return { ...view, command: undefined, directory: undefined };
+  }
+  return { ...view, command, directory: !workingDirectory || workingDirectory === "." ? "Sprite working folder" : workingDirectory,
+    commandReview: { reason, shell, timeoutSeconds } };
 }
 
 export function diffLineKind(line: string): "add" | "remove" | "hunk" | "header" | "context" {

@@ -1003,6 +1003,7 @@ pub(crate) async fn relay_remote_approval(
     sprite_id: String,
     approval_id: String,
     allow: bool,
+    reviewed_command: Option<bool>,
 ) -> Result<(), String> {
     require_main(&window)?;
     validate_id(&approval_id)?;
@@ -1010,7 +1011,11 @@ pub(crate) async fn relay_remote_approval(
         .request(
             &host_id,
             &sprite_id,
-            Payload::Approval { approval_id, allow },
+            Payload::Approval {
+                approval_id,
+                allow,
+                reviewed_command: reviewed_command.unwrap_or_default(),
+            },
         )
         .await?;
     state_details::<Value>(reply, "approvalResolved")?;

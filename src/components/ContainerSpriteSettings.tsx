@@ -153,8 +153,10 @@ function ContainerSpriteSettings({ sprite, close }: { sprite: RemoteSprite; clos
             onChange={e => change({ autonomy: e.target.value as SpriteConfig["autonomy"] })}>
             <option value="ask">Ask before actions</option>
             <option value="workspace">Allow workspace actions</option>
-            <option value="trusted">Trust this Sprite</option>
-          </select></label>
+            <option value="trusted">Trust this Sprite with routine actions</option>
+          </select>
+          {draft.autonomy === "trusted" && <small>Ordinary shell commands run automatically. Commands flagged as risky always need your approval.</small>}
+          </label>
         </> : <>
           <p>Only this Sprite uses this connection. All paired clients on this Relay can change it.</p>
           <label className="field"><span>Provider</span><select value={draft.providerKind}

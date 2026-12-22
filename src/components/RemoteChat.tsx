@@ -477,7 +477,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         {approvals.map(approval => <ToolApprovalCard key={approval.id} approval={approval}
           name={ownerName(approval.spriteId)} host={sprite.hostName || "the Sprite’s computer"}
           disabled={working || !sprite.online || relayOffline}
-          onResolve={allow => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, allow }))} />)}
+          onResolve={decision => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, ...decision }))} />)}
       </div>
     </div>
     {previewFile && <Suspense fallback={null}><MobileAttachment file={previewFile} close={() => setPreviewFile(undefined)} /></Suspense>}

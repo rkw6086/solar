@@ -343,6 +343,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             Payload::Approval {
                 approval_id: approval.id.clone(),
                 allow: true,
+                reviewed_command: false,
             },
         )
         .await

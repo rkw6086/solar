@@ -210,8 +210,10 @@ export function OrbitForm({
               <select value={orbit.autonomy} disabled={busy} onChange={(event) => update("autonomy", event.target.value as Orbit["autonomy"])}>
                 <option value="ask">Ask before every tool action</option>
                 <option value="workspace">Ask before shell, browser, and connected tools</option>
-                <option value="trusted">Use available tools without asking</option>
-              </select></label>
+                <option value="trusted">Trust this Sprite with routine actions</option>
+              </select>
+              {orbit.autonomy === "trusted" && <small className="orbit-field-hint">Ordinary shell commands run automatically. Commands flagged as risky always need your approval.</small>}
+            </label>
             {data.projects.length > 0 && <fieldset className="project-checks"><legend>Allowed projects</legend>
               <p className="project-folder-note">Removing a checked project blocks access. Manage automatic access and blocks in Projects.</p>
               {data.projects.map(project => {

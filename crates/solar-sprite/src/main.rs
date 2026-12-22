@@ -103,6 +103,9 @@ enum Command {
         approval_id: String,
         #[arg(value_enum)]
         decision: Decision,
+        /// Confirm you reviewed the exact risky command and its arguments in status.
+        #[arg(long)]
+        reviewed_command: bool,
     },
     /// Stop or resume a task running on a Sprite.
     Task {
@@ -362,11 +365,13 @@ async fn perform(
                     sprite,
                     approval_id,
                     decision,
+                    reviewed_command,
                 } => (
                     sprite,
                     Payload::Approval {
                         approval_id,
                         allow: matches!(decision, Decision::Allow),
+                        reviewed_command: reviewed_command && matches!(decision, Decision::Allow),
                     },
                     None,
                 ),
@@ -572,4 +577,19 @@ fn emit_line(mut output: impl Write, value: &impl Serialize) -> Result<()> {
     output.write_all(b"\n")?;
     output.flush()?;
     Ok(())
+}
+
+#[test]
+fn approving_by_id_alone_does_not_confirm_command_review() {
+    let mut args = vec!["solar-sprite", "approve", "sprite", "request", "allow"];
+    for expected in [false, true] {
+        let Some(Command::Approve {
+            reviewed_command, ..
+        }) = Cli::try_parse_from(&args).unwrap().command
+        else {
+            panic!("expected approve");
+        };
+        assert_eq!(reviewed_command, expected);
+        args.push("--reviewed-command");
+    }
 }

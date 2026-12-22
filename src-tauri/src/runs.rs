@@ -22,6 +22,11 @@ mod autonomy;
 mod chat_schedule;
 #[path = "memory_tools.rs"]
 mod memory_tools;
+#[path = "risky_command.rs"]
+mod risky_command;
+#[cfg(test)]
+#[path = "risky_command_tests.rs"]
+mod risky_command_tests;
 #[path = "routine_tools.rs"]
 mod routine_tools;
 #[path = "run_context.rs"]
@@ -84,11 +89,15 @@ impl ToolOutcome {
     }
 }
 
+fn is_shell(name: &str) -> bool {
+    matches!(name, "shell_run" | risky_command::NAME)
+}
+
 fn tool_outcome(name: &str, result: &Result<ToolOutput, String>, allowed: bool) -> ToolOutcome {
     // A successful tool transport does not imply a successful shell command.
     // Project only outcome fields; command text, output, and environment values
     // must never be included in remote diagnostics.
-    let shell = (name == "shell_run")
+    let shell = is_shell(name)
         .then(|| {
             result
                 .as_ref()
@@ -113,7 +122,7 @@ fn tool_outcome(name: &str, result: &Result<ToolOutput, String>, allowed: bool) 
         || shell
             .as_ref()
             .is_some_and(|value| value["success"].as_bool() == Some(false));
-    let error_kind = (name == "shell_run" && (!allowed || failed)).then(|| {
+    let error_kind = (is_shell(name) && (!allowed || failed)).then(|| {
         if !allowed {
             "denied"
         } else if termination_signal.is_some() {
@@ -338,7 +347,7 @@ impl ToolActivityRecord {
         }
         .into();
         match result {
-            Ok(output) if activity.name == "shell_run" => {
+            Ok(output) if is_shell(&activity.name) => {
                 if let Ok(value) = serde_json::from_str::<Value>(&output.content) {
                     activity.exit_code = value["exitCode"].as_i64();
                     activity.truncated |= value["truncated"].as_bool().unwrap_or(false);
@@ -605,7 +614,7 @@ fn activity_arguments(call: &ToolCall) -> Value {
     // Store only fields useful to a human. In particular, file contents and
     // opaque MCP credentials/parameters never become expandable UI payloads.
     let keys: &[&str] = match call.name.as_str() {
-        "shell_run" => &["command", "workingDirectory"],
+        "shell_run" | risky_command::NAME => &["command", "workingDirectory"],
         "web_fetch" => &["url"],
         "browser_search" | "memory_search" => &["query"],
         "files_list" | "files_read" | "files_write" => &["path"],
@@ -639,7 +648,7 @@ fn activity_arguments(call: &ToolCall) -> Value {
             Some(((*key).to_owned(), value))
         })
         .collect();
-    if call.name == "shell_run"
+    if is_shell(&call.name)
         && let Ok(names) = crate::vault_use::names(&call.arguments)
         && !names.is_empty()
     {
@@ -1402,12 +1411,36 @@ impl Engine {
     }
 
     pub fn resolve_approval(&self, approval_id: &str, allow: bool) -> Result<(), String> {
-        let (approval, sender) = self
-            .approvals
-            .lock()
-            .map_err(|_| "Approval lock unavailable")?
-            .remove(approval_id)
-            .ok_or("This approval is no longer pending")?;
+        self.resolve_reviewed_approval(approval_id, allow, false)
+    }
+
+    pub fn resolve_reviewed_approval(
+        &self,
+        approval_id: &str,
+        allow: bool,
+        reviewed_command: bool,
+    ) -> Result<(), String> {
+        let (approval, sender) = {
+            let mut pending = self
+                .approvals
+                .lock()
+                .map_err(|_| "Approval lock unavailable")?;
+            // Older clients can display an unknown tool as a generic approval
+            // without the command. Keep it pending for a review-capable client.
+            if allow
+                && !reviewed_command
+                && pending
+                    .get(approval_id)
+                    .is_some_and(|(a, _)| a.tool == risky_command::NAME)
+            {
+                return Err(
+                    "Update Solar to review the full risky command before running it.".into(),
+                );
+            }
+            pending
+                .remove(approval_id)
+                .ok_or("This approval is no longer pending")?
+        };
         sender
             .send(allow)
             .map_err(|_| "This task is no longer waiting")?;
@@ -1535,7 +1568,7 @@ impl Engine {
                             };
                             ctx.history.push(request);
                         }
-                        let mut prompt = String::from("[Solar resume] Continue the restored request above using its latest instructions and recorded tool results. Preserve completed work. Check the actual state of any action interrupted in progress. Ask before repeating an action whose effects remain uncertain.");
+                        let mut prompt = String::from("[Solar resume] Continue the restored request using the user's latest instructions and recorded tool results. Preserve completed work unless the user requested a correction or reversal. Never reapply a change the user rejected. Check the actual state of any action interrupted in progress. Ask before repeating an action whose effects remain uncertain.");
                         if let Some(step) = self.resumed_job_prompt(&ctx.task)? {
                             prompt.push('\n');
                             prompt.push_str(&step);
@@ -1862,15 +1895,13 @@ impl Engine {
                                         },
                                     }),
                                 );
-                                let incomplete = if completed.tool_calls.is_empty()
-                                    && !matches!(completed.stop_reason, StopReason::Completed)
-                                {
-                                    Some(format!(
-                                        "Model stopped before completion: {:?}",
-                                        completed.stop_reason
-                                    ))
-                                } else {
-                                    None
+                                // A filtered stream can contain partial tool calls.
+                                // Never turn those fragments into approval requests.
+                                let incomplete = match &completed.stop_reason {
+                                    StopReason::Refusal => Some("The model provider stopped this response. Solar received no complete action to approve. Changing tool permissions won’t resolve a provider refusal.".into()),
+                                    StopReason::Completed => None,
+                                    reason if completed.tool_calls.is_empty() => Some(format!("Model stopped before completion: {reason:?}")),
+                                    _ => None,
                                 };
                                 let finishing = completed.tool_calls.is_empty()
                                     && matches!(completed.stop_reason, StopReason::Completed);
@@ -1943,6 +1974,29 @@ impl Engine {
                 }
                 OrbitStep::Tools { calls } => {
                     self.checkpoint(ctx, run)?;
+                    // A command review covers precisely one invocation. In
+                    // particular, a Trusted shell_run in the same batch must
+                    // never run before or alongside the user's decision.
+                    if calls.len() > 1
+                        && calls.iter().any(|call| call.name == risky_command::NAME)
+                        && !self.steering_pending(&ctx.task)?
+                    {
+                        let reason = "Solar skipped this entire batch. Call risky_command alone for one user decision. Do not substitute another tool.";
+                        for call in &calls {
+                            run.record_tool_result(ToolResult {
+                                call_id: call.id.clone(),
+                                content: reason.into(),
+                                images: vec![],
+                                status: ToolResultStatus::Denied,
+                            })?;
+                        }
+                        run.commit_tool_batch()?;
+                        self.persist_history(ctx, run)?;
+                        failures.record(risky_command::NAME, &Err(reason.into()), false);
+                        failures.after_batch()?;
+                        before_model = true;
+                        continue;
+                    }
                     for call in &calls {
                         self.await_job_permission(ctx, false).await?;
                         ctx.task.status = "running".into();
@@ -2010,7 +2064,7 @@ impl Engine {
                         // a worker, Git access must go through the scoped shell.
                         let changes = if allowed
                             && !self.headless
-                            && (call.name == "shell_run"
+                            && (is_shell(&call.name)
                                 || call.name == "files_write"
                                 || call.name.starts_with("mcp__"))
                         {
@@ -2120,6 +2174,11 @@ impl Engine {
                             } else {
                                 result
                             }
+                        } else if call.name == risky_command::NAME {
+                            Err(
+                                "Risky command denied by the user. Do not retry this action."
+                                    .into(),
+                            )
                         } else {
                             Err(handoff_error.unwrap_or_else(|| {
                                 "Permission denied for this tool or task scope".into()
@@ -2193,7 +2252,7 @@ impl Engine {
                             "status": outcome.status,
                             "duration_ms": started.elapsed().as_millis(),
                         });
-                        if call.name == "shell_run" {
+                        if is_shell(&call.name) {
                             details
                                 .as_object_mut()
                                 .unwrap()
@@ -2316,6 +2375,11 @@ impl Engine {
                             status,
                         })?;
                         self.checkpoint(ctx, run)?;
+                        if call.name == risky_command::NAME && !allowed && !redirected {
+                            // Finish this run before any sibling call or model retry
+                            // can reinterpret a human denial as a recoverable error.
+                            return Err("Risky command declined. Solar stopped this run.".into());
+                        }
                     }
                     run.commit_tool_batch()?;
                     self.persist_history(ctx, run)?;
@@ -2641,6 +2705,9 @@ impl Engine {
                 input_schema: t.input_schema,
             })
             .collect();
+        if let Some(shell) = tools.iter().find(|tool| tool.name == "shell_run") {
+            tools.push(risky_command::definition(shell));
+        }
         for (name, description, schema) in [
             (
                 "project_list",
@@ -3032,7 +3099,10 @@ impl Engine {
         }
         let prompt = matches!(
             call.name.as_str(),
-            "pull_from_user_home" | "browser_handoff" | "browser_mixed_content"
+            risky_command::NAME
+                | "pull_from_user_home"
+                | "browser_handoff"
+                | "browser_mixed_content"
         ) || participants.iter().any(|orbit| {
             orbit.autonomy == "ask" || (needs_host(&call.name) && orbit.autonomy != "trusted")
         });
@@ -3050,6 +3120,9 @@ impl Engine {
         };
         let mut arguments = approval_arguments(call, review);
         scrub_tool_value(&self.vault.redactor()?, &mut arguments);
+        if call.name == risky_command::NAME {
+            risky_command::validate_review(&call.arguments, &arguments)?;
+        }
         let approval = Approval {
             id: id(),
             task_id: ctx.task.id.clone(),
@@ -3176,6 +3249,20 @@ impl Engine {
             }
             Some(Err(error)) => Err(error),
             None => {
+                // No generic broker alias: only a host-reviewed invocation reaches
+                // the ordinary shell path and all its scope and vault checks.
+                if call.name == risky_command::NAME {
+                    let mut shell = call.clone();
+                    shell.name = "shell_run".into();
+                    shell
+                        .arguments
+                        .as_object_mut()
+                        .ok_or("Missing command")?
+                        .remove("reason");
+                    return self
+                        .execute_tool_live(ctx, &shell, activity, stream_output)
+                        .await;
+                }
                 let mut output = self
                     .execute_tool_live(ctx, call, activity, stream_output)
                     .await?;
@@ -4802,6 +4889,51 @@ mod tests {
             activity_arguments(&routine),
             json!({"routineId":"daily","enabled":false,"intervalMinutes":30,"projectId":null})
         );
+    }
+
+    #[tokio::test]
+    async fn existing_profiles_and_automatic_follow_ups_respect_user_corrections() {
+        for headless in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let engine = if headless {
+                Engine::open_headless(root.path().into())
+            } else {
+                Engine::open(root.path().into())
+            }
+            .unwrap();
+            crate::test_support::add_assistant(&engine);
+            let mut sprite = engine.orbit("assistant").unwrap();
+            sprite.instructions = "Always apply recommended defaults.".into();
+            sprite.autonomy = "ask".into();
+            let sprite = engine.save_orbit(sprite).unwrap();
+            let mut ctx = activity_test_context(&engine);
+            let system = engine.system_prompt(&sprite, &ctx).unwrap();
+            assert!(system.contains("Profile guidance: Always apply recommended defaults."));
+            assert!(system.contains("reverse only the specified change"));
+            assert!(system.contains("Do not reapply a rejected change"));
+            assert!(system.contains("Submit the tool call for any required review"));
+
+            engine
+                .update_job_tasks(
+                    &ctx,
+                    &json!({
+                        "followThrough": true, "steps": [{"title":"Apply recommended defaults"}]
+                    }),
+                )
+                .unwrap();
+            let reminder = engine.next_job_step(&mut ctx).await.unwrap().unwrap();
+            let resumed = engine.resumed_job_prompt(&ctx.task).unwrap().unwrap();
+            for prompt in [reminder, resumed] {
+                assert!(prompt.contains("cancelled or superseded"));
+                assert!(prompt.contains("cannot grant approval"));
+            }
+            let item = engine.job_items(&ctx.task).unwrap().remove(0);
+            engine.update_job_tasks(&ctx, &json!({
+                "steps": [{"id": item.id, "status":"blocked", "progress":"Superseded by user"}]
+            })).unwrap();
+            assert!(engine.next_job_step(&mut ctx).await.unwrap().is_none());
+            assert!(engine.resumed_job_prompt(&ctx.task).unwrap().is_none());
+        }
     }
 
     #[test]

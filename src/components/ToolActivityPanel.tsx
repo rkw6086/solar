@@ -3,7 +3,7 @@ import { ArrowDown, Check, ChevronDown, CircleAlert, CircleStop, FileCode2, File
 import type { ComponentType } from "react";
 import type { Approval, McpServer, Message, ToolFileDiff } from "../types";
 import { diffCounts, diffLineKind, presentApproval, presentTool } from "./toolPresentation";
-import type { ToolCategory } from "./toolPresentation";
+import type { ToolCategory, ToolPresentation } from "./toolPresentation";
 import "./toolActivity.css";
 
 const icons: Record<ToolCategory, ComponentType<{ size?: number; className?: string }>> = {
@@ -90,38 +90,50 @@ export function ToolApprovalCard({ approval, name, servers, host = "this compute
   servers?: McpServer[];
   host?: string;
   disabled?: boolean;
-  onResolve: (allow: boolean) => void;
+  onResolve: (decision: { allow: false } | { allow: true; reviewedCommand?: true }) => void;
 }) {
   const handoff = approval.tool === "browser_handoff";
-  return <div className="approval-card">
+  const risky = approval.tool === "risky_command";
+  const view = presentApproval(approval.tool, approval.arguments, servers);
+  const review = view.commandReview;
+  return <div className={`approval-card${risky ? " command-review" : ""}`}>
     <div className="approval-title">
-      <ShieldCheck size={17} />
-      <strong>{name} {handoff ? "needs your help in Chrome" : "would like permission"}</strong>
+      {risky ? <CircleAlert size={17} /> : <ShieldCheck size={17} />}
+      <strong>{risky ? "Risky command" : `${name} ${handoff ? "needs your help in Chrome" : "would like permission"}`}</strong>
     </div>
-    <ToolApprovalDetails name={approval.tool} args={approval.arguments} servers={servers} />
+    {risky && <p className="command-review-host"><bdi>{name}</bdi> wants to run this once on <bdi>{host}</bdi>.</p>}
+    {risky && !review
+      ? <p className="tool-failure" role="alert">Solar can’t display the full request safely. Deny it and ask the Sprite for a new proposal.</p>
+      : <ToolApprovalDetails name={approval.tool} args={approval.arguments} view={view} />}
     {handoff && <p className="browser-instruction">Finish this step in the Sprite’s Chrome window on {host}, then choose Continue.</p>}
+    {risky && <p className="command-review-hint">Denying this command stops the run.</p>}
     <div className="button-row">
-      <button type="button" className="button button-quiet" disabled={disabled} onClick={() => onResolve(false)}>
-        {handoff ? "Cancel" : "Decline"}
+      <button type="button" className="button button-quiet" disabled={disabled} onClick={() => onResolve({ allow: false })}>
+        {risky ? "Deny" : handoff ? "Cancel" : "Decline"}
       </button>
-      <button type="button" className="button button-primary" disabled={disabled} onClick={() => onResolve(true)}>
-        <Check size={14} /> {handoff || approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
+      <button type="button" className="button button-primary" disabled={disabled || (risky && !review)}
+        onClick={() => onResolve(review ? { allow: true, reviewedCommand: true } : { allow: true })}>
+        <Check size={14} /> {risky ? "Approve and run" : handoff || approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
       </button>
     </div>
   </div>;
 }
 
-function ToolApprovalDetails({ name, args, servers = [] }: { name: string; args: unknown; servers?: McpServer[] }) {
-  const view = presentApproval(name, args, servers);
+function ToolApprovalDetails({ name, args, view }: { name: string; args: unknown; view: ToolPresentation }) {
+  const review = view.commandReview;
   const importReview = name === "pull_from_user_home" && args && typeof args === "object" ? args as {
     links?: { source: string; destination: string; directory: boolean; writable?: boolean; replace?: boolean }[];
     files?: { source: string; destination: string; bytes: number; replace: boolean; dependency: boolean }[];
     warnings?: string[]; notice?: string;
   } : undefined;
   return <div className="tool-approval-details">
-    <p><strong>{view.title}</strong>{view.category === "shell" ? "" : <span>{view.summary}</span>}</p>
-    {view.command && <pre className="tool-command" aria-label="Command awaiting approval"><code>{view.command}</code></pre>}
+    {review
+      ? <p><strong>Why the Sprite is asking</strong><bdi>{review.reason}</bdi></p>
+      : <p><strong>{view.title}</strong>{view.category === "shell" ? "" : <span>{view.summary}</span>}</p>}
+    {view.command && <pre className="tool-command" aria-label="Command awaiting approval" tabIndex={0} dir="ltr"><code>{view.command}</code></pre>}
     {view.directory && <p className="tool-directory"><span>Working folder</span>{view.directory}</p>}
+    {review?.shell && <p className="tool-directory"><span>Shell</span>{review.shell}</p>}
+    {review?.timeoutSeconds && <p className="tool-directory"><span>Time limit</span>{review.timeoutSeconds} s</p>}
     {view.secretRefs && <p className="tool-directory"><span>Vault references requested</span>{view.secretRefs.join(", ") || "Protected command"}</p>}
     {importReview && <section className="home-import-review" aria-label="Workspace links awaiting approval">
       <p>{importReview.notice}</p>

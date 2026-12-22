@@ -651,8 +651,12 @@ impl RelayHost {
                     data: BASE64_URL_SAFE_NO_PAD.encode(data),
                 }
             }
-            Payload::Approval { approval_id, allow } => {
-                self.approve(target, &approval_id, allow)?;
+            Payload::Approval {
+                approval_id,
+                allow,
+                reviewed_command,
+            } => {
+                self.approve(target, &approval_id, allow, reviewed_command)?;
                 state(
                     target,
                     request_id,
@@ -954,7 +958,13 @@ impl RelayHost {
         Ok(task)
     }
 
-    fn approve(&self, target: Target<'_>, approval_id: &str, allow: bool) -> Result<(), String> {
+    fn approve(
+        &self,
+        target: Target<'_>,
+        approval_id: &str,
+        allow: bool,
+        reviewed_command: bool,
+    ) -> Result<(), String> {
         validate_id(approval_id)?;
         let task_id = self
             .engine
@@ -967,7 +977,8 @@ impl RelayHost {
             .map(|approval| approval.task_id.clone())
             .ok_or("That approval does not belong to this chat or is no longer pending.")?;
         self.selected_task(target, &task_id)?;
-        self.engine.resolve_approval(approval_id, allow)
+        self.engine
+            .resolve_reviewed_approval(approval_id, allow, reviewed_command)
     }
 }
 
@@ -1417,10 +1428,44 @@ mod tests {
         assert!(host.conversation(team, Some(&conversation.id)).is_err());
         assert!(host.selected_task(b, &task.id).is_err());
         assert!(host.selected_task(team, &task.id).is_err());
-        assert!(host.approve(b, &approval.id, true).is_err());
-        assert!(host.approve(team, &approval.id, true).is_err());
-        host.approve(a, &approval.id, false).unwrap();
+        assert!(host.approve(b, &approval.id, true, false).is_err());
+        assert!(host.approve(team, &approval.id, true, false).is_err());
+        host.approve(a, &approval.id, false, false).unwrap();
         assert!(!receive.await.unwrap());
+
+        // Legacy clients display a generic permission card without the command.
+        // A generic allow must leave this exact proposal pending for review.
+        for allow in [true, false] {
+            let proposed = Approval {
+                id: format!("fixture-command-{allow}"),
+                tool: "risky_command".into(),
+                arguments: json!({
+                    "command":format!("printf '%s' '{}'\nprintf done", "x".repeat(2_000)),
+                    "workingDirectory":"demo",
+                    "reason":"Review this command"
+                }),
+                ..approval.clone()
+            };
+            let (decision, receive) = tokio::sync::oneshot::channel();
+            engine
+                .approvals
+                .lock()
+                .unwrap()
+                .insert(proposed.id.clone(), (proposed.clone(), decision));
+            assert!(host.approve(b, &proposed.id, true, true).is_err());
+            assert!(host.approve(team, &proposed.id, true, true).is_err());
+            assert!(host.approve(a, &proposed.id, true, false).is_err());
+            let Payload::State { details, .. } = host
+                .sprite_status(a, "review", Some(&conversation.id), None, Some(1))
+                .unwrap()
+            else {
+                panic!("expected remote approval details");
+            };
+            assert_eq!(details["approvals"][0], json!(proposed));
+            host.approve(a, &proposed.id, allow, allow).unwrap();
+            assert_eq!(receive.await.unwrap(), allow);
+            assert!(host.approve(a, &proposed.id, true, true).is_err());
+        }
 
         let handoff = Approval {
             id: "fixture-handoff".into(),
@@ -1434,9 +1479,9 @@ mod tests {
             .lock()
             .unwrap()
             .insert(handoff.id.clone(), (handoff.clone(), decision));
-        assert!(host.approve(b, &handoff.id, true).is_err());
-        assert!(host.approve(team, &handoff.id, true).is_err());
-        host.approve(a, &handoff.id, true).unwrap();
+        assert!(host.approve(b, &handoff.id, true, false).is_err());
+        assert!(host.approve(team, &handoff.id, true, false).is_err());
+        host.approve(a, &handoff.id, true, false).unwrap();
         assert!(receive.await.unwrap());
     }
 

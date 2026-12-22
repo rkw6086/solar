@@ -47,6 +47,19 @@
 .tool-approval-details > p:first-child strong { color: #dfcfb0; font-weight: 550; }
 .approval-card .browser-instruction { margin-bottom: 14px; color: #bac6cc; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .approval-card .tool-command { padding: 12px; color: #e0cfaf; }
+.command-review { overflow-wrap: anywhere; }
+.command-review .approval-title { font-size: 14px; }
+.command-review-host, .command-review-hint, .command-review .tool-approval-details > p:first-child {
+  font-size: 13px; line-height: 1.55; color: #d6d6cb;
+}
+.command-review-host { margin: 8px 0 0; }
+.command-review-hint { margin: 12px 0; color: #c1baac; }
+.command-review .tool-approval-details bdi, .command-review .tool-directory { white-space: pre-wrap; }
+.command-review .tool-command { font-size: 12px; line-height: 1.6; font-variant-ligatures: none; user-select: text; }
+.command-review .tool-directory { margin-top: 4px; font-size: 12px; color: #d9dfd9; }
+.command-review .tool-directory > span { color: #a9b8b8; }
+.command-review .button-row { flex-wrap: wrap; }
+.command-review .button { min-height: 42px; font-size: 12px; }
 .chat-compact .tool-activity > summary { padding: 11px 10px; gap: 7px; }
 .chat-compact .tool-activity-body { padding: 0 10px 11px; }
 .chat-compact .tool-kind-icon { width: 25px; height: 25px; }

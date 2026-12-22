@@ -751,7 +751,11 @@ impl Worker {
                     data: BASE64_URL_SAFE_NO_PAD.encode(bytes),
                 }
             }
-            Payload::Approval { approval_id, allow } => {
+            Payload::Approval {
+                approval_id,
+                allow,
+                reviewed_command,
+            } => {
                 ensure!(
                     self.bootstrap()?
                         .approvals
@@ -760,7 +764,7 @@ impl Worker {
                     "This approval is no longer pending"
                 );
                 self.engine
-                    .resolve_approval(&approval_id, allow)
+                    .resolve_reviewed_approval(&approval_id, allow, reviewed_command)
                     .map_err(as_error)?;
                 self.state(
                     Some(id.clone()),

@@ -1,12 +1,14 @@
 use super::*;
-use crate::engine::ProviderDraft;
+use crate::{
+    engine::ProviderDraft,
+    test_support::{read_model_request, send_model_response},
+};
 use solar_providers::{ProviderKind, ProviderProfile};
 use solar_relay_client::{Trust, active_device, journal::Receipt};
 use solar_relay_protocol::Identity;
 use std::{path::Path, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     time::{sleep, timeout},
 };
 
@@ -132,37 +134,6 @@ fn target(sprite_id: &str, payload: Payload) -> Payload {
     }
 }
 
-async fn read_model_request(stream: &mut TcpStream) -> Value {
-    let mut data = Vec::new();
-    let mut buffer = [0; 4096];
-    let (body_start, body_len) = loop {
-        assert!(data.len() < 1024 * 1024);
-        if let Some(end) = data.windows(4).position(|slice| slice == b"\r\n\r\n") {
-            let headers = std::str::from_utf8(&data[..end]).unwrap();
-            assert!(headers.starts_with("POST /v1/chat/completions "));
-            let body_len = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap();
-            assert!(body_len < 1024 * 1024);
-            break (end + 4, body_len);
-        }
-        let count = stream.read(&mut buffer).await.unwrap();
-        assert_ne!(count, 0);
-        data.extend_from_slice(&buffer[..count]);
-    };
-    while data.len() < body_start + body_len {
-        let count = stream.read(&mut buffer).await.unwrap();
-        assert_ne!(count, 0);
-        data.extend_from_slice(&buffer[..count]);
-    }
-    serde_json::from_slice(&data[body_start..body_start + body_len]).unwrap()
-}
-
 async fn mock_model() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -194,23 +165,7 @@ async fn mock_model() -> (String, tokio::task::JoinHandle<()>) {
                     "tool_calls",
                 )
             };
-            let part = |delta: Value, finish: Option<&str>| {
-                json!({
-                    "id": "completion-fixture", "model": "desktop-fixture",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-                })
-            };
-            let body = format!(
-                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                part(delta, None),
-                part(json!({}), Some(finish_reason))
-            );
-            let headers = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len(),
-            );
-            socket.write_all(headers.as_bytes()).await.unwrap();
-            socket.write_all(body.as_bytes()).await.unwrap();
+            send_model_response(&mut socket, "desktop-fixture", delta, finish_reason).await;
         }
     });
     (endpoint, server)
@@ -351,6 +306,7 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
                 Payload::Approval {
                     approval_id: approval,
                     allow: true,
+                    reviewed_command: false,
                 },
             ))
             .await

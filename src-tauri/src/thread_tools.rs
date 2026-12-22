@@ -182,7 +182,7 @@ fn thread_items(
 }
 
 fn exposed_tool_result(name: &str, content: &str, is_error: bool, shared: bool) -> String {
-    let shell = if name == "shell_run" && !is_error {
+    let shell = if super::is_shell(name) && !is_error {
         serde_json::from_str::<Value>(content).ok()
     } else {
         None

@@ -546,7 +546,7 @@ export function Chat({
         {approvals.map((approval) => (
           <ToolApprovalCard key={approval.id} approval={approval} servers={data.mcpServers}
             name={data.orbits.find((item) => item.id === approval.spriteId)?.name ?? "Sprite"}
-            onResolve={allow => void action("resolve_approval", { id: approval.id, allow })} />
+            onResolve={decision => void action("resolve_approval", { id: approval.id, ...decision })} />
         ))}
         </div>
       </div>

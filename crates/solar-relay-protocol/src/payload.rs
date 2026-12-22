@@ -550,6 +550,10 @@ pub enum Payload {
     Approval {
         approval_id: String,
         allow: bool,
+        /// Only set when the client explicitly reviewed a proposed command.
+        /// Omit false so older hosts still accept ordinary approvals and denials.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reviewed_command: bool,
     },
     Action {
         task_id: String,
@@ -646,6 +650,37 @@ fn valid_sprite_target(id: &str) -> bool {
         && !id.chars().any(char::is_control)
         && !id.contains(['/', '\\'])
         && !matches!(id, "." | "..")
+}
+
+#[test]
+fn legacy_approvals_never_imply_a_reviewed_command() {
+    use serde_json::json;
+    for allow in [false, true] {
+        let legacy = json!({"type":"approval","approvalId":"fixture","allow":allow});
+        let request = serde_json::from_value::<Payload>(legacy.clone()).unwrap();
+        assert!(matches!(
+            request,
+            Payload::Approval {
+                reviewed_command: false,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&request).unwrap(), legacy);
+    }
+    let request = Payload::Approval {
+        approval_id: "fixture".into(),
+        allow: true,
+        reviewed_command: true,
+    };
+    for routed in [
+        request.clone(),
+        Payload::for_sprite("alpha".into(), request.clone()).unwrap(),
+        Payload::for_team("team".into(), request).unwrap(),
+    ] {
+        let wire = serde_json::to_string(&routed).unwrap();
+        assert!(wire.contains(r#""reviewedCommand":true"#));
+        assert_eq!(serde_json::from_str::<Payload>(&wire).unwrap(), routed);
+    }
 }
 
 #[test]
