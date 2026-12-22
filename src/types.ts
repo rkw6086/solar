@@ -1,5 +1,12 @@
 export type Autonomy = "ask" | "workspace" | "trusted";
-export type ProviderKind = "openai" | "litellm" | "chatgpt" | "claude";
+export const providerNames = {
+  openai: "OpenAI compatible",
+  litellm: "LiteLLM",
+  chatgpt: "ChatGPT subscription",
+  claude: "Claude subscription",
+  supergrok: "xAI SuperGrok subscription",
+};
+export type ProviderKind = keyof typeof providerNames;
 
 export interface Orbit {
   id: string;
@@ -372,9 +379,15 @@ export const activeTask = (task: Task) =>
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+export function isSubscription(kind: ProviderKind) {
+  return kind === "chatgpt" || kind === "claude" || kind === "supergrok";
+}
+
+export function providerDescription(provider: Provider) {
+  if (!isSubscription(provider.kind)) return provider.baseUrl;
+  return providerNames[provider.kind] + (provider.kind === "chatgpt" ? " · native Rig" : " · experimental");
+}
+
 export function isProviderConfigured(provider: Provider) {
-  return (
-    provider.connected ||
-    (["openai", "litellm"].includes(provider.kind) && Boolean(provider.baseUrl))
-  );
+  return provider.connected || (!isSubscription(provider.kind) && Boolean(provider.baseUrl));
 }

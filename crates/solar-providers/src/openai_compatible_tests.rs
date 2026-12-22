@@ -333,7 +333,7 @@ fn request_conversion_preserves_tool_call_and_denied_result_for_the_next_turn() 
     assert_eq!(result.call.to_string(), "call-1");
     assert_eq!(result.name.as_str(), "run_shell_command");
     assert!(result.is_error);
-    let Some(ToolResultContent::Text(text)) = result.content.iter().next() else {
+    let Some(ToolResultContent::Text(text)) = result.content.first() else {
         panic!("expected text tool result");
     };
     assert_eq!(

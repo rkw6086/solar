@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Connect a SuperGrok subscription in desktop setup or Connections. This experimental option supports browser sign-in, model discovery, streamed replies, and Sprite tools.
 - Use Solar on Android and iOS to chat with Relay Sprites, browse threads, and send photos or files.
 - Select the magic wand in the Skills editor to have AI rewrite the instructions. Review the revision before applying and saving it.
 - Fix vault startup when macOS supplies a storage path through a system directory alias.

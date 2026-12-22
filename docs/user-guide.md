@@ -75,9 +75,20 @@ Open **Connections** and choose the kind of connection you use:
 | --- | --- |
 | OpenAI-compatible or LiteLLM | Your service's API base URL, an API key if required, and a model ID. A compatible local model server can also use this connection type. |
 | ChatGPT subscription | Complete the sign-in flow shown by Solar. |
+| xAI SuperGrok subscription | Use your xAI account in a browser. See [Connect SuperGrok](#connect-supergrok) for setup and troubleshooting. |
 | Claude subscription | Enable the experimental option in Settings and complete its sign-in flow. Read the access and account notices shown by Solar before enabling it. |
 
 Use the URL and model information supplied by your provider or local server. A provider's API access and its chat website subscription can be different products; select the connection type that matches what you actually have.
+
+#### Connect SuperGrok
+
+1. On the desktop that runs your Sprite, open **Connections → Add model connection** and select **xAI SuperGrok subscription**. Leave **Model IDs** blank for automatic discovery, or enter specific IDs to keep your own list.
+2. Select **Save connection**, then **Sign in**. Review the permissions in your browser. Enter the short code shown in Solar if xAI asks. If the browser doesn’t open, use the verification link on the connection card from any device.
+3. Once the card says **Connected**, open a Sprite’s settings and pick a Grok model from this connection. Try a short message in a fresh thread.
+
+If a code expires, choose **Sign in** again. If you’re connected but no models appear, try **Discover models** or edit the connection and enter an ID your plan supports, such as `grok-4.6`. A successful sign-in confirms your account. Model access, usage limits, and billing depend on xAI.
+
+This integration is experimental. Solar follows the [device flow used in OpenCode](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/plugin/provider/xai.ts) and uses the public Grok CLI client ID. Solar keeps a separate session and never reads your OpenCode or Grok CLI tokens. **Disconnect** removes the local session and asks xAI to revoke its refresh token. Solar never switches this connection to a pay-as-you-go API key.
 
 ### 2. Create a Sprite
 

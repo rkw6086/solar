@@ -388,11 +388,18 @@ async fn start_login(
     engine: AppState<'_>,
     provider_id: String,
 ) -> Result<serde_json::Value, String> {
-    let result = engine.start_login(&provider_id).await?;
-    if let Some(url) = result["url"].as_str() {
-        app.opener()
-            .open_url(url, None::<String>)
-            .map_err(|e| e.to_string())?;
+    let mut result = engine.start_login(&provider_id).await?;
+    if let Some(url) = result["url"].as_str()
+        && app.opener().open_url(url, None::<String>).is_err()
+    {
+        if !result["userCode"].is_string() {
+            return Err(
+                "Could not open the browser for sign-in. Check your default browser and try again."
+                    .into(),
+            );
+        }
+        // Device sign-in also works in a browser on a different computer.
+        result["openFailed"] = true.into();
     }
     Ok(result)
 }
@@ -419,7 +426,7 @@ fn login_status(
         .login_status(&engine.provider(&provider_id)?)
 }
 #[tauri::command]
-fn logout_provider(engine: AppState<'_>, id: String) -> Result<(), String> {
+async fn logout_provider(engine: AppState<'_>, id: String) -> Result<(), String> {
     engine.logout_provider(&id)
 }
 #[tauri::command]

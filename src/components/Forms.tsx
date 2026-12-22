@@ -7,7 +7,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, native } from "../api";
-import { errorText } from "../types";
+import { errorText, isSubscription, providerNames } from "../types";
 import type {
   Bootstrap,
   Memory,
@@ -255,17 +255,13 @@ export function ProviderForm({
     },
   );
   const [apiKey, setApiKey] = useState("");
-  const [modelText, setModelText] = useState(existing?.models.join("\n") ?? "");
+  const [modelDrafts, setModelDrafts] = useState<Partial<Record<ProviderKind, string>>>(
+    existing ? { [existing.kind]: existing.models.join("\n") } : {},
+  );
+  const modelText = modelDrafts[provider.kind] ?? "";
   const [accepted, setAccepted] = useState(existing?.experimental ?? false);
   const status = useSubmit(onSaved);
-  const subscription =
-    provider.kind === "chatgpt" || provider.kind === "claude";
-  const names: Record<ProviderKind, string> = {
-    openai: "OpenAI compatible",
-    litellm: "LiteLLM",
-    chatgpt: "ChatGPT subscription",
-    claude: "Claude subscription",
-  };
+  const subscription = isSubscription(provider.kind);
   return (
     <Modal
       title={existing ? "Edit connection" : "Connect a model"}
@@ -287,13 +283,14 @@ export function ProviderForm({
             return api("save_provider", {
               provider: {
                 ...provider,
-                name: provider.name.trim() || names[provider.kind],
+                name: provider.name.trim() || providerNames[provider.kind],
+                baseUrl: subscription ? "" : provider.baseUrl,
                 models: modelText
                   .split(/\n|,/)
                   .map((model) => model.trim())
                   .filter(Boolean),
                 experimental: provider.kind === "claude" && accepted,
-                apiKey: apiKey || undefined,
+                apiKey: subscription ? undefined : apiKey || undefined,
               },
             });
           });
@@ -304,14 +301,16 @@ export function ProviderForm({
             <span>Connection type</span>
             <select
               value={provider.kind}
-              onChange={(event) =>
+              onChange={(event) => {
+                const kind = event.target.value as ProviderKind;
                 setProvider((value) => ({
                   ...value,
-                  kind: event.target.value as ProviderKind,
-                }))
-              }
+                  kind,
+                  name: value.name === providerNames[value.kind] ? "" : value.name,
+                }));
+              }}
             >
-              {Object.entries(names).map(([value, name]) => (
+              {Object.entries(providerNames).map(([value, name]) => (
                 <option key={value} value={value}>
                   {name}
                 </option>
@@ -325,7 +324,7 @@ export function ProviderForm({
               onChange={(event) =>
                 setProvider((value) => ({ ...value, name: event.target.value }))
               }
-              placeholder={names[provider.kind]}
+              placeholder={providerNames[provider.kind]}
             />
           </label>
           {!subscription && (
@@ -379,17 +378,27 @@ export function ProviderForm({
             <textarea
               rows={3}
               value={modelText}
-              onChange={(event) => setModelText(event.target.value)}
-              placeholder="One model ID per line, or discover models after connecting."
+              onChange={(event) => setModelDrafts({ ...modelDrafts, [provider.kind]: event.target.value })}
+              placeholder={provider.kind === "supergrok"
+                ? "For example, grok-4.6. Leave blank to look up models when you sign in."
+                : "One model ID per line, or discover models after connecting."}
             />
           </label>
           {subscription && (
             <div className="notice">
               <Sparkles size={17} />
-              <p>
-                Save this connection, then choose Sign in to open the provider’s
-                browser sign-in flow. Solar manages the native Rig session.
-              </p>
+              {provider.kind === "supergrok" ? (
+                <p>
+                  SuperGrok access is experimental and depends on your xAI plan.
+                  Save this connection, then choose <strong>Sign in</strong> to
+                  approve access in your browser. Solar will show a code if xAI asks for it.
+                </p>
+              ) : (
+                <p>
+                  Save this connection, then choose Sign in to open the provider’s
+                  browser sign-in flow. Solar manages the native Rig session.
+                </p>
+              )}
             </div>
           )}
           {provider.kind === "claude" && (

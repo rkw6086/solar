@@ -8,8 +8,9 @@ import {
 import { api } from "../api";
 import { playSoundEffect, stopSoundEffects } from "../soundEffects";
 import { useIntroFullscreen } from "./useIntroFullscreen";
-import { errorText, isProviderConfigured } from "../types";
+import { errorText, isProviderConfigured, providerDescription } from "../types";
 import type { Bootstrap, Orbit, Project, Provider, Settings } from "../types";
+import { ProviderActions, type useProviderLogins } from "../components/ProviderActions";
 import { OrbitForm, ProjectForm, ProviderForm } from "../components/Forms";
 import { Planet } from "../components/Planet";
 import { StarBirth } from "./StarBirth";
@@ -43,7 +44,8 @@ function SettingSwitch({ title, description, checked, disabled, onChange }: {
   </div>;
 }
 
-export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate }: {
+export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate, logins }: {
+  logins: ReturnType<typeof useProviderLogins>;
   data: Bootstrap;
   onComplete: () => void;
   refresh: () => Promise<void>;
@@ -65,8 +67,6 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
   const { ready: fullscreenReady, error: fullscreenError, leaveFullscreen } = useIntroFullscreen();
   const effectsEnabled = data.settings.soundEffects !== false;
   const [desktopDemoExpanded, setDesktopDemoExpanded] = useState(false);
-  const [loginPending, setLoginPending] = useState<Record<string, boolean>>({});
-  const [loginMessage, setLoginMessage] = useState<Record<string, string>>({});
   const heading = useRef<HTMLHeadingElement>(null);
   const settingsRef = useRef(data.settings);
   settingsRef.current = data.settings;
@@ -74,7 +74,6 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
   const index = steps.indexOf(step);
   const enabledOrbits = data.orbits.filter((orbit) => orbit.enabled);
   const selectedOrbit = enabledOrbits.find((orbit) => orbit.id === selectedSpriteId) ?? enabledOrbits[0];
-  const pendingIds = Object.keys(loginPending).filter((id) => loginPending[id]).sort().join(",");
 
   useEffect(() => () => stopSoundEffects(), []);
 
@@ -85,31 +84,6 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
   useEffect(() => {
     if (step !== "birth") heading.current?.focus({ preventScroll: true });
   }, [step]);
-
-  useEffect(() => {
-    if (!pendingIds) return;
-    let disposed = false;
-    const poll = () => {
-      for (const providerId of pendingIds.split(",")) {
-        void api<{ connected: boolean; pending: boolean; message?: string }>("login_status", { providerId }).then((status) => {
-          if (disposed) return;
-          if (!status.pending || status.connected) {
-            setLoginPending((current) => ({ ...current, [providerId]: false }));
-            setLoginMessage((current) => ({ ...current, [providerId]: status.connected ? "Connected. You can choose a model in the next step." : status.message || "Sign-in ended. You can try again or continue later." }));
-            if (status.connected) void refresh();
-          }
-        }).catch((reason) => {
-          if (!disposed) {
-            setLoginPending((current) => ({ ...current, [providerId]: false }));
-            setLoginMessage((current) => ({ ...current, [providerId]: errorText(reason) }));
-          }
-        });
-      }
-    };
-    const timer = window.setInterval(poll, 1500);
-    poll();
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [pendingIds, refresh]);
 
   async function go(next: Step) {
     if (busy) return;
@@ -160,16 +134,6 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
       await refresh();
     } catch (reason) { setError(errorText(reason)); }
     finally { setBusy(false); }
-  }
-
-  async function startLogin(provider: Provider) {
-    setLoginPending((current) => ({ ...current, [provider.id]: true }));
-    setLoginMessage((current) => ({ ...current, [provider.id]: "Finish sign-in in the browser, then return here." }));
-    try { await api("start_login", { providerId: provider.id }); }
-    catch (reason) {
-      setLoginPending((current) => ({ ...current, [provider.id]: false }));
-      setLoginMessage((current) => ({ ...current, [provider.id]: errorText(reason) }));
-    }
   }
 
   async function discover(provider: Provider) {
@@ -303,13 +267,10 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate 
             <div className="onboarding-card-heading"><Globe2 size={19} /><h2>Model connections</h2></div>
             {data.providers.length ? <div className="onboarding-connection-list">{data.providers.map((provider) => <article className="onboarding-connection" key={provider.id}>
               <div><strong>{provider.name}</strong><span className={isProviderConfigured(provider) ? "is-ready" : ""}>{provider.connected ? "Connected" : isProviderConfigured(provider) ? "Configured" : "Needs sign-in"}</span></div>
-              <p>{["chatgpt", "claude"].includes(provider.kind) ? provider.kind === "claude" ? "Claude subscription · experimental" : "ChatGPT subscription" : provider.baseUrl}</p>
-              <div className="onboarding-small-actions">
-                {["chatgpt", "claude"].includes(provider.kind) && !provider.connected && <button type="button" className="button button-primary button-small" disabled={loginPending[provider.id]} onClick={() => void startLogin(provider)}>{loginPending[provider.id] ? <><LoaderCircle size={12} className="spin" />Signing in…</> : "Sign in"}</button>}
-                <button type="button" className="button button-secondary button-small" disabled={busy} onClick={() => void discover(provider)}>Discover models</button>
-                <button type="button" className="icon-button" aria-label={`Edit ${provider.name}`} onClick={() => setEditor({ kind: "provider", value: provider })}><Settings2 size={14} /></button>
-              </div>
-              {loginMessage[provider.id] && <small role="status">{loginMessage[provider.id]}</small>}
+              <p>{providerDescription(provider)}</p>
+              <ProviderActions provider={provider} logins={logins} busy={busy}
+                onDiscover={() => void discover(provider)}
+                onEdit={() => setEditor({ kind: "provider", value: provider })} />
             </article>)}</div> : <div className="onboarding-card-empty"><Sparkles size={29} /><h3>Choose a model connection</h3><p>A local endpoint, an API provider, or subscription sign-in.</p></div>}
             <button type="button" className="button button-primary" onClick={() => setEditor({ kind: "provider" })}><Plus size={15} />Add a connection</button>
           </div>}

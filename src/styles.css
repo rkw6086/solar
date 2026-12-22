@@ -1008,6 +1008,32 @@ p {
 .connection-card .button-row {
   margin-top: 21px;
 }
+.provider-login-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--green);
+}
+.provider-verification {
+  flex: 1 0 100%;
+  display: grid;
+  gap: 7px;
+  padding: 12px;
+  border-radius: 7px;
+  background: #12191e;
+  color: #c2d1d0;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.provider-verification code {
+  justify-self: start;
+  user-select: all;
+  font-size: 18px;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
 .model-chips {
   display: flex;
   gap: 5px;

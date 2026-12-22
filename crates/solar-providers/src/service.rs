@@ -1,4 +1,7 @@
 //! Solar-owned credentials and provider construction. Tokens never cross into UI state.
+#[path = "supergrok_auth.rs"]
+mod supergrok_auth;
+
 use crate::credential_store::CredentialStore;
 use crate::gateway_limits::GatewayLimits;
 use std::collections::HashMap;
@@ -37,6 +40,8 @@ pub enum ProviderKind {
     ChatGpt,
     #[serde(rename = "claude")]
     Claude,
+    #[serde(rename = "supergrok")]
+    SuperGrok,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +69,7 @@ impl ProviderProfile {
         let vendor = match self.kind {
             ProviderKind::ChatGpt => "chatgpt",
             ProviderKind::Claude => "anthropic",
+            ProviderKind::SuperGrok => "xai",
             ProviderKind::OpenAi => {
                 let url = url::Url::parse(&self.base_url).ok()?;
                 if url.scheme() != "https" || url.host_str() != Some("api.openai.com") {
@@ -84,6 +90,10 @@ impl ProviderProfile {
 pub struct LoginStart {
     pub url: String,
     pub expires_in_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -124,11 +134,16 @@ struct PendingLogin {
     expires_at: u64,
 }
 
+enum LoginFlow {
+    Browser(PendingLogin),
+    Device { expires_at: u64 },
+}
+
 #[derive(Default)]
 struct AuthState {
     generation: u64,
     record: Option<CredentialRecord>,
-    pending: Option<PendingLogin>,
+    pending: Option<LoginFlow>,
     error: Option<String>,
 }
 
@@ -148,6 +163,8 @@ pub struct ProviderService {
     gateway_limits: GatewayLimits,
     #[cfg(test)]
     token_override: Option<String>,
+    #[cfg(test)]
+    supergrok_test_base: Option<String>,
 }
 
 impl ProviderService {
@@ -161,6 +178,8 @@ impl ProviderService {
             gateway_limits: GatewayLimits::default(),
             #[cfg(test)]
             token_override: None,
+            #[cfg(test)]
+            supergrok_test_base: None,
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
@@ -329,10 +348,12 @@ impl ProviderService {
         });
         Ok(LoginStatus {
             connected,
-            pending: state
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.expires_at > now()),
+            pending: state.pending.as_ref().is_some_and(|pending| match pending {
+                LoginFlow::Browser(login) => login.expires_at > now(),
+                // The device poller owns the timeout. Publish the final error
+                // and clear pending together so the UI cannot miss the reason.
+                LoginFlow::Device { .. } => true,
+            }),
             message: state.error.clone(),
             persistent_storage: true,
         })
@@ -348,6 +369,9 @@ impl ProviderService {
         }
         if profile.kind == ProviderKind::ChatGpt {
             return Err("Use browser sign-in for a ChatGPT subscription.".into());
+        }
+        if profile.kind == ProviderKind::SuperGrok {
+            return Err("Use Sign in to connect your SuperGrok subscription.".into());
         }
         if profile.kind == ProviderKind::Claude
             && crate::is_claude_subscription_token(key)
@@ -387,9 +411,15 @@ impl ProviderService {
         let deletion = self.storage.delete(&Self::key(profile)?);
         state.generation = state.generation.wrapping_add(1);
         slot.cancel_login.notify_waiters();
-        state.record = None;
+        let record = state.record.take();
         state.pending = None;
         state.error = deletion.as_ref().err().cloned();
+        drop(state);
+        if profile.kind == ProviderKind::SuperGrok
+            && let Some(refresh) = record.and_then(|r| r.refresh_token)
+        {
+            self.revoke_supergrok(refresh);
+        }
         deletion
     }
 
@@ -446,6 +476,9 @@ impl ProviderService {
     }
 
     pub async fn begin_login(&self, profile: &ProviderProfile) -> Result<LoginStart, String> {
+        if profile.kind == ProviderKind::SuperGrok {
+            return self.begin_supergrok_login(profile).await;
+        }
         if !matches!(profile.kind, ProviderKind::ChatGpt | ProviderKind::Claude) {
             return Err("This provider uses an API key, not browser sign-in.".into());
         }
@@ -496,7 +529,7 @@ impl ProviderService {
             expires_at: now() + 300,
         };
         let url = authorize_url(profile.kind, &pending)?;
-        state.pending = Some(pending.clone());
+        state.pending = Some(LoginFlow::Browser(pending.clone()));
         state.error = None;
         drop(state);
         let service = self.clone();
@@ -517,6 +550,8 @@ impl ProviderService {
         Ok(LoginStart {
             url,
             expires_in_seconds: 300,
+            user_code: None,
+            verification_url: None,
         })
     }
 
@@ -575,8 +610,12 @@ impl ProviderService {
             .lock()
             .map_err(|_| "Credential service is unavailable.")?
             .pending
-            .clone()
-            .ok_or("No sign-in is pending.")?;
+            .as_ref()
+            .and_then(|flow| match flow {
+                LoginFlow::Browser(login) => Some(login.clone()),
+                LoginFlow::Device { .. } => None,
+            })
+            .ok_or("No browser callback is pending.")?;
         if pending.expires_at <= now() {
             return Err("Sign-in expired. Try again.".into());
         }
@@ -617,7 +656,7 @@ impl ProviderService {
                     "redirect_uri":pending.redirect_uri})).send().await,
             _ => return Err("Provider does not support subscription sign-in.".into()),
         }.map_err(|_| "Could not reach the sign-in server. Try again.".to_string())?;
-        parse_token_response(response, None).await
+        parse_token_response(response, None, kind).await
     }
 
     async fn credential(&self, profile: &ProviderProfile) -> Result<CredentialRecord, String> {
@@ -644,6 +683,7 @@ impl ProviderService {
             .as_deref()
             .ok_or("Subscription sign-in expired. Reconnect this provider.")?;
         let response = match profile.kind {
+            ProviderKind::SuperGrok => self.refresh_supergrok(refresh).await,
             ProviderKind::ChatGpt => {
                 self.client
                     .post(self.token_url(ProviderKind::ChatGpt))
@@ -669,7 +709,7 @@ impl ProviderService {
         }
         .map_err(|_| "Credential refresh could not reach the provider. Try again.".to_string())?;
         let rejected = matches!(response.status().as_u16(), 400 | 401 | 403);
-        let record = match parse_token_response(response, Some(&previous)).await {
+        let record = match parse_token_response(response, Some(&previous), profile.kind).await {
             Ok(record) => record,
             Err(error) => {
                 if rejected {
@@ -709,6 +749,20 @@ impl ProviderService {
             return Err("Choose a model for this Sprite.".into());
         }
         match profile.kind {
+            ProviderKind::SuperGrok => {
+                let service = self.clone();
+                let profile = profile.clone();
+                Ok(Arc::new(crate::SuperGrokRuntime::new(
+                    model.into(),
+                    Arc::new(move || {
+                        let service = service.clone();
+                        let profile = profile.clone();
+                        Box::pin(
+                            async move { Ok(service.credential(&profile).await?.access_token) },
+                        )
+                    }),
+                )))
+            }
             ProviderKind::OpenAi | ProviderKind::LiteLlm => {
                 let base_url = validate_endpoint(&profile.base_url)?;
                 let key = if self.status(profile)? {
@@ -794,6 +848,7 @@ impl ProviderService {
 
     pub async fn discover_models(&self, profile: &ProviderProfile) -> Result<Vec<String>, String> {
         match profile.kind {
+            ProviderKind::SuperGrok => self.supergrok_models(profile).await,
             ProviderKind::Claude => {
                 let credential = self.credential(profile).await?;
                 if crate::is_claude_subscription_token(&credential.access_token)
@@ -976,6 +1031,7 @@ fn parse_callback(callback: &str, expected_redirect: &str) -> Result<(String, St
 async fn parse_token_response(
     response: reqwest::Response,
     previous: Option<&CredentialRecord>,
+    kind: ProviderKind,
 ) -> Result<CredentialRecord, String> {
     if !response.status().is_success() {
         return Err(match response.status().as_u16() {
@@ -990,6 +1046,9 @@ async fn parse_token_response(
         });
     }
     let data = bounded_json(response, 128 * 1024).await?;
+    if kind == ProviderKind::SuperGrok {
+        return supergrok_auth::subscription_record(data, previous);
+    }
     credential_from_json(&data, previous)
 }
 

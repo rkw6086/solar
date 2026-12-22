@@ -38,12 +38,13 @@ import { api, native } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { useSolar } from "./useSolar";
 import { useAppVersion } from "./useAppVersion";
+import { ProviderActions, useProviderLogins } from "./components/ProviderActions";
 import { McpConnectionCard } from "./components/McpConnectionCard";
 import { RelayPairingPanel } from "./components/RelayPairingPanel";
 import { RelaySyncControls } from "./components/RelaySyncControls";
 import { useUpdates } from "./components/useUpdates";
 import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
-import { activeTask, errorText, isProviderConfigured } from "./types";
+import { activeTask, errorText, isProviderConfigured, providerDescription } from "./types";
 import type {
   Conversation,
   McpServer,
@@ -218,9 +219,7 @@ export function App() {
   const [replayWelcome, setReplayWelcome] = useState(false);
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memoryOwner, setMemoryOwner] = useState("");
-  const [logins, setLogins] = useState<
-    Record<string, { pending: boolean; message?: string }>
-  >({});
+  const logins = useProviderLogins(refresh, setToast);
   const [confirm, setConfirm] = useState<{
     title: string;
     description: string;
@@ -276,11 +275,6 @@ export function App() {
     if (main) setThreadBrowserSpriteId(previous.spriteId);
     else setPage("home");
   }, [page, conversationId, currentConversation, currentThreadOrbit?.id, sidebarChats.directMessages]);
-  const pendingLoginKey = Object.entries(logins)
-    .filter(([, value]) => value.pending)
-    .map(([providerId]) => providerId)
-    .sort()
-    .join(",");
 
   useEffect(() => {
     if (!native) return;
@@ -359,49 +353,6 @@ export function App() {
     setDialog({ kind: "orbit-settings", spriteId: requestedOrbitSettings });
     setRequestedOrbitSettings(null);
   }, [requestedOrbitSettings, data.orbits]);
-
-  useEffect(() => {
-    const pending = pendingLoginKey ? pendingLoginKey.split(",") : [];
-    if (!pending.length) return;
-    let disposed = false;
-    const timer = window.setInterval(() => {
-      for (const providerId of pending) {
-        void api<{ connected: boolean; pending: boolean; message?: string }>(
-          "login_status",
-          { providerId },
-        )
-          .then((status) => {
-            if (disposed) return;
-            setLogins((current) => ({
-              ...current,
-              [providerId]: {
-                pending: status.pending,
-                message: status.message,
-              },
-            }));
-            if (status.connected) {
-              setToast("Subscription connected.");
-              void refresh();
-            } else if (!status.pending)
-              setError(
-                status.message || "Sign-in did not complete. Try again.",
-              );
-          })
-          .catch((failure) => {
-            if (disposed) return;
-            setLogins((current) => ({
-              ...current,
-              [providerId]: { pending: false, message: errorText(failure) },
-            }));
-            setError(errorText(failure));
-          });
-      }
-    }, 1500);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-    };
-  }, [pendingLoginKey, refresh]);
 
   useEffect(() => {
     document.documentElement.dataset.motion = data.settings.reducedMotion
@@ -488,25 +439,6 @@ export function App() {
     }
   }
 
-  async function startLogin(providerId: string) {
-    setError("");
-    setLogins((current) => ({
-      ...current,
-      [providerId]: {
-        pending: true,
-        message: "Complete sign-in in your browser.",
-      },
-    }));
-    try {
-      await api("start_login", { providerId });
-    } catch (failure) {
-      setLogins((current) => ({
-        ...current,
-        [providerId]: { pending: false },
-      }));
-      setError(errorText(failure));
-    }
-  }
   async function exportOrbit(orbit: Orbit) {
     try {
       const result = await api<unknown>("export_orbit", { id: orbit.id });
@@ -553,6 +485,7 @@ export function App() {
     return <Suspense fallback={<div className="startup-black" aria-label="Starting Solar" aria-busy="true" />}><Onboarding
       data={data}
       refresh={refresh}
+      logins={logins}
       initialStep={replayWelcome ? "birth" : undefined}
       onNavigate={(destination) => go(destination === "orbits" ? "home" : destination)}
       onComplete={() => { void refresh().then(() => setReplayWelcome(false)); }}
@@ -1228,13 +1161,7 @@ export function App() {
                             </span>
                           </div>
                           <h3>{provider.name}</h3>
-                          <p>
-                            {provider.kind === "chatgpt"
-                              ? "ChatGPT subscription · native Rig"
-                              : provider.kind === "claude"
-                                ? "Claude subscription · experimental"
-                                : provider.baseUrl}
-                          </p>
+                          <p>{providerDescription(provider)}</p>
                           {provider.experimental && (
                             <span className="experimental-pill">
                               Experimental · unsupported provider mode
@@ -1248,65 +1175,17 @@ export function App() {
                               <span>+{provider.models.length - 3} models</span>
                             )}
                           </div>
-                          <div className="button-row wrap">
-                            {["chatgpt", "claude"].includes(provider.kind) &&
-                              !provider.connected && (
-                                <button
-                                  className="button button-primary button-small"
-                                  disabled={logins[provider.id]?.pending}
-                                  onClick={() => void startLogin(provider.id)}
-                                >
-                                  {logins[provider.id]?.pending ? (
-                                    <>
-                                      <LoaderCircle className="spin" size={13} />
-                                      Signing in…
-                                    </>
-                                  ) : (
-                                    <>
-                                      Sign in <ArrowRight size={13} />
-                                    </>
-                                  )}
-                                </button>
-                              )}
-                            <button
-                              className="button button-secondary button-small"
-                              onClick={() =>
-                                void action(
-                                  "discover_models",
-                                  { id: provider.id },
-                                  "Model list refreshed.",
-                                )
-                              }
-                            >
-                              Discover models
-                            </button>
-                            <button
-                              className="icon-button"
-                              aria-label={`Edit ${provider.name}`}
-                              onClick={() =>
-                                setDialog({ kind: "provider", value: provider })
-                              }
-                            >
-                              <Settings2 size={15} />
-                            </button>
-                            {provider.connected && (
-                              <button
-                                className="icon-button"
-                                aria-label={`Disconnect ${provider.name}`}
-                                onClick={() =>
-                                  setConfirm({
-                                    title: `Disconnect ${provider.name}?`,
-                                    description:
-                                      "Remove this connection’s stored credentials. Its configuration will remain.",
-                                    action: () =>
-                                      api("logout_provider", { id: provider.id }),
-                                  })
-                                }
-                              >
-                                <Unplug size={15} />
-                              </button>
-                            )}
-                          </div>
+                          <ProviderActions
+                            provider={provider}
+                            logins={logins}
+                            onDiscover={() => void action("discover_models", { id: provider.id }, "Model list refreshed.")}
+                            onEdit={() => setDialog({ kind: "provider", value: provider })}
+                            onDisconnect={() => setConfirm({
+                              title: `Disconnect ${provider.name}?`,
+                              description: "Remove this connection’s stored credentials. Its configuration will remain.",
+                              action: () => api("logout_provider", { id: provider.id }),
+                            })}
+                          />
                         </article>
                       ))}
                     </div>

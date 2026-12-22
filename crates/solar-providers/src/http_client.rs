@@ -3,7 +3,7 @@ use std::error::Error;
 use std::fmt;
 
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::TryStreamExt;
 use rig_core::http_client::{
     self, HttpClientExt, LazyBody, MultipartForm, Request, Response, StreamingResponse,
 };
@@ -119,8 +119,7 @@ impl<H: HttpClientExt + Clone + 'static> HttpClientExt for DiagnosticHttpClient<
         async move {
             let response = response.await.map_err(diagnose_transport_error)?;
             Ok(response.map(|body| {
-                Box::pin(body.map(|chunk| chunk.map_err(diagnose_transport_error)))
-                    as http_client::BoxedStream
+                Box::pin(body.map_err(diagnose_transport_error)) as http_client::BoxedStream
             }))
         }
     }
