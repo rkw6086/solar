@@ -146,6 +146,13 @@ spec:
 {{- if not (hasPrefix (printf "%s/" (trimSuffix "/" .Values.mcp.persistence.mountPath)) .Values.mcp.dataDirectory) }}
 {{- fail "mcp.dataDirectory must be inside mcp.persistence.mountPath" }}
 {{- end }}
+{{- if not .Values.mcp.authTokenSecret }}
+{{- fail "mcp.authTokenSecret is required when mcp.enabled" }}
+{{- end }}
+{{- $allowedHosts := .Values.mcp.allowedHosts }}
+{{- if and (not $allowedHosts) .Values.ingress.enabled .Values.ingress.host }}
+{{- $allowedHosts = list .Values.ingress.host }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -169,6 +176,10 @@ spec:
         app.kubernetes.io/component: mcp
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         {{- include "solar.podSecurity" . | nindent 8 }}
       containers:
@@ -192,6 +203,12 @@ spec:
               value: {{ .Values.mcp.dataDirectory | quote }}
             - name: SOLAR_RELAY_MCP_RELAY_URL
               value: {{ default .Values.relay.publicUrl .Values.mcp.relayUrl | quote }}
+            - name: SOLAR_RELAY_MCP_AUTH_TOKEN_FILE
+              value: /run/solar-mcp-auth/token
+            {{- if $allowedHosts }}
+            - name: SOLAR_RELAY_MCP_ALLOWED_HOSTS
+              value: {{ join "," $allowedHosts | quote }}
+            {{- end }}
             {{- if .Values.mcp.webhookUrl }}
             - name: SOLAR_RELAY_MCP_WEBHOOK_URL
               value: {{ .Values.mcp.webhookUrl | quote }}
@@ -203,10 +220,20 @@ spec:
               mountPath: {{ .Values.mcp.persistence.mountPath | quote }}
             - name: tmp
               mountPath: /tmp
+            - name: auth
+              mountPath: /run/solar-mcp-auth
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-mcp-data" (include "solar.name" .)) .Values.mcp.persistence.existingClaim }}
         - name: tmp
           emptyDir: {}
+        - name: auth
+          secret:
+            secretName: {{ .Values.mcp.authTokenSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.mcp.authTokenKey | quote }}
+                path: token
 {{- end }}

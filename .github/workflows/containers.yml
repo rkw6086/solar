@@ -146,5 +146,6 @@ jobs:
             echo "### Solar container release"
             printf -- '- %s/solar-relay:%s\n' "$namespace" "$image_tag"
             printf -- '- %s/solar-orbit:%s\n' "$namespace" "$image_tag"
+            printf -- '- %s/solar-relay-mcp:%s\n' "$namespace" "$image_tag"
             printf -- '- oci://%s/charts/solar version %s\n' "$namespace" "$chart_version"
           } >> "$GITHUB_STEP_SUMMARY"
