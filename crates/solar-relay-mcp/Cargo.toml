@@ -7,8 +7,10 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
+base64 = "0.22"
 chrono = "0.4"
+getrandom = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "=3.5.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1"
@@ -20,6 +22,7 @@ solar-relay-protocol = { path = "../solar-relay-protocol" }
 subtle = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = "0.5"
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -6516,7 +6516,9 @@ version = "1.0.9"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
+ "getrandom 0.3.4",
  "reqwest",
  "rmcp",
  "schemars 1.2.3",
@@ -6529,6 +6531,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "url",
 ]
 
 [[package]]

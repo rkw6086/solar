@@ -708,6 +708,26 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         orbit_id: Option<String>,
     },
+    /// List pending MCP OAuth client approvals on a paired agent.
+    McpOauthApprovals {
+        expires_at: i64,
+    },
+    /// Owner/client decision for one MCP OAuth confirmation code.
+    McpOauthDecision {
+        request_id: String,
+        allow: bool,
+        code: String,
+        expires_at: i64,
+    },
+    /// List OAuth clients currently granted to a paired MCP agent.
+    McpOauthClients {
+        expires_at: i64,
+    },
+    /// Revoke one OAuth client grant on a paired MCP agent.
+    McpOauthRevoke {
+        client_id: String,
+        expires_at: i64,
+    },
 }
 
 impl Payload {

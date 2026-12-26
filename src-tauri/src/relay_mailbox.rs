@@ -231,6 +231,19 @@ impl Session {
         (pending, expiry)
     }
 
+    pub(super) async fn paired_peer(&self, device_id: &str) -> Result<PublicDevice, String> {
+        self.require_current()?;
+        let roster = self
+            .connection
+            .relay
+            .roster(&self.connection.data, &self.connection.trust)
+            .await
+            .map_err(|error| error.to_string())?;
+        active_device(&roster, device_id)
+            .cloned()
+            .ok_or_else(|| "That MCP agent is not paired.".to_owned())
+    }
+
     pub(super) fn peer_for_route(&self, host_id: &str) -> Option<String> {
         let inventory = self.inventory.lock().ok()?;
         inventory

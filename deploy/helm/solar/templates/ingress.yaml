@@ -37,6 +37,27 @@ spec:
                 name: {{ include "solar.name" . }}-mcp
                 port:
                   name: http
+          - path: /oauth
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "solar.name" . }}-mcp
+                port:
+                  name: http
+          - path: /.well-known/oauth-protected-resource
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "solar.name" . }}-mcp
+                port:
+                  name: http
+          - path: /.well-known/oauth-authorization-server
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "solar.name" . }}-mcp
+                port:
+                  name: http
           {{- end }}
           - path: {{ .Values.ingress.path | quote }}
             pathType: Prefix

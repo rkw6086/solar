@@ -284,6 +284,24 @@ impl RelayRemote {
         let (session, peer) = self.target(host_id, orbit_id).await?;
         orbit_call(&session, &peer, orbit_id, payload).await
     }
+
+    pub(crate) async fn call_peer(
+        &self,
+        relay_id: Option<&str>,
+        device_id: &str,
+        payload: Payload,
+    ) -> Result<Payload, String> {
+        validate_id(device_id)?;
+        let running = self
+            .selected_session(relay_id)
+            .await
+            .ok_or("Pair this device with the Relay before managing MCP agents.")?;
+        let peer = running.session.paired_peer(device_id).await?;
+        if !peer.role.is_agent() {
+            return Err("That device is not an MCP agent.".into());
+        }
+        running.session.call(&peer, payload, REQUEST_WAIT).await
+    }
 }
 
 struct RunningRelay {

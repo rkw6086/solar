@@ -7,14 +7,14 @@ use solar_relay_client::{
     write_local_record,
 };
 use solar_relay_protocol::{
-    PairingRequest, PairingStatus, Payload, PublicDevice, Role, Roster, pairing_code,
+    Envelope, PairingRequest, PairingStatus, Payload, PublicDevice, Role, Roster, pairing_code,
 };
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const PAIRING_POLL: Duration = Duration::from_secs(2);
@@ -27,6 +27,7 @@ pub struct AgentRelay {
     data: PathBuf,
     allow_http: bool,
     inner: Arc<RwLock<Inner>>,
+    inbox: Arc<Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -60,6 +61,7 @@ impl AgentRelay {
             data,
             allow_http,
             inner: Arc::new(RwLock::new(Inner::default())),
+            inbox: Arc::new(Mutex::new(())),
         }
     }
 
@@ -100,14 +102,12 @@ impl AgentRelay {
         let mut backoff = PAIRING_BACKOFF_MIN;
         loop {
             if self.pairing().await.paired {
-                return;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
             }
             match self.advance_pairing(audience).await {
                 Ok(()) => {
                     backoff = PAIRING_BACKOFF_MIN;
-                    if self.pairing().await.paired {
-                        return;
-                    }
                 }
                 Err(error) => {
                     eprintln!("Solar Relay MCP pairing retry: {error}");
@@ -320,7 +320,7 @@ impl AgentRelay {
                     expires_at: chrono::Utc::now().timestamp() + 30,
                 }
             };
-            if let Ok(reply) = call(&relay, peer, request).await {
+            if let Ok(reply) = self.call(&relay, peer, request).await {
                 match reply {
                     Payload::HostInventory { orbits: hosted, .. } => {
                         for orbit in hosted {
@@ -403,7 +403,7 @@ impl AgentRelay {
                     orbit_id: orbit_id.clone(),
                 }
             };
-            if let Ok(Payload::State { details, .. }) = call(&relay, peer, payload).await
+            if let Ok(Payload::State { details, .. }) = self.call(&relay, peer, payload).await
                 && let Some(items) = details["approvals"].as_array()
             {
                 for item in items {
@@ -447,7 +447,7 @@ impl AgentRelay {
         } else {
             Payload::for_orbit(orbit_id.to_owned(), payload)?
         };
-        match call(&relay, peer, request).await? {
+        match self.call(&relay, peer, request).await? {
             Payload::State { details, .. } => Ok(details),
             other => Ok(serde_json::to_value(other)?),
         }
@@ -470,6 +470,145 @@ impl AgentRelay {
         let roster = relay.roster(&self.data, &trust).await?;
         Ok((relay, trust, roster))
     }
+
+    pub async fn run_mailbox(&self, oauth: crate::oauth::Oauth) {
+        loop {
+            if !self.pairing().await.paired {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            if let Err(error) = self.poll_mailbox(&oauth).await {
+                if self.membership_lost(&error).await {
+                    let _ = oauth.revoke_all().await;
+                    self.mark_unpaired().await;
+                } else {
+                    eprintln!("Solar Relay MCP mailbox poll failed: {error}");
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        }
+    }
+
+    async fn membership_lost(&self, error: &anyhow::Error) -> bool {
+        matches!(relay_status(error), Some(401 | 403 | 404)) || {
+            let text = error.to_string().to_ascii_lowercase();
+            text.contains("revoked") || text.contains("not a member") || text.contains("membership")
+        }
+    }
+
+    async fn mark_unpaired(&self) {
+        let mut inner = self.inner.write().await;
+        inner.paired = false;
+        inner.trust = None;
+        inner.pairing_code = None;
+        inner.pairing_id = None;
+    }
+
+    async fn poll_mailbox(&self, oauth: &crate::oauth::Oauth) -> Result<()> {
+        let (relay, _, roster) = self.session().await?;
+        let _guard = self.inbox.lock().await;
+        let inbox = relay.inbox().await?;
+        for message in inbox {
+            self.handle_mailbox_message(&relay, &roster, oauth, &message)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_mailbox_message(
+        &self,
+        relay: &Relay,
+        roster: &Roster,
+        oauth: &crate::oauth::Oauth,
+        message: &Envelope,
+    ) -> Result<()> {
+        let Some(sender) = active_device(roster, &message.from) else {
+            let _ = relay.ack(&message.id).await;
+            return Ok(());
+        };
+        if !sender.role.is_user() {
+            return Ok(());
+        }
+        let payload = match relay.identity.open(message, sender, &relay.audience) {
+            Ok(payload) => payload,
+            Err(_) => {
+                let _ = relay.ack(&message.id).await;
+                return Ok(());
+            }
+        };
+        let now = chrono::Utc::now().timestamp();
+        let reply = match payload {
+            Payload::McpOauthApprovals { expires_at } if valid_oauth_ttl(expires_at, now) => {
+                Some(oauth_state(
+                    &message.id,
+                    serde_json::json!({
+                        "kind": "mcpOauthApprovals",
+                        "requests": oauth.pending_approvals().await,
+                    }),
+                ))
+            }
+            Payload::McpOauthDecision {
+                request_id,
+                allow,
+                code,
+                expires_at,
+            } if valid_oauth_ttl(expires_at, now) => {
+                let result = oauth.decide(&request_id, allow, &code).await;
+                Some(oauth_state(
+                    &message.id,
+                    serde_json::json!({
+                        "kind": "mcpOauthDecision",
+                        "ok": result.is_ok(),
+                        "error": result.err().map(|error| error.to_string()),
+                    }),
+                ))
+            }
+            Payload::McpOauthClients { expires_at } if valid_oauth_ttl(expires_at, now) => {
+                Some(oauth_state(
+                    &message.id,
+                    serde_json::json!({
+                        "kind": "mcpOauthClients",
+                        "clients": oauth.grants().await,
+                    }),
+                ))
+            }
+            Payload::McpOauthRevoke {
+                client_id,
+                expires_at,
+            } if valid_oauth_ttl(expires_at, now) => {
+                let result = oauth.revoke_client(&client_id).await;
+                Some(oauth_state(
+                    &message.id,
+                    serde_json::json!({
+                        "kind": "mcpOauthRevoke",
+                        "ok": result.is_ok(),
+                    }),
+                ))
+            }
+            _ => None,
+        };
+        if let Some(reply) = reply {
+            let envelope = relay.identity.seal(sender, &relay.audience, &reply)?;
+            relay.post("/v1/messages", &envelope).await?;
+        }
+        let _ = relay.ack(&message.id).await;
+        Ok(())
+    }
+}
+
+fn valid_oauth_ttl(expires_at: i64, now: i64) -> bool {
+    expires_at > now && expires_at <= now + 120
+}
+
+fn oauth_state(request_id: &str, details: serde_json::Value) -> Payload {
+    Payload::State {
+        request_id: Some(request_id.to_owned()),
+        name: "Solar Relay MCP".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        details,
+    }
 }
 
 fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &'a PublicDevice> {
@@ -478,28 +617,32 @@ fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &
         .filter(move |peer| peer.id != me.id)
 }
 
-async fn call(relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
-    let envelope = relay.identity.seal(peer, &relay.audience, &payload)?;
-    relay.post("/v1/messages", &envelope).await?;
-    let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
-    loop {
-        let inbox = relay.inbox().await?;
-        for message in inbox {
-            if message.from != peer.id {
-                continue;
-            }
-            if let Ok(reply) = relay.identity.open(&message, peer, &relay.audience)
-                && reply.response_to() == Some(envelope.id.as_str())
-            {
+impl AgentRelay {
+    async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
+        let envelope = relay.identity.seal(peer, &relay.audience, &payload)?;
+        relay.post("/v1/messages", &envelope).await?;
+        let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
+        loop {
+            let _guard = self.inbox.lock().await;
+            let inbox = relay.inbox().await?;
+            for message in inbox {
+                if message.from != peer.id {
+                    continue;
+                }
+                if let Ok(reply) = relay.identity.open(&message, peer, &relay.audience)
+                    && reply.response_to() == Some(envelope.id.as_str())
+                {
+                    let _ = relay.ack(&message.id).await;
+                    return Ok(reply);
+                }
                 let _ = relay.ack(&message.id).await;
-                return Ok(reply);
             }
-            let _ = relay.ack(&message.id).await;
+            drop(_guard);
+            if tokio::time::Instant::now() >= deadline {
+                bail!("The Orbit host did not reply in time.");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        if tokio::time::Instant::now() >= deadline {
-            bail!("The Orbit host did not reply in time.");
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
