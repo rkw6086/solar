@@ -95,17 +95,17 @@ function outcome(status: ToolActivity["status"], exitCode?: number): string {
 function memoryFailure(output: string): string | undefined {
   const detail = compact(output.split("\n", 1)[0], 360);
   if (/^memory (?:not found|no longer exists)/i.test(detail)) {
-    return "This Sprite couldn’t find the memory it tried to update. Search for an accessible memory first, or leave the memory ID blank to create one.";
+    return "This Orbit couldn’t find the memory it tried to update. Search for an accessible memory first, or leave the memory ID blank to create one.";
   }
-  if (/^(?:sprite|orbit) (?:not found|no longer exists)/i.test(detail)) {
-    return "Solar couldn’t find a selected Sprite. Check Your Sprites and choose an existing Sprite for this memory.";
+  if (/^(?:orbit|orbit) (?:not found|no longer exists)/i.test(detail)) {
+    return "Solar couldn’t find a selected Orbit. Check Your Orbits and choose an existing Orbit for this memory.";
   }
   if (/^project (?:not found|no longer exists)/i.test(detail)) {
-    return "Solar couldn’t find a selected project. Choose a project this Sprite can access.";
+    return "Solar couldn’t find a selected project. Choose a project this Orbit can access.";
   }
   if (/^Invalid memory:/i.test(detail)) {
     // Serde may quote an entire rejected value, including private memory text.
-    if (detail.includes("Use an array of IDs") || /did not match any variant.*Audience/.test(detail)) return "The memory audience must be a list of Sprite or project IDs.";
+    if (detail.includes("Use an array of IDs") || /did not match any variant.*Audience/.test(detail)) return "The memory audience must be a list of Orbit or project IDs.";
     if (detail.includes("missing field `content`")) return "The memory text is missing. Include the text to save.";
     if (detail.includes("unknown field")) return "The memory request included an unrecognized field. Use the fields in the memory tool’s instructions.";
     return "Solar rejected the memory request’s format. Check the memory text, scope, and audience fields.";
@@ -113,9 +113,9 @@ function memoryFailure(output: string): string | undefined {
   if (!detail.startsWith("{") && !detail.startsWith("[") && /\bno such file\b/i.test(detail)) {
     return "Solar reported a missing local file while opening local memory. Reopen Solar and retry.";
   }
-  if (/^Memory scope must be/i.test(detail)) return "Choose a memory audience of Solar system, Sprites, or projects.";
+  if (/^Memory scope must be/i.test(detail)) return "Choose a memory audience of Solar system, Orbits, or projects.";
   // These are user-facing local errors with no user input interpolated.
-  if (/^(?:Memory scope (?:must be|and audience IDs)|Every project attached|Shared Sprite memories must|Delegated tasks may only save|Choose an accessible project ID|Choose Sprite sharing|Use project_list and pass|Memory must contain between|Missing query$)/.test(detail)) return detail;
+  if (/^(?:Memory scope (?:must be|and audience IDs)|Every project attached|Shared Orbit memories must|Delegated tasks may only save|Choose an accessible project ID|Choose Orbit sharing|Use project_list and pass|Memory must contain between|Missing query$)/.test(detail)) return detail;
   return undefined;
 }
 
@@ -125,11 +125,11 @@ function taskFailure(name: string, output: string): string {
   const detail = compact(output.split("\n", 1)[0], 360);
   const edit = /^Checklist step ([1-9]\d{0,2}) failed\. (.*)$/.exec(detail);
   const missing = edit?.[2] ?? detail;
-  if (missing.startsWith("Task not found in this checklist.") || missing.startsWith("Task not found in this Sprite’s checklist for this thread.")) {
+  if (missing.startsWith("Task not found in this checklist.") || missing.startsWith("Task not found in this Orbit’s checklist for this thread.")) {
     const task = edit ? `The task in step ${edit[1]}` : "This task";
-    return `${task} is missing from the Sprite’s current checklist. Read the list again and use the ID it returns for an edit. To add a task, give it a title and leave the ID blank.`;
+    return `${task} is missing from the Orbit’s current checklist. Read the list again and use the ID it returns for an edit. To add a task, give it a title and leave the ID blank.`;
   }
-  if (detail === "This thread no longer exists.") return "This thread is no longer available. Open the Sprite’s main thread to continue.";
+  if (detail === "This thread no longer exists.") return "This thread is no longer available. Open the Orbit’s main thread to continue.";
   const step = /^(?:Title for step|Step) ([1-9]\d{0,2}) (must contain between|needs a title|needs a status|needs a priority)\b/.exec(detail);
   if (step) {
     switch (step[2]) {
@@ -144,7 +144,7 @@ function taskFailure(name: string, output: string): string {
   if (detail.startsWith("Invalid task checklist: this goal is being worked on"))
     return "This goal is already in progress in another thread. Open Tasks to see its progress.";
   if (detail.startsWith("Invalid task checklist: goal unavailable"))
-    return "This goal is unavailable here. Open Tasks to check which goals this Sprite can use.";
+    return "This goal is unavailable here. Open Tasks to check which goals this Orbit can use.";
   if (detail.startsWith("Invalid task checklist: finish or block the active steps"))
     return "Finish the current steps or work on the other goal in a separate thread.";
   if (detail.startsWith("Invalid task checklist:") || detail.startsWith("Supply a title for a new task"))
@@ -154,19 +154,19 @@ function taskFailure(name: string, output: string): string {
   if (/^Update at most \d+ tasks per call\.$/.test(detail)) return "Split the checklist changes into smaller batches and try again.";
   if (detail.startsWith("Task title must contain")) return "Give the task a short, nonempty title and try again.";
   if (detail.startsWith("Task brief must contain")) return "Shorten the task brief or leave it out and try again.";
-  if (detail === "This task is already assigned to another Sprite.") return "Another Sprite owns this task. Open its linked thread from Tasks to review the work.";
+  if (detail === "This task is already assigned to another Orbit.") return "Another Orbit owns this task. Open its linked thread from Tasks to review the work.";
   if (detail === "This task is already complete.") return "The checklist already marks this task complete. Choose an unfinished task.";
   if (detail.startsWith("This delegation would create a cycle")) return "Keep working in the current thread. Delegating again would loop back or nest the task too deeply.";
-  if (detail.startsWith("Choose an enabled Sprite with access")) return "Choose an enabled Sprite that can access this thread’s project.";
-  if (detail.startsWith("Choose yourself or a Sprite") || detail === "Choose a Sprite in this conversation." || detail === "This Sprite is not in this thread.")
-    return "Choose a Sprite that belongs to this thread.";
+  if (detail.startsWith("Choose an enabled Orbit with access")) return "Choose an enabled Orbit that can access this thread’s project.";
+  if (detail.startsWith("Choose yourself or an Orbit") || detail === "Choose an Orbit in this conversation." || detail === "This Orbit is not in this thread.")
+    return "Choose an Orbit that belongs to this thread.";
   return name === "task_delegate" ? "Solar couldn’t open the task thread. Read the current checklist and check the task’s assignment." : "Solar couldn’t access this checklist. Reopen Tasks in this thread and try again.";
 }
 
 function delegatedTaskState(result: Record<string, unknown>): Pick<ToolPresentation, "status" | "outcome" | "failure"> {
   const review = "Open Tasks and select the task title to review its thread.";
   const error = string(result.error) || (result.status === "blocked" ? string(result.result) : "");
-  const cause = error.startsWith("That Sprite is busy.") ? "The assigned Sprite was busy."
+  const cause = error.startsWith("That Orbit is busy.") ? "The assigned Orbit was busy."
     : error.startsWith("Several tool attempts failed.") ? "Several tools failed in the task thread."
     : error.startsWith("Model stream stopped responding") ? "The model stopped responding in the task thread." : "";
   const failure = cause ? `${cause} ${review}` : review;
@@ -199,12 +199,12 @@ function failureSummary(activity: ToolActivity): string | undefined {
     const hint = browserFailureMessage(activity.output);
     if (hint) return hint;
     if (text.includes("solar_browser_executable")) return "Install Chrome or Chromium, or set SOLAR_BROWSER_EXECUTABLE to its absolute path.";
-    if (text.includes("sandbox inside bubblewrap")) return "Chrome’s sandbox could not start inside this workspace. The Sprite can still read public pages with web_fetch.";
-    if (text.includes("other browser using this sprite")) return "Close the other browser using this Sprite’s profile and try again.";
+    if (text.includes("sandbox inside bubblewrap")) return "Chrome’s sandbox could not start inside this workspace. The Orbit can still read public pages with web_fetch.";
+    if (text.includes("other browser using this orbit")) return "Close the other browser using this Orbit’s profile and try again.";
     if (text.includes("browser exited during startup") || text.includes("did not open its local automation endpoint"))
       return "Check that Chrome is installed, up to date and allowed to run local browser automation.";
     if (text.includes("user has control")) return "Finish the step in Chrome, then choose Continue in the chat.";
-    if (text.includes("no open web page")) return "Ask the Sprite to open the page before taking over.";
+    if (text.includes("no open web page")) return "Ask the Orbit to open the page before taking over.";
   }
   if (/timed? out|timeout/.test(text)) {
     if (text.includes("shell timed out")) return "The command reached its time limit and was stopped. Check its output before trying again.";
@@ -215,35 +215,35 @@ function failureSummary(activity: ToolActivity): string | undefined {
     return "The service did not finish responding. Check its current state before trying again.";
   }
   if (/not found|no such file/.test(text)) return "The requested file or resource couldn’t be found.";
-  if (/permission|not allowed|denied/.test(text)) return "Access was denied. Check the Sprite’s access or permissions.";
+  if (/permission|not allowed|denied/.test(text)) return "Access was denied. Check the Orbit’s access or permissions.";
   if (/unauthori[sz]ed|authentication|api key|401/.test(text)) return "The service needs a valid connection. Check its sign-in settings.";
   if (/connection|network|dns|unreachable/.test(text)) return "The service couldn’t be reached. Check the connection and try again.";
-  return "This tool couldn’t finish. The Sprite can try another approach.";
+  return "This tool couldn’t finish. The Orbit can try another approach.";
 }
 
 function memoryAudience(value: Record<string, unknown>, saved: boolean): string {
   const count = (...fields: unknown[]) => new Set(fields.flatMap(field =>
     (Array.isArray(field) ? field : [field]).filter(id => typeof id === "string" && id.trim())
   )).size;
-  const sprites = count(value.spriteIds, value.spriteId);
+  const orbits = count(value.orbitIds, value.orbitId);
   const projects = count(value.projectIds, value.projectId);
-  if (sprites && projects) return "";
-  if (sprites) return sprites === 1 ? "Private Sprite memory" : `Shared with ${sprites} Sprites`;
+  if (orbits && projects) return "";
+  if (orbits) return orbits === 1 ? "Private Orbit memory" : `Shared with ${orbits} Orbits`;
   if (projects) return projects === 1 ? "Shared with one project" : `Shared with ${projects} projects`;
   if (saved) {
     // Empty audiences on a persisted record mean system-wide. Old cards may
     // contain just an acknowledgement and provide no audience information.
-    const spriteIds = value.spriteIds;
-    const emptyLists = Array.isArray(spriteIds) && spriteIds.length === 0 &&
+    const orbitIds = value.orbitIds;
+    const emptyLists = Array.isArray(orbitIds) && orbitIds.length === 0 &&
       Array.isArray(value.projectIds) && value.projectIds.length === 0;
-    const emptyLegacyScope = value.spriteId === null && value.projectId === null;
+    const emptyLegacyScope = value.orbitId === null && value.projectId === null;
     if (string(value.id) && (emptyLists || emptyLegacyScope)) {
-      return "Solar system · All Sprites";
+      return "Solar system · All Orbits";
     }
     return "";
   }
-  if (value.scope === "system") return "Solar system · All Sprites";
-  if (value.scope === "sprite") return "Sprite memory";
+  if (value.scope === "system") return "Solar system · All Orbits";
+  if (value.scope === "orbit") return "Orbit memory";
   if (value.scope === "project") return "Project memory";
   return "";
 }
@@ -286,7 +286,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
       return { ...base, category: "shell", title: `${title} with secrets`, summary: compact(args.command, 160) || "Protected command",
         command: cleanOutput(string(args.command)), directory: compact(args.workingDirectory, 240), secretRefs, truncated: false, diffs: [], diffsPartial: false,
         failure: activity.status !== "failed" ? undefined : /vault reference is unavailable/i.test(activity.output)
-          ? "Check this reference and its Sprite grants in Secrets." : /requires Bubblewrap|cannot start a protected secret command|protected vault commands are available on macOS and Linux/i.test(activity.output)
+          ? "Check this reference and its Orbit grants in Secrets." : /requires Bubblewrap|cannot start a protected secret command|protected vault commands are available on macOS and Linux/i.test(activity.output)
           ? "Protected shell commands require macOS or Linux with Bubblewrap installed." : undefined,
         output: "Output is withheld for commands using vault references.", outcome: outcome(activity.status, code) };
     }
@@ -306,7 +306,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
       ? "An HTTP resource failed to load on this HTTPS page."
       : "This HTTPS page references HTTP resources. Some features may be unavailable.";
     return { ...base, category: "web", title: `Mixed content on ${host}`,
-      summary: `${notice} Continue lets the Sprite use the page as loaded. Browser protections stay on.` };
+      summary: `${notice} Continue lets the Orbit use the page as loaded. Browser protections stay on.` };
   }
   if (name === "browser_handoff") {
     return { ...base, category: "web", title: "Browser handoff",
@@ -320,7 +320,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     return { ...base, category: "web", title: titles[name] || "Browser activity", summary: query ? `“${query}”` : [title, source].filter(Boolean).join(" · ") || (name === "browser_type" ? "Entering text in the selected field" : "Solar browser") };
   }
   if (name.startsWith("files_")) {
-    const path = compact(args.path || result.path, 300) || "Sprite workspace";
+    const path = compact(args.path || result.path, 300) || "Orbit workspace";
     const titles: Record<string, string> = { files_read: "Read a file", files_write: "Write a file", files_list: "Browse files", files_search: "Search files" };
     const count = Array.isArray(result.matches) ? result.matches.length : Array.isArray(result.entries) ? result.entries.length : undefined;
     return { ...base, category: "files", title: titles[name] || "File activity", summary: args.query ? `“${compact(args.query)}” · ${path}` : path, outcome: count !== undefined && activity.status === "completed" ? `${count} ${name === "files_search" ? "matches" : "items"}` : base.outcome };
@@ -348,7 +348,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     const query = compact(args.query);
     const count = Array.isArray(parsed) ? parsed.length : result.count;
     const counted = activity.status === "completed" && typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
-    return { ...base, category: "memory", title: "Search memories", summary: query ? `“${query}”` : "Memories available to this Sprite",
+    return { ...base, category: "memory", title: "Search memories", summary: query ? `“${query}”` : "Memories available to this Orbit",
       outcome: counted ? `${count} ${count === 1 ? "match" : "matches"}` : base.outcome };
   }
   if (name === "skill_list") {
@@ -379,18 +379,18 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     }
     const progress = steps?.length
       ? `${steps.filter(step => step.status === "Done").length} of ${steps.length} steps done`
-      : steps ? "No steps" : "This Sprite’s checklist for this thread";
+      : steps ? "No steps" : "This Orbit’s checklist for this thread";
     const summary = goalTitle ? `${goalTitle} · ${progress}` : progress;
     return { ...base, category: "checklist", title: action === "update" ? "Update task checklist" : action === "read" ? "Read task checklist" : "Task checklist", summary, steps };
   }
   if (name === "orbit_delegate") return { ...base, category: "team", title: "Ask a teammate", summary: compact(args.task, 240) || "Delegating a focused task" };
   if (name === "orbit_list") {
     const teammates = parse(activity.output);
-    return { ...base, category: "team", title: "Find teammates", summary: Array.isArray(teammates) ? `${teammates.length} ${teammates.length === 1 ? "Sprite" : "Sprites"} available` : "Check the Solar team" };
+    return { ...base, category: "team", title: "Find teammates", summary: Array.isArray(teammates) ? `${teammates.length} ${teammates.length === 1 ? "Orbit" : "Orbits"} available` : "Check the Solar team" };
   }
   if (name === "thread_list") {
     const count = Array.isArray(result.threads) ? result.threads.length : undefined;
-    return { ...base, category: "team", title: "Find threads", summary: count === undefined ? "Look up this Sprite’s conversations" : `${count} ${count === 1 ? "thread" : "threads"} on this page` };
+    return { ...base, category: "team", title: "Find threads", summary: count === undefined ? "Look up this Orbit’s conversations" : `${count} ${count === 1 ? "thread" : "threads"} on this page` };
   }
   if (name === "thread_read") {
     return { ...base, category: "team", title: "Read a thread", summary: compact(result.title) || "Review earlier messages" };
@@ -407,7 +407,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     const routines = Array.isArray(parsed) ? parsed : Array.isArray(result.routines) ? result.routines : undefined;
     const count = routines?.length;
     const enabled = routines?.filter((routine) => record(routine).enabled === true).length;
-    return { ...base, category: "routine", title: "View routines", summary: count !== undefined && activity.status === "completed" ? `${count} ${count === 1 ? "routine" : "routines"} · ${enabled} enabled` : "View this Sprite’s saved routines" };
+    return { ...base, category: "routine", title: "View routines", summary: count !== undefined && activity.status === "completed" ? `${count} ${count === 1 ? "routine" : "routines"} · ${enabled} enabled` : "View this Orbit’s saved routines" };
   }
   const routineTitles: Record<string, [string, string]> = {
     routine_create: ["Create routine", "Set up a recurring task"],
@@ -422,7 +422,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   }
   if (name === "project_list") return { ...base, category: "files", title: "Find project folders", summary: "Check available projects and workspaces" };
   if (name === "project_add") return { ...base, category: "files", title: "Open a project", summary: "Register the project or use an existing workspace" };
-  if (name === "vault_list") return { ...base, title: "Find secret references", summary: "Check which vault references this Sprite can use" };
+  if (name === "vault_list") return { ...base, title: "Find secret references", summary: "Check which vault references this Orbit can use" };
   if (name.startsWith("computer_") || name === "screen_capture" || name === "native_permissions") {
     const titles: Record<string, string> = { computer_click: "Click a screen control", computer_type: "Enter text", computer_key: "Press a key", computer_inspect: "Inspect the screen", screen_capture: "Capture the shared screen", native_permissions: "Check desktop access" };
     return { ...base, category: "computer", title: titles[name] || "Desktop activity", summary: name === "computer_key" ? compact(args.key) || "Keyboard input" : "Shared desktop" };
@@ -452,7 +452,7 @@ export function presentApproval(name: string, args: unknown, servers: McpServer[
         !secrets.every(item => typeof item === "string" && /^[A-Z][A-Z0-9_]{0,47}$/.test(item))))) {
     return { ...view, command: undefined, directory: undefined };
   }
-  return { ...view, command, directory: !workingDirectory || workingDirectory === "." ? "Sprite working folder" : workingDirectory,
+  return { ...view, command, directory: !workingDirectory || workingDirectory === "." ? "Orbit working folder" : workingDirectory,
     commandReview: { reason, shell, timeoutSeconds } };
 }
 

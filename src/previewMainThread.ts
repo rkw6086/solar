@@ -2,8 +2,8 @@ import { isDirectThread } from "./components/conversationSidebar.ts";
 import type { Conversation, Orbit } from "./types";
 
 /** Adopt a legacy direct conversation in place, preserving all of its messages. */
-export function ensurePreviewMainThread(conversations: Conversation[], sprite: Pick<Orbit, "id" | "name">): Conversation {
-  const direct = conversations.filter(thread => isDirectThread(thread, sprite.id));
+export function ensurePreviewMainThread(conversations: Conversation[], orbit: Pick<Orbit, "id" | "name">): Conversation {
+  const direct = conversations.filter(thread => isDirectThread(thread, orbit.id));
   const oldest = (left: Conversation, right: Conversation) => {
     const leftTime = Date.parse(left.createdAt);
     const rightTime = Date.parse(right.createdAt);
@@ -14,11 +14,11 @@ export function ensurePreviewMainThread(conversations: Conversation[], sprite: P
   const main = candidates.find(thread => thread.mainThread) ?? candidates[0];
   if (main) {
     main.mainThread = true;
-    main.title = sprite.name;
+    main.title = orbit.name;
     return main;
   }
   const created = {
-    id: crypto.randomUUID(), spriteIds: [sprite.id], leadSpriteId: sprite.id, title: sprite.name,
+    id: crypto.randomUUID(), orbitIds: [orbit.id], leadOrbitId: orbit.id, title: orbit.name,
     mainThread: true, createdAt: new Date().toISOString(),
   };
   conversations.push(created);

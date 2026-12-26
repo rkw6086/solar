@@ -6,7 +6,7 @@ import type { Bootstrap, Conversation } from "../../src/types";
 function expect(condition: unknown, message: string) { if (!condition) throw new Error(message); }
 
 function check() {
-  const conversation = { id: "chat", title: "Halo", spriteIds: ["halo"], leadSpriteId: "halo" } as Conversation;
+  const conversation = { id: "chat", title: "Halo", orbitIds: ["halo"], leadOrbitId: "halo" } as Conversation;
   const data = { conversations: [conversation], orbits: [], providers: [], tasks: [], approvals: [], settings: {} } as unknown as Bootstrap;
   const root = createRoot(document.getElementById("root")!);
   let opened = 0;

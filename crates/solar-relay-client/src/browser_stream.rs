@@ -36,7 +36,7 @@ impl Relay {
     ) -> Result<BrowserStream> {
         let me = self.identity.public();
         ensure!(
-            me.role != Role::Sprite
+            me.role != Role::Orbit
                 && peer_id != me.id
                 && peer_id.len() == 43
                 && peer_id

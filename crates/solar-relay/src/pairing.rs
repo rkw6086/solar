@@ -56,7 +56,7 @@ impl Protocol {
             Self::Legacy => signed.authorize_owner(connection, audience, body),
             Self::Delegation => {
                 let device = signed.authorize(connection, audience, body)?;
-                if device.role == Role::Sprite {
+                if device.role == Role::Orbit {
                     return Err(RelayError::Forbidden);
                 }
                 Ok(device)

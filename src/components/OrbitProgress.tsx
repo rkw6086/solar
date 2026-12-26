@@ -5,13 +5,13 @@ import { useDialogFocus } from "./useDialogFocus";
 import "./orbitProgress.css";
 
 const messages = [
-  "Giving your Sprite a little space to think.",
+  "Giving your Orbit a little space to think.",
   "Polishing a few bright ideas. Sunglasses optional.",
   "Checking the rings. Saturn takes this personally.",
   "Putting the personality in planetary.",
   "Making room for one more star on the team.",
   "Briefly consulting the Department of Cosmic Curiosity.",
-  "Sprite check: all systems curious. No astronaut training required.",
+  "Orbit check: all systems curious. No astronaut training required.",
 ];
 
 export function OrbitProgress({ name, color, creating, identity }: {
@@ -28,8 +28,8 @@ export function OrbitProgress({ name, color, creating, identity }: {
     <div className="orbit-progress-dialog" role="dialog" aria-modal="true"
       aria-labelledby="orbit-progress-title" aria-describedby="orbit-progress-description"
       tabIndex={-1} ref={panel}>
-      <div className="orbit-progress-planet"><Planet identity={identity} name={name || "Your Sprite"} color={color} size={76} /></div>
-      <h2 id="orbit-progress-title">{creating ? `Getting ${name || "your Sprite"} ready` : `Updating ${name || "your Sprite"}`}</h2>
+      <div className="orbit-progress-planet"><Planet identity={identity} name={name || "Your Orbit"} color={color} size={76} /></div>
+      <h2 id="orbit-progress-title">{creating ? `Getting ${name || "your Orbit"} ready` : `Updating ${name || "your Orbit"}`}</h2>
       <p id="orbit-progress-description">Shaping their instructions from your ideas.</p>
       <div className="orbit-progress-status" role="status" aria-live="polite">
         <LoaderCircle size={19} className="spin" aria-hidden="true" />

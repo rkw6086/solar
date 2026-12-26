@@ -21,21 +21,21 @@ use tokio::time;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Headless Solar Sprite worker and encrypted Relay client"
+    about = "Headless Solar Orbit worker and encrypted Relay client"
 )]
 struct Cli {
     #[arg(
         long,
         global = true,
-        env = "SOLAR_SPRITE_DATA_DIR",
+        env = "SOLAR_ORBIT_DATA_DIR",
         default_value = "/data"
     )]
     data_dir: PathBuf,
-    #[arg(long, global = true, env = "SOLAR_SPRITE_RELAY_URL")]
+    #[arg(long, global = true, env = "SOLAR_ORBIT_RELAY_URL")]
     relay_url: Option<String>,
-    #[arg(long, global = true, env = "SOLAR_SPRITE_TRANSPORT_URL")]
+    #[arg(long, global = true, env = "SOLAR_ORBIT_TRANSPORT_URL")]
     transport_url: Option<String>,
-    #[arg(long, global = true, env = "SOLAR_SPRITE_ALLOW_HTTP")]
+    #[arg(long, global = true, env = "SOLAR_ORBIT_ALLOW_HTTP")]
     allow_http: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -43,14 +43,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run one Solar Sprite and wait for the owner to enroll it.
+    /// Run one Solar Orbit and wait for the owner to enroll it.
     Run {
-        #[arg(long, env = "SOLAR_SPRITE_TRUST_FILE")]
+        #[arg(long, env = "SOLAR_ORBIT_TRUST_FILE")]
         trust_file: Option<PathBuf>,
     },
-    /// Initialize a Sprite or client and print its public enrollment record.
+    /// Initialize an Orbit or client and print its public enrollment record.
     Init {
-        #[arg(long, value_enum, default_value = "sprite")]
+        #[arg(long, value_enum, default_value = "orbit")]
         role: NewRole,
     },
     /// Claim a Relay using its setup link. Use '-' to read from stdin.
@@ -66,11 +66,11 @@ enum Command {
     Revoke { device_id: String },
     /// List the owner and owner-signed membership records.
     Peers,
-    /// Check whether a Sprite can receive and answer encrypted requests.
-    Ping { sprite: String },
-    /// Request Sprite status and a page of a conversation's history.
+    /// Check whether an Orbit can receive and answer encrypted requests.
+    Ping { orbit: String },
+    /// Request Orbit status and a page of a conversation's history.
     Status {
-        sprite: String,
+        orbit: String,
         #[arg(long)]
         conversation: Option<String>,
         #[arg(long)]
@@ -78,9 +78,9 @@ enum Command {
         #[arg(long)]
         limit: Option<u16>,
     },
-    /// List Sprite conversations and routine threads, with pagination.
+    /// List Orbit conversations and routine threads, with pagination.
     Threads {
-        sprite: String,
+        orbit: String,
         #[arg(long)]
         before: Option<String>,
         #[arg(long)]
@@ -88,7 +88,7 @@ enum Command {
     },
     /// Send a chat message and optional attachments.
     Send {
-        sprite: String,
+        orbit: String,
         /// Message text. Use '-' to read from stdin.
         #[arg(default_value = "")]
         text: String,
@@ -97,9 +97,9 @@ enum Command {
         #[arg(long = "file")]
         files: Vec<PathBuf>,
     },
-    /// Answer a Sprite's tool approval.
+    /// Answer an Orbit's tool approval.
     Approve {
-        sprite: String,
+        orbit: String,
         approval_id: String,
         #[arg(value_enum)]
         decision: Decision,
@@ -107,16 +107,16 @@ enum Command {
         #[arg(long)]
         reviewed_command: bool,
     },
-    /// Stop or resume a task running on a Sprite.
+    /// Stop or resume a task running on an Orbit.
     Task {
-        sprite: String,
+        orbit: String,
         task_id: String,
         #[arg(value_enum)]
         action: Action,
     },
     /// Download an attachment from the specified conversation to a new file.
     Download {
-        sprite: String,
+        orbit: String,
         conversation: String,
         attachment_id: String,
         output: PathBuf,
@@ -128,7 +128,7 @@ enum Command {
 #[derive(Clone, Copy, ValueEnum)]
 enum NewRole {
     Client,
-    Sprite,
+    Orbit,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -151,7 +151,7 @@ async fn main() -> Result<()> {
     let http = cli.allow_http;
     let url = cli.relay_url.as_deref();
     let command = cli.command.unwrap_or_else(|| Command::Run {
-        trust_file: std::env::var_os("SOLAR_SPRITE_TRUST_FILE").map(PathBuf::from),
+        trust_file: std::env::var_os("SOLAR_ORBIT_TRUST_FILE").map(PathBuf::from),
     });
     match command {
         Command::Run { trust_file } => {
@@ -160,7 +160,7 @@ async fn main() -> Result<()> {
         Command::Init { role } => {
             let role = match role {
                 NewRole::Client => Role::Client,
-                NewRole::Sprite => Role::Sprite,
+                NewRole::Orbit => Role::Orbit,
             };
             emit(identity(&data, role)?.public())
         }
@@ -311,14 +311,14 @@ async fn perform(
             lock.try_lock()
                 .context("Another client command is already receiving from this data directory")?;
             let (target, payload, download) = match command {
-                Command::Ping { sprite } => (sprite, Payload::Ping, None),
+                Command::Ping { orbit } => (orbit, Payload::Ping, None),
                 Command::Status {
-                    sprite,
+                    orbit,
                     conversation,
                     before,
                     limit,
                 } => (
-                    sprite,
+                    orbit,
                     Payload::Status {
                         conversation_id: conversation,
                         before,
@@ -327,12 +327,12 @@ async fn perform(
                     None,
                 ),
                 Command::Threads {
-                    sprite,
+                    orbit,
                     before,
                     limit,
-                } => (sprite, Payload::Threads { before, limit }, None),
+                } => (orbit, Payload::Threads { before, limit }, None),
                 Command::Send {
-                    sprite,
+                    orbit,
                     text,
                     conversation,
                     files,
@@ -347,14 +347,14 @@ async fn perform(
                         "Enter a message or attach a file"
                     );
                     ensure!(text.len() <= 64_000, "Message exceeds 64000 bytes");
-                    let recipient = sprite_peer(roster, &sprite)?;
+                    let recipient = orbit_peer(roster, &orbit)?;
                     let attachment_transfers = upload(relay, recipient, files).await?;
                     (
-                        sprite,
+                        orbit,
                         Payload::Chat {
                             text,
                             conversation_id: conversation,
-                            recipient_sprite_id: None,
+                            recipient_orbit_id: None,
                             attachments: Vec::new(),
                             attachment_transfers,
                         },
@@ -362,12 +362,12 @@ async fn perform(
                     )
                 }
                 Command::Approve {
-                    sprite,
+                    orbit,
                     approval_id,
                     decision,
                     reviewed_command,
                 } => (
-                    sprite,
+                    orbit,
                     Payload::Approval {
                         approval_id,
                         allow: matches!(decision, Decision::Allow),
@@ -376,11 +376,11 @@ async fn perform(
                     None,
                 ),
                 Command::Task {
-                    sprite,
+                    orbit,
                     task_id,
                     action,
                 } => (
-                    sprite,
+                    orbit,
                     Payload::Action {
                         task_id,
                         action: match action {
@@ -391,12 +391,12 @@ async fn perform(
                     None,
                 ),
                 Command::Download {
-                    sprite,
+                    orbit,
                     conversation,
                     attachment_id,
                     output,
                 } => (
-                    sprite,
+                    orbit,
                     Payload::AttachmentRequest {
                         conversation_id: conversation,
                         attachment_id,
@@ -405,7 +405,7 @@ async fn perform(
                 ),
                 _ => unreachable!("Enrollment and activity commands are handled separately"),
             };
-            let remote = sprite_peer(roster, &target)?;
+            let remote = orbit_peer(roster, &target)?;
             let envelope = relay.identity.seal(remote, &relay.audience, &payload)?;
             relay.post("/v1/messages", &envelope).await?;
             let result = time::timeout(Duration::from_secs(90), async {
@@ -421,7 +421,7 @@ async fn perform(
             })
             .await
             .context(
-                "Sprite response timed out. Check the conversation before repeating a command.",
+                "Orbit response timed out. Check the conversation before repeating a command.",
             )??;
             match result {
                 Payload::ChatResult {
@@ -459,10 +459,10 @@ async fn perform(
     Ok(())
 }
 
-fn sprite_peer<'a>(roster: &'a Roster, id: &str) -> Result<&'a PublicDevice> {
+fn orbit_peer<'a>(roster: &'a Roster, id: &str) -> Result<&'a PublicDevice> {
     active_device(roster, id)
-        .filter(|peer| peer.role == Role::Sprite)
-        .context("Select an active Sprite device ID from peers")
+        .filter(|peer| peer.role == Role::Orbit)
+        .context("Select an active Orbit device ID from peers")
 }
 
 async fn upload(
@@ -524,7 +524,7 @@ async fn receive(
     expected: Option<(&str, &str)>,
 ) -> Result<Option<Payload>> {
     for envelope in relay.inbox().await? {
-        let sender = active_device(roster, &envelope.from).filter(|peer| peer.role == Role::Sprite);
+        let sender = active_device(roster, &envelope.from).filter(|peer| peer.role == Role::Orbit);
         let payload =
             sender.and_then(|peer| relay.identity.open(&envelope, peer, &relay.audience).ok());
         if let Some(payload) = payload {
@@ -537,10 +537,10 @@ async fn receive(
                 // user still sees incoming events while waiting.
                 emit_line(
                     io::stderr().lock(),
-                    &serde_json::json!({"sprite":envelope.from,"payload":payload}),
+                    &serde_json::json!({"orbit":envelope.from,"payload":payload}),
                 )?;
             } else {
-                emit(&serde_json::json!({"sprite":envelope.from,"payload":payload}))?;
+                emit(&serde_json::json!({"orbit":envelope.from,"payload":payload}))?;
             }
         }
         relay.ack(&envelope.id).await?;
@@ -581,7 +581,7 @@ fn emit_line(mut output: impl Write, value: &impl Serialize) -> Result<()> {
 
 #[test]
 fn approving_by_id_alone_does_not_confirm_command_review() {
-    let mut args = vec!["solar-sprite", "approve", "sprite", "request", "allow"];
+    let mut args = vec!["solar-orbit", "approve", "orbit", "request", "allow"];
     for expected in [false, true] {
         let Some(Command::Approve {
             reviewed_command, ..

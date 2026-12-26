@@ -27,7 +27,7 @@ export const MCP_PRESETS: McpPreset[] = [
     url: "https://github.com/github/github-mcp-server",
   },
   {
-    id: "playwright", name: "Browser automation", description: "Let your Sprites browse and test websites with Playwright.",
+    id: "playwright", name: "Browser automation", description: "Let your Orbits browse and test websites with Playwright.",
     requirement: "Requires Node.js and Chrome on macOS or Linux. Uses a separate, temporary browser session.",
     fields: [], url: "https://github.com/microsoft/playwright-mcp",
   },

@@ -1,6 +1,6 @@
 //! Project the authenticated companion directory into Android's launcher cache.
 //! Nothing in the cache authorizes traffic or includes message/approval contents.
-use super::RemoteSprite;
+use super::RemoteOrbit;
 use crate::{relay_connections::ConnectedRelay, remote_attention::PresentedAttention};
 use serde::Serialize;
 use solar_relay_protocol::Roster;
@@ -16,9 +16,9 @@ pub(super) use delivery::{Feed, start};
 
 #[derive(Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
-struct WidgetSprite {
+struct WidgetOrbit {
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     name: String,
     color: String,
     identity: String,
@@ -33,43 +33,43 @@ struct WidgetSprite {
 type Working = HashMap<(String, String, String), Instant>;
 
 fn project(
-    sprites: Vec<RemoteSprite>,
+    orbits: Vec<RemoteOrbit>,
     notices: &[PresentedAttention],
     working: &Working,
-) -> Vec<WidgetSprite> {
-    sprites
+) -> Vec<WidgetOrbit> {
+    orbits
         .into_iter()
         .filter(|s| s.kind.is_none())
-        .map(|sprite| {
+        .map(|orbit| {
             // Inbox order puts approvals first. Hosts are already scoped to a Relay.
             let thread_id = notices
                 .iter()
                 .find(|n| {
-                    n.item.sprite_id == sprite.sprite_id
+                    n.item.orbit_id == orbit.orbit_id
                         && n.remote
                             .as_ref()
-                            .is_some_and(|origin| origin.host_id == sprite.host_id)
+                            .is_some_and(|origin| origin.host_id == orbit.host_id)
                 })
                 .map(|n| n.item.conversation_id.clone());
-            let busy = sprite.online
+            let busy = orbit.online
                 && working
                     .keys()
-                    .any(|(host, id, _)| host == &sprite.host_id && id == &sprite.sprite_id);
-            let source = match sprite.host_name {
-                Some(host) => format!("{host} · {}", sprite.relay_name),
-                None => sprite.relay_name,
+                    .any(|(host, id, _)| host == &orbit.host_id && id == &orbit.orbit_id);
+            let source = match orbit.host_name {
+                Some(host) => format!("{host} · {}", orbit.relay_name),
+                None => orbit.relay_name,
             };
-            WidgetSprite {
-                identity: sprite
+            WidgetOrbit {
+                identity: orbit
                     .avatar_seed
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| sprite.sprite_id.clone()),
-                host_id: sprite.host_id,
-                sprite_id: sprite.sprite_id,
-                name: sprite.name,
-                color: sprite.color,
+                    .unwrap_or_else(|| orbit.orbit_id.clone()),
+                host_id: orbit.host_id,
+                orbit_id: orbit.orbit_id,
+                name: orbit.name,
+                color: orbit.color,
                 source,
-                online: sprite.online,
+                online: orbit.online,
                 busy,
                 attention: thread_id.is_some(),
                 thread_id,
@@ -113,10 +113,10 @@ pub(super) fn cached_hosts(connection: &ConnectedRelay) -> HashSet<String> {
 
 #[cfg(target_os = "android")]
 mod delivery {
-    use super::{WidgetSprite, Working, project};
+    use super::{WidgetOrbit, Working, project};
     use crate::{
         android_notifications,
-        relay_remote::{RelayRemote, RemoteHistory, qualified_host, sprite_directory},
+        relay_remote::{RelayRemote, RemoteHistory, orbit_directory, qualified_host},
         remote_attention::RemoteAttention,
     };
     use serde::Serialize;
@@ -136,17 +136,17 @@ mod delivery {
     impl Feed {
         // Reuse task snapshots the companion already reads. A chat that closes
         // mid-run must not leave a permanently busy widget.
-        pub(crate) fn observe_tasks(&self, host: &str, sprite: &str, history: &RemoteHistory) {
+        pub(crate) fn observe_tasks(&self, host: &str, orbit: &str, history: &RemoteHistory) {
             let Ok(mut working) = self.working.lock() else {
                 return;
             };
             let key = (
                 host.to_owned(),
-                sprite.to_owned(),
+                orbit.to_owned(),
                 history.conversation_id.clone(),
             );
             let busy = history.tasks.iter().any(|task| {
-                task.sprite_id == sprite
+                task.orbit_id == orbit
                     && matches!(
                         task.status.as_str(),
                         "queued" | "running" | "working" | "waiting" | "awaiting_approval"
@@ -168,7 +168,7 @@ mod delivery {
     #[derive(Serialize, PartialEq, Eq)]
     #[serde(rename_all = "camelCase")]
     struct Directory {
-        sprites: Vec<WidgetSprite>,
+        orbits: Vec<WidgetOrbit>,
         offline_hosts: Vec<String>,
     }
 
@@ -188,27 +188,27 @@ mod delivery {
                 tokio::time::sleep(Duration::from_millis(180)).await;
                 let mut offline_hosts = Vec::new();
                 let mut expiry = None;
-                let sprites = {
+                let orbits = {
                     let sessions = remote.0.sessions.read().await;
                     for (relay, running) in sessions.iter() {
                         let (pending, deadline) = running.session.widget_availability();
                         offline_hosts.extend(pending.iter().map(|id| qualified_host(relay, id)));
                         expiry = expiry.into_iter().chain(deadline).min();
                     }
-                    sprite_directory(&sessions)
+                    orbit_directory(&sessions)
                 };
                 offline_hosts.sort_unstable();
                 let notices = app.state::<RemoteAttention>().unseen(&app);
-                let Ok(sprites) = feed.working.lock().map(|mut working| {
+                let Ok(orbits) = feed.working.lock().map(|mut working| {
                     let now = Instant::now();
                     working.retain(|_, deadline| *deadline > now);
                     expiry = expiry.into_iter().chain(working.values().copied()).min();
-                    project(sprites, &notices, &working)
+                    project(orbits, &notices, &working)
                 }) else {
                     return;
                 };
                 let directory = Directory {
-                    sprites,
+                    orbits,
                     offline_hosts,
                 };
                 if sent.as_ref() != Some(&directory)
@@ -235,13 +235,13 @@ mod tests {
     use super::*;
     use crate::{model::AttentionItem, relay_connections::RelayConnections};
     use solar_relay_client::{Relay, Trust, write_local_record};
-    use solar_relay_protocol::{HostedSprite, Identity, Role};
+    use solar_relay_protocol::{HostedOrbit, Identity, Role};
 
-    fn sprite(host: &str) -> RemoteSprite {
-        let mut sprite = RemoteSprite::from_attention(
+    fn orbit(host: &str) -> RemoteOrbit {
+        let mut orbit = RemoteOrbit::from_attention(
             host,
-            HostedSprite {
-                id: "sprite".into(),
+            HostedOrbit {
+                id: "orbit".into(),
                 name: "Nova".into(),
                 role: "Private role".into(),
                 color: "#326def".into(),
@@ -249,14 +249,14 @@ mod tests {
             },
         )
         .unwrap();
-        sprite.set_relay("https://relay.example.test");
-        sprite
+        orbit.set_relay("https://relay.example.test");
+        orbit
     }
 
     #[test]
     fn widget_faces_belong_to_one_host_and_never_include_chat_content() {
-        let first = sprite("first");
-        let mut second = sprite("second");
+        let first = orbit("first");
+        let mut second = orbit("second");
         second.avatar_seed = None;
         let mut team = first.clone();
         team.kind = Some("team");
@@ -264,7 +264,7 @@ mod tests {
         let notice = PresentedAttention {
             item: AttentionItem {
                 id: "task:one".into(),
-                sprite_id: "sprite".into(),
+                orbit_id: "orbit".into(),
                 conversation_id: "child".into(),
                 task_id: String::new(),
                 kind: "message".into(),
@@ -274,7 +274,7 @@ mod tests {
             remote: Some(first),
         };
         let tasks = Working::from([(
-            ("second".into(), "sprite".into(), "main".into()),
+            ("second".into(), "orbit".into(), "main".into()),
             Instant::now(),
         )]);
         let rows = project(entries.clone(), &[notice], &tasks);
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(rows[0].identity, "new-face");
         assert!(rows[0].attention && !rows[0].busy);
         assert_eq!(rows[0].thread_id.as_deref(), Some("child"));
-        assert_eq!(rows[1].identity, "sprite");
+        assert_eq!(rows[1].identity, "orbit");
         assert!(!rows[1].attention && rows[1].busy);
         let payload = serde_json::to_value(rows).unwrap();
         assert_eq!(payload[0]["threadId"], "child");

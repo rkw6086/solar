@@ -1,4 +1,4 @@
-//! Local process launch policy. Desktop Sprites use the account's normal
+//! Local process launch policy. Desktop Orbits use the account's normal
 //! permissions; explicitly isolated workers retain the workspace allowlist.
 use crate::{ToolContext, files};
 use std::{
@@ -154,7 +154,7 @@ pub(crate) fn captured_shell_with_files(
     let scope = scope(context, Path::new(&wrapped[3]), &[])?;
     if context.local_access == crate::LocalAccess::Container {
         if !secret_files.is_empty() {
-            return Err("Secret files require a desktop Sprite vault".into());
+            return Err("Secret files require a desktop Orbit vault".into());
         }
         return container_command(&launcher, &wrapped, &scope);
     }
@@ -597,11 +597,11 @@ fn scope(
     let workspace = context
         .workspace
         .canonicalize()
-        .map_err(|_| "Sprite workspace is unavailable")?;
+        .map_err(|_| "Orbit workspace is unavailable")?;
     let data = context
         .data_directory
         .canonicalize()
-        .map_err(|_| "Sprite storage is unavailable")?;
+        .map_err(|_| "Orbit storage is unavailable")?;
     let mut access = BTreeMap::from([(workspace.clone(), true)]);
     for mount in &context.mounts {
         access
@@ -610,7 +610,7 @@ fn scope(
             .or_insert(mount.writable);
     }
     // These are private tool state, not the profile, conversation database, or
-    // other Sprites. Explicit shared aliases take precedence over private defaults.
+    // other Orbits. Explicit shared aliases take precedence over private defaults.
     for name in ["cache", "config", "data", "state", "tmp"] {
         if let Some(path) = existing(&data.join(name)) {
             access.entry(path).or_insert(true);
@@ -625,9 +625,7 @@ fn scope(
             .canonicalize()
             .map_err(|_| "Private process storage is unavailable")?;
         if !(path.starts_with(&workspace) || (path.starts_with(&data) && path != data)) {
-            return Err(
-                "Process storage must stay inside this Sprite's private directories".into(),
-            );
+            return Err("Process storage must stay inside this Orbit's private directories".into());
         }
         access.entry(path).or_insert(true);
     }
@@ -789,7 +787,7 @@ fn container_command(
     // Container workers only expose their own workspace and tool state. Reject
     // additional mounts rather than weakening the rule set to resolve overlap.
     if !scope.denied.is_empty() || !scope.readonly.is_empty() {
-        return Err("Direct shared mounts are unavailable in Solar Sprite containers.".into());
+        return Err("Direct shared mounts are unavailable in Solar Orbit containers.".into());
     }
     let all = AccessFs::from_all(ABI::V3);
     let read = AccessFs::from_read(ABI::V3);
@@ -859,7 +857,7 @@ fn container_command(
     _: &[OsString],
     _: &Scope,
 ) -> Result<tokio::process::Command, String> {
-    Err("Solar Sprite container tools require Linux.".into())
+    Err("Solar Orbit container tools require Linux.".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -1149,14 +1147,14 @@ mod tests {
         }
 
         let root = tempfile::tempdir().unwrap();
-        let data_directory = root.path().join("sprite");
+        let data_directory = root.path().join("orbit");
         let workspace = data_directory.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         let identity = root.path().join("identity.json");
         std::fs::write(&identity, "test identity").unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Container,
-            sprite_id: "container-test".into(),
+            orbit_id: "container-test".into(),
             data_directory,
             workspace: workspace.clone(),
             allowed_roots: vec![workspace.clone()],
@@ -1306,7 +1304,7 @@ mod tests {
         std::os::unix::fs::symlink("/bin/sh", &alias).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "shell-alias-test".into(),
+            orbit_id: "shell-alias-test".into(),
             data_directory: workspace.clone(),
             workspace,
             allowed_roots: vec![],
@@ -1350,7 +1348,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "runtime-test".into(),
+            orbit_id: "runtime-test".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -1394,7 +1392,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "paths".into(),
+            orbit_id: "paths".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -1448,7 +1446,7 @@ mod tests {
         std::os::unix::fs::symlink(&shared, &link).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "browser-boundary".into(),
+            orbit_id: "browser-boundary".into(),
             data_directory: workspace.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -1536,11 +1534,11 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
     #[test]
     fn macos_is_default_deny_with_scoped_writes_and_no_automation_escape() {
         let scope = Scope {
-            working_directory: PathBuf::from("/Users/me/sprite"),
-            reads: vec![PathBuf::from("/usr/bin"), PathBuf::from("/Users/me/sprite")],
-            writes: vec![PathBuf::from("/Users/me/sprite")],
-            readonly: vec![PathBuf::from("/Users/me/sprite/reference")],
-            denied: vec![PathBuf::from("/Users/me/sprite/private\"project")],
+            working_directory: PathBuf::from("/Users/me/orbit"),
+            reads: vec![PathBuf::from("/usr/bin"), PathBuf::from("/Users/me/orbit")],
+            writes: vec![PathBuf::from("/Users/me/orbit")],
+            readonly: vec![PathBuf::from("/Users/me/orbit/reference")],
+            denied: vec![PathBuf::from("/Users/me/orbit/private\"project")],
             tty: None,
         };
         let profile = macos_profile(&scope).unwrap();
@@ -1564,8 +1562,8 @@ test ! -r /proc/1/root/etc/shadow || exit 3"#;
         assert!(profile.contains("(deny appleevent-send)"));
         assert!(profile.contains("(deny lsopen)"));
         assert!(!profile.contains("(allow mach-lookup)"));
-        assert!(profile.contains("(deny file-write* (subpath \"/Users/me/sprite/reference\"))"));
-        assert!(profile.contains("(deny file-write-unlink (literal \"/Users/me/sprite\"))"));
+        assert!(profile.contains("(deny file-write* (subpath \"/Users/me/orbit/reference\"))"));
+        assert!(profile.contains("(deny file-write-unlink (literal \"/Users/me/orbit\"))"));
         assert!(profile.contains("private\\\"project"));
         assert!(profile_path(Path::new("/tmp/new\nline")).is_err());
         assert!(!profile.contains("com.apple.windowserver.active"));

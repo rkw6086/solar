@@ -9,8 +9,8 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 struct Target {
     host_id: String,
-    sprite_id: String,
-    sprite_name: String,
+    orbit_id: String,
+    orbit_name: String,
     browser: String,
     browser_name: String,
 }
@@ -91,10 +91,10 @@ impl Vpn {
         }
     }
 
-    fn stop(&self, host: &str, sprite: &str) -> Option<Uuid> {
+    fn stop(&self, host: &str, orbit: &str) -> Option<Uuid> {
         let mut session = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let s = session.as_ref()?;
-        if s.target.host_id != host || s.target.sprite_id != sprite {
+        if s.target.host_id != host || s.target.orbit_id != orbit {
             return None;
         }
         let id = s.id;
@@ -123,7 +123,7 @@ mod native {
     };
 
     const DISCONNECTED: &str =
-        "Browser VPN disconnected. Check the Sprite’s tunnel access and the Relay, then reconnect.";
+        "Browser VPN disconnected. Check the Orbit’s tunnel access and the Relay, then reconnect.";
     const NOT_CONFIRMED: &str = "The browser didn’t connect through Solar. Try Chrome with Android’s proxy settings enabled.";
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -215,10 +215,10 @@ mod native {
         window: WebviewWindow,
         vpn: State<'_, Vpn>,
         host_id: String,
-        sprite_id: String,
+        orbit_id: String,
     ) -> Result<Status, String> {
         require_main(&window)?;
-        if let Some(id) = vpn.stop(&host_id, &sprite_id) {
+        if let Some(id) = vpn.stop(&host_id, &orbit_id) {
             stop_native(&app, id).await?;
         }
         Ok(vpn.status())
@@ -271,7 +271,7 @@ mod native {
             open_android_proxy(
                 remote,
                 &target.host_id,
-                &target.sprite_id,
+                &target.orbit_id,
                 cancel,
                 app.clone(),
                 id,
@@ -279,10 +279,10 @@ mod native {
         )
         .await
         .map_err(
-            |_| "The Sprite didn’t respond. Check the host and its browser tunnel settings.",
+            |_| "The Orbit didn’t respond. Check the host and its browser tunnel settings.",
         )??;
         timeout(Duration::from_secs(15), call::<Value>(app, "vpnStart", json!({
-            "browser":target.browser,"sessionId":id,"port":port,"spriteName":target.sprite_name
+            "browser":target.browser,"sessionId":id,"port":port,"orbitName":target.orbit_name
         }))).await.map_err(|_| "Android didn’t start the browser VPN. Try connecting again.")??;
         Ok(ready)
     }
@@ -294,13 +294,13 @@ mod native {
         remote: State<'_, RelayRemote>,
         vpn: State<'_, Vpn>,
         host_id: String,
-        sprite_id: String,
+        orbit_id: String,
         browser: String,
     ) -> Result<Status, String> {
         require_main(&window)?;
-        let sprite_name = remote
-            .vpn_sprite_name(&host_id, &sprite_id)
-            .ok_or("Choose an online Sprite hosted on a desktop.")?;
+        let orbit_name = remote
+            .vpn_orbit_name(&host_id, &orbit_id)
+            .ok_or("Choose an online Orbit hosted on a desktop.")?;
         let available = inventory(&app).await?;
         if !available.supported {
             return Err("Browser VPN requires Android 10 or later.".into());
@@ -312,8 +312,8 @@ mod native {
             .ok_or("Select an installed browser.")?;
         let target = Target {
             host_id,
-            sprite_id,
-            sprite_name,
+            orbit_id,
+            orbit_name,
             browser,
             browser_name: selected.name,
         };
@@ -347,8 +347,8 @@ mod tests {
     fn target(host: &str) -> Target {
         Target {
             host_id: host.into(),
-            sprite_id: "nova".into(),
-            sprite_name: "Nova".into(),
+            orbit_id: "nova".into(),
+            orbit_name: "Nova".into(),
             browser: "com.android.chrome".into(),
             browser_name: "Chrome".into(),
         }
@@ -366,7 +366,7 @@ mod tests {
         let active = serde_json::to_value(vpn.status()).unwrap();
         assert_eq!(active["browserName"], "Chrome");
         assert_eq!(active["hostId"], "first");
-        assert_eq!(active["spriteId"], "nova");
+        assert_eq!(active["orbitId"], "nova");
         assert!(active["active"] == true && active["connecting"] == false);
         assert_eq!(vpn.stop("first", "nova"), Some(id));
         assert!(cancel.is_cancelled());

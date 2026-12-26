@@ -70,14 +70,14 @@ function appearanceHash(value: string): number {
     hash ^= character.codePointAt(0) ?? 0;
     hash = Math.imul(hash, 16777619) >>> 0;
   }
-  // Mix the high and low bits so nearby Sprite IDs do not create similar worlds.
+  // Mix the high and low bits so nearby Orbit IDs do not create similar worlds.
   hash ^= hash >>> 16;
   hash = Math.imul(hash, 0x7feb352d) >>> 0;
   hash ^= hash >>> 15;
   return hash >>> 0;
 }
 
-/** A separate clock per widget, even for two Sprites with identical artwork. */
+/** A separate clock per widget, even for two Orbits with identical artwork. */
 export function widgetBlinkTiming(widgetId: string) {
   const interval = 4100 + appearanceHash(`${widgetId}:blink-period`) % 3503;
   const delay = -(appearanceHash(`${widgetId}:blink-phase`) % interval);
@@ -100,7 +100,7 @@ export function orbitAppearance(identity: string, color = ""): OrbitAppearance {
   };
 }
 
-/** A fresh face without renaming the Sprite or changing its workspace identity. */
+/** A fresh face without renaming the Orbit or changing its workspace identity. */
 export function generateOrbitAvatarSeed(identity: string, color: string, newSeed = () => crypto.randomUUID()): string {
   const current = orbitAppearance(identity, color);
   const seed = newSeed();

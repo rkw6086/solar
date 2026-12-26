@@ -9,12 +9,12 @@ use std::collections::HashSet;
 
 const FOCUS: &str = "task_goal_focus";
 const NO_GOAL: &str =
-    "Invalid task checklist: goal unavailable here. Use listGoals to find this Sprite’s goals.";
+    "Invalid task checklist: goal unavailable here. Use listGoals to find this Orbit’s goals.";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Focus {
     id: String,
-    sprite: String,
+    orbit: String,
     origin: String,
 }
 
@@ -22,13 +22,13 @@ fn same_scope(chat: &Conversation, other: &Conversation) -> bool {
     chat.id == other.id
         || (direct(chat)
             && direct(other)
-            && chat.sprite_ids == other.sprite_ids
-            && chat.lead_sprite_id == other.lead_sprite_id
+            && chat.orbit_ids == other.orbit_ids
+            && chat.lead_orbit_id == other.lead_orbit_id
             && chat.project_id == other.project_id)
 }
 
 fn direct(chat: &Conversation) -> bool {
-    chat.sprite_ids.len() == 1
+    chat.orbit_ids.len() == 1
         && chat.routine_id.is_none()
         && !chat.routine_run
         && chat.parent_conversation_id.is_none()
@@ -125,7 +125,7 @@ impl Engine {
         if threads.is_empty() {
             return Ok(Vec::new());
         }
-        self.store.owner_goal_items(&chat.lead_sprite_id, &threads)
+        self.store.owner_goal_items(&chat.lead_orbit_id, &threads)
     }
 
     fn inherited_item(&self, child: &Conversation) -> Result<Option<Item>, String> {
@@ -139,14 +139,11 @@ impl Engine {
         let Some(origin) = self.store.get::<Conversation>("conversations", parent)? else {
             return Ok(None);
         };
-        if target != &child.lead_sprite_id
+        if target != &child.lead_orbit_id
             || !origin.permits_responder(owner)
-            || !origin.sprite_ids.contains(target)
+            || !origin.orbit_ids.contains(target)
             || child.project_id != origin.project_id
-            || !child
-                .sprite_ids
-                .iter()
-                .all(|s| origin.sprite_ids.contains(s))
+            || !child.orbit_ids.iter().all(|s| origin.orbit_ids.contains(s))
         {
             return Ok(None);
         }
@@ -164,14 +161,14 @@ impl Engine {
         Ok(linked)
     }
 
-    pub(crate) fn focus_goal(&self, thread: &str, sprite: &str, goal: &Goal) -> Result<(), String> {
+    pub(crate) fn focus_goal(&self, thread: &str, orbit: &str, goal: &Goal) -> Result<(), String> {
         self.store.put(
             FOCUS,
             thread,
             &Focus {
                 id: goal.id.clone(),
                 origin: goal.conversation_id.clone(),
-                sprite: sprite.to_string(),
+                orbit: orbit.to_string(),
             },
         )
     }
@@ -181,7 +178,7 @@ impl Engine {
     pub(crate) fn get_current_goal(&self, thread: &str) -> Result<Option<Goal>, String> {
         let chat = self.task_thread(thread)?;
         if let Some(focus) = self.store.get::<Focus>(FOCUS, thread)?
-            && chat.sprite_ids.contains(&focus.sprite)
+            && chat.orbit_ids.contains(&focus.orbit)
             && (focus.origin == thread
                 || self
                     .store
@@ -189,7 +186,7 @@ impl Engine {
                     .is_some_and(|other| same_scope(&chat, &other)))
             && let Some(mut goal) =
                 self.store
-                    .goal_summary(&focus.origin, &focus.sprite, &focus.id)?
+                    .goal_summary(&focus.origin, &focus.orbit, &focus.id)?
         {
             goal.current = true;
             return Ok(Some(goal));
@@ -252,7 +249,7 @@ impl Engine {
             .find_map(|i| {
                 i.goal
                     .filter(|g| !g.inherited && g.id == goal_id)
-                    .map(|g| (i.sprite_id, g))
+                    .map(|g| (i.orbit_id, g))
             })
             .ok_or_else(|| NO_GOAL.into())
     }
@@ -260,8 +257,8 @@ impl Engine {
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn set_current_goal(&self, thread: &str, goal_id: &str) -> Result<(), String> {
         self.ensure_running()?;
-        let (sprite, goal) = self.selected_goal(thread, goal_id)?;
-        self.focus_goal(thread, &sprite, &goal)?;
+        let (orbit, goal) = self.selected_goal(thread, goal_id)?;
+        self.focus_goal(thread, &orbit, &goal)?;
         self.changed();
         Ok(())
     }
@@ -283,13 +280,13 @@ impl Engine {
         if !direct(&source) {
             return Err("Only direct chats can open a separate goal thread.".into());
         }
-        let (sprite, goal) = self.selected_goal(thread, goal_id)?;
+        let (orbit, goal) = self.selected_goal(thread, goal_id)?;
         if goal.status == "completed" {
             return Err("This goal is already complete.".into());
         }
         self.validate_conversation_members(
-            &source.sprite_ids,
-            &sprite,
+            &source.orbit_ids,
+            &orbit,
             source.project_id.as_deref(),
         )?;
         let conversation = Conversation {
@@ -304,7 +301,7 @@ impl Engine {
         let focus = Focus {
             id: goal.id,
             origin: goal.conversation_id,
-            sprite,
+            orbit,
         };
         self.store.put_batch(vec![
             (
@@ -321,7 +318,7 @@ impl Engine {
     pub(crate) fn prepare_checklist(
         &self,
         thread: &str,
-        sprite: &str,
+        orbit: &str,
         args: &Value,
         run_goal: Option<&str>,
     ) -> Result<ChecklistRequest, String> {
@@ -338,16 +335,16 @@ impl Engine {
             return Err("Invalid task checklist: call listGoals on its own.".into());
         }
         let chat = self.task_thread(thread)?;
-        if !chat.permits_responder(sprite) || !chat.sprite_ids.iter().any(|s| s == sprite) {
-            return Err("This Sprite is not in this thread.".into());
+        if !chat.permits_responder(orbit) || !chat.orbit_ids.iter().any(|s| s == orbit) {
+            return Err("This Orbit is not in this thread.".into());
         }
         let (mut items, _) = self
             .store
-            .edit_checklist(thread, sprite, &[], &local_day())?;
+            .edit_checklist(thread, orbit, &[], &local_day())?;
         let focus = self
             .store
             .get::<Focus>(FOCUS, thread)?
-            .filter(|f| f.sprite == sprite)
+            .filter(|f| f.orbit == orbit)
             .map(|f| f.id);
         let selected = explicit.or(run_goal).or(focus.as_deref());
         if directory
@@ -454,7 +451,7 @@ impl Engine {
     pub(crate) fn save_checklist(
         &self,
         thread: &str,
-        sprite: &str,
+        orbit: &str,
         request: ChecklistRequest,
         job: Option<&str>,
     ) -> Result<ToolOutput, String> {
@@ -484,7 +481,7 @@ impl Engine {
             let origin = goal.as_ref().map_or(thread, |g| &g.conversation_id);
             (items, _) = self.store.edit_goal_checklist(
                 origin,
-                sprite,
+                orbit,
                 &edits,
                 &local_day(),
                 job,
@@ -492,7 +489,7 @@ impl Engine {
             )?;
             items.retain(|i| i.goal_id() == goal.as_ref().map(|g| g.id.as_str()));
             if let Some(goal) = &goal {
-                self.focus_goal(thread, sprite, goal)?;
+                self.focus_goal(thread, orbit, goal)?;
             }
             self.changed();
         }

@@ -20,9 +20,9 @@ const activate = async (label: string) => click(await wait(() => button(label), 
 const on = "Turn on VPN and open browser";
 
 async function run() {
-  const base = { hostId: "office", spriteId: "halo", name: "Halo", hostName: "Work Mac", online: true, role: "Assistant", color: "#c5a383" };
-  const sprites = [base, { ...base, hostId: "studio", name: "Nova" }, { ...base, spriteId: "worker", container: true }];
-  const target = { hostId: base.hostId, spriteId: base.spriteId, browser: "com.chrome", browserName: "Chrome", spriteName: base.name };
+  const base = { hostId: "office", orbitId: "halo", name: "Halo", hostName: "Work Mac", online: true, role: "Assistant", color: "#c5a383" };
+  const orbits = [base, { ...base, hostId: "studio", name: "Nova" }, { ...base, orbitId: "worker", container: true }];
+  const target = { hostId: base.hostId, orbitId: base.orbitId, browser: "com.chrome", browserName: "Chrome", orbitName: base.name };
   const off = { active: false, connecting: false };
   const connecting = { ...target, active: false, connecting: true };
   const connected = { ...target, active: true, connecting: false };
@@ -55,7 +55,7 @@ async function run() {
       if (command === "plugin:event|listen") return args.handler;
       if (command === "take_android_widget_target") return {};
       if (command === "relay_pairing_status") return { state: "connected", paired: true, url: "https://fixture.invalid", deviceId: "mobile", role: "client" };
-      if (command === "relay_remote_sprites") return sprites;
+      if (command === "relay_remote_orbits") return orbits;
       if (command === "relay_remote_resources") return { items: [] };
       if (command === "relay_remote_history") return { conversationId: "main", messages: [], tasks: [], approvals: [], tunnelEnabled: grant };
       return null;
@@ -64,21 +64,21 @@ async function run() {
   platform("iPhone");
   const { MobileApp } = await import("../../src/components/MobileApp");
   const root = createRoot(document.getElementById("root")!);
-  function show(sprite: typeof base, fresh = false) {
-    const hash = "#relay-mobile/chat/" + sprite.hostId + "/" + sprite.spriteId;
+  function show(orbit: typeof base, fresh = false) {
+    const hash = "#relay-mobile/chat/" + orbit.hostId + "/" + orbit.orbitId;
     history.replaceState({}, "", hash);
     if (fresh) version++;
     flushSync(() => root.render(<div style={{ width: 320 }}><MobileApp key={version} routeHash={hash} /></div>));
   }
-  const details = () => activate("View shared Sprite details");
+  const details = () => activate("View shared Orbit details");
   const vpnPanel = async () => { await details(); await activate("Browser VPN"); };
   show(base);
   await details();
   expect(!button("Browser VPN") && !vpn.length, "Android VPN surfaced on iOS");
   platform("Android Solar WebView");
-  show(sprites[2], true);
+  show(orbits[2], true);
   await details();
-  expect(!button("Browser VPN"), "Docker Sprite exposed a browser VPN");
+  expect(!button("Browser VPN"), "Docker Orbit exposed a browser VPN");
   show(base, true);
   await vpnPanel();
   await wait(() => panel()?.textContent?.includes("Relay sharing"), "Missing host grant instructions");
@@ -89,14 +89,14 @@ async function run() {
   const selector = await wait(pick, "Missing browser picker");
   expect(selector.value === "com.test.beta" && !calls("start").length, "Opening VPN should select the default without starting it");
   expect(panel()!.textContent!.includes("one VPN") && panel()!.textContent!.includes("proxy"), "Missing network scope");
-  expect(panel()!.scrollWidth <= panel()!.clientWidth + 1, "Browser VPN overflows the Sprite panel");
+  expect(panel()!.scrollWidth <= panel()!.clientWidth + 1, "Browser VPN overflows the Orbit panel");
   selector.value = "com.chrome";
   flushSync(() => selector.dispatchEvent(new Event("change", { bubbles: true })));
   await activate(on);
   await wait(() => panel()?.textContent?.includes("VPN permission declined"), "Permission refusal was hidden");
   const args = calls("start")[0].args;
-  expect(args.browser === "com.chrome" && args.hostId === "office" && args.spriteId === "halo" && calls("start").length === 1,
-    "Browser or Sprite selection was lost, or permission was automatically retried");
+  expect(args.browser === "com.chrome" && args.hostId === "office" && args.orbitId === "halo" && calls("start").length === 1,
+    "Browser or Orbit selection was lost, or permission was automatically retried");
   start = "delayed";
   await activate(on);
   expect(calls("start")[1]?.args.browser === "com.chrome", "Retry changed the selected browser");
@@ -112,13 +112,13 @@ async function run() {
   status = connected;
   document.dispatchEvent(new Event("visibilitychange"));
   await wait(() => button("Turn off VPN"), "Returning from the browser did not update connection state");
-  show(sprites[1]);
+  show(orbits[1]);
   await vpnPanel();
-  expect(!button(on) && panel()?.textContent?.includes("Halo"), "The same Sprite ID on another host silently changed the target");
+  expect(!button(on) && panel()?.textContent?.includes("Halo"), "The same Orbit ID on another host silently changed the target");
   window.dispatchEvent(new Event("offline"));
   await activate("Stop Halo’s VPN");
   await wait(() => calls("stop").length === 2 && !button("Stop browser VPN"), "Cannot stop a VPN while offline");
-  expect(calls("stop").every(call => call.args.hostId === "office" && call.args.spriteId === "halo"), "Stop targets the wrong host");
+  expect(calls("stop").every(call => call.args.hostId === "office" && call.args.orbitId === "halo"), "Stop targets the wrong host");
   window.dispatchEvent(new Event("online"));
   status = connected;
   show(base, true);

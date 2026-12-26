@@ -15,11 +15,11 @@
 .container-tabs { display: flex; background: #141a1f; padding: 4px; border-radius: 9px; margin: 16px 0 20px; }
 .container-tabs button { flex: 1; padding: 9px; border-radius: 6px; font-size: 12px; background: none; color: #afbec7; }
 .container-tabs button[aria-pressed=true] { background: #34383a; color: #ffcf8a; }
-.remote-sprite-card .orbit-card-footer { display: flex; }
-.remote-sprite-card .orbit-card-footer .container-settings-button {
+.remote-orbit-card .orbit-card-footer { display: flex; }
+.remote-orbit-card .orbit-card-footer .container-settings-button {
   width: 46px; height: auto; flex-shrink: 0; border-left: 1px solid #2d3438; border-radius: 0 0 10px;
 }
-.remote-sprite-card .container-settings-button svg:last-child { margin: 0; color: inherit; }
+.remote-orbit-card .container-settings-button svg:last-child { margin: 0; color: inherit; }
 @media (max-width: 520px) {
   .container-config fieldset, .container-config .form-footer { padding-inline: 14px; }
   .container-config .form-footer { flex-wrap: wrap; gap: 8px; }

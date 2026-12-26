@@ -1,4 +1,4 @@
-.remote-sprite-badge {
+.remote-orbit-badge {
   display: inline-block;
   flex-shrink: 0;
   max-width: 48%;
@@ -14,11 +14,11 @@
   line-height: 1.15;
 }
 
-.remote-sprite-card .orbit-card-top {
+.remote-orbit-card .orbit-card-top {
   justify-content: space-between;
 }
 
-.remote-sprite-card .orbit-card-footer {
+.remote-orbit-card .orbit-card-footer {
   margin-top: auto;
 }
 

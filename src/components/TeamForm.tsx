@@ -16,8 +16,8 @@ export function TeamForm({ data, existing, onClose, onSaved, onDeleted }: {
   onSaved: (team: Conversation) => void;
   onDeleted: () => void;
 }) {
-  const [members, setMembers] = useState(() => existing?.spriteIds ?? data.orbits.filter(sprite => sprite.enabled).map(sprite => sprite.id));
-  const [lead, setLead] = useState(existing?.leadSpriteId ?? members[0] ?? "");
+  const [members, setMembers] = useState(() => existing?.orbitIds ?? data.orbits.filter(orbit => orbit.enabled).map(orbit => orbit.id));
+  const [lead, setLead] = useState(existing?.leadOrbitId ?? members[0] ?? "");
   const [title, setTitle] = useState(existing?.title ?? "");
   const [objective, setObjective] = useState(existing?.objective ?? "");
   const [projectId, setProjectId] = useState("");
@@ -25,8 +25,8 @@ export function TeamForm({ data, existing, onClose, onSaved, onDeleted }: {
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const saving = useRef(false);
-  const candidates = data.orbits.filter(sprite => sprite.enabled || existing?.spriteIds.includes(sprite.id));
-  const unavailable = members.filter(id => !candidates.some(sprite => sprite.id === id));
+  const candidates = data.orbits.filter(orbit => orbit.enabled || existing?.orbitIds.includes(orbit.id));
+  const unavailable = members.filter(id => !candidates.some(orbit => orbit.id === id));
   const needsObjective = !existing || Boolean(existing.objective);
 
   function setRoster(next: string[]) {
@@ -42,10 +42,10 @@ export function TeamForm({ data, existing, onClose, onSaved, onDeleted }: {
     setError("");
     try {
       const goal = objective.trim();
-      if (members.length < 2 || !members.includes(lead)) throw new Error("Choose at least two Sprites and pick one to lead the team.");
+      if (members.length < 2 || !members.includes(lead)) throw new Error("Choose at least two Orbits and pick one to lead the team.");
       if (needsObjective && !goal) throw new Error("Enter an objective so the team knows what it is working toward.");
       const teamName = threadName(title);
-      const roster = { spriteIds: members, leadSpriteId: lead, title: teamName };
+      const roster = { orbitIds: members, leadOrbitId: lead, title: teamName };
       const team = existing ? await api<Conversation>("update_team", {
         ...roster, conversationId: existing.id, objective: goal === (existing.objective ?? "") ? undefined : goal,
       }) : await api<Conversation>("create_team", { ...roster, objective: goal, projectId: projectId || undefined });
@@ -100,24 +100,24 @@ export function TeamForm({ data, existing, onClose, onSaved, onDeleted }: {
         <label className="field"><span>Objective</span>
           <textarea value={objective} onChange={event => setObjective(event.target.value)} maxLength={2000}
             placeholder="What should this team accomplish?" rows={4} required={needsObjective} disabled={busy} />
-          <small>Team Sprites can update the objective as work progresses.</small>
+          <small>Team Orbits can update the objective as work progresses.</small>
         </label>
         <fieldset className="participant-options" disabled={busy}>
-          <legend>Team Sprites</legend>
-          {candidates.map(sprite => <label className="participant-option" key={sprite.id}>
-            <input type="checkbox" checked={members.includes(sprite.id)} disabled={!sprite.enabled && !members.includes(sprite.id)}
-              onChange={event => setRoster(event.target.checked ? [...members, sprite.id] : members.filter(id => id !== sprite.id))} />
-            <Planet identity={sprite.avatarSeed || sprite.id} color={sprite.color} name={sprite.name} size={45} />
-            <span><strong>{sprite.name}</strong><small>{sprite.enabled ? sprite.role : "Disabled"}</small></span>
+          <legend>Team Orbits</legend>
+          {candidates.map(orbit => <label className="participant-option" key={orbit.id}>
+            <input type="checkbox" checked={members.includes(orbit.id)} disabled={!orbit.enabled && !members.includes(orbit.id)}
+              onChange={event => setRoster(event.target.checked ? [...members, orbit.id] : members.filter(id => id !== orbit.id))} />
+            <Planet identity={orbit.avatarSeed || orbit.id} color={orbit.color} name={orbit.name} size={45} />
+            <span><strong>{orbit.name}</strong><small>{orbit.enabled ? orbit.role : "Disabled"}</small></span>
           </label>)}
           {unavailable.length > 0 && <button type="button" className="button button-secondary"
-            onClick={() => setRoster(members.filter(id => !unavailable.includes(id)))}>Remove unavailable Sprites</button>}
+            onClick={() => setRoster(members.filter(id => !unavailable.includes(id)))}>Remove unavailable Orbits</button>}
         </fieldset>
-        <label className="field"><span>Lead Sprite</span>
+        <label className="field"><span>Lead Orbit</span>
           <select value={lead} required disabled={busy} onChange={event => setLead(event.target.value)}>
-            {unavailable.includes(lead) && <option value={lead} disabled>Unavailable Sprite</option>}
-            {candidates.filter(sprite => members.includes(sprite.id)).map(sprite => <option value={sprite.id} key={sprite.id}>
-              {sprite.name} — {sprite.role}
+            {unavailable.includes(lead) && <option value={lead} disabled>Unavailable Orbit</option>}
+            {candidates.filter(orbit => members.includes(orbit.id)).map(orbit => <option value={orbit.id} key={orbit.id}>
+              {orbit.name} — {orbit.role}
             </option>)}
           </select>
           <small>The lead coordinates the team’s work.</small>
@@ -153,7 +153,7 @@ interface RelayConnection {
 
 interface TeamShareState {
   shared: boolean;
-  unsharedSpriteIds: string[];
+  unsharedOrbitIds: string[];
 }
 
 interface RelayChoice extends RelayConnection, TeamShareState {}
@@ -177,8 +177,8 @@ export function TeamRelaySharing({ teamId, orbits, onConnections, onClose }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
-  const names = new Map(orbits.map(sprite => [sprite.id, sprite.name]));
-  const permissionNames = permission?.unsharedSpriteIds.map(id => names.get(id)) ?? [];
+  const names = new Map(orbits.map(orbit => [orbit.id, orbit.name]));
+  const permissionNames = permission?.unsharedOrbitIds.map(id => names.get(id)) ?? [];
 
   useEffect(() => {
     let current = true;
@@ -186,20 +186,20 @@ export function TeamRelaySharing({ teamId, orbits, onConnections, onClose }: {
     return () => { current = false; };
   }, [teamId]);
 
-  async function change(relay: RelayChoice, shared: boolean, approveSpriteIds: string[] = []) {
+  async function change(relay: RelayChoice, shared: boolean, approveOrbitIds: string[] = []) {
     if (working.current) return;
     working.current = true;
     setBusy(true);
     setError("");
     try {
-      if (shared && !approveSpriteIds.length) {
+      if (shared && !approveOrbitIds.length) {
         const latest = await api<TeamShareState>("relay_team_sharing", { conversationId: teamId, relayId: relay.id });
-        if (latest.unsharedSpriteIds.length) {
+        if (latest.unsharedOrbitIds.length) {
           setPermission({ ...relay, ...latest });
           return;
         }
       }
-      const updated = await api<TeamShareState>("relay_set_team_sharing", { conversationId: teamId, relayId: relay.id, shared, approveSpriteIds });
+      const updated = await api<TeamShareState>("relay_set_team_sharing", { conversationId: teamId, relayId: relay.id, shared, approveOrbitIds });
       setPermission(undefined);
       setChoices(rows => rows?.map(row => row.id === relay.id ? { ...row, ...updated } : row));
     } catch (failure) {
@@ -211,17 +211,17 @@ export function TeamRelaySharing({ teamId, orbits, onConnections, onClose }: {
     }
   }
 
-  return <Modal title={permission ? "Share these Sprites?" : "Team Relay sharing"} onClose={onClose} dismissible={!busy}>
+  return <Modal title={permission ? "Share these Orbits?" : "Team Relay sharing"} onClose={onClose} dismissible={!busy}>
     <div className="form-body team-relay-sharing">
       {permission ? <>
-        <p>People paired with <strong>{permission.name || permission.url}</strong> will be able to open this team’s chat history and the direct chats of these Sprites.</p>
-        <p>They can also reveal passwords and text, download files and generate one-time codes for secrets granted to just one of these Sprites.</p>
-        {permissionNames.every(Boolean) ? <ul className="team-share-permissions">{permissionNames.map((name, i) => <li key={permission.unsharedSpriteIds[i]}>{name}</li>)}</ul>
-          : <p role="status">The team has changed. Reopen sharing to review its current Sprites.</p>}
+        <p>People paired with <strong>{permission.name || permission.url}</strong> will be able to open this team’s chat history and the direct chats of these Orbits.</p>
+        <p>They can also reveal passwords and text, download files and generate one-time codes for secrets granted to just one of these Orbits.</p>
+        {permissionNames.every(Boolean) ? <ul className="team-share-permissions">{permissionNames.map((name, i) => <li key={permission.unsharedOrbitIds[i]}>{name}</li>)}</ul>
+          : <p role="status">The team has changed. Reopen sharing to review its current Orbits.</p>}
         <div className="button-row">
           <button type="button" className="button button-quiet" onClick={() => setPermission(undefined)} disabled={busy}>Go back</button>
           <button type="button" className="button button-primary" disabled={busy || !permissionNames.every(Boolean)}
-            onClick={() => void change(permission, true, permission.unsharedSpriteIds)}>Share Sprites and team</button>
+            onClick={() => void change(permission, true, permission.unsharedOrbitIds)}>Share Orbits and team</button>
         </div>
       </> : choices ? choices.length ? <>
         <p>Choose which Relays can open this team and its chat history.</p>

@@ -5,7 +5,7 @@ import { errorText } from "../types";
 import type { Bootstrap, Orbit } from "../types";
 import { Modal } from "./Modal";
 import { Planet } from "./Planet";
-import { SpriteRelaySharing } from "./SpriteRelaySharing";
+import { OrbitRelaySharing } from "./OrbitRelaySharing";
 import { ShellAccessSettings } from "./ShellAccessSettings";
 import { generateOrbitAvatarSeed } from "./orbitIdentity";
 import { OrbitForm } from "./Forms";
@@ -41,7 +41,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
     setAvatarUpdated(false);
     try {
       const nextSeed = generateOrbitAvatarSeed(avatarSeed || orbit.id, orbit.color);
-      const updated = await api<Orbit>("set_orbit_avatar", { spriteId: orbit.id, avatarSeed: nextSeed });
+      const updated = await api<Orbit>("set_orbit_avatar", { orbitId: orbit.id, avatarSeed: nextSeed });
       setAvatarSeed(updated.avatarSeed);
       setAvatarUpdated(true);
       onChanged("edit");
@@ -80,7 +80,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
     setCliCopied(false);
     setCliError("");
     try {
-      const setup = await api<OrbitCliSetup>("get_orbit_cli_setup", { spriteId: orbit.id });
+      const setup = await api<OrbitCliSetup>("get_orbit_cli_setup", { orbitId: orbit.id });
       if (cliRequest.current === request) setCliSetup(setup);
     } catch (reason) {
       if (cliRequest.current === request) setCliError(errorText(reason));
@@ -96,7 +96,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
     setCliOpened(false);
     setCliError("");
     try {
-      await api("open_orbit_cli_setup", { spriteId: orbit.id });
+      await api("open_orbit_cli_setup", { orbitId: orbit.id });
       if (cliRequest.current === request) setCliOpened(true);
     } catch (reason) {
       if (cliRequest.current === request) setCliError(errorText(reason));
@@ -122,7 +122,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
     setBusy(true);
     setError("");
     try {
-      if (confirm === "reset") await api("reset_orbit", { spriteId: orbit.id, confirmed: true });
+      if (confirm === "reset") await api("reset_orbit", { orbitId: orbit.id, confirmed: true });
       else await api("delete_orbit", { id: orbit.id });
       onChanged(confirm);
       onClose();
@@ -139,7 +139,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
       <p className="orbit-cli-intro">Open your computer’s terminal in {orbit.name}’s workspace. It uses your normal shell and sign-ins. Changes to tool settings or sign-ins here apply to your account.</p>
       {cliLoading && <p className="orbit-cli-loading" role="status"><LoaderCircle size={16} className="spin" />Preparing your terminal…</p>}
       {cliError && <p className="form-error" role="alert">{cliError}</p>}
-      {cliOpened && <p className="orbit-cli-opened" role="status"><Check size={16} />Terminal opened in this Sprite’s workspace.</p>}
+      {cliOpened && <p className="orbit-cli-opened" role="status"><Check size={16} />Terminal opened in this Orbit’s workspace.</p>}
       {!native && <p className="orbit-cli-preview">This is a browser preview. Open Solar’s desktop app to launch your terminal.</p>}
       {cliSetup && <dl className="orbit-settings-summary">
         <div><dt>Shell</dt><dd>{cliSetup.shell}</dd></div>
@@ -166,18 +166,18 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
     onClose={() => { if (!busy) { setConfirm(null); setError(""); } }}>
     <div className="form-body">
       <p className="orbit-settings-confirm-copy">{confirm === "reset"
-        ? "This stops current work and clears this Sprite’s private conversations, saved memory, and activity. Its profile, model, project context, workspace files, and shared group conversations stay in place."
-        : "This stops current work and removes this Sprite from your team. Its profile will no longer be available in Solar. Your project files are kept."}</p>
+        ? "This stops current work and clears this Orbit’s private conversations, saved memory, and activity. Its profile, model, project context, workspace files, and shared group conversations stay in place."
+        : "This stops current work and removes this Orbit from your team. Its profile will no longer be available in Solar. Your project files are kept."}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
     <footer className="form-footer">
       <button type="button" className="button button-quiet" disabled={busy} onClick={() => { setConfirm(null); setError(""); }}>Cancel</button>
       <button type="button" className="button orbit-settings-danger" disabled={busy} onClick={() => void perform()}>
-        {busy && <LoaderCircle size={15} className="spin" />}{confirm === "reset" ? "Reset Sprite" : "Delete Sprite"}
+        {busy && <LoaderCircle size={15} className="spin" />}{confirm === "reset" ? "Reset Orbit" : "Delete Orbit"}
       </button>
     </footer>
   </Modal>;
-  return <Modal key="settings" title={`${orbit.name} settings`} subtitle="Manage this Sprite’s character, model, and saved data." onClose={onClose}>
+  return <Modal key="settings" title={`${orbit.name} settings`} subtitle="Manage this Orbit’s character, model, and saved data." onClose={onClose}>
     <div className="form-body orbit-settings-body">
       <div className="orbit-settings-identity"><Planet identity={avatarSeed || orbit.id} name={orbit.name} color={orbit.color} size={76} /><div><h3>{orbit.name}</h3><p>{orbit.role}</p>
         <button type="button" className="button button-quiet orbit-settings-avatar" disabled={avatarBusy} onClick={() => void regenerateAvatar()}>
@@ -191,20 +191,20 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
         <div><dt>Personality</dt><dd>{orbit.personality || "Not set"}</dd></div>
         <div><dt>Tasks</dt><dd>{orbit.tasks || "Not set"}</dd></div>
       </dl>
-      <button type="button" className="button button-primary" disabled={avatarBusy} onClick={() => setEditing(true)}><Settings2 size={16} />Edit Sprite</button>
-      {native && <SpriteRelaySharing spriteId={orbit.id} onConnections={onConnections} />}
+      <button type="button" className="button button-primary" disabled={avatarBusy} onClick={() => setEditing(true)}><Settings2 size={16} />Edit Orbit</button>
+      {native && <OrbitRelaySharing orbitId={orbit.id} onConnections={onConnections} />}
       {native && data.orbits.some(item => item.id === orbit.id) &&
-        <ShellAccessSettings key={orbit.id} sprite={orbit} />}
+        <ShellAccessSettings key={orbit.id} orbit={orbit} />}
       <div className="orbit-settings-data">
         <h3>System terminal</h3>
-        <p>Open your computer’s terminal in this Sprite’s workspace. This external app uses your account permissions and runs outside Solar’s sandbox.</p>
+        <p>Open your computer’s terminal in this Orbit’s workspace. This external app uses your account permissions and runs outside Solar’s sandbox.</p>
         <button type="button" className="button button-secondary" onClick={() => void loadCli()}><Terminal size={16} />Terminal options</button>
       </div>
       <div className="orbit-settings-data">
         <h3>Saved data</h3>
-        <p>Clear learned context without changing this Sprite’s setup.</p>
-        <button type="button" className="button button-secondary" disabled={avatarBusy} onClick={() => setConfirm("reset")}><RotateCcw size={15} />Reset Sprite</button>
-        <button type="button" className="button button-quiet orbit-settings-delete" disabled={avatarBusy} onClick={() => setConfirm("delete")}><Trash2 size={15} />Delete Sprite</button>
+        <p>Clear learned context without changing this Orbit’s setup.</p>
+        <button type="button" className="button button-secondary" disabled={avatarBusy} onClick={() => setConfirm("reset")}><RotateCcw size={15} />Reset Orbit</button>
+        <button type="button" className="button button-quiet orbit-settings-delete" disabled={avatarBusy} onClick={() => setConfirm("delete")}><Trash2 size={15} />Delete Orbit</button>
       </div>
     </div>
   </Modal>;

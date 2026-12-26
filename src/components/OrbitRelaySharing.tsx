@@ -4,8 +4,8 @@ import { api } from "../api";
 import { errorText } from "../types";
 import { useRelayProfiles, type RelayProfile } from "./relayProfiles";
 
-function TerminalAccess({ spriteId, relayId, name, disabled }: {
-  spriteId: string; relayId: string; name: string; disabled: boolean;
+function TerminalAccess({ orbitId, relayId, name, disabled }: {
+  orbitId: string; relayId: string; name: string; disabled: boolean;
 }) {
   const [access, setAccess] = useState<{ supported: boolean; enabled: boolean }>();
   const [confirm, setConfirm] = useState(false);
@@ -15,17 +15,17 @@ function TerminalAccess({ spriteId, relayId, name, disabled }: {
   useEffect(() => {
     let current = true;
     setFailed(false);
-    void api<{ supported: boolean; enabled: boolean }>("relay_terminal_access", { relayId, spriteId })
+    void api<{ supported: boolean; enabled: boolean }>("relay_terminal_access", { relayId, orbitId })
       .then(result => { if (current) setAccess(result); })
       .catch(() => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [spriteId, relayId, attempt]);
+  }, [orbitId, relayId, attempt]);
 
   async function change(enabled: boolean) {
     setSaving(true);
     setFailed(false);
     try {
-      const saved = await api<boolean>("relay_set_terminal_access", { relayId, spriteId, enabled });
+      const saved = await api<boolean>("relay_set_terminal_access", { relayId, orbitId, enabled });
       setAccess({ supported: true, enabled: saved });
       setConfirm(false);
     } catch { setFailed(true); }
@@ -34,7 +34,7 @@ function TerminalAccess({ spriteId, relayId, name, disabled }: {
 
   if (access && !access.supported) return <small>Terminal sharing requires a macOS or Linux host.</small>;
   if (!access && !failed) return null;
-  return <div className="sprite-device-access" role="group" aria-label={`Terminal access for ${name}`}>
+  return <div className="orbit-device-access" role="group" aria-label={`Terminal access for ${name}`}>
     <div>
       <strong>Remote terminal</strong>
       {access && <small>{access.enabled ? "Enabled" : "Off"}</small>}
@@ -45,7 +45,7 @@ function TerminalAccess({ spriteId, relayId, name, disabled }: {
         aria-label={`Disable terminal on ${name}`} onClick={() => void change(false)}>Disable terminal</button>
       : !confirm && <button type="button" className="button button-secondary" disabled={saving || disabled}
         aria-label={`Enable terminal on ${name}`} onClick={() => setConfirm(true)}>Enable terminal…</button>}
-    {access && (confirm || access.enabled) && !failed && <div className="sprite-device-consent">
+    {access && (confirm || access.enabled) && !failed && <div className="orbit-device-consent">
       <p>Devices paired to {name} now or in the future can run shell commands as your user on this computer.
         The Interactive terminals setting under Shell access applies. Account access can expose blocked projects
         and credential files.</p>
@@ -65,8 +65,8 @@ interface TunnelGrant {
   allowedHosts: string[];
 }
 
-function TunnelAccess({ spriteId, relayId, name, disabled }: {
-  spriteId: string; relayId: string; name: string; disabled: boolean;
+function TunnelAccess({ orbitId, relayId, name, disabled }: {
+  orbitId: string; relayId: string; name: string; disabled: boolean;
 }) {
   const scope = useId();
   const [grant, setGrant] = useState<TunnelGrant>();
@@ -79,11 +79,11 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
   useEffect(() => {
     let current = true;
     setError("");
-    void api<TunnelGrant>("relay_tunnel_access", { relayId, spriteId })
+    void api<TunnelGrant>("relay_tunnel_access", { relayId, orbitId })
       .then(result => { if (current) setGrant(result); })
       .catch(() => { if (current) setError("Couldn’t verify browser tunnel access."); });
     return () => { current = false; };
-  }, [spriteId, relayId, attempt]);
+  }, [orbitId, relayId, attempt]);
 
   if (grant && !grant.supported) return <small>Browser tunnels are unavailable on this host.</small>;
   if (!grant && !error) return null;
@@ -99,7 +99,7 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
     setError("");
     try {
       const enabled = await api<boolean>("relay_set_tunnel_access", {
-        spriteId, relayId, enabled: next.enabled, allHosts: next.allHosts, allowedHosts: next.allowedHosts,
+        orbitId, relayId, enabled: next.enabled, allHosts: next.allHosts, allowedHosts: next.allowedHosts,
       });
       setGrant({ ...next, enabled });
       setEditing(false);
@@ -107,7 +107,7 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
       setError(errorText(failure));
     } finally { setSaving(false); }
   }
-  return <div className="sprite-device-access" role="group" aria-label={`Browser tunnel for ${name}`}>
+  return <div className="orbit-device-access" role="group" aria-label={`Browser tunnel for ${name}`}>
     <div>
       <strong>Browser tunnel</strong>
       {grant && <small role="status">{grant.enabled ? grant.allHosts ? "Enabled · All hosts"
@@ -125,8 +125,8 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
         {grant.enabled && <button type="button" className="button button-secondary" disabled={busy}
           aria-label={`Disable browser tunnel on ${name}`} onClick={() => void save({ ...grant, enabled: false })}>Disable</button>}
       </div>}
-    {grant && !editing && <div className="sprite-device-consent"><p>Let paired desktops and Android devices browse through this computer’s network in their own browser.</p></div>}
-    {grant && editing && <fieldset className="sprite-device-consent tunnel-hosts" disabled={busy}>
+    {grant && !editing && <div className="orbit-device-consent"><p>Let paired desktops and Android devices browse through this computer’s network in their own browser.</p></div>}
+    {grant && editing && <fieldset className="orbit-device-consent tunnel-hosts" disabled={busy}>
       <legend>Which hosts can paired devices connect to?</legend>
       <label><input type="radio" name={scope} checked={!allHosts} onChange={() => setAllHosts(false)} />Allowed hosts</label>
       <label><input type="radio" name={scope} checked={allHosts} onChange={() => setAllHosts(true)} />All hosts</label>
@@ -155,7 +155,7 @@ function TunnelAccess({ spriteId, relayId, name, disabled }: {
   </div>;
 }
 
-function SharingToggle({ spriteId, relay }: { spriteId: string; relay: RelayProfile }) {
+function SharingToggle({ orbitId, relay }: { orbitId: string; relay: RelayProfile }) {
   const [shared, setShared] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -163,24 +163,24 @@ function SharingToggle({ spriteId, relay }: { spriteId: string; relay: RelayProf
   useEffect(() => {
     let current = true;
     setError("");
-    void api<boolean>("relay_sprite_sharing", { spriteId, relayId: relay.id }).then(value => {
+    void api<boolean>("relay_orbit_sharing", { orbitId, relayId: relay.id }).then(value => {
       if (current) setShared(value);
     }).catch(failure => { if (current) setError(errorText(failure)); });
     return () => { current = false; };
-  }, [spriteId, relay.id, attempt]);
+  }, [orbitId, relay.id, attempt]);
 
   async function change(next: boolean) {
     setSaving(true);
     setError("");
     try {
-      const saved = await api<boolean>("relay_set_sprite_sharing", { spriteId, relayId: relay.id, shared: next });
+      const saved = await api<boolean>("relay_set_orbit_sharing", { orbitId, relayId: relay.id, shared: next });
       setShared(saved ?? next);
     } catch (failure) { setError(errorText(failure)); }
     finally { setSaving(false); }
   }
 
   const name = relay.name ?? relay.url;
-  return <li className="sprite-relay-row">
+  return <li className="orbit-relay-row">
     <div><strong>{name}</strong>
       <small role="status">{savedStatus(shared, saving, !!error)}</small>
       {error && <p className="inline-error" role="alert">{error}</p>}
@@ -190,8 +190,8 @@ function SharingToggle({ spriteId, relay }: { spriteId: string; relay: RelayProf
           aria-label={shared ? `Stop sharing with ${name}` : `Share with ${name}`}
           onClick={() => void change(!shared)}>{shared ? "Stop sharing" : "Share"}</button>}
     {shared && getCurrentWindow().label === "main" && <>
-      <TunnelAccess spriteId={spriteId} relayId={relay.id} name={name} disabled={saving} />
-      <TerminalAccess spriteId={spriteId} relayId={relay.id} name={name} disabled={saving} />
+      <TunnelAccess orbitId={orbitId} relayId={relay.id} name={name} disabled={saving} />
+      <TerminalAccess orbitId={orbitId} relayId={relay.id} name={name} disabled={saving} />
     </>}
   </li>;
 }
@@ -202,17 +202,17 @@ function savedStatus(shared: boolean | undefined, saving: boolean, failed: boole
   return shared ? "Shared" : "Private";
 }
 
-export function SpriteRelaySharing({ spriteId, onConnections }: { spriteId: string; onConnections?: () => void }) {
+export function OrbitRelaySharing({ orbitId, onConnections }: { orbitId: string; onConnections?: () => void }) {
   const { profiles, error, loaded, refresh } = useRelayProfiles();
   const paired = profiles.filter(relay => relay.paired);
-  return <section className="orbit-settings-data sprite-relay-sharing">
+  return <section className="orbit-settings-data orbit-relay-sharing">
     <h3>Relay sharing</h3>
     {paired.length ? <>
-      <p>Paired devices can open this Sprite’s chats, memories and skills. For secrets granted only to this Sprite, paired users can reveal passwords and text, download files and generate one-time codes. Stopping access also unshares Teams that use this Sprite on that Relay.</p>
-      <ul>{paired.map(relay => <SharingToggle key={JSON.stringify([spriteId, relay.id])} spriteId={spriteId} relay={relay} />)}</ul>
+      <p>Paired devices can open this Orbit’s chats, memories and skills. For secrets granted only to this Orbit, paired users can reveal passwords and text, download files and generate one-time codes. Stopping access also unshares Teams that use this Orbit on that Relay.</p>
+      <ul>{paired.map(relay => <SharingToggle key={JSON.stringify([orbitId, relay.id])} orbitId={orbitId} relay={relay} />)}</ul>
     </> : error ? <><p role="alert">{error}</p><button type="button" className="button button-secondary" onClick={refresh}>Retry</button></>
       : !loaded ? <p role="status">Checking Relay connections…</p> : <>
-        <p>Pair a Relay in Connections to share this Sprite.</p>
+        <p>Pair a Relay in Connections to share this Orbit.</p>
         {onConnections && <button type="button" className="button button-secondary" onClick={onConnections}>Open Connections</button>}
       </>}
   </section>;

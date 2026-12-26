@@ -1,16 +1,16 @@
 # Solar Relay on Android and iOS
 
-The phone app connects to Solar Relay, pairs with your Solar devices, and opens remote Sprite conversations. Sprites and their tools run on their host computer or server. The phone app does not include the local engine, shell, desktop widgets, or model credentials.
+The phone app connects to Solar Relay, pairs with your Solar devices, and opens remote Orbit conversations. Orbits and their tools run on their host computer or server. The phone app does not include the local engine, shell, desktop widgets, or model credentials.
 
 ## Find a chat
 
-Open **Chats** to see **Direct messages** for individual Sprites and **Teams** for group conversations. Each section combines chats from all paired Relays, with online chats first. Check the Relay and computer listed under a name to tell similar chats apart. Search both sections by name, role, Relay or computer.
+Open **Chats** to see **Direct messages** for individual Orbits and **Teams** for group conversations. Each section combines chats from all paired Relays, with online chats first. Check the Relay and computer listed under a name to tell similar chats apart. Search both sections by name, role, Relay or computer.
 
-**Needs attention** shows one update per Sprite. Tap it to open the main chat. Open **Threads** to find unread dots beside other conversations, including routine runs. Each device keeps its own read positions.
+**Needs attention** shows one update per Orbit. Tap it to open the main chat. Open **Threads** to find unread dots beside other conversations, including routine runs. Each device keeps its own read positions.
 
 ## Manage credentials
 
-In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace or remove a password, text, file or OTP setup key](user-guide.md#manage-sprite-secrets) for an online Sprite. Update both the app and the Sprite’s desktop or container. Every approved user device that can manage that Sprite’s secrets can use the card actions.
+In a direct chat, tap the Orbit name, then **Secrets**. You can [add, replace or remove a password, text, file or OTP setup key](user-guide.md#manage-orbit-secrets) for an online Orbit. Update both the app and the Orbit’s desktop or container. Every approved user device that can manage that Orbit’s secrets can use the card actions.
 
 - Tap **Show password** or **Show text** to view a saved value. Switching away hides it.
 - Tap **Download file** beside the filename. Choose a destination on Android or select a folder in Files on iOS. The saved copy is outside Solar’s vault.
@@ -18,29 +18,29 @@ In a direct chat, tap the Sprite name, then **Secrets**. You can [add, replace o
 
 ## Browser requests
 
-If a Sprite asks you to complete a step in Chrome, use the Chrome window on that Sprite’s computer. Return to chat and tap **Continue** when you’re finished, or **Cancel** if you’re away. Keep passwords and verification codes out of chat.
+If an Orbit asks you to complete a step in Chrome, use the Chrome window on that Orbit’s computer. Return to chat and tap **Continue** when you’re finished, or **Cancel** if you’re away. Keep passwords and verification codes out of chat.
 
-A browser VPN uses your phone’s browser and its own signed-in accounts. A sign-in there won’t complete a request in the Sprite’s Chrome window. The [desktop browser tunnel](user-guide.md#browse-through-another-computers-network) also uses a separate local browser.
+A browser VPN uses your phone’s browser and its own signed-in accounts. A sign-in there won’t complete a request in the Orbit’s Chrome window. The [desktop browser tunnel](user-guide.md#browse-through-another-computers-network) also uses a separate local browser.
 
 ## Android browser VPN
 
-On Android 10 or later you can use a shared desktop Sprite’s network for **one installed browser**. Every tab in that browser app is affected. Other apps keep their usual network. Android allows one VPN per user or work profile. Turning this on may replace an existing VPN, including a work VPN. Check your workplace rules first.
+On Android 10 or later you can use a shared desktop Orbit’s network for **one installed browser**. Every tab in that browser app is affected. Other apps keep their usual network. Android allows one VPN per user or work profile. Turning this on may replace an existing VPN, including a work VPN. Check your workplace rules first.
 
-1. On the Sprite’s computer, open **Sprite settings → Relay sharing**. Enable **Browser tunnel** for this Sprite and Relay. Prefer **Allowed hosts** and include the sign-in and supporting sites you need. This grant applies to the Relay’s approved user devices. Keep the computer awake, connected and running Solar. It can be locked.
-2. On your phone, open the Sprite’s direct chat, tap its name, and choose **Browser VPN**. Select a browser such as Chrome. Tap **Turn on VPN and open browser** and approve Android’s VPN request if prompted.
+1. On the Orbit’s computer, open **Orbit settings → Relay sharing**. Enable **Browser tunnel** for this Orbit and Relay. Prefer **Allowed hosts** and include the sign-in and supporting sites you need. This grant applies to the Relay’s approved user devices. Keep the computer awake, connected and running Solar. It can be locked.
+2. On your phone, open the Orbit’s direct chat, tap its name, and choose **Browser VPN**. Select a browser such as Chrome. Tap **Turn on VPN and open browser** and approve Android’s VPN request if prompted.
 3. Wait for **Your browser is connected** before entering an address. Solar uses a reserved test page to confirm the chosen browser is using its proxy. If the page doesn’t load, return to Solar and check the status. Complete any browser first-run prompts, then retry. Browsers that ignore Android’s proxy setting won’t work.
-4. To turn it off, use **Stop** in Solar or **Disconnect** in the Android VPN notification. To change Sprites, disconnect first. The browser stays open and can use the phone’s usual network when the VPN ends. Close sensitive tabs first. Solar does not automatically reconnect.
+4. To turn it off, use **Stop** in Solar or **Disconnect** in the Android VPN notification. To change Orbits, disconnect first. The browser stays open and can use the phone’s usual network when the VPN ends. Close sensitive tabs first. Solar does not automatically reconnect.
 
-Only supported HTTP and HTTPS connections, including WebSockets, go through the encrypted Relay tunnel. The desktop host checks each destination and its port. The VPN does not relay general IP traffic. Other traffic from the chosen browser, including direct UDP, is blocked while the VPN is active. Sessions end on lost connectivity, revoked access, 15 minutes of tunnel inactivity or eight hours total. Your phone still needs to meet any device trust and sign-in requirements. Docker Sprites, Teams and iOS do not offer this switch.
+Only supported HTTP and HTTPS connections, including WebSockets, go through the encrypted Relay tunnel. The desktop host checks each destination and its port. The VPN does not relay general IP traffic. Other traffic from the chosen browser, including direct UDP, is blocked while the VPN is active. Sessions end on lost connectivity, revoked access, 15 minutes of tunnel inactivity or eight hours total. Your phone still needs to meet any device trust and sign-in requirements. Docker Orbits, Teams and iOS do not offer this switch.
 
 ## Put Solar on your Android home screen
 
-1. Open Solar once and let your shared Sprites appear in **Chats**.
+1. Open Solar once and let your shared Orbits appear in **Chats**.
 2. Touch and hold an empty area of your home screen. Open **Widgets** and find **Solar**.
-3. Add **Sun** to open your inbox, or add **Sprite** and choose a character. Check the computer and Relay under each name. Repeat for as many separate widgets as you like.
-4. Touch and hold a widget to move it or drag its resize handles. Each character stays centered and round, from a single cell to the largest space your launcher allows. To switch Sprites, use **Edit widget** if your launcher offers it, or remove that widget and add another.
+3. Add **Sun** to open your inbox, or add **Orbit** and choose a character. Check the computer and Relay under each name. Repeat for as many separate widgets as you like.
+4. Touch and hold a widget to move it or drag its resize handles. Each character stays centered and round, from a single cell to the largest space your launcher allows. To switch Orbits, use **Edit widget** if your launcher offers it, or remove that widget and add another.
 
-Each Sprite blinks at its own pace. A focused face means Solar recently saw it working. Sleepy eyes indicate an offline host. A bouncing speech bubble means a message or approval needs attention. Tap the Sprite to jump to that thread, or to its main chat when there’s nothing pending. The Sun smiles, watches meteors and grins at passing aliens.
+Each Orbit blinks at its own pace. A focused face means Solar recently saw it working. Sleepy eyes indicate an offline host. A bouncing speech bubble means a message or approval needs attention. Tap the Orbit to jump to that thread, or to its main chat when there’s nothing pending. The Sun smiles, watches meteors and grins at passing aliens.
 
 Widget status follows the phone’s Relay connection. For updates while the app is in the background, enable background delivery in Android notification settings inside Solar. The launcher controls available sizes and animation playback. Widgets never show message text.
 
@@ -53,12 +53,12 @@ Download the APK or Simulator archive from [Solar Beta → Assets](https://githu
 
 ## Switching from an Android debug build
 
-Earlier betas used temporary signing keys. Android requires a one-time reinstall to switch from those builds to the signed beta. Uninstalling removes the phone's pairing keys and preferences. Shared chats and files stay on the computers hosting your Sprites.
+Earlier betas used temporary signing keys. Android requires a one-time reinstall to switch from those builds to the signed beta. Uninstalling removes the phone's pairing keys and preferences. Shared chats and files stay on the computers hosting your Orbits.
 
 1. **Before uninstalling**, check each **Relay connection** in **Settings → Solar Relay**. If any says **Owner connected**, **keep Solar installed**. Re-pairing cannot restore the owner's private key or transfer ownership.
 2. For each Relay, open **Solar Relay → Add a device** under **Connections** on a paired desktop or **Settings** on another paired phone. Stop if no other device can approve requests.
 3. Once those checks pass, uninstall the old debug build and install the APK from **Solar Beta → Assets**. Open **Settings → Solar Relay → Scan pairing QR**. Scan the other device's QR code, compare the full codes and approve. Repeat with **Add another Relay** as needed.
-4. Re-enable notifications and chat preferences. Open **Chats** with the Sprite hosts online to see shared conversations.
+4. Re-enable notifications and chat preferences. Open **Chats** with the Orbit hosts online to see shared conversations.
 
 For subsequent updates, install the newer release APK over the existing app. If an update fails, keep the installed app and check that the APK came from **Solar Beta → Assets**.
 
@@ -91,7 +91,7 @@ Open Solar and tap **Scan pairing QR**. Allow camera access when the phone asks,
 
 #### Android notification delivery
 
-Open Solar’s **Settings → Android notifications** and tap **Allow notifications**. Each Sprite gets one notification in the Android tray. A new alert plays its chime. Further updates replace it quietly until you dismiss it. Tap the notification to open the Sprite’s main chat. Team alerts open the Team.
+Open Solar’s **Settings → Android notifications** and tap **Allow notifications**. Each Orbit gets one notification in the Android tray. A new alert plays its chime. Further updates replace it quietly until you dismiss it. Tap the notification to open the Orbit’s main chat. Team alerts open the Team.
 
 To keep receiving alerts when you switch apps, turn on **Listen in background**. Android displays an ongoing notification with a **Stop** action while Solar listens to your Relays. If Android puts Solar to sleep, open **Battery settings**, select Solar in the app list, and allow it to run without battery optimization. The name of this option varies by device.
 

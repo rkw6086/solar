@@ -181,7 +181,7 @@ impl Journal {
         )?;
         ensure!(
             used.saturating_add(part.bytes.len()) <= INCOMING_MAX,
-            "Pending attachments exceed this Sprite's storage limit"
+            "Pending attachments exceed this Orbit's storage limit"
         );
         tx.execute(
             "INSERT INTO relay_parts(sender,transfer_id,part_index,total,name,data,created_at)

@@ -1,7 +1,7 @@
 //! Identify an installed *digest*, never today's value of a moving tag.
 //! Anonymous pull scope is fixed. No kubeconfig data, credentials, deployment
 //! names or namespace names are sent to the registry.
-use super::{REPOSITORY, SpriteWorkload, commit};
+use super::{OrbitWorkload, REPOSITORY, commit};
 use futures::{StreamExt, stream};
 use reqwest::{Client, Response, Url, header};
 use serde_json::Value;
@@ -13,8 +13,8 @@ use std::{
 use tokio::time::timeout;
 
 const TOKEN: &str =
-    "https://ghcr.io/token?service=ghcr.io&scope=repository:rkw6086/solar-sprite:pull";
-const ROOT: &str = "https://ghcr.io/v2/rkw6086/solar-sprite";
+    "https://ghcr.io/token?service=ghcr.io&scope=repository:rkw6086/solar-orbit:pull";
+const ROOT: &str = "https://ghcr.io/v2/rkw6086/solar-orbit";
 const ACCEPT: &str = concat!(
     "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, ",
     "application/vnd.docker.distribution.manifest.list.v2+json, ",
@@ -39,7 +39,7 @@ fn pinned(image: &str) -> Option<&str> {
     digest(image.split_once('@')?.1)
 }
 
-pub(super) fn floating(w: &SpriteWorkload) -> bool {
+pub(super) fn floating(w: &OrbitWorkload) -> bool {
     w.ready && w.image.strip_prefix(REPOSITORY) == Some(":beta")
 }
 
@@ -51,7 +51,7 @@ fn controller<'a>(resource: &'a Value, kind: &str) -> Option<&'a str> {
         .as_str()
 }
 
-fn pod_digest(resources: &[Value], w: &SpriteWorkload) -> Option<String> {
+fn pod_digest(resources: &[Value], w: &OrbitWorkload) -> Option<String> {
     let live = |v: &Value, kind: &str| {
         v["kind"] == kind
             && v["metadata"]["namespace"] == w.namespace
@@ -74,19 +74,19 @@ fn pod_digest(resources: &[Value], w: &SpriteWorkload) -> Option<String> {
     let selected = pod["spec"]["containers"]
         .as_array()?
         .iter()
-        .find(|c| c["name"] == "sprite")?;
+        .find(|c| c["name"] == "orbit")?;
     if selected["image"] != w.image {
         return None;
     }
     let id = pod["status"]["containerStatuses"]
         .as_array()?
         .iter()
-        .find(|s| s["name"] == "sprite" && s["ready"] == true)?["imageID"]
+        .find(|s| s["name"] == "orbit" && s["ready"] == true)?["imageID"]
         .as_str()?;
     pinned(id.strip_prefix("docker-pullable://").unwrap_or(id)).map(str::to_owned)
 }
 
-fn candidates(rows: &[SpriteWorkload], resources: &[Value]) -> HashMap<String, Vec<usize>> {
+fn candidates(rows: &[OrbitWorkload], resources: &[Value]) -> HashMap<String, Vec<usize>> {
     let mut result = HashMap::<String, Vec<usize>>::new();
     for (i, w) in rows.iter().enumerate() {
         let reference = if floating(w) {
@@ -103,13 +103,13 @@ fn candidates(rows: &[SpriteWorkload], resources: &[Value]) -> HashMap<String, V
     result
 }
 
-fn set_version(row: &mut SpriteWorkload, revision: &str, current: &str, ancestors: &str) {
+fn set_version(row: &mut OrbitWorkload, revision: &str, current: &str, ancestors: &str) {
     row.version_differs = revision != current;
     row.upgrade_available =
         row.version_differs && ancestors.split_ascii_whitespace().any(|a| a == revision);
 }
 
-pub(super) async fn resolve(rows: &mut [SpriteWorkload], resources: &[Value]) {
+pub(super) async fn resolve(rows: &mut [OrbitWorkload], resources: &[Value]) {
     let Some(current) = option_env!("SOLAR_SOURCE_COMMIT").filter(|s| commit(s)) else {
         return;
     };
@@ -267,8 +267,8 @@ impl Registry {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn row(image: String) -> SpriteWorkload {
-        SpriteWorkload {
+    fn row(image: String) -> OrbitWorkload {
+        OrbitWorkload {
             context: "lab".into(),
             namespace: "ns".into(),
             name: "nova".into(),
@@ -285,8 +285,8 @@ mod tests {
     #[test]
     fn pull_scope_is_strict_and_only_confirmed_commits_generate_offers() {
         let digest = format!("sha256:{}", "1".repeat(64));
-        let mut sprite = row(format!("{REPOSITORY}@{digest}"));
-        assert!(pinned(&format!("foreign.invalid/solar-sprite@{digest}")).is_none());
+        let mut orbit = row(format!("{REPOSITORY}@{digest}"));
+        assert!(pinned(&format!("foreign.invalid/solar-orbit@{digest}")).is_none());
         assert!(pinned(&format!("{REPOSITORY}@{digest}#fragment")).is_none());
         assert!(pinned(&format!("{REPOSITORY}@sha256:bad")).is_none());
         assert!(cdn("https://pkg-containers.githubusercontent.com/content").is_some());
@@ -300,12 +300,12 @@ mod tests {
         }
         let current = "1".repeat(40);
         let ancestor = "2".repeat(40);
-        set_version(&mut sprite, &current, &current, &ancestor);
-        assert!(!sprite.version_differs && !sprite.upgrade_available);
-        set_version(&mut sprite, &ancestor, &current, &ancestor);
-        assert!(sprite.version_differs && sprite.upgrade_available);
-        set_version(&mut sprite, &ancestor, &current, "");
-        assert!(sprite.version_differs && !sprite.upgrade_available);
+        set_version(&mut orbit, &current, &current, &ancestor);
+        assert!(!orbit.version_differs && !orbit.upgrade_available);
+        set_version(&mut orbit, &ancestor, &current, &ancestor);
+        assert!(orbit.version_differs && orbit.upgrade_available);
+        set_version(&mut orbit, &ancestor, &current, "");
+        assert!(orbit.version_differs && !orbit.upgrade_available);
     }
 
     #[test]
@@ -320,8 +320,8 @@ mod tests {
         let mut resources = [
             json!({"kind":"ReplicaSet","metadata":{"namespace":"ns","uid":"rs","ownerReferences":[{"kind":"Deployment","uid":"d","controller":true}]}}),
             json!({"kind":"Pod","metadata":{"namespace":"ns","ownerReferences":[{"kind":"ReplicaSet","uid":"rs","controller":true}]},
-                "spec":{"containers":[{"name":"sprite","image":rows[1].image}]},
-                "status":{"phase":"Running","containerStatuses":[{"name":"sprite","ready":true,"imageID":format!("docker-pullable://{REPOSITORY}@{id}")}]}}),
+                "spec":{"containers":[{"name":"orbit","image":rows[1].image}]},
+                "status":{"phase":"Running","containerStatuses":[{"name":"orbit","ready":true,"imageID":format!("docker-pullable://{REPOSITORY}@{id}")}]}}),
         ];
         let unique = candidates(&rows, &resources);
         assert_eq!(unique.len(), 1);

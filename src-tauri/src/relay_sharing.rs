@@ -15,7 +15,7 @@ const SHARING: &str = "relay_sharing";
 
 #[derive(Default, Deserialize, Serialize)]
 struct RelaySharing {
-    sprites: BTreeSet<String>,
+    orbits: BTreeSet<String>,
     teams: BTreeSet<String>,
     // A new pairing, even with the same Relay URL, needs fresh local consent.
     #[serde(default)]
@@ -37,43 +37,43 @@ pub(crate) struct RelayShareScope {
 }
 
 impl RelayShareScope {
-    pub(crate) fn permits_sprite(&self, sprite_id: &str) -> bool {
-        self.grants.sprites.contains(sprite_id) && self.enabled.contains(sprite_id)
+    pub(crate) fn permits_orbit(&self, orbit_id: &str) -> bool {
+        self.grants.orbits.contains(orbit_id) && self.enabled.contains(orbit_id)
     }
 
-    pub(crate) fn permits_terminal(&self, sprite_id: &str, host_id: &str) -> bool {
+    pub(crate) fn permits_terminal(&self, orbit_id: &str, host_id: &str) -> bool {
         crate::relay_terminal::SUPPORTED
-            && self.permits_sprite(sprite_id)
+            && self.permits_orbit(orbit_id)
             && self
                 .grants
                 .terminals
-                .get(sprite_id)
+                .get(orbit_id)
                 .is_some_and(|id| id == host_id)
     }
 
-    pub(crate) fn tunnel(&self, sprite: &str, host: &str) -> Option<&crate::tunnel::Policy> {
+    pub(crate) fn tunnel(&self, orbit: &str, host: &str) -> Option<&crate::tunnel::Policy> {
         self.grants
             .tunnels
-            .get(sprite)
-            .filter(|g| g.host == host && g.enabled && self.permits_sprite(sprite))
+            .get(orbit)
+            .filter(|g| g.host == host && g.enabled && self.permits_orbit(orbit))
             .map(|g| &g.policy)
     }
 
     pub(crate) fn permits_team(&self, team: &Conversation) -> bool {
         team.is_team()
             && self.grants.teams.contains(&team.id)
-            && team.sprite_ids.iter().any(|id| id == &team.lead_sprite_id)
+            && team.orbit_ids.iter().any(|id| id == &team.lead_orbit_id)
             && team
-                .sprite_ids
+                .orbit_ids
                 .iter()
-                .all(|id| self.grants.sprites.contains(id))
-            && team.sprite_ids.iter().any(|id| self.enabled.contains(id))
+                .all(|id| self.grants.orbits.contains(id))
+            && team.orbit_ids.iter().any(|id| self.enabled.contains(id))
     }
 
     fn missing(&self, team: &Conversation) -> BTreeSet<String> {
-        team.sprite_ids
+        team.orbit_ids
             .iter()
-            .filter(|id| !self.grants.sprites.contains(*id))
+            .filter(|id| !self.grants.orbits.contains(*id))
             .cloned()
             .collect()
     }
@@ -81,7 +81,7 @@ impl RelayShareScope {
     fn team_state(&self, team: &Conversation) -> TeamShareState {
         TeamShareState {
             shared: self.permits_team(team),
-            unshared_sprite_ids: self.missing(team),
+            unshared_orbit_ids: self.missing(team),
         }
     }
 }
@@ -90,7 +90,7 @@ impl RelayShareScope {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TeamShareState {
     shared: bool,
-    unshared_sprite_ids: BTreeSet<String>,
+    unshared_orbit_ids: BTreeSet<String>,
 }
 
 fn enabled(engine: &Engine) -> Result<BTreeSet<String>, String> {
@@ -98,8 +98,8 @@ fn enabled(engine: &Engine) -> Result<BTreeSet<String>, String> {
         .store
         .list::<Orbit>("orbits")?
         .into_iter()
-        .filter(|sprite| sprite.enabled)
-        .map(|sprite| sprite.id)
+        .filter(|orbit| orbit.enabled)
+        .map(|orbit| orbit.id)
         .collect())
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn read_locked(
         grants
     } else if legacy {
         let grants = RelaySharing {
-            sprites: enabled.clone(),
+            orbits: enabled.clone(),
             ..RelaySharing::default()
         };
         engine.store.put(SHARING, relay_id, &grants)?;
@@ -162,17 +162,17 @@ pub(super) fn set_team_sharing(
     let team = team_by_id(engine, conversation_id)?;
     let mut scope = read_locked(engine, relay_id, legacy)?;
     if shared {
-        if team.sprite_ids.iter().any(|id| !scope.enabled.contains(id)) {
-            return Err("Enable all the Sprites on this Team before sharing it.".into());
+        if team.orbit_ids.iter().any(|id| !scope.enabled.contains(id)) {
+            return Err("Enable all the Orbits on this Team before sharing it.".into());
         }
         let missing = scope.missing(&team);
         if scope.permits_team(&team) {
             return Ok(scope.team_state(&team));
         }
         if approved != missing {
-            return Err("The Team’s Relay permissions changed. Review the Sprites and approve sharing again.".into());
+            return Err("The Team’s Relay permissions changed. Review the Orbits and approve sharing again.".into());
         }
-        scope.grants.sprites.extend(missing);
+        scope.grants.orbits.extend(missing);
         scope.grants.teams.insert(team.id.clone());
     } else {
         scope.grants.teams.remove(&team.id);
@@ -182,28 +182,28 @@ pub(super) fn set_team_sharing(
     Ok(scope.team_state(&team))
 }
 
-pub(crate) fn forget_sprite(engine: &Engine, sprite_id: &str) -> Result<(), String> {
+pub(crate) fn forget_orbit(engine: &Engine, orbit_id: &str) -> Result<(), String> {
     let _lock = engine
         .conversation_creation
         .lock()
         .map_err(|_| "Relay sharing is unavailable")?;
     for id in engine.store.document_ids(SHARING)? {
         if let Some(mut grants) = engine.store.get::<RelaySharing>(SHARING, &id)? {
-            grants.sprites.remove(sprite_id);
-            grants.terminals.remove(sprite_id);
-            grants.tunnels.remove(sprite_id);
-            engine.tunnels.revoke(&id, sprite_id);
+            grants.orbits.remove(orbit_id);
+            grants.terminals.remove(orbit_id);
+            grants.tunnels.remove(orbit_id);
+            engine.tunnels.revoke(&id, orbit_id);
             engine.store.put(SHARING, &id, &grants)?;
         }
     }
     Ok(())
 }
 
-pub(super) fn set_sprite_sharing(
+pub(super) fn set_orbit_sharing(
     engine: &Engine,
     relay_id: &str,
     legacy: bool,
-    sprite_id: &str,
+    orbit_id: &str,
     shared: bool,
 ) -> Result<bool, String> {
     engine.ensure_running()?;
@@ -211,24 +211,24 @@ pub(super) fn set_sprite_sharing(
         .conversation_creation
         .lock()
         .map_err(|_| "Relay sharing is unavailable")?;
-    engine.orbit(sprite_id)?;
+    engine.orbit(orbit_id)?;
     let mut scope = read_locked(engine, relay_id, legacy)?;
     if shared {
-        scope.grants.sprites.insert(sprite_id.to_owned());
+        scope.grants.orbits.insert(orbit_id.to_owned());
     } else {
-        scope.grants.sprites.remove(sprite_id);
-        scope.grants.terminals.remove(sprite_id);
-        scope.grants.tunnels.remove(sprite_id);
+        scope.grants.orbits.remove(orbit_id);
+        scope.grants.terminals.remove(orbit_id);
+        scope.grants.tunnels.remove(orbit_id);
         for team in engine.store.list::<Conversation>("conversations")? {
-            if team.sprite_ids.iter().any(|id| id == sprite_id) {
+            if team.orbit_ids.iter().any(|id| id == orbit_id) {
                 scope.grants.teams.remove(&team.id);
             }
         }
     }
     engine.store.put(SHARING, relay_id, &scope.grants)?;
     if !shared {
-        engine.terminals.revoke(relay_id, sprite_id);
-        engine.tunnels.revoke(relay_id, sprite_id);
+        engine.terminals.revoke(relay_id, orbit_id);
+        engine.tunnels.revoke(relay_id, orbit_id);
     }
     engine.changed();
     Ok(shared)
@@ -239,7 +239,7 @@ pub(crate) async fn relay_tunnel_access(
     window: tauri::WebviewWindow,
     engine: State<'_, Arc<Engine>>,
     connections: State<'_, RelayConnections>,
-    sprite_id: String,
+    orbit_id: String,
     relay_id: String,
 ) -> Result<serde_json::Value, String> {
     crate::relay_terminal::require_desktop(&window, &engine)?;
@@ -248,12 +248,12 @@ pub(crate) async fn relay_tunnel_access(
     let saved = scope
         .grants
         .tunnels
-        .get(&sprite_id)
+        .get(&orbit_id)
         .filter(|grant| grant.host == host);
     let policy = saved.map(|grant| grant.policy.clone()).unwrap_or_default();
     Ok(serde_json::json!({
         "supported": true,
-        "enabled": scope.tunnel(&sprite_id, &host).is_some(),
+        "enabled": scope.tunnel(&orbit_id, &host).is_some(),
         "allHosts": policy.all_hosts,
         "allowedHosts": policy.allowed_hosts,
     }))
@@ -265,7 +265,7 @@ pub(crate) async fn relay_set_tunnel_access(
     window: tauri::WebviewWindow,
     engine: State<'_, Arc<Engine>>,
     connections: State<'_, RelayConnections>,
-    sprite_id: String,
+    orbit_id: String,
     relay_id: String,
     enabled: bool,
     all_hosts: bool,
@@ -278,7 +278,7 @@ pub(crate) async fn relay_set_tunnel_access(
         allowed_hosts,
     };
     set_tunnel_access(
-        &engine, &relay_id, legacy, &host, &sprite_id, enabled, policy,
+        &engine, &relay_id, legacy, &host, &orbit_id, enabled, policy,
     )
 }
 
@@ -287,7 +287,7 @@ pub(crate) fn set_tunnel_access(
     relay_id: &str,
     legacy: bool,
     host_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     enabled: bool,
     policy: crate::tunnel::Policy,
 ) -> Result<bool, String> {
@@ -298,23 +298,23 @@ pub(crate) fn set_tunnel_access(
         .map_err(|_| "Relay sharing is unavailable")?;
     let mut scope = read_locked(engine, relay_id, legacy)?;
     if enabled {
-        if engine.headless || !scope.permits_sprite(sprite_id) {
-            return Err("Share an enabled desktop Sprite on this Relay first.".into());
+        if engine.headless || !scope.permits_orbit(orbit_id) {
+            return Err("Share an enabled desktop Orbit on this Relay first.".into());
         }
         scope.grants.tunnels.insert(
-            sprite_id.to_string(),
+            orbit_id.to_string(),
             TunnelGrant {
                 host: host_id.to_string(),
                 enabled,
                 policy: policy.validated()?,
             },
         );
-    } else if let Some(grant) = scope.grants.tunnels.get_mut(sprite_id) {
+    } else if let Some(grant) = scope.grants.tunnels.get_mut(orbit_id) {
         // Disabling must always work, even with an unfinished list in the editor.
         grant.enabled = false;
     }
     engine.store.put(SHARING, relay_id, &scope.grants)?;
-    engine.tunnels.revoke(relay_id, sprite_id);
+    engine.tunnels.revoke(relay_id, orbit_id);
     engine.changed();
     Ok(enabled)
 }
@@ -324,7 +324,7 @@ pub(crate) async fn relay_terminal_access(
     window: tauri::WebviewWindow,
     engine: State<'_, Arc<Engine>>,
     connections: State<'_, RelayConnections>,
-    sprite_id: String,
+    orbit_id: String,
     relay_id: String,
 ) -> Result<serde_json::Value, String> {
     crate::relay_terminal::require_desktop(&window, &engine)?;
@@ -332,7 +332,7 @@ pub(crate) async fn relay_terminal_access(
     let scope = sharing_scope(&engine, &relay_id, legacy)?;
     Ok(serde_json::json!({
         "supported":crate::relay_terminal::SUPPORTED,
-        "enabled":scope.permits_terminal(&sprite_id, &host),
+        "enabled":scope.permits_terminal(&orbit_id, &host),
     }))
 }
 
@@ -341,13 +341,13 @@ pub(crate) async fn relay_set_terminal_access(
     window: tauri::WebviewWindow,
     engine: State<'_, Arc<Engine>>,
     connections: State<'_, RelayConnections>,
-    sprite_id: String,
+    orbit_id: String,
     relay_id: String,
     enabled: bool,
 ) -> Result<bool, String> {
     crate::relay_terminal::require_desktop(&window, &engine)?;
     let (legacy, host) = connections.verified_host(&relay_id).await?;
-    set_terminal_access(&engine, &relay_id, legacy, &host, &sprite_id, enabled)
+    set_terminal_access(&engine, &relay_id, legacy, &host, &orbit_id, enabled)
 }
 
 pub(crate) fn set_terminal_access(
@@ -355,7 +355,7 @@ pub(crate) fn set_terminal_access(
     relay_id: &str,
     legacy: bool,
     host_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     enabled: bool,
 ) -> Result<bool, String> {
     engine.ensure_running()?;
@@ -365,48 +365,47 @@ pub(crate) fn set_terminal_access(
         .map_err(|_| "Relay sharing is unavailable")?;
     let mut scope = read_locked(engine, relay_id, legacy)?;
     if enabled {
-        if engine.headless || !crate::relay_terminal::SUPPORTED || !scope.permits_sprite(sprite_id)
-        {
-            return Err("Share an enabled desktop Sprite on this Relay first.".into());
+        if engine.headless || !crate::relay_terminal::SUPPORTED || !scope.permits_orbit(orbit_id) {
+            return Err("Share an enabled desktop Orbit on this Relay first.".into());
         }
         scope
             .grants
             .terminals
-            .insert(sprite_id.to_owned(), host_id.to_owned());
+            .insert(orbit_id.to_owned(), host_id.to_owned());
     } else {
-        scope.grants.terminals.remove(sprite_id);
+        scope.grants.terminals.remove(orbit_id);
     }
     engine.store.put(SHARING, relay_id, &scope.grants)?;
-    engine.terminals.revoke(relay_id, sprite_id);
+    engine.terminals.revoke(relay_id, orbit_id);
     engine.changed();
     Ok(enabled)
 }
 
 #[tauri::command]
-pub(crate) async fn relay_sprite_sharing(
+pub(crate) async fn relay_orbit_sharing(
     engine: State<'_, Arc<Engine>>,
     connections: State<'_, RelayConnections>,
-    sprite_id: String,
+    orbit_id: String,
     relay_id: String,
 ) -> Result<bool, String> {
     let legacy = connections.verify_paired(&relay_id).await?;
-    engine.orbit(&sprite_id)?;
+    engine.orbit(&orbit_id)?;
     Ok(sharing_scope(&engine, &relay_id, legacy)?
         .grants
-        .sprites
-        .contains(&sprite_id))
+        .orbits
+        .contains(&orbit_id))
 }
 
 #[tauri::command]
-pub(crate) async fn relay_set_sprite_sharing(
+pub(crate) async fn relay_set_orbit_sharing(
     engine: State<'_, Arc<Engine>>,
     connections: State<'_, RelayConnections>,
-    sprite_id: String,
+    orbit_id: String,
     relay_id: String,
     shared: bool,
 ) -> Result<bool, String> {
     let legacy = connections.verify_paired(&relay_id).await?;
-    set_sprite_sharing(&engine, &relay_id, legacy, &sprite_id, shared)
+    set_orbit_sharing(&engine, &relay_id, legacy, &orbit_id, shared)
 }
 
 #[tauri::command]
@@ -432,7 +431,7 @@ pub(crate) async fn relay_set_team_sharing(
     conversation_id: String,
     relay_id: String,
     shared: bool,
-    approve_sprite_ids: BTreeSet<String>,
+    approve_orbit_ids: BTreeSet<String>,
 ) -> Result<TeamShareState, String> {
     let legacy = connections.verify_paired(&relay_id).await?;
     set_team_sharing(
@@ -441,7 +440,7 @@ pub(crate) async fn relay_set_team_sharing(
         legacy,
         &conversation_id,
         shared,
-        approve_sprite_ids,
+        approve_orbit_ids,
     )
 }
 
@@ -449,7 +448,7 @@ pub(crate) async fn relay_set_team_sharing(
 mod tests {
     use super::*;
 
-    fn sprite(id: &str) -> Orbit {
+    fn orbit(id: &str) -> Orbit {
         Orbit {
             id: id.into(),
             name: id.into(),
@@ -472,11 +471,11 @@ mod tests {
 
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn terminal_requires_local_consent_for_this_sprite_relay_and_pairing() {
+    fn terminal_requires_local_consent_for_this_orbit_relay_and_pairing() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().to_owned()).unwrap();
-        engine.save_orbit(sprite("nova")).unwrap();
-        engine.save_orbit(sprite("halo")).unwrap();
+        engine.save_orbit(orbit("nova")).unwrap();
+        engine.save_orbit(orbit("halo")).unwrap();
         let scope = || sharing_scope(&engine, "work", true).unwrap();
         let enable = || set_terminal_access(&engine, "work", true, "host", "nova", true).unwrap();
         assert!(!scope().permits_terminal("nova", "host"));
@@ -491,13 +490,13 @@ mod tests {
                 .permits_terminal("nova", "host")
         );
         for shared in [false, true] {
-            set_sprite_sharing(&engine, "work", true, "nova", shared).unwrap();
+            set_orbit_sharing(&engine, "work", true, "nova", shared).unwrap();
         }
         assert!(!scope().permits_terminal("nova", "host"));
         enable();
         engine.delete_orbit("nova").unwrap();
-        engine.save_orbit(sprite("nova")).unwrap();
-        assert!(!scope().permits_sprite("nova"));
+        engine.save_orbit(orbit("nova")).unwrap();
+        assert!(!scope().permits_orbit("nova"));
         assert!(!scope().permits_terminal("nova", "host"));
     }
 
@@ -505,7 +504,7 @@ mod tests {
     fn web_tunnel_requires_fresh_consent_even_with_legacy_browser_access() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path().to_owned()).unwrap();
-        engine.save_orbit(sprite("nova")).unwrap();
+        engine.save_orbit(orbit("nova")).unwrap();
         let scope = || sharing_scope(&engine, "work", true).unwrap();
         let enable = |enabled| {
             set_tunnel_access(
@@ -528,11 +527,11 @@ mod tests {
                 SHARING,
                 "work",
                 &serde_json::json!({
-                    "sprites": ["nova"], "teams": [], "browsers": {"nova": "host"}
+                    "orbits": ["nova"], "teams": [], "browsers": {"nova": "host"}
                 }),
             )
             .unwrap();
-        assert!(scope().permits_sprite("nova"));
+        assert!(scope().permits_orbit("nova"));
         assert!(!scope().permits_terminal("nova", "host"));
         assert!(scope().tunnel("nova", "host").is_none());
         enable(true);
@@ -540,13 +539,13 @@ mod tests {
             relay: "work".into(),
             host: "host".into(),
             device: "device".into(),
-            sprite: "nova".into(),
+            orbit: "nova".into(),
         };
         let expires = chrono::Utc::now().timestamp() + 30;
         let (_, cancel) = engine
             .reserve_tunnel(&peer, true, uuid::Uuid::new_v4(), expires)
             .unwrap();
-        let mut disabled = sprite("nova");
+        let mut disabled = orbit("nova");
         disabled.enabled = false;
         engine.save_orbit(disabled).unwrap();
         assert!(cancel.is_cancelled());
@@ -555,23 +554,23 @@ mod tests {
                 .reserve_tunnel(&peer, true, uuid::Uuid::new_v4(), expires)
                 .is_err()
         );
-        engine.save_orbit(sprite("nova")).unwrap();
+        engine.save_orbit(orbit("nova")).unwrap();
         assert_eq!(
             scope().tunnel("nova", "host").unwrap().allowed_hosts,
             ["code.example"]
         );
         assert!(scope().tunnel("nova", "another").is_none());
         enable(false);
-        assert!(scope().permits_sprite("nova"));
+        assert!(scope().permits_orbit("nova"));
         assert!(scope().tunnel("nova", "host").is_none());
         enable(true);
         for shared in [false, true] {
-            set_sprite_sharing(&engine, "work", true, "nova", shared).unwrap();
+            set_orbit_sharing(&engine, "work", true, "nova", shared).unwrap();
         }
         assert!(scope().tunnel("nova", "host").is_none());
         enable(true);
         engine.delete_orbit("nova").unwrap();
-        engine.save_orbit(sprite("nova")).unwrap();
+        engine.save_orbit(orbit("nova")).unwrap();
         assert!(scope().tunnel("nova", "host").is_none());
     }
 
@@ -579,31 +578,31 @@ mod tests {
     fn legacy_grants_are_migrated_once_and_new_relays_stay_private() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().to_owned()).unwrap();
-        engine.save_orbit(sprite("old")).unwrap();
+        engine.save_orbit(orbit("old")).unwrap();
         assert!(
             sharing_scope(&engine, "work", true)
                 .unwrap()
-                .permits_sprite("old")
+                .permits_orbit("old")
         );
         assert!(
             !sharing_scope(&engine, "home", false)
                 .unwrap()
-                .permits_sprite("old")
+                .permits_orbit("old")
         );
-        engine.save_orbit(sprite("new")).unwrap();
+        engine.save_orbit(orbit("new")).unwrap();
         assert!(
             !sharing_scope(&engine, "work", true)
                 .unwrap()
-                .permits_sprite("new")
+                .permits_orbit("new")
         );
     }
 
     #[test]
-    fn team_sharing_grants_only_the_approved_sprites_and_revocation_closes_the_team() {
+    fn team_sharing_grants_only_the_approved_orbits_and_revocation_closes_the_team() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().to_owned()).unwrap();
         for id in ["nova", "halo", "atlas"] {
-            engine.save_orbit(sprite(id)).unwrap();
+            engine.save_orbit(orbit(id)).unwrap();
         }
         let team = engine
             .create_team(
@@ -614,7 +613,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        set_sprite_sharing(&engine, "work", false, "nova", true).unwrap();
+        set_orbit_sharing(&engine, "work", false, "nova", true).unwrap();
         assert!(
             set_team_sharing(
                 &engine,
@@ -628,8 +627,8 @@ mod tests {
         );
         let scope = sharing_scope(&engine, "work", false).unwrap();
         assert!(!scope.permits_team(&team));
-        assert!(!scope.permits_sprite("halo"));
-        assert!(!scope.permits_sprite("atlas"));
+        assert!(!scope.permits_orbit("halo"));
+        assert!(!scope.permits_orbit("atlas"));
         assert!(
             set_team_sharing(
                 &engine,
@@ -657,14 +656,14 @@ mod tests {
         engine.save_orbit(lead).unwrap();
         let scope = sharing_scope(&engine, "work", false).unwrap();
         assert!(scope.permits_team(&team));
-        assert!(!scope.permits_sprite("nova"));
-        set_sprite_sharing(&engine, "work", false, "halo", false).unwrap();
+        assert!(!scope.permits_orbit("nova"));
+        set_orbit_sharing(&engine, "work", false, "halo", false).unwrap();
         assert!(
             !sharing_scope(&engine, "work", false)
                 .unwrap()
                 .permits_team(&team)
         );
-        set_sprite_sharing(&engine, "work", false, "halo", true).unwrap();
+        set_orbit_sharing(&engine, "work", false, "halo", true).unwrap();
         assert!(
             !sharing_scope(&engine, "work", false)
                 .unwrap()

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { errorText, type AttentionItem, type Conversation } from "../types";
 import { associatedThreads } from "./conversationSidebar";
-import { remoteUpdateEvent, type RemoteSprite, type RemoteUpdate } from "./remoteSprites";
+import { remoteUpdateEvent, type RemoteOrbit, type RemoteUpdate } from "./remoteOrbits";
 
 interface ThreadPage {
   conversations: Conversation[];
@@ -11,7 +11,7 @@ interface ThreadPage {
   nextCursor?: string;
 }
 
-export function useRemoteThreads({ hostId, spriteId, online }: RemoteSprite, browsing: boolean, routineId?: string) {
+export function useRemoteThreads({ hostId, orbitId, online }: RemoteOrbit, browsing: boolean, routineId?: string) {
   const [history, setHistory] = useState<Conversation[]>([]);
   const [working, setWorking] = useState<Conversation[]>([]);
   const [cursor, setCursor] = useState<string>();
@@ -34,7 +34,7 @@ export function useRemoteThreads({ hostId, spriteId, online }: RemoteSprite, bro
       readingPage.current = false;
       readingActivity.current = false;
     };
-  }, [hostId, online, routineId, spriteId]);
+  }, [hostId, online, routineId, orbitId]);
 
   const load = useCallback(async (before?: string, activityOnly = false) => {
     const reading = activityOnly ? readingActivity : readingPage;
@@ -50,10 +50,10 @@ export function useRemoteThreads({ hostId, spriteId, online }: RemoteSprite, bro
     }
     try {
       const result = await api<ThreadPage>("relay_remote_threads", {
-        hostId, spriteId, routineId, before, limit: activityOnly && !updateRows ? 1 : 50,
+        hostId, orbitId, routineId, before, limit: activityOnly && !updateRows ? 1 : 50,
       });
       if (generation.current !== epoch) return;
-      const inScope = (thread: Conversation) => !routineId || (thread.routineId === routineId && thread.spriteIds.includes(spriteId));
+      const inScope = (thread: Conversation) => !routineId || (thread.routineId === routineId && thread.orbitIds.includes(orbitId));
       if (lastActivityRequest.current < request) {
         lastActivityRequest.current = request;
         setWorking((result.activeConversations ?? []).filter(inScope));
@@ -92,7 +92,7 @@ export function useRemoteThreads({ hostId, spriteId, online }: RemoteSprite, bro
         if (!activityOnly) setLoading(false);
       }
     }
-  }, [hostId, online, routineId, spriteId]);
+  }, [hostId, online, routineId, orbitId]);
 
   useEffect(() => {
     if (!online || !browsing) return;
@@ -109,13 +109,13 @@ export function useRemoteThreads({ hostId, spriteId, online }: RemoteSprite, bro
       schedule();
     };
     void listen<RemoteUpdate>(remoteUpdateEvent, ({ payload }) => {
-      if (payload.hostId === hostId && (!payload.spriteId || payload.spriteId === spriteId)) schedule();
+      if (payload.hostId === hostId && (!payload.orbitId || payload.orbitId === orbitId)) schedule();
     }).then(unlisten => {
       if (disposed) unlisten();
       else unsubscribe = unlisten;
     }).catch(() => {});
     void listen<AttentionItem[]>("solar://thread-attention", ({ payload }) => {
-      if (payload.some(item => item.remote?.hostId === hostId && item.spriteId === spriteId)) refresh();
+      if (payload.some(item => item.remote?.hostId === hostId && item.orbitId === orbitId)) refresh();
     }).then(unlisten => {
       if (disposed) unlisten();
       else unlistenAlerts = unlisten;
@@ -130,7 +130,7 @@ export function useRemoteThreads({ hostId, spriteId, online }: RemoteSprite, bro
       unsubscribe?.();
       unlistenAlerts?.();
     };
-  }, [browsing, hostId, load, online, spriteId]);
+  }, [browsing, hostId, load, online, orbitId]);
 
   const workingThreadIds = useMemo(() => new Set(working.map(thread => thread.id)), [working]);
   const threads = useMemo(() => [...working, ...history.filter(thread => !workingThreadIds.has(thread.id))], [history, working, workingThreadIds]);

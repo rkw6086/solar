@@ -29,12 +29,12 @@ fn widget_key(notice: &PresentedAttention) -> Option<String> {
         return None;
     }
     match &notice.remote {
-        Some(sprite) if sprite.is_team() => None,
-        Some(sprite) => Some(crate::desktop::remote_planet_id(
-            &sprite.host_id,
-            &sprite.sprite_id,
+        Some(orbit) if orbit.is_team() => None,
+        Some(orbit) => Some(crate::desktop::remote_planet_id(
+            &orbit.host_id,
+            &orbit.orbit_id,
         )),
-        None => Some(notice.item.sprite_id.clone()),
+        None => Some(notice.item.orbit_id.clone()),
     }
 }
 
@@ -80,12 +80,12 @@ pub(crate) fn widget_notice(
     Ok(widget_target(pending_notices(app)?, key))
 }
 
-// Replacing a Sprite's text should not replay the entrance or its chime.
+// Replacing an Orbit's text should not replay the entrance or its chime.
 fn presentation_key(notice: &PresentedAttention) -> String {
     match &notice.remote {
-        Some(sprite) => format!("relay:{}:{}", sprite.host_id, sprite.sprite_id),
+        Some(orbit) => format!("relay:{}:{}", orbit.host_id, orbit.orbit_id),
         None if notice.item.id.starts_with("preview:") => notice.item.id.clone(),
-        None => format!("local:{}", notice.item.sprite_id),
+        None => format!("local:{}", notice.item.orbit_id),
     }
 }
 
@@ -245,8 +245,8 @@ pub(crate) fn open_attention(
         let notice = remote
             .item(&id)
             .ok_or("This update has already been dismissed")?;
-        let sprite = notice.remote.ok_or("This Sprite is unavailable")?;
-        crate::desktop::open_remote_chat(&app, &sprite)?;
+        let orbit = notice.remote.ok_or("This Orbit is unavailable")?;
+        crate::desktop::open_remote_chat(&app, &orbit)?;
         remote.dismiss(&app, &id);
         return Ok(());
     }
@@ -256,9 +256,9 @@ pub(crate) fn open_attention(
         .find(|item| item.id == id)
         .ok_or("This update has already been dismissed")?;
     if item.conversation_id.is_empty() {
-        crate::desktop::open_main_orbit_chat(app.clone(), engine.clone(), item.sprite_id)?;
+        crate::desktop::open_main_orbit_chat(app.clone(), engine.clone(), item.orbit_id)?;
     } else {
-        let main = engine.open_main_thread(&item.sprite_id)?;
+        let main = engine.open_main_thread(&item.orbit_id)?;
         crate::desktop::open_full_chat(app.clone(), main.id)?;
     }
     // Permission requests stay in their own threads until explicitly answered.
@@ -271,15 +271,15 @@ pub(crate) fn open_attention(
 pub(crate) fn preview_attention(
     app: tauri::AppHandle,
     engine: State<'_, Arc<Engine>>,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<(), String> {
-    let orbit = engine.orbit(&sprite_id)?;
+    let orbit = engine.orbit(&orbit_id)?;
     if !orbit.enabled {
-        return Err("Choose an enabled Sprite to preview".into());
+        return Err("Choose an enabled Orbit to preview".into());
     }
     engine.request_attention(AttentionItem {
         id: format!("preview:{}", crate::model::id()),
-        sprite_id,
+        orbit_id,
         task_id: String::new(),
         conversation_id: String::new(),
         kind: "message".into(),
@@ -295,7 +295,7 @@ pub(crate) fn refresh(app: &tauri::AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Err(error) = present(&handle) {
-            eprintln!("Could not present Sprite attention: {error}");
+            eprintln!("Could not present Orbit attention: {error}");
         }
     });
 }
@@ -371,7 +371,7 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
             "attention",
             WebviewUrl::App("index.html#attention".into()),
         )
-        .title("Solar · Sprite attention")
+        .title("Solar · Orbit attention")
         .incognito(true)
         .inner_size(geometry.width, geometry.height)
         .position(geometry.x, geometry.y)
@@ -430,9 +430,9 @@ fn present(app: &tauri::AppHandle) -> Result<(), String> {
             if last.is_none_or(|time| time.elapsed() >= Duration::from_millis(1000)) {
                 *last = Some(Instant::now());
                 if let Err(error) =
-                    crate::attention_sound::play(&current.item.sprite_id, settings.attention_volume)
+                    crate::attention_sound::play(&current.item.orbit_id, settings.attention_volume)
                 {
-                    eprintln!("Could not play Sprite attention sound: {error}");
+                    eprintln!("Could not play Orbit attention sound: {error}");
                 }
             }
         }
@@ -476,7 +476,7 @@ mod tests {
     fn item(id: &str, conversation: &str, kind: &str) -> AttentionItem {
         AttentionItem {
             id: id.into(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             task_id: "task".into(),
             conversation_id: conversation.into(),
             kind: kind.into(),
@@ -486,9 +486,9 @@ mod tests {
     }
 
     fn remote_item(host: &str) -> PresentedAttention {
-        let sprite = crate::relay_remote::RemoteSprite::from_attention(
+        let orbit = crate::relay_remote::RemoteOrbit::from_attention(
             host,
-            solar_relay_protocol::HostedSprite {
+            solar_relay_protocol::HostedOrbit {
                 id: "assistant".into(),
                 name: "Example".into(),
                 role: "Assistant".into(),
@@ -503,12 +503,12 @@ mod tests {
                 &format!("{host}-thread"),
                 "message",
             ),
-            remote: Some(sprite),
+            remote: Some(orbit),
         }
     }
 
     #[test]
-    fn widgets_distinguish_local_and_relay_sprites_with_the_same_id() {
+    fn widgets_distinguish_local_and_relay_orbits_with_the_same_id() {
         let badges = WidgetAttention::default();
         let first = crate::desktop::remote_planet_id("host-one", "assistant");
         let second = crate::desktop::remote_planet_id("host-two", "assistant");
@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn same_sprite_keeps_one_presentation_across_threads() {
+    fn same_orbit_keeps_one_presentation_across_threads() {
         let first = PresentedAttention::from(item("task:one", "first", "message"));
         let second = PresentedAttention::from(item("task:two", "other", "failed"));
         let preview = PresentedAttention::from(item("preview:test", "", "message"));
@@ -595,7 +595,7 @@ mod tests {
                 Approval {
                     id: "approval".into(),
                     task_id: "task".into(),
-                    sprite_id: "assistant".into(),
+                    orbit_id: "assistant".into(),
                     tool: "shell_run".into(),
                     arguments: serde_json::json!({}),
                 },

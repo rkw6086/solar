@@ -9,7 +9,7 @@ type ViewerOptions = {
   name: string;
   hostId?: string;
   hostName?: string;
-  spriteId: string;
+  orbitId: string;
   kind: "terminal";
   directory: TerminalDirectory;
 };
@@ -19,7 +19,7 @@ export function openViewer(options: ViewerOptions) {
 }
 
 // The native window owns its target. Changing chats or hiding the launcher
-// must not redirect a live shell or its input to another Sprite.
+// must not redirect a live shell or its input to another Orbit.
 export function ViewerWindow() {
   const [options, setOptions] = useState<ViewerOptions>();
   const [error, setError] = useState(false);
@@ -37,13 +37,13 @@ export function ViewerWindow() {
   }
 
   if (error || (options && options.kind !== "terminal")) return <div className="global-error" role="alert">
-    Solar couldn’t open this session. Close the window and try again from the Sprite’s chat.
+    Solar couldn’t open this session. Close the window and try again from the Orbit’s chat.
     <button type="button" className="button" onClick={close}>Close</button>
   </div>;
   if (!options) return <div className="startup-black" aria-label="Opening terminal" aria-busy="true" />;
-  const { name, spriteId, hostId, hostName } = options;
+  const { name, orbitId, hostId, hostName } = options;
   return <Suspense fallback={<div className="startup-black" aria-label="Opening terminal" aria-busy="true" />}>
-    <TerminalPanel standalone name={name} spriteId={spriteId} hostId={hostId}
+    <TerminalPanel standalone name={name} orbitId={orbitId} hostId={hostId}
       location={hostId ? hostName || "Remote host" : "This computer"} directory={options.directory} onClose={close} />
   </Suspense>;
 }

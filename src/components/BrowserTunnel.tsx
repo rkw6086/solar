@@ -4,11 +4,11 @@ import { ChevronDown, ExternalLink, LoaderCircle, Network, PanelTopOpen, Square,
 import { api, native } from "../api";
 import { errorText } from "../types";
 import { Modal } from "./Modal";
-import type { RemoteSprite } from "./remoteSprites";
+import type { RemoteOrbit } from "./remoteOrbits";
 import "./browserTunnel.css";
 
 type Browser = { id: string; name: string; isDefault: boolean };
-type Target = Pick<RemoteSprite, "hostId" | "spriteId">;
+type Target = Pick<RemoteOrbit, "hostId" | "orbitId">;
 type Profile = { id: string; name: string; kind: "work" | "existing" };
 type Profiles = { profiles: Profile[]; selectedId: string };
 type BrowserTarget = Target & { browserId: string };
@@ -131,7 +131,7 @@ export function BrowserTunnelProvider({ children }: { children: ReactNode }) {
   </Tunnel.Provider>;
 }
 
-export function BrowserTunnelStatus({ sprites }: { sprites: RemoteSprite[] }) {
+export function BrowserTunnelStatus({ orbits }: { orbits: RemoteOrbit[] }) {
   const session = useContext(Tunnel);
   const [showHelp, setShowHelp] = useState(false);
   useEffect(() => {
@@ -144,7 +144,7 @@ export function BrowserTunnelStatus({ sprites }: { sprites: RemoteSprite[] }) {
   }, [session?.pending]);
   if (!session) return null;
   const { status, pending, error, dismiss, stop } = session;
-  const host = sprites.find(sprite => sprite.hostId === status.hostId && sprite.spriteId === status.spriteId);
+  const host = orbits.find(orbit => orbit.hostId === status.hostId && orbit.orbitId === status.orbitId);
   const label = pending === "opening" ? "Connecting browser…" : pending === "stopping" ? "Disconnecting…"
     : `${status.browser || "Browser"} via ${host?.hostName || host?.name || "remote host"}`;
   return <>
@@ -164,7 +164,7 @@ export function BrowserTunnelStatus({ sprites }: { sprites: RemoteSprite[] }) {
   </>;
 }
 
-export function BrowserTunnelButton({ sprite, online }: { sprite: RemoteSprite; online: boolean }) {
+export function BrowserTunnelButton({ orbit, online }: { orbit: RemoteOrbit; online: boolean }) {
   const session = useContext(Tunnel);
   const [picker, setPicker] = useState<Picker>();
   const [checking, setChecking] = useState(false);
@@ -174,14 +174,14 @@ export function BrowserTunnelButton({ sprite, online }: { sprite: RemoteSprite; 
     setPicker(undefined);
     setChecking(false);
     return () => { generation.current++; };
-  }, [sprite.hostId, sprite.spriteId, unavailable]);
+  }, [orbit.hostId, orbit.orbitId, unavailable]);
 
   if (!session) return null;
-  const host = sprite.hostName || `${sprite.name}’s computer`;
+  const host = orbit.hostName || `${orbit.name}’s computer`;
   const label = `Open browser through ${host}`;
-  const hint = !online ? "Reconnect to the Sprite’s computer first."
+  const hint = !online ? "Reconnect to the Orbit’s computer first."
     : session.status.active ? "Stop the active browser tunnel before opening another."
-    : `${label} using the last profile for this Sprite. Use a trusted desktop.`;
+    : `${label} using the last profile for this Orbit. Use a trusted desktop.`;
 
   async function launch(choose: boolean) {
     if (unavailable || checking) return;
@@ -197,7 +197,7 @@ export function BrowserTunnelButton({ sprite, online }: { sprite: RemoteSprite; 
       }
       // Resolve an explicit local browser ID once. The system default could
       // change while the picker is open, and each browser has its own profiles.
-      const target = { hostId: sprite.hostId, spriteId: sprite.spriteId, browserId: browser.id };
+      const target = { hostId: orbit.hostId, orbitId: orbit.orbitId, browserId: browser.id };
       const initial = await api<Profiles>("tunnel_profiles", target);
       if (token !== generation.current || document.hidden) return;
       const selected = initial.profiles.find(profile => profile.id === initial.selectedId);
@@ -217,7 +217,7 @@ export function BrowserTunnelButton({ sprite, online }: { sprite: RemoteSprite; 
     </button>
     <button type="button" aria-label="Choose a browser and profile" aria-haspopup="dialog" title="Choose a browser and profile"
       disabled={unavailable || checking} onClick={() => void launch(true)}><ChevronDown size={14} /></button>
-    {!unavailable && picker && createPortal(<BrowserPicker picker={picker} sprite={sprite} host={host}
+    {!unavailable && picker && createPortal(<BrowserPicker picker={picker} orbit={orbit} host={host}
       onClose={() => setPicker(undefined)} onOpen={request => {
         setPicker(undefined);
         session.open(request);
@@ -225,14 +225,14 @@ export function BrowserTunnelButton({ sprite, online }: { sprite: RemoteSprite; 
   </div>;
 }
 
-function BrowserPicker({ picker, sprite, host, onClose, onOpen }: {
-  picker: Picker; sprite: RemoteSprite; host: string; onClose: () => void; onOpen: Session["open"];
+function BrowserPicker({ picker, orbit, host, onClose, onOpen }: {
+  picker: Picker; orbit: RemoteOrbit; host: string; onClose: () => void; onOpen: Session["open"];
 }) {
   const { browsers, initial, error } = picker;
   const preferred = browsers.find(item => item.isDefault);
   const [browserId, setBrowserId] = useState(preferred?.id ?? browsers[0]?.id);
   const browser = browsers.find(item => item.id === browserId);
-  return <Modal title="Browser and profile" subtitle={`${sprite.name} · Browse through ${host}`} onClose={onClose}>
+  return <Modal title="Browser and profile" subtitle={`${orbit.name} · Browse through ${host}`} onClose={onClose}>
     <div className="tunnel-picker">
       {error ? <p role="alert">{error}</p> : <>
         {!preferred && <p>Your default browser is unavailable for this connection. Solar can’t route Safari through this tunnel.</p>}
@@ -242,7 +242,7 @@ function BrowserPicker({ picker, sprite, host, onClose, onOpen }: {
               {browsers.map(item => <option key={item.id} value={item.id}>{item.name}{item.isDefault && " (default)"}</option>)}
             </select>
           </label>
-          <ProfilePicker key={browser.id} browser={browser} host={host} sprite={sprite}
+          <ProfilePicker key={browser.id} browser={browser} host={host} orbit={orbit}
             initial={browser === preferred ? initial : undefined} onClose={onClose} onOpen={onOpen} />
         </>}
       </>}
@@ -250,10 +250,10 @@ function BrowserPicker({ picker, sprite, host, onClose, onOpen }: {
   </Modal>;
 }
 
-function ProfilePicker({ browser, host, sprite, initial, onClose, onOpen }: {
-  browser: Browser; host: string; sprite: RemoteSprite; initial?: Profiles; onClose: () => void; onOpen: Session["open"];
+function ProfilePicker({ browser, host, orbit, initial, onClose, onOpen }: {
+  browser: Browser; host: string; orbit: RemoteOrbit; initial?: Profiles; onClose: () => void; onOpen: Session["open"];
 }) {
-  const { hostId, spriteId } = sprite;
+  const { hostId, orbitId } = orbit;
   const browserId = browser.id;
   const [data, setData] = useState(initial);
   const [error, setError] = useState("");
@@ -263,11 +263,11 @@ function ProfilePicker({ browser, host, sprite, initial, onClose, onOpen }: {
   useEffect(() => {
     if (initial) return;
     let current = true;
-    void api<Profiles>("tunnel_profiles", { hostId, spriteId, browserId })
+    void api<Profiles>("tunnel_profiles", { hostId, orbitId, browserId })
       .then(result => { if (current) setData(result); })
       .catch(failure => { if (current) setError(errorText(failure)); });
     return () => { current = false; };
-  }, [hostId, spriteId, browserId, initial]);
+  }, [hostId, orbitId, browserId, initial]);
 
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Loading local profiles…</p>;
@@ -286,7 +286,7 @@ function ProfilePicker({ browser, host, sprite, initial, onClose, onOpen }: {
   return <form className="tunnel-profile" autoComplete="off" onSubmit={event => {
     event.preventDefault();
     if (!ready || document.hidden) return;
-    onOpen({ hostId, spriteId, browserId, profileId,
+    onOpen({ hostId, orbitId, browserId, profileId,
       ...(create && { newName: name }), ...(personal && { personalConfirmed: true }) });
   }}>
     <label className="field"><span>Profile on this computer</span>
@@ -314,7 +314,7 @@ function ProfilePicker({ browser, host, sprite, initial, onClose, onOpen }: {
       <p>Stop disconnects the tunnel and leaves {browser.name} running. Quit and reopen it to browse normally.</p>
       <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
         <span>Use my existing <bdi>{selected.name}</bdi> profile this time</span></label>
-    </div> : <p>Solar profiles keep their own sign-ins and history for this Sprite on this computer. Your usual windows and system network settings stay unchanged.</p>}
+    </div> : <p>Solar profiles keep their own sign-ins and history for this Orbit on this computer. Your usual windows and system network settings stay unchanged.</p>}
     <p className="tunnel-footnote">Solar remembers your profile choice here for each browser. Use a trusted desktop. Other local apps may be able to use the proxy while connected.</p>
     <div className="button-row">
       <button type="button" className="button button-quiet" onClick={onClose}>Cancel</button>

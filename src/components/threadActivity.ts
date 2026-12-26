@@ -1,10 +1,10 @@
 import type { AttentionItem, Conversation, Message } from "../types";
-import type { RemoteSprite } from "./remoteSprites";
+import type { RemoteOrbit } from "./remoteOrbits";
 
-export type ThreadHost = Pick<RemoteSprite, "hostId" | "spriteId">;
+export type ThreadHost = Pick<RemoteOrbit, "hostId" | "orbitId">;
 
-export function threadKey(conversationId: string, spriteId: string, hostId = "") {
-  return JSON.stringify([hostId, spriteId, conversationId]);
+export function threadKey(conversationId: string, orbitId: string, hostId = "") {
+  return JSON.stringify([hostId, orbitId, conversationId]);
 }
 
 export function lastReply(messages: readonly Message[] | undefined, conversationId: string) {
@@ -46,7 +46,7 @@ export class ThreadActivity {
     if (!item.conversationId || item.id.startsWith("preview:") || !Date.parse(item.createdAt)) return false;
     // Local approvals come from live tasks, including those no longer in the bell.
     if (item.kind === "approval" && !item.remote) return false;
-    const key = threadKey(item.conversationId, item.spriteId, item.remote?.hostId);
+    const key = threadKey(item.conversationId, item.orbitId, item.remote?.hostId);
     const previous = this.notices.get(key);
     if (previous && Date.parse(previous.createdAt) >= Date.parse(item.createdAt)) return false;
     this.notices.set(key, item);
@@ -54,7 +54,7 @@ export class ThreadActivity {
   }
 
   unread(thread: Conversation, remote?: ThreadHost) {
-    const key = threadKey(thread.id, remote?.spriteId ?? thread.leadSpriteId, remote?.hostId);
+    const key = threadKey(thread.id, remote?.orbitId ?? thread.leadOrbitId, remote?.hostId);
     // Keep source timestamps end-to-end. A read on a slow remote clock should
     // not mute subsequent messages until that host catches up to this device.
     const latest = Math.max(Date.parse(thread.latestAssistantAt ?? "") || 0, remote ? 0 : this.replies.get(thread.id) ?? 0);

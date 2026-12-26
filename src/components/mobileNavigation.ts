@@ -1,21 +1,21 @@
 import { useEffect, useId, useRef } from "react";
 
-export type MobileRoute = { page: "inbox" | "settings" } | { page: "chat"; hostId: string; spriteId: string; threadId?: string };
+export type MobileRoute = { page: "inbox" | "settings" } | { page: "chat"; hostId: string; orbitId: string; threadId?: string };
 
 const home = "#relay-mobile";
 export function readMobileRoute(hash: string): MobileRoute {
-  const [root, page, host, sprite, thread] = hash.split("/");
+  const [root, page, host, orbit, thread] = hash.split("/");
   if (root !== home) return { page: "inbox" };
   if (page === "settings") return { page };
-  if (page === "chat" && host && sprite) {
-    try { return { page, hostId: decodeURIComponent(host), spriteId: decodeURIComponent(sprite), threadId: thread ? decodeURIComponent(thread) : undefined }; }
+  if (page === "chat" && host && orbit) {
+    try { return { page, hostId: decodeURIComponent(host), orbitId: decodeURIComponent(orbit), threadId: thread ? decodeURIComponent(thread) : undefined }; }
     catch { /* A broken link can always return to the inbox. */ }
   }
   return { page: "inbox" };
 }
 export function mobileHash(route: MobileRoute) {
   if (route.page !== "chat") return route.page === "settings" ? home + "/settings" : home;
-  return [home, "chat", route.hostId, route.spriteId, ...(route.threadId ? [route.threadId] : [])]
+  return [home, "chat", route.hostId, route.orbitId, ...(route.threadId ? [route.threadId] : [])]
     .map((segment, i) => i < 2 ? segment : encodeURIComponent(segment)).join("/");
 }
 export function openMobile(route: MobileRoute, replace = false) {

@@ -4,16 +4,16 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(super) fn preferred_main_thread(
     db: &Connection,
-    sprite_id: &str,
+    orbit_id: &str,
 ) -> Result<Option<Conversation>, String> {
     let existing: Option<String> = db.query_row(
         "SELECT data FROM documents WHERE kind='conversations'
-         AND json_extract(data,'$.leadSpriteId')=?1 AND json_array_length(data,'$.spriteIds')=1
-         AND json_extract(data,'$.spriteIds[0]')=?1 AND nullif(json_extract(data,'$.projectId'),'') IS NULL
+         AND json_extract(data,'$.leadOrbitId')=?1 AND json_array_length(data,'$.orbitIds')=1
+         AND json_extract(data,'$.orbitIds[0]')=?1 AND nullif(json_extract(data,'$.projectId'),'') IS NULL
          AND coalesce(json_extract(data,'$.routineRun'),0)=0 AND json_extract(data,'$.routineId') IS NULL
          AND coalesce(json_array_length(data,'$.delegationAncestry'),0)=0 AND json_extract(data,'$.parentConversationId') IS NULL
          ORDER BY coalesce(json_extract(data,'$.mainThread'),0) DESC, json_extract(data,'$.createdAt'), id LIMIT 1",
-        [sprite_id], |row| row.get(0),
+        [orbit_id], |row| row.get(0),
     ).optional().map_err(|e| e.to_string())?;
     existing
         .map(|data| serde_json::from_str(&data))
@@ -30,8 +30,8 @@ impl Store {
     ) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         for thread in threads {
-            let owner = match thread.sprite_ids.as_slice() {
-                [sprite] if state.profile.is_some() => Some(sprite.as_str()),
+            let owner = match thread.orbit_ids.as_slice() {
+                [orbit] if state.profile.is_some() => Some(orbit.as_str()),
                 _ => None,
             };
             thread.latest_assistant_at = state.connection(owner)?
@@ -63,9 +63,9 @@ impl Store {
         let row = query_document(&tx, "conversations", parent_id)?
             .ok_or("Parent thread no longer exists")?;
         let parent: Conversation = serde_json::from_str(&row.data).map_err(|e| e.to_string())?;
-        if parent.sprite_ids != thread.sprite_ids
+        if parent.orbit_ids != thread.orbit_ids
             || parent.project_id != thread.project_id
-            || !parent.sprite_ids.contains(&thread.lead_sprite_id)
+            || !parent.orbit_ids.contains(&thread.lead_orbit_id)
         {
             return Err("The parent thread’s participants or project changed.".into());
         }
@@ -74,8 +74,8 @@ impl Store {
                 serde_json::from_str(&existing.data).map_err(|e| e.to_string())?;
             if saved.parent_conversation_id != thread.parent_conversation_id
                 || saved.parent_item_id != thread.parent_item_id
-                || saved.lead_sprite_id != thread.lead_sprite_id
-                || saved.sprite_ids != thread.sprite_ids
+                || saved.lead_orbit_id != thread.lead_orbit_id
+                || saved.orbit_ids != thread.orbit_ids
                 || saved.project_id != thread.project_id
                 || saved.delegation_ancestry != thread.delegation_ancestry
             {
@@ -109,7 +109,7 @@ impl Store {
         Ok(None)
     }
 
-    /// An explicitly delegated brief is model input, attributed to its Sprite
+    /// An explicitly delegated brief is model input, attributed to its Orbit
     /// in the transcript rather than displayed as something the user typed.
     pub(crate) fn save_delegated_brief(&self, message: &Message) -> Result<(), String> {
         self.persist_message(message, true, None)
@@ -117,19 +117,19 @@ impl Store {
 
     /// Preserve the oldest unscoped direct chat on upgrade. Once marked, its ID wins
     /// even when another eligible thread is imported or has an earlier timestamp.
-    pub(crate) fn main_thread(&self, sprite_id: &str) -> Result<(Conversation, bool), String> {
+    pub(crate) fn main_thread(&self, orbit_id: &str) -> Result<(Conversation, bool), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let tx = state
             .main
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let profile = query_document(&tx, "orbits", sprite_id)?.ok_or("Sprite no longer exists")?;
-        let sprite: Orbit = serde_json::from_str(&profile.data).map_err(|e| e.to_string())?;
-        let (thread, changed) = if let Some(mut thread) = preferred_main_thread(&tx, sprite_id)? {
-            let changed = !thread.main_thread || thread.title != sprite.name;
+        let profile = query_document(&tx, "orbits", orbit_id)?.ok_or("Orbit no longer exists")?;
+        let orbit: Orbit = serde_json::from_str(&profile.data).map_err(|e| e.to_string())?;
+        let (thread, changed) = if let Some(mut thread) = preferred_main_thread(&tx, orbit_id)? {
+            let changed = !thread.main_thread || thread.title != orbit.name;
             if changed {
                 thread.main_thread = true;
-                thread.title = sprite.name;
+                thread.title = orbit.name;
                 tx.execute(
                     "UPDATE documents SET data=json_set(data,'$.mainThread',json('true'),'$.title',?2),
                      updated_at=?3 WHERE kind='conversations' AND id=?1",
@@ -141,10 +141,10 @@ impl Store {
             let thread = Conversation {
                 latest_assistant_at: None,
                 id: id(),
-                title: sprite.name,
+                title: orbit.name,
                 objective: String::new(),
-                sprite_ids: vec![sprite_id.into()],
-                lead_sprite_id: sprite_id.into(),
+                orbit_ids: vec![orbit_id.into()],
+                lead_orbit_id: orbit_id.into(),
                 project_id: None,
                 created_at: now(),
                 main_thread: true,
@@ -190,7 +190,7 @@ impl Store {
         }
         if thread.main_thread {
             return Err(
-                "The main thread uses its Sprite’s name. Rename the Sprite in its settings.".into(),
+                "The main thread uses its Orbit’s name. Rename the Orbit in its settings.".into(),
             );
         }
         if thread.title != title {
@@ -237,17 +237,17 @@ impl Store {
             return Err("Team not found".into());
         }
         edit(&mut team)?;
-        let sprite_ids = serde_json::to_string(&team.sprite_ids).map_err(|e| e.to_string())?;
+        let orbit_ids = serde_json::to_string(&team.orbit_ids).map_err(|e| e.to_string())?;
         tx.execute(
             "UPDATE documents SET data=json_set(data,'$.title',?2,'$.objective',?3,
-             '$.spriteIds',json(?4),'$.leadSpriteId',?5),updated_at=?6
+             '$.orbitIds',json(?4),'$.leadOrbitId',?5),updated_at=?6
              WHERE kind='conversations' AND id=?1",
             params![
                 conversation_id,
                 team.title,
                 team.objective,
-                sprite_ids,
-                team.lead_sprite_id,
+                orbit_ids,
+                team.lead_orbit_id,
                 now()
             ],
         )

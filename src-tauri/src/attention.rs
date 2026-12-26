@@ -57,7 +57,7 @@ fn opening_sentence(reply: &str) -> Option<&str> {
 
 pub(crate) fn approval_title(tool: &str) -> &'static str {
     match tool {
-        "browser_handoff" => "Finish a step in Chrome on the Sprite’s computer.",
+        "browser_handoff" => "Finish a step in Chrome on the Orbit’s computer.",
         "browser_mixed_content" => "Review a page that mixes HTTPS and HTTP.",
         "shell_run" => "Review a shell command before it runs.",
         "risky_command" => "Review a risky command before it runs.",
@@ -98,7 +98,7 @@ impl AttentionQueue {
             if let Some(slot) = self.items.iter_mut().find(|existing| {
                 existing.kind != "approval"
                     && !existing.id.starts_with("preview:")
-                    && existing.sprite_id == item.sprite_id
+                    && existing.orbit_id == item.orbit_id
                     && existing.conversation_id == item.conversation_id
             }) {
                 *slot = item;
@@ -136,7 +136,7 @@ impl AttentionQueue {
         let Some(current) = self.presented().into_iter().find(|item| item.id == id) else {
             return false;
         };
-        self.retain(|item| item.id.starts_with("preview:") || item.sprite_id != current.sprite_id)
+        self.retain(|item| item.id.starts_with("preview:") || item.orbit_id != current.orbit_id)
     }
 }
 
@@ -189,7 +189,7 @@ impl Engine {
                 .attention
                 .lock()
                 .map_err(|_| "Attention state unavailable")?;
-            if !self.orbit(&item.sprite_id)?.enabled {
+            if !self.orbit(&item.orbit_id)?.enabled {
                 return Ok(());
             }
             queue.push(item.clone())
@@ -245,11 +245,11 @@ impl Engine {
         }
     }
 
-    pub(crate) fn clear_orbit_attention(&self, sprite_id: &str) {
+    pub(crate) fn clear_orbit_attention(&self, orbit_id: &str) {
         let removed = self
             .attention
             .lock()
-            .map(|mut queue| queue.retain(|item| item.sprite_id != sprite_id))
+            .map(|mut queue| queue.retain(|item| item.orbit_id != orbit_id))
             .unwrap_or(false);
         if removed {
             self.attention_changed();
@@ -309,7 +309,7 @@ mod tests {
     fn item(id: &str, kind: &str) -> AttentionItem {
         AttentionItem {
             id: id.into(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             task_id: "task".into(),
             conversation_id: "chat".into(),
             kind: kind.into(),
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn replacement_is_per_sprite_and_a_stale_tap_cannot_dismiss_a_new_update() {
+    fn replacement_is_per_orbit_and_a_stale_tap_cannot_dismiss_a_new_update() {
         let mut queue = AttentionQueue::default();
         for n in 0..200 {
             queue.push(item(&format!("task:{n}"), "message"));
@@ -361,7 +361,7 @@ mod tests {
         queue.push(item("approval", "approval"));
         for index in 0..200 {
             let mut update = item(&format!("message-{index}"), "message");
-            update.sprite_id = format!("sprite-{index}");
+            update.orbit_id = format!("orbit-{index}");
             queue.push(update);
         }
         assert_eq!(queue.items.len(), MAX_ATTENTION_ITEMS);
@@ -394,7 +394,7 @@ mod tests {
         let approval = Approval {
             id: "a".into(),
             task_id: "task".into(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             tool: "shell_run".into(),
             arguments: serde_json::json!({}),
         };

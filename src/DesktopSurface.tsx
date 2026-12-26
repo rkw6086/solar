@@ -13,5 +13,5 @@ export function DesktopSurface({ route }: { route: string }) {
   useEffect(installClickSounds, []);
   if (type === "viewer") return <ViewerWindow />;
   return type === "attention" ? <AttentionWidget /> : widget
-    ? <DesktopWidget type={type as "sun" | "orbit" | "chat"} spriteId={id} /> : <App />;
+    ? <DesktopWidget type={type as "sun" | "orbit" | "chat"} orbitId={id} /> : <App />;
 }

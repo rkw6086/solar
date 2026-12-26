@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use solar_agent_core::ToolDefinition;
 use solar_tools::ToolOutput;
 
-pub(crate) const MISSING_ITEM: &str = "Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use an id from the same goal. To create a task, send a title and omit id.";
+pub(crate) const MISSING_ITEM: &str = "Task not found in this Orbit’s checklist for this thread. Call task_checklist with {} and use an id from the same goal. To create a task, send a title and omit id.";
 const MAX_BATCH: usize = 32;
 const MAX_PROMPT_BYTES: usize = 16_000;
 const MAX_NOTE_BYTES: usize = 4_000;
@@ -53,7 +53,7 @@ struct GoalEdit {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Item {
     pub id: String,
-    pub sprite_id: String,
+    pub orbit_id: String,
     pub title: String,
     pub prompt: String,
     pub success_criteria: String,
@@ -88,8 +88,8 @@ pub(crate) struct Edit {
     pub status: Option<String>,
     pub priority: Option<String>,
     // Models can echo a returned item. Its owner, dates and links belong to Solar.
-    #[serde(rename = "spriteId")]
-    _sprite_id: Option<IgnoredAny>,
+    #[serde(rename = "orbitId")]
+    _orbit_id: Option<IgnoredAny>,
     #[serde(rename = "carryover")]
     _carryover: Option<IgnoredAny>,
     #[serde(rename = "createdAt")]
@@ -170,11 +170,9 @@ pub(crate) fn failure_kind(error: &str) -> &'static str {
         error if error.starts_with("Invalid task checklist:") => "invalid_arguments",
         "Update at most 32 tasks per call." => "batch_too_large",
         "This thread no longer exists." => "thread_unavailable",
-        "This Sprite is not in this thread." | "Sprite no longer exists" => "scope",
+        "This Orbit is not in this thread." | "Orbit no longer exists" => "scope",
         "Cancelled" => "cancelled",
-        error
-            if error.starts_with("Task not found in this Sprite’s checklist for this thread.") =>
-        {
+        error if error.starts_with("Task not found in this Orbit’s checklist for this thread.") => {
             "missing_item"
         }
         _ => "storage_error",
@@ -184,7 +182,7 @@ pub(crate) fn failure_kind(error: &str) -> &'static str {
 fn apply_job(
     store: &Store,
     conversation: &str,
-    sprite: &str,
+    orbit: &str,
     args: &Value,
     day: &str,
     job_id: Option<&str>,
@@ -192,7 +190,7 @@ fn apply_job(
     let args = parse_args(args)?;
     store.edit_job_checklist(
         conversation,
-        sprite,
+        orbit,
         &args.steps.unwrap_or_default(),
         day,
         job_id,
@@ -255,7 +253,7 @@ fn parse_args(args: &Value) -> Result<Args, String> {
         }
         if edit.id.is_none() && edit.title.is_none() {
             return Err(format!(
-                "Step {} needs a title to create a task, or an id from this Sprite’s checklist to update one.",
+                "Step {} needs a title to create a task, or an id from this Orbit’s checklist to update one.",
                 index + 1
             ));
         }
@@ -286,27 +284,27 @@ impl Engine {
     pub(crate) fn execute_checklist(
         &self,
         conversation: &str,
-        sprite: &str,
+        orbit: &str,
         arguments: &Value,
     ) -> Result<ToolOutput, String> {
         if arguments.get("goal").is_some() || arguments.get("goalId").is_some() {
-            let request = self.prepare_checklist(conversation, sprite, arguments, None)?;
-            return self.save_checklist(conversation, sprite, request, None);
+            let request = self.prepare_checklist(conversation, orbit, arguments, None)?;
+            return self.save_checklist(conversation, orbit, request, None);
         }
-        self.execute_job_checklist(conversation, sprite, arguments, None)
+        self.execute_job_checklist(conversation, orbit, arguments, None)
     }
 
     pub(crate) fn execute_job_checklist(
         &self,
         conversation: &str,
-        sprite: &str,
+        orbit: &str,
         arguments: &Value,
         job_id: Option<&str>,
     ) -> Result<ToolOutput, String> {
         let (mut items, changed) = apply_job(
             &self.store,
             conversation,
-            sprite,
+            orbit,
             arguments,
             &local_day(),
             job_id,
@@ -331,11 +329,11 @@ mod tests {
     fn apply(
         store: &Store,
         conversation: &str,
-        sprite: &str,
+        orbit: &str,
         args: &Value,
         day: &str,
     ) -> Result<(Vec<Item>, bool), String> {
-        apply_job(store, conversation, sprite, args, day, None)
+        apply_job(store, conversation, orbit, args, day, None)
     }
 
     #[test]
@@ -367,7 +365,7 @@ mod tests {
         echoed["steps"][0]["completedDay"] = json!(local_day());
         assert_eq!(saved, echoed);
 
-        echoed["steps"][0]["spriteId"] = json!("outsider");
+        echoed["steps"][0]["orbitId"] = json!("outsider");
         echoed["steps"][0]["carryover"] = json!(true);
         echoed["steps"][0]["createdAt"] = json!("1970-01-01");
         echoed["steps"][0]["threadId"] = Value::Null;
@@ -605,8 +603,8 @@ mod tests {
                     "conversations",
                     id,
                     &json!({
-                        "id":id,"title":"Chat","spriteIds":["first","other"],
-                        "leadSpriteId":"first","createdAt":"today"
+                        "id":id,"title":"Chat","orbitIds":["first","other"],
+                        "leadOrbitId":"first","createdAt":"today"
                     }),
                 )
                 .unwrap();
@@ -621,8 +619,8 @@ mod tests {
         edit(json!([{"id":b,"dependsOn":[a]},{"id":c,"dependsOn":[a,b]}])).unwrap();
         let err = edit(json!([{"id":b,"status":"completed"}])).unwrap_err();
         assert!(err.contains("prerequisites"));
-        for (thread, sprite) in [("one", "other"), ("two", "first")] {
-            let (outside, _) = apply(&store, thread, sprite, &new, &day).unwrap();
+        for (thread, orbit) in [("one", "other"), ("two", "first")] {
+            let (outside, _) = apply(&store, thread, orbit, &new, &day).unwrap();
             assert!(edit(json!([{"id":a,"dependsOn":[outside[0].id]}])).is_err());
         }
         for deps in [json!([a]), json!([c]), json!([b, b]), json!(["unknown"])] {

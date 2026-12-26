@@ -6481,7 +6481,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "solar-sprite"
+name = "solar-orbit"
 version = "1.0.9"
 dependencies = [
  "anyhow",

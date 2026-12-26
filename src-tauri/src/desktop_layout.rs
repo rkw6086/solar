@@ -138,7 +138,7 @@ fn within(value: f64, low: f64, high: f64) -> f64 {
 
 /// Return top-left positions for the sun and each planet in caller-supplied order.
 ///
-/// Every Sprite has its own radius. Repeating an expansion for the same ordered
+/// Every Orbit has its own radius. Repeating an expansion for the same ordered
 /// roster produces the same positions. Move the formation as a unit at screen
 /// edges; never clamp planets separately. Complete paths stay in bounds as they
 /// rotate. Tiny displays and very large rosters necessarily get denser.
@@ -149,7 +149,7 @@ pub(crate) fn orbit_layout(bounds: Rect, sun: (f64, f64), count: usize) -> Layou
 /// Unique concentric paths share a 1:1 resonance, matching the launcher scene.
 /// Golden-angle phases and equal-area radii preserve separation as the entire
 /// formation turns. Reserve the complete outer path at the screen edge so
-/// moving Sprites never shove the sun around.
+/// moving Orbits never shove the sun around.
 pub(crate) fn orbit_layout_at(
     bounds: Rect,
     sun: (f64, f64),
@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn each_sprite_owns_a_separate_radius_throughout_motion() {
+    fn each_orbit_owns_a_separate_radius_throughout_motion() {
         for count in [1, 3, 6, 18, 40, 64] {
             let first = orbit_layout_at(screen(), (1100.0, 550.0), count, 0.0);
             for seconds in [0.0, 15.0, 30.0, 90.0, 120.0, 240.0] {
@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_sprites_stay_visible_and_separated_on_a_laptop() {
+    fn moving_orbits_stay_visible_and_separated_on_a_laptop() {
         let bounds = Rect {
             x: 0.0,
             y: 28.0,

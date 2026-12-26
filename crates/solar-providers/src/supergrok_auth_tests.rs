@@ -160,7 +160,7 @@ async fn device_login_waits_for_consent_and_persists_rotated_credentials() {
     )
     .await;
     assert!(finished(&service).await.connected);
-    // Two Sprites share one refresh. Rotating a refresh token twice would revoke the session.
+    // Two Orbits share one refresh. Rotating a refresh token twice would revoke the session.
     let (a, b, params) = tokio::join!(
         service.credential(&p),
         service.credential(&p),

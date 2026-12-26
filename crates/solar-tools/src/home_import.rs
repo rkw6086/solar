@@ -1,4 +1,4 @@
-//! Explicit, reviewable live links from the user's home into a Sprite workspace.
+//! Explicit, reviewable live links from the user's home into an Orbit workspace.
 //! Search reads names only. Planning never runs profiles or exposes their contents.
 use crate::{CancellationToken, ToolDefinition, WorkspaceMount, definition as tool_definition};
 use cap_std::fs::{Dir, OpenOptions};
@@ -16,7 +16,7 @@ const MAX_SEARCH_VISITS: usize = 4096;
 pub(crate) fn definition() -> ToolDefinition {
     tool_definition(
         "pull_from_user_home",
-        "Request specific files or folders from the user's home as live symlinks inside this Sprite's workspace. ALWAYS requires a separate user approval, including for trusted Sprites. Use search_user_home to discover names first. The review lists every link and editing preference. Sources stay on the user's computer; reference-only is the default preference. Existing workspace files are never overwritten. Static shell source dependencies can be included without running profile code; absolute host paths in profiles are not rewritten.",
+        "Request specific files or folders from the user's home as live symlinks inside this Orbit's workspace. ALWAYS requires a separate user approval, including for trusted Orbits. Use search_user_home to discover names first. The review lists every link and editing preference. Sources stay on the user's computer; reference-only is the default preference. Existing workspace files are never overwritten. Static shell source dependencies can be included without running profile code; absolute host paths in profiles are not rewritten.",
         json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20},"includeDependencies":{"type":"boolean","default":true},"writable":{"type":"boolean","default":false}}),
         &["paths"],
     )
@@ -140,7 +140,7 @@ fn expand_home(home: &Path, input: &str, base: &Path) -> Result<PathBuf, String>
         .components()
         .any(|part| part.as_os_str() == ".solar")
     {
-        return Err("Solar's private storage cannot be shared into a Sprite".into());
+        return Err("Solar's private storage cannot be shared into an Orbit".into());
     }
     Ok(path)
 }
@@ -170,10 +170,10 @@ impl HomeImportPlan {
                 .map_err(|_| "The user's home is unavailable")?,
             workspace: workspace
                 .canonicalize()
-                .map_err(|_| "The Sprite workspace is unavailable")?,
+                .map_err(|_| "The Orbit workspace is unavailable")?,
             storage: storage
                 .canonicalize()
-                .map_err(|_| "The Sprite storage is unavailable")?,
+                .map_err(|_| "The Orbit storage is unavailable")?,
             links: vec![],
             warnings: BTreeSet::new(),
             denied: denied
@@ -190,7 +190,7 @@ impl HomeImportPlan {
                 .unwrap_or(false),
         };
         if plan.workspace == plan.storage || !plan.workspace.starts_with(&plan.storage) {
-            return Err("Sprite workspace must be inside its private storage".into());
+            return Err("Orbit workspace must be inside its private storage".into());
         }
         let mut paths = requested
             .iter()
@@ -254,7 +254,7 @@ impl HomeImportPlan {
     fn expand(&self, input: &str, base: &Path) -> Result<PathBuf, String> {
         let path = expand_home(&self.home, input, base)?;
         if path.starts_with(&self.storage) {
-            return Err("Solar's private storage cannot be shared into a Sprite".into());
+            return Err("Solar's private storage cannot be shared into an Orbit".into());
         }
         Ok(path)
     }
@@ -327,7 +327,7 @@ impl HomeImportPlan {
             );
         }
         if denied_path(&target, metadata.is_dir(), &self.denied) {
-            return Err("A requested source overlaps a project this Sprite cannot access".into());
+            return Err("A requested source overlaps a project this Orbit cannot access".into());
         }
         if self.links.iter().any(|link| {
             link.requested == source
@@ -456,7 +456,7 @@ impl HomeImportPlan {
         self.validate_scope(&self.denied)?;
         let mounts = self.links();
         let root = Dir::open_ambient_dir(&self.workspace, cap_std::ambient_authority())
-            .map_err(|_| "Sprite workspace is unavailable")?;
+            .map_err(|_| "Orbit workspace is unavailable")?;
         // Validate every source and destination before creating any links.
         for link in &self.links {
             self.validate_link(link, cancellation, &BTreeMap::new())?;
@@ -512,7 +512,7 @@ impl HomeImportPlan {
                 return Err("Share request cancelled".into());
             }
             Ok(
-                json!({"linked":linked,"warnings":self.warnings,"message":"Approved live links are available inside this Sprite's workspace. Original files stay in place; changes are visible through the links."}),
+                json!({"linked":linked,"warnings":self.warnings,"message":"Approved live links are available inside this Orbit's workspace. Original files stay in place; changes are visible through the links."}),
             )
         })();
         match result {
@@ -733,7 +733,7 @@ fn destination(workspace: &Path, path: &Path, target: &Path) -> Result<Destinati
             Ok(metadata) if index + 1 == components.len() => {
                 if !metadata.file_type().is_symlink() {
                     return Err(
-                        "Workspace destination is already a Sprite-owned file or folder".into(),
+                        "Workspace destination is already an Orbit-owned file or folder".into(),
                     );
                 }
                 let value =

@@ -14,8 +14,8 @@ const defaultMount = (folder: SharedFolder) => `shared/${folder.name.toLowerCase
 function SharedFolderForm({ existing, data, onClose, onSaved }: {
   existing?: SharedFolder; data: Bootstrap; onClose: () => void; onSaved: () => Promise<void>;
 }) {
-  const [folder, setFolder] = useState<SharedFolder>(() => existing ? { ...existing, spriteIds: [...existing.spriteIds] } : {
-    id: crypto.randomUUID(), name: "", directory: "", mountPath: "", allSprites: true, spriteIds: [], writable: false,
+  const [folder, setFolder] = useState<SharedFolder>(() => existing ? { ...existing, orbitIds: [...existing.orbitIds] } : {
+    id: crypto.randomUUID(), name: "", directory: "", mountPath: "", allOrbits: true, orbitIds: [], writable: false,
   });
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
@@ -44,7 +44,7 @@ function SharedFolderForm({ existing, data, onClose, onSaved }: {
     finally { setBusy(false); }
   }
   return <Modal title={existing ? "Edit shared folder" : "Share a folder"}
-    subtitle="Add a shortcut inside the Sprites’ working folders. Your originals stay where they are."
+    subtitle="Add a shortcut inside the Orbits’ working folders. Your originals stay where they are."
     onClose={close} dismissible={!disabled}>
     <form onSubmit={event => void submit(event)}>
       <div className="form-body shared-folder-form">
@@ -59,22 +59,22 @@ function SharedFolderForm({ existing, data, onClose, onSaved }: {
           onChange={event => setFolder(value => ({ ...value, name: event.target.value }))} /></label>
         <fieldset className="shared-folder-scope" disabled={disabled}>
           <legend>Which workspaces get the shortcut?</legend>
-          <label><input type="radio" name="sharing-scope" checked={folder.allSprites} onChange={() => setFolder(value => ({ ...value, allSprites: true }))} /><span>All Sprites <small>Includes Sprites you create later.</small></span></label>
-          <label><input type="radio" name="sharing-scope" checked={!folder.allSprites} onChange={() => setFolder(value => ({ ...value, allSprites: false }))} /><span>Choose Sprites</span></label>
-          {!folder.allSprites && <div className="shared-folder-members">
-            {data.orbits.length ? data.orbits.map(orbit => <label key={orbit.id}><input type="checkbox" checked={folder.spriteIds.includes(orbit.id)}
-              onChange={event => setFolder(value => ({ ...value, spriteIds: event.target.checked ? [...value.spriteIds, orbit.id] : value.spriteIds.filter(id => id !== orbit.id) }))} /><span>{orbit.name}</span></label>) : <p>Create a Sprite first, or choose all Sprites.</p>}
+          <label><input type="radio" name="sharing-scope" checked={folder.allOrbits} onChange={() => setFolder(value => ({ ...value, allOrbits: true }))} /><span>All Orbits <small>Includes Orbits you create later.</small></span></label>
+          <label><input type="radio" name="sharing-scope" checked={!folder.allOrbits} onChange={() => setFolder(value => ({ ...value, allOrbits: false }))} /><span>Choose Orbits</span></label>
+          {!folder.allOrbits && <div className="shared-folder-members">
+            {data.orbits.length ? data.orbits.map(orbit => <label key={orbit.id}><input type="checkbox" checked={folder.orbitIds.includes(orbit.id)}
+              onChange={event => setFolder(value => ({ ...value, orbitIds: event.target.checked ? [...value.orbitIds, orbit.id] : value.orbitIds.filter(id => id !== orbit.id) }))} /><span>{orbit.name}</span></label>) : <p>Create an Orbit first, or choose all Orbits.</p>}
           </div>}
         </fieldset>
         <label className="shared-folder-write"><input type="checkbox" disabled={disabled} checked={folder.writable}
-          onChange={event => setFolder(value => ({ ...value, writable: event.target.checked }))} /><span><strong>Allow edits to the originals</strong><small>{folder.writable ? "Tell these Sprites they may edit the originals when the task calls for it." : "Reference-only preference: ask before changing the originals. Local tools still use your account’s permissions."}</small></span></label>
+          onChange={event => setFolder(value => ({ ...value, writable: event.target.checked }))} /><span><strong>Allow edits to the originals</strong><small>{folder.writable ? "Tell these Orbits they may edit the originals when the task calls for it." : "Reference-only preference: ask before changing the originals. Local tools still use your account’s permissions."}</small></span></label>
         <details className="shared-folder-advanced"><summary>Workspace location</summary><label className="field"><span>Link inside each workspace</span><input value={folder.mountPath} disabled={disabled}
-          placeholder={suggestedMount} onChange={event => setFolder(value => ({ ...value, mountPath: event.target.value }))} /><small>Relative to the Sprite’s workspace. Existing files are never silently replaced.</small></label></details>
+          placeholder={suggestedMount} onChange={event => setFolder(value => ({ ...value, mountPath: event.target.value }))} /><small>Relative to the Orbit’s workspace. Existing files are never silently replaced.</small></label></details>
         <p className="shared-folder-notice"><Link2 size={15} /><span>This is a symlink. Updates to the original appear in every linked workspace. Tools already use your normal home, settings, and account permissions.</span></p>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <footer className="form-footer"><button type="button" className="button button-secondary" disabled={disabled} onClick={close}>Cancel</button>
-        <button type="submit" className="button button-primary" disabled={disabled || (!folder.allSprites && !folder.spriteIds.length)}>{busy && <LoaderCircle size={14} className="spin" />}{existing ? "Save sharing" : "Create workspace links"}</button></footer>
+        <button type="submit" className="button button-primary" disabled={disabled || (!folder.allOrbits && !folder.orbitIds.length)}>{busy && <LoaderCircle size={14} className="spin" />}{existing ? "Save sharing" : "Create workspace links"}</button></footer>
     </form>
   </Modal>;
 }
@@ -93,7 +93,7 @@ export function HomeSharingSetup({ data, refresh, onBusyChange, onPlanChange }: 
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const shares = data.sharedFolders ?? [];
-  const alreadyShared = (candidate: HomeShareCandidate) => shares.some(folder => folder.allSprites && samePath(folder.directory, candidate.directory));
+  const alreadyShared = (candidate: HomeShareCandidate) => shares.some(folder => folder.allOrbits && samePath(folder.directory, candidate.directory));
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try { setCandidates(await api<HomeShareCandidate[]>("discover_home_shares")); }
@@ -113,7 +113,7 @@ export function HomeSharingSetup({ data, refresh, onBusyChange, onPlanChange }: 
       for (const candidate of chosen) {
         await api("save_shared_folder", { folder: {
           id: crypto.randomUUID(), name: candidate.name, directory: candidate.directory, mountPath: mountPaths[candidate.id]?.trim() || candidate.mountPath,
-          allSprites: true, spriteIds: [], writable: false,
+          allOrbits: true, orbitIds: [], writable: false,
         } satisfies SharedFolder });
       }
       setSelected([]); setSaved(true);
@@ -123,7 +123,7 @@ export function HomeSharingSetup({ data, refresh, onBusyChange, onPlanChange }: 
   }
   commit.current = shareSelected;
   return <section className="home-sharing-setup" aria-labelledby="home-sharing-heading">
-    <div className="shared-folder-heading"><div><h2 id="home-sharing-heading"><Link2 size={18} />Familiar tools, in every workspace</h2><p>Optionally add shortcuts to familiar folders for current and future Sprites. Your normal tools and logins already work without these links.</p></div></div>
+    <div className="shared-folder-heading"><div><h2 id="home-sharing-heading"><Link2 size={18} />Familiar tools, in every workspace</h2><p>Optionally add shortcuts to familiar folders for current and future Orbits. Your normal tools and logins already work without these links.</p></div></div>
     <p className="shared-folder-discovery-note">Solar checks common locations by name, without opening their files. No shortcuts are created until you choose them.</p>
     {loading ? <p className="shared-folder-status" role="status"><LoaderCircle size={16} className="spin" />Looking for familiar configuration folders…</p> : candidates.length ? <div className="home-sharing-candidates">
       {candidates.map(candidate => { const linked = alreadyShared(candidate); return <label key={candidate.id} className={linked ? "already-shared" : ""}>
@@ -162,14 +162,14 @@ export function SharedFoldersPanel({ data, refresh }: { data: Bootstrap; refresh
     finally { setBusy(false); }
   }
   return <section className="shared-folders-panel" aria-labelledby="shared-folders-heading">
-    <div className="shared-folder-heading"><div><h2 id="shared-folders-heading">Shared folders</h2><p>Optional shortcuts inside selected Sprites’ working folders. Local tools use your normal account access.</p></div>
+    <div className="shared-folder-heading"><div><h2 id="shared-folders-heading">Shared folders</h2><p>Optional shortcuts inside selected Orbits’ working folders. Local tools use your normal account access.</p></div>
       <button type="button" className="button button-secondary" onClick={() => setEditing("new")}><Plus size={15} />Share a folder</button></div>
     {shares.length ? <div className="shared-folders-grid">{shares.map(folder => <article className="shared-folder-card" key={folder.id}>
       <div className="shared-folder-card-top"><Link2 size={19} /><span className={`shared-folder-access ${folder.writable ? "writable" : ""}`}>{folder.writable ? "Edits allowed" : "Reference only"}</span></div>
       <h3>{folder.name}</h3><code>{folder.directory}</code><p className="shared-folder-location">Workspace link <code>{folder.mountPath}</code></p>
-      <p className="shared-folder-people"><Users size={14} />{folder.allSprites ? "All current and future Sprites" : folder.spriteIds.map(id => data.orbits.find(orbit => orbit.id === id)?.name).filter(Boolean).join(", ") || "No Sprites selected"}</p>
+      <p className="shared-folder-people"><Users size={14} />{folder.allOrbits ? "All current and future Orbits" : folder.orbitIds.map(id => data.orbits.find(orbit => orbit.id === id)?.name).filter(Boolean).join(", ") || "No Orbits selected"}</p>
       <div className="button-row"><button type="button" className="button button-secondary button-small" onClick={() => setEditing(folder)}><Settings2 size={14} />Edit sharing</button><button type="button" className="icon-button danger-text" aria-label={`Stop sharing ${folder.name}`} onClick={() => { setError(""); setRemoving(folder); }}><Trash2 size={15} /></button></div>
-    </article>)}</div> : <div className="shared-folder-empty"><FolderOpen size={25} /><div><strong>Bring useful files into your Sprites’ workspaces.</strong><p>Choose a folder once, then add its shortcut to the workspaces you want. Original files stay in place.</p></div></div>}
+    </article>)}</div> : <div className="shared-folder-empty"><FolderOpen size={25} /><div><strong>Bring useful files into your Orbits’ workspaces.</strong><p>Choose a folder once, then add its shortcut to the workspaces you want. Original files stay in place.</p></div></div>}
     <button type="button" className="button button-quiet shared-folder-discover-toggle" aria-expanded={discovering} onClick={() => setDiscovering(value => !value)}><FolderOpen size={14} />{discovering ? "Hide common configuration folders" : "Find common configuration folders"}</button>
     {discovering && <HomeSharingSetup data={data} refresh={refresh} />}
     {editing && <SharedFolderForm existing={editing === "new" ? undefined : editing} data={data} onClose={() => setEditing(null)} onSaved={refresh} />}

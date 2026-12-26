@@ -50,14 +50,14 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDenial {
     pub project_id: String,
-    pub sprite_id: String,
+    pub orbit_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) git_identity: Option<String>,
 }
 
-/// An explicitly selected live link, available to all or selected Sprites.
+/// An explicitly selected live link, available to all or selected Orbits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedFolder {
@@ -66,9 +66,9 @@ pub struct SharedFolder {
     pub directory: String,
     pub mount_path: String,
     #[serde(default)]
-    pub all_sprites: bool,
+    pub all_orbits: bool,
     #[serde(default)]
-    pub sprite_ids: Vec<String>,
+    pub orbit_ids: Vec<String>,
     #[serde(default)]
     pub writable: bool,
 }
@@ -82,8 +82,8 @@ pub struct Conversation {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub objective: String,
-    pub sprite_ids: Vec<String>,
-    pub lead_sprite_id: String,
+    pub orbit_ids: Vec<String>,
+    pub lead_orbit_id: String,
     pub project_id: Option<String>,
     pub created_at: String,
     #[serde(default)]
@@ -103,16 +103,16 @@ pub struct Conversation {
 
 impl Conversation {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) fn permits_responder(&self, sprite_id: &str) -> bool {
+    pub(crate) fn permits_responder(&self, orbit_id: &str) -> bool {
         if self.is_team() {
-            self.sprite_ids.iter().any(|id| id == sprite_id)
+            self.orbit_ids.iter().any(|id| id == orbit_id)
         } else {
-            self.lead_sprite_id == sprite_id
+            self.lead_orbit_id == orbit_id
         }
     }
 
     pub fn is_team(&self) -> bool {
-        self.sprite_ids.len() > 1
+        self.orbit_ids.len() > 1
             && !self.main_thread
             && !self.routine_run
             && self.routine_id.is_none()
@@ -141,7 +141,7 @@ pub struct ChatAttachment {
 pub struct Message {
     pub id: String,
     pub conversation_id: String,
-    pub sprite_id: Option<String>,
+    pub orbit_id: Option<String>,
     pub role: String,
     pub content: String,
     pub created_at: String,
@@ -171,7 +171,7 @@ pub(crate) struct ProjectDiff {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CheckoutDiff {
-    pub(crate) sprite_id: Option<String>,
+    pub(crate) orbit_id: Option<String>,
     pub(crate) files: Vec<FileDiff>,
     pub(crate) truncated: bool,
 }
@@ -199,7 +199,7 @@ pub struct ToolActivity {
 pub struct Task {
     pub id: String,
     pub conversation_id: String,
-    pub sprite_id: String,
+    pub orbit_id: String,
     pub status: String,
     pub summary: String,
     pub error: Option<String>,
@@ -219,7 +219,7 @@ pub struct Task {
 pub struct Approval {
     pub id: String,
     pub task_id: String,
-    pub sprite_id: String,
+    pub orbit_id: String,
     pub tool: String,
     pub arguments: Value,
 }
@@ -228,7 +228,7 @@ pub struct Approval {
 #[serde(rename_all = "camelCase")]
 pub struct AttentionItem {
     pub id: String,
-    pub sprite_id: String,
+    pub orbit_id: String,
     pub task_id: String,
     pub conversation_id: String,
     pub kind: String,
@@ -239,7 +239,7 @@ pub struct AttentionItem {
 #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 impl AttentionItem {
     pub(crate) fn supersedes(&self, other: &Self) -> bool {
-        self.sprite_id == other.sprite_id
+        self.orbit_id == other.orbit_id
             && self.id != other.id
             && self.kind != "approval"
             && other.kind != "approval"
@@ -263,7 +263,7 @@ pub(crate) fn grouped_notifications<'a, T: Clone>(
             grouped.push(entry);
             continue;
         }
-        let key = (host, item.sprite_id.as_str());
+        let key = (host, item.orbit_id.as_str());
         let index = *positions.entry(key).or_insert(grouped.len());
         if index == grouped.len() {
             grouped.push(entry);
@@ -284,19 +284,19 @@ pub(crate) fn grouped_notifications<'a, T: Clone>(
 pub struct Memory {
     pub id: String,
     #[serde(default)]
-    pub sprite_ids: Vec<String>,
+    pub orbit_ids: Vec<String>,
     #[serde(default)]
     pub project_ids: Vec<String>,
-    pub sprite_id: Option<String>,
+    pub orbit_id: Option<String>,
     pub project_id: Option<String>,
     pub content: String,
     pub created_at: String,
 }
 
 impl Memory {
-    pub fn sprite_ids(&self) -> Vec<String> {
-        let mut ids = self.sprite_ids.clone();
-        ids.extend(self.sprite_id.iter().cloned());
+    pub fn orbit_ids(&self) -> Vec<String> {
+        let mut ids = self.orbit_ids.clone();
+        ids.extend(self.orbit_id.iter().cloned());
         ids.sort();
         ids.dedup();
         ids
@@ -309,11 +309,11 @@ impl Memory {
         ids
     }
     pub fn is_system(&self) -> bool {
-        self.sprite_ids().is_empty() && self.project_ids().is_empty()
+        self.orbit_ids().is_empty() && self.project_ids().is_empty()
     }
-    pub fn visible_to(&self, sprite_id: &str, project_ids: &[String]) -> bool {
+    pub fn visible_to(&self, orbit_id: &str, project_ids: &[String]) -> bool {
         self.is_system()
-            || self.sprite_ids().iter().any(|id| id == sprite_id)
+            || self.orbit_ids().iter().any(|id| id == orbit_id)
             || self.project_ids().iter().any(|id| project_ids.contains(id))
     }
 }
@@ -326,7 +326,7 @@ pub struct Routine {
     pub title: String,
     #[serde(default)]
     pub cron: String,
-    pub sprite_id: String,
+    pub orbit_id: String,
     pub prompt: String,
     pub interval_minutes: u32,
     pub enabled: bool,
@@ -363,7 +363,7 @@ pub struct ChatSubmission {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SpriteCluster {
+pub struct OrbitCluster {
     pub context: String,
     pub namespace: String,
 }
@@ -372,7 +372,7 @@ pub struct SpriteCluster {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sprite_clusters: Vec<SpriteCluster>,
+    pub orbit_clusters: Vec<OrbitCluster>,
     pub desktop_enabled: bool,
     pub reduced_motion: bool,
     pub max_concurrent: usize,
@@ -403,7 +403,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            sprite_clusters: Vec::new(),
+            orbit_clusters: Vec::new(),
             desktop_enabled: true,
             reduced_motion: false,
             max_concurrent: 2,
@@ -480,7 +480,7 @@ pub struct Bootstrap {
     pub approvals: Vec<Approval>,
     pub settings: Settings,
     pub mcp_servers: Vec<McpServer>,
-    pub sharing_sprite_ids: Vec<String>,
+    pub sharing_orbit_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sharing_conversation_id: Option<String>,
     pub desktop_expanded: bool,

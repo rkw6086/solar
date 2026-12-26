@@ -63,7 +63,7 @@ impl ToolChanges {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Observation {
-    sprite_id: String,
+    orbit_id: String,
     fingerprint: FileFingerprint,
     observed_at: i64,
 }
@@ -92,7 +92,7 @@ impl ProjectDiffObservations {
 
     pub(crate) fn record(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         changes: Vec<ObservedChange>,
         store: &Store,
     ) -> Result<(), String> {
@@ -114,7 +114,7 @@ impl ProjectDiffObservations {
                     current.insert(
                         change.path,
                         Observation {
-                            sprite_id: sprite_id.into(),
+                            orbit_id: orbit_id.into(),
                             fingerprint,
                             observed_at,
                         },
@@ -143,7 +143,7 @@ pub(crate) async fn get_project_diff(
     window: tauri::WebviewWindow,
     engine: tauri::State<'_, std::sync::Arc<crate::engine::Engine>>,
     project_id: String,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     unattributed: Option<bool>,
 ) -> Result<ProjectDiff, String> {
     if window.label() != "main" {
@@ -152,7 +152,7 @@ pub(crate) async fn get_project_diff(
     review::project_detail(
         &engine,
         &project_id,
-        sprite_id.as_deref(),
+        orbit_id.as_deref(),
         unattributed.unwrap_or(false),
     )
     .await
@@ -163,12 +163,12 @@ pub(crate) async fn get_project_diff(
 pub(crate) async fn get_project_diff_overview(
     window: tauri::WebviewWindow,
     engine: tauri::State<'_, std::sync::Arc<crate::engine::Engine>>,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
 ) -> Result<review::Overview, String> {
     if window.label() != "main" {
         return Err("Review project changes in the main Solar window".into());
     }
-    review::project_overview(&engine, sprite_id).await
+    review::project_overview(&engine, orbit_id).await
 }
 
 #[cfg(test)]

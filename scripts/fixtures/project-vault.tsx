@@ -2,7 +2,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { Bootstrap, Orbit, Project } from "../../src/types";
 import type { VaultSecret } from "../../src/components/SecretsVault";
-import type { RemoteSprite } from "../../src/components/remoteSprites";
+import type { RemoteOrbit } from "../../src/components/remoteOrbits";
 
 function expect(value: unknown, message: string) { if (!value) throw new Error(message); }
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 10));
@@ -18,29 +18,29 @@ function text(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
 }
 
 async function check() {
-  const sprite = { id: "sprite-1", name: "Halo", projectIds: [] } as unknown as Orbit;
+  const orbit = { id: "orbit-1", name: "Halo", projectIds: [] } as unknown as Orbit;
   const project: Project = { id: "p", directory: "", description: "", name: "example", gitUrl: "https://example.test/owner/example.git" };
-  const data = { orbits: [sprite], projects: [project], projectDenials: [] } as unknown as Bootstrap;
+  const data = { orbits: [orbit], projects: [project], projectDenials: [] } as unknown as Bootstrap;
   let saved: Project | undefined, grant: Record<string, unknown> | undefined, fileSaved = false, textSaved = false, metadataOnly = false;
   let entries: VaultSecret[] = [];
   const reads: Record<string, unknown>[] = [], downloads: Record<string, unknown>[] = [];
   const fakeValue = "synthetic-vault-fixture-value";
   const remoteValue = "synthetic-remote-vault-value";
   const remoteFile = "synthetic-remote-file-name.pem";
-  const work: RemoteSprite = { hostId: "work/host", spriteId: "atlas", name: "Atlas", role: "Assistant", color: "#6688bb", online: true, relayName: "Work Relay" };
-  const teammate = { ...work, spriteId: "beacon", name: "Beacon" };
+  const work: RemoteOrbit = { hostId: "work/host", orbitId: "atlas", name: "Atlas", role: "Assistant", color: "#6688bb", online: true, relayName: "Work Relay" };
+  const teammate = { ...work, orbitId: "beacon", name: "Beacon" };
   const home = { ...work, hostId: "home/host", relayName: "Home Relay" };
   const inactive = { ...work, hostId: "inactive/host", online: false };
   Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
     async invoke(command: string, args: Record<string, unknown>) {
       if (command === "get_project_diff") {
         expect(args.projectId === project.id, "Diff used wrong project");
-        return { isGit: true, checkouts: [{ spriteId: sprite.id, files: [{ path: "settings.toml", patch: "-old\n+new", truncated: false }], truncated: false },
-          { spriteId: "archived", files: [], truncated: false }] };
+        return { isGit: true, checkouts: [{ orbitId: orbit.id, files: [{ path: "settings.toml", patch: "-old\n+new", truncated: false }], truncated: false },
+          { orbitId: "archived", files: [], truncated: false }] };
       }
-      if (command === "set_project_sprite_access") {
-        grant = args; data.projectDenials = args.allowed ? [] : [{ projectId: project.id, spriteId: sprite.id }];
-        sprite.projectIds = args.allowed ? [project.id] : []; return sprite;
+      if (command === "set_project_orbit_access") {
+        grant = args; data.projectDenials = args.allowed ? [] : [{ projectId: project.id, orbitId: orbit.id }];
+        orbit.projectIds = args.allowed ? [project.id] : []; return orbit;
       }
       if (command === "choose_project_directory") return { directory: "/projects/example", name: "example", isGitRoot: true };
       if (command === "resolve_project_directory") return { directory: "/projects/example", name: "example", isGitRoot: true };
@@ -51,22 +51,22 @@ async function check() {
       if (command === "relay_remote_resources") {
         expect(args.kind === "secrets" && args.hostId !== inactive.hostId, "Vault requested the wrong resource or contacted an offline host");
         return { items: [{ id: "same-id", name: args.hostId === work.hostId ? "WORK_DEPLOY" : "HOME_DEPLOY",
-          kind: "file", spriteId: args.spriteId, value: remoteValue, fileName: remoteFile },
-        { id: "ungranted", name: "UNGRANTED", kind: "text", spriteId: "another-sprite" }] };
+          kind: "file", orbitId: args.orbitId, value: remoteValue, fileName: remoteFile },
+        { id: "ungranted", name: "UNGRANTED", kind: "text", orbitId: "another-orbit" }] };
       }
       if (command === "save_vault_secret") {
         const draft = args.draft as Partial<VaultSecret> & { value?: string; dataBase64?: string };
         if (draft.kind === "text" && !draft.id) {
-          expect(draft.value === fakeValue && draft.name === "DEPLOY" && !draft.spriteIds?.length, "New text or default access was wrong");
+          expect(draft.value === fakeValue && draft.name === "DEPLOY" && !draft.orbitIds?.length, "New text or default access was wrong");
           textSaved = true;
         } else if (draft.kind === "file") {
           expect(draft.fileName === "config.txt" && draft.dataBase64 === btoa("fixture") && !draft.value, "File was not sent as an opaque payload");
           fileSaved = true;
         } else {
-          expect(!("value" in draft) && !("dataBase64" in draft) && draft.spriteIds?.[0] === sprite.id, "Editing grants replaced or disclosed a value");
+          expect(!("value" in draft) && !("dataBase64" in draft) && draft.orbitIds?.[0] === orbit.id, "Editing grants replaced or disclosed a value");
           metadataOnly = true;
         }
-        const metadata = { id: draft.id ?? draft.name!, name: draft.name!, kind: draft.kind!, spriteIds: draft.spriteIds!, fileName: draft.fileName };
+        const metadata = { id: draft.id ?? draft.name!, name: draft.name!, kind: draft.kind!, orbitIds: draft.orbitIds!, fileName: draft.fileName };
         entries = [...entries.filter(entry => entry.id !== metadata.id), metadata]; return metadata;
       }
       if (command === "delete_vault_secret") { entries = entries.filter(entry => entry.id !== args.secretId); return; }
@@ -88,29 +88,29 @@ async function check() {
   click(button("Choose folder")); await wait(() => document.querySelector('input[readonly]')?.getAttribute("value") === "example", "Folder picker did not use the Git root name");
   click(button("Save project")); await wait(() => saved?.directory === "/projects/example" && !saved.gitUrl, "Local project retained a remote URL");
   render(<ProjectControls project={project} data={data} refresh={async () => {}} />);
-  click(button("Sprite access for example"));
+  click(button("Orbit access for example"));
   const select = document.querySelector<HTMLSelectElement>('select[aria-label="Project access for Halo"]')!;
-  expect(select.value === "auto", "Unassigned Sprite was shown as explicitly allowed or blocked");
+  expect(select.value === "auto", "Unassigned Orbit was shown as explicitly allowed or blocked");
   select.value = "block"; flushSync(() => select.dispatchEvent(new Event("change", { bubbles: true })));
-  await wait(() => grant?.allowed === false && grant?.spriteId === sprite.id && grant?.projectId === project.id && select.value === "block" && !select.disabled, "Could not block an unassigned Sprite");
-  sprite.projectIds = [project.id];
+  await wait(() => grant?.allowed === false && grant?.orbitId === orbit.id && grant?.projectId === project.id && select.value === "block" && !select.disabled, "Could not block an unassigned Orbit");
+  orbit.projectIds = [project.id];
   render(<ProjectControls project={project} data={data} refresh={async () => {}} />);
   expect(select.value === "block", "A stale alias grant hid the effective block");
   select.value = "allow"; flushSync(() => select.dispatchEvent(new Event("change", { bubbles: true })));
-  await wait(() => grant?.allowed === true && select.value === "allow" && !select.disabled, "Explicitly allowing the Sprite did not clear its block");
+  await wait(() => grant?.allowed === true && select.value === "allow" && !select.disabled, "Explicitly allowing the Orbit did not clear its block");
   click(button("Close dialog")); click(button("Review changes in example"));
   await wait(() => document.querySelector("summary")?.textContent?.includes("settings.toml"), "Diff skipped checkout");
   expect(!document.querySelector('pre') && document.body.textContent?.includes("Halo’s checkout") && document.body.textContent?.includes("No uncommitted changes"), "Diff rows or clean checkout state are wrong");
   click(document.querySelector("summary")); await wait(() => document.querySelector('pre')?.textContent?.includes("+new"), "Expansion did not show Git changes");
 
-  const vault = (remoteSprites: RemoteSprite[]) => render(<SecretsVault sprites={[sprite]} remoteSprites={remoteSprites} />);
+  const vault = (remoteOrbits: RemoteOrbit[]) => render(<SecretsVault orbits={[orbit]} remoteOrbits={remoteOrbits} />);
   const remoteCards = () => [...document.querySelectorAll<HTMLElement>(".remote-secret-card")];
   vault([work, teammate, home, inactive]); await wait(() => button("Add secret"), "Vault didn't open");
-  await wait(() => remoteCards().length === 3, "Grants for same-ID references collided across Sprites or Relays");
-  expect(remoteCards().every(card => card.querySelector(".remote-sprite-badge")?.textContent === "Remote" && !card.querySelector("button"))
+  await wait(() => remoteCards().length === 3, "Grants for same-ID references collided across Orbits or Relays");
+  expect(remoteCards().every(card => card.querySelector(".remote-orbit-badge")?.textContent === "Remote" && !card.querySelector("button"))
     && remoteCards().some(card => card.textContent?.includes("Beacon · Work Relay") && card.textContent.includes("SOLAR_SECRET_WORK_DEPLOY"))
     && remoteCards().some(card => card.textContent?.includes("Atlas · Home Relay") && card.textContent.includes("SOLAR_SECRET_HOME_DEPLOY")),
-  "Remote cards lost a Sprite or Relay source, exposed editing controls, or did not show usable references");
+  "Remote cards lost an Orbit or Relay source, exposed editing controls, or did not show usable references");
   expect(![remoteValue, remoteFile, "UNGRANTED"].some(value => document.body.innerHTML.includes(value) || JSON.stringify(localStorage).includes(value)),
     "An unexpected secret value, filename, or ungranted reference appeared on the client");
   click(button("Add secret")); text(document.querySelector("input[data-dialog-initial-focus]")!, "deploy");

@@ -50,8 +50,8 @@ export interface SharedFolder {
   name: string;
   directory: string;
   mountPath: string;
-  allSprites: boolean;
-  spriteIds: string[];
+  allOrbits: boolean;
+  orbitIds: string[];
   writable: boolean;
 }
 
@@ -69,8 +69,8 @@ export interface Conversation {
   id: string;
   title: string;
   objective?: string;
-  spriteIds: string[];
-  leadSpriteId: string;
+  orbitIds: string[];
+  leadOrbitId: string;
   projectId?: string;
   createdAt: string;
   routineId?: string;
@@ -91,7 +91,7 @@ export interface ChatAttachment {
 export interface Message {
   id: string;
   conversationId: string;
-  spriteId?: string;
+  orbitId?: string;
   /** Present on a run's cancellation or interruption notice. */
   taskId?: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -101,7 +101,7 @@ export interface Message {
   attachments?: ChatAttachment[];
 }
 
-export type SkillScope = "system" | "sprite" | "project";
+export type SkillScope = "system" | "orbit" | "project";
 
 export interface Skill {
   id: string;
@@ -109,7 +109,7 @@ export interface Skill {
   description: string;
   instructions: string;
   scope: SkillScope;
-  spriteIds: string[];
+  orbitIds: string[];
   projectIds: string[];
   updatedAt: string;
 }
@@ -138,7 +138,7 @@ export interface ToolActivity {
 export interface Task {
   id: string;
   conversationId: string;
-  spriteId: string;
+  orbitId: string;
   status: string;
   summary: string;
   error?: string;
@@ -187,26 +187,26 @@ export interface ThreadTask {
   priority: "high" | "normal";
   carryover?: boolean;
   threadId?: string | null;
-  spriteId: string;
+  orbitId: string;
 }
 
 export interface Approval {
   id: string;
   taskId: string;
-  spriteId: string;
+  orbitId: string;
   tool: string;
   arguments: unknown;
 }
 
 export interface AttentionItem {
   id: string;
-  spriteId: string;
+  orbitId: string;
   taskId: string;
   conversationId: string;
   kind: "approval" | "failed" | "message";
   title: string;
   createdAt: string;
-  remote?: import("./components/remoteSprites").RemoteSprite;
+  remote?: import("./components/remoteOrbits").RemoteOrbit;
 }
 
 export interface AttentionState {
@@ -219,9 +219,9 @@ export interface AttentionState {
 
 export interface Memory {
   id: string;
-  spriteIds?: string[];
+  orbitIds?: string[];
   projectIds?: string[];
-  spriteId?: string;
+  orbitId?: string;
   projectId?: string;
   content: string;
   createdAt: string;
@@ -231,7 +231,7 @@ export interface Routine {
   id: string;
   title?: string;
   cron?: string;
-  spriteId: string;
+  orbitId: string;
   prompt: string;
   intervalMinutes: number;
   enabled: boolean;
@@ -247,7 +247,7 @@ export interface RemoteSecretReference {
   id: string;
   name: string;
   kind: SecretKind;
-  spriteId: string;
+  orbitId: string;
   revision?: string;
   canReveal?: boolean;
   fileName?: string;
@@ -255,7 +255,7 @@ export interface RemoteSecretReference {
 
 export interface RemoteProject {
   id: string;
-  spriteId: string;
+  orbitId: string;
   name: string;
   source: "folder" | "git";
   diff?: {
@@ -268,7 +268,7 @@ export interface RemoteProject {
 }
 
 export interface Settings {
-  spriteClusters?: { context: string; namespace: string }[];
+  orbitClusters?: { context: string; namespace: string }[];
   busyMessageMode?: BusyMessageMode;
   autoResumeCancelled?: boolean;
   autonomousTasks?: boolean;
@@ -307,7 +307,7 @@ export interface Bootstrap {
   orbits: Orbit[];
   providers: Provider[];
   projects: Project[];
-  projectDenials?: { projectId: string; spriteId: string }[];
+  projectDenials?: { projectId: string; orbitId: string }[];
   sharedFolders?: SharedFolder[];
   conversations: Conversation[];
   routines: Routine[];
@@ -315,7 +315,7 @@ export interface Bootstrap {
   approvals: Approval[];
   settings: Settings;
   mcpServers?: McpServer[];
-  sharingSpriteIds?: string[];
+  sharingOrbitIds?: string[];
   sharingConversationId?: string;
   desktopExpanded?: boolean;
   attentionItems?: AttentionItem[];
@@ -368,7 +368,7 @@ export const tools = [
   {
     id: "collaboration",
     name: "Collaboration",
-    description: "Request help from other Sprites",
+    description: "Request help from other Orbits",
   },
 ];
 

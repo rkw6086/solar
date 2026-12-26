@@ -19,28 +19,28 @@ pub(super) fn models(model: &str) -> Vec<String> {
 
 impl Worker {
     fn settings(&self) -> Result<ContainerSettings> {
-        let sprite = &self.sprite;
+        let orbit = &self.orbit;
         let state = self
             .bootstrap()
-            .map_err(|_| anyhow::anyhow!("Cannot load Sprite settings."))?;
+            .map_err(|_| anyhow::anyhow!("Cannot load Orbit settings."))?;
         let provider = state
             .providers
             .iter()
-            .find(|p| p.profile.id == sprite.provider_id);
+            .find(|p| p.profile.id == orbit.provider_id);
         ensure!(
-            sprite.provider_id.is_empty() || provider.is_some(),
-            "The Sprite provider is missing."
+            orbit.provider_id.is_empty() || provider.is_some(),
+            "The Orbit provider is missing."
         );
         Ok(ContainerSettings {
             revision: self.revision.clone(),
-            name: sprite.name.clone(),
-            role: sprite.role.clone(),
-            personality: sprite.personality.clone(),
-            tasks: sprite.tasks.clone(),
-            instructions: sprite.instructions.clone(),
-            color: sprite.color.clone(),
-            avatar_seed: sprite.avatar_seed.clone(),
-            autonomy: sprite.autonomy.clone(),
+            name: orbit.name.clone(),
+            role: orbit.role.clone(),
+            personality: orbit.personality.clone(),
+            tasks: orbit.tasks.clone(),
+            instructions: orbit.instructions.clone(),
+            color: orbit.color.clone(),
+            avatar_seed: orbit.avatar_seed.clone(),
+            autonomy: orbit.autonomy.clone(),
             busy_message_mode: match state.settings.busy_message_mode {
                 BusyMessageMode::Queue => ContainerBusyMode::Queue,
                 BusyMessageMode::Steer => ContainerBusyMode::Steer,
@@ -55,7 +55,7 @@ impl Worker {
                 .map(|p| p.profile.base_url.as_str())
                 .unwrap_or(DEFAULT_PROVIDER_URL)
                 .into(),
-            model: sprite.model.clone(),
+            model: orbit.model.clone(),
             connected: provider.is_some_and(|p| p.connected),
         })
     }
@@ -63,18 +63,18 @@ impl Worker {
     pub(super) fn handle_settings(
         &mut self,
         request_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
         expires_at: i64,
         update: Option<Box<ContainerSettingsUpdate>>,
     ) -> Result<Payload> {
         let now = chrono::Utc::now().timestamp();
         ensure!(
-            sprite_id == self.sprite.id,
-            "That Sprite does not belong to this container."
+            orbit_id == self.orbit.id,
+            "That Orbit does not belong to this container."
         );
         ensure!(
             expires_at > now && expires_at <= now + DISCOVERY_TTL_SECS + 10,
-            "This settings request expired. Reopen the Sprite settings."
+            "This settings request expired. Reopen the Orbit settings."
         );
         if let Some(mut draft) = update {
             self.apply_settings(&mut draft)?;
@@ -83,7 +83,7 @@ impl Worker {
             Some(request_id.into()),
             json!({
                 "kind": "containerSettings",
-                "spriteId": self.sprite.id,
+                "orbitId": self.orbit.id,
                 "settings": self.settings()?,
             }),
         ))
@@ -94,7 +94,7 @@ impl Worker {
         // every edit and restart, even if only the write-only key changed.
         ensure!(
             draft.settings.revision == self.revision,
-            "This Sprite changed on another device or restarted. Reopen its settings and try again."
+            "This Orbit changed on another device or restarted. Reopen its settings and try again."
         );
         draft.validate().map_err(anyhow::Error::msg)?;
         let saved = self.settings()?;
@@ -110,39 +110,39 @@ impl Worker {
         let replace_auth = changed || new_key.is_some() || draft.clear_api_key;
         // Tools can change project memberships after startup. Preserve those
         // grants and other fields outside the editable settings contract.
-        let mut sprite = self
+        let mut orbit = self
             .engine
-            .orbit(&self.sprite.id)
-            .map_err(|_| anyhow::anyhow!("Cannot load this Sprite."))?;
-        sprite.name = settings.name.trim().into();
-        sprite.role = settings.role.trim().into();
-        sprite.personality = settings.personality.clone();
-        sprite.tasks = settings.tasks.clone();
-        sprite.instructions = settings.instructions.clone();
-        sprite.color = settings.color.clone();
-        sprite.avatar_seed = settings.avatar_seed.clone();
-        sprite.autonomy = settings.autonomy.clone();
-        sprite.model = settings.model.trim().into();
+            .orbit(&self.orbit.id)
+            .map_err(|_| anyhow::anyhow!("Cannot load this Orbit."))?;
+        orbit.name = settings.name.trim().into();
+        orbit.role = settings.role.trim().into();
+        orbit.personality = settings.personality.clone();
+        orbit.tasks = settings.tasks.clone();
+        orbit.instructions = settings.instructions.clone();
+        orbit.color = settings.color.clone();
+        orbit.avatar_seed = settings.avatar_seed.clone();
+        orbit.autonomy = settings.autonomy.clone();
+        orbit.model = settings.model.trim().into();
 
         // Keep environment provisioning for untouched installations. From the
         // first edit, the volume is authoritative across restarts and upgrades.
-        solar_relay_client::write_local_record(&self.managed_path, &sprite.id)
+        solar_relay_client::write_local_record(&self.managed_path, &orbit.id)
             .context("Cannot persist the settings preference on this worker.")?;
 
         // Stage credential changes under a different provider ID. A model
         // request that still holds the old endpoint can never use the new key.
-        let rotate = replace_auth || self.sprite.provider_id.is_empty();
+        let rotate = replace_auth || self.orbit.provider_id.is_empty();
         if rotate {
-            sprite.provider_id = if self.sprite.provider_id == PROVIDER_ID {
+            orbit.provider_id = if self.orbit.provider_id == PROVIDER_ID {
                 ALTERNATE_PROVIDER_ID
             } else {
                 PROVIDER_ID
             }
             .into();
         }
-        if rotate || saved.model != sprite.model {
+        if rotate || saved.model != orbit.model {
             let profile = ProviderProfile {
-                id: sprite.provider_id.clone(),
+                id: orbit.provider_id.clone(),
                 name: "Container provider".into(),
                 kind: if settings.provider_kind == "litellm" {
                     ProviderKind::LiteLlm
@@ -150,7 +150,7 @@ impl Worker {
                     ProviderKind::OpenAi
                 },
                 base_url: endpoint.into(),
-                models: models(&sprite.model),
+                models: models(&orbit.model),
                 experimental: false,
             };
             let key_provided = new_key.is_some();
@@ -164,18 +164,18 @@ impl Worker {
             // A previous interrupted save may have left credentials on the spare slot.
             if rotate && view.connected && !key_provided {
                 self.engine
-                    .logout_provider(&sprite.provider_id)
+                    .logout_provider(&orbit.provider_id)
                     .map_err(|_| anyhow::anyhow!("Cannot clear the previous credentials."))?;
             }
         }
-        let previous_provider = self.sprite.provider_id.clone();
-        let staged = sprite.provider_id.clone();
-        self.sprite = self.engine.save_orbit(sprite).map_err(|_| {
+        let previous_provider = self.orbit.provider_id.clone();
+        let staged = orbit.provider_id.clone();
+        self.orbit = self.engine.save_orbit(orbit).map_err(|_| {
             if rotate {
                 let _ = self.engine.logout_provider(&staged);
             }
             anyhow::anyhow!(
-                "The worker could not save this Sprite. Check its settings and try again."
+                "The worker could not save this Orbit. Check its settings and try again."
             )
         })?;
         self.revision = uuid::Uuid::new_v4().to_string();
@@ -193,7 +193,7 @@ impl Worker {
                 ContainerBusyMode::Queue => BusyMessageMode::Queue,
                 ContainerBusyMode::Steer => BusyMessageMode::Steer,
             };
-            self.engine.save_settings(prefs).map_err(|_| anyhow::anyhow!("Sprite profile saved, but its message preference could not be changed. Reopen settings."))?;
+            self.engine.save_settings(prefs).map_err(|_| anyhow::anyhow!("Orbit profile saved, but its message preference could not be changed. Reopen settings."))?;
         }
         Ok(())
     }
@@ -221,7 +221,7 @@ mod tests {
         update: Option<ContainerSettingsUpdate>,
     ) -> Result<ContainerSettings> {
         let command = Payload::ContainerSettings {
-            sprite_id: target.public().id.clone(),
+            orbit_id: target.public().id.clone(),
             expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
             update: update.map(Box::new),
         };
@@ -235,7 +235,7 @@ mod tests {
             panic!("expected worker state")
         };
         assert_eq!(details["kind"], "containerSettings");
-        assert_eq!(details["spriteId"], target.public().id);
+        assert_eq!(details["orbitId"], target.public().id);
         assert!(!details.to_string().contains("fake-key"));
         assert!(details["settings"].get("apiKey").is_none());
         Ok(serde_json::from_value(details["settings"].clone())?)
@@ -244,15 +244,15 @@ mod tests {
     #[tokio::test]
     async fn paired_clients_provision_and_rotate_a_workers_own_connection_across_restarts() {
         let root = tempfile::tempdir().unwrap();
-        let identity = Identity::generate(Role::Sprite);
+        let identity = Identity::generate(Role::Orbit);
         let client = Identity::generate(Role::Client);
         let owner = Identity::generate(Role::Owner);
         let id = &identity.public().id;
         let mut worker = Worker::open_with(
             root.path(),
             id,
-            |_, sprite| {
-                sprite.name = "Deployment name".into();
+            |_, orbit| {
+                orbit.name = "Deployment name".into();
                 Ok(())
             },
             None,
@@ -261,7 +261,7 @@ mod tests {
         .unwrap();
         assert!(super::super::is_client(Role::Client));
         assert!(super::super::is_client(Role::Owner));
-        assert!(!super::super::is_client(Role::Sprite));
+        assert!(!super::super::is_client(Role::Orbit));
         let initial = request(&mut worker, &identity, &owner, None).await.unwrap();
         assert_eq!(initial.name, "Deployment name");
         assert!(!initial.connected);

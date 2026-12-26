@@ -16,10 +16,10 @@ import net.solar.orbits.R
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Sprites on different hosts can have the same name and even the same local ID. */
-internal class WidgetSprite(private val data: JSONObject) {
+/** Orbits on different hosts can have the same name and even the same local ID. */
+internal class WidgetOrbit(private val data: JSONObject) {
     val host = data.getString("hostId")
-    val id = data.getString("spriteId")
+    val id = data.getString("orbitId")
     val key = JSONArray().put(host).put(id).toString()
     val name = data.getString("name")
     val source = data.getString("source")
@@ -35,7 +35,7 @@ internal class WidgetSprite(private val data: JSONObject) {
     fun target() = JSObject().apply {
         put("page", "chat")
         put("hostId", host)
-        put("spriteId", id)
+        put("orbitId", id)
         if (mood == WidgetMood.ATTENTION && !data.isNull("threadId")) {
             put("threadId", data.getString("threadId"))
         }
@@ -49,20 +49,20 @@ internal object SolarWidgets {
     private const val OPEN = "net.solar.orbits.widget.OPEN"
     private const val WIDGET_ID = AppWidgetManager.EXTRA_APPWIDGET_ID
     private fun prefs(context: Context) = context.getSharedPreferences("solar_widgets", Context.MODE_PRIVATE)
-    private fun binding(id: Int) = "sprite.$id"
+    private fun binding(id: Int) = "orbit.$id"
     fun selection(context: Context, id: Int) = prefs(context).getString(binding(id), null)
 
     private fun entries(array: JSONArray) = (0 until array.length()).map { array.getJSONObject(it) }
 
     private fun cached(context: Context) = JSONArray(prefs(context).getString(DIRECTORY, "[]"))
-    fun sprites(context: Context) = entries(cached(context)).map(::WidgetSprite)
+    fun orbits(context: Context) = entries(cached(context)).map(::WidgetOrbit)
 
     @Synchronized
     fun sync(context: Context, args: JSONObject) {
         val offline = args.getJSONArray("offlineHosts")
         val keep = (0 until offline.length()).mapTo(mutableSetOf()) { offline.getString(it) }
         val before = entries(cached(context))
-        val next = args.getJSONArray("sprites")
+        val next = args.getJSONArray("orbits")
         // Only retain hosts the Relay still authorizes and has yet to rediscover.
         for (item in before) if (item.getString("hostId") in keep) {
             next.put(JSONObject(item.toString()).apply {
@@ -75,24 +75,24 @@ internal object SolarWidgets {
         val encoded = next.toString()
         if (encoded == prefs(context).getString(DIRECTORY, "[]")) return
         prefs(context).edit().putString(DIRECTORY, encoded).apply()
-        val old = before.associateBy { WidgetSprite(it).key }
-        val current = entries(next).associateBy { WidgetSprite(it).key }
+        val old = before.associateBy { WidgetOrbit(it).key }
+        val current = entries(next).associateBy { WidgetOrbit(it).key }
         val manager = AppWidgetManager.getInstance(context)
-        val ids = manager.getAppWidgetIds(ComponentName(context, SpriteWidgetProvider::class.java))
+        val ids = manager.getAppWidgetIds(ComponentName(context, OrbitWidgetProvider::class.java))
         for (id in ids) {
             val key = selection(context, id) ?: continue
             val item = current[key]
             if (old[key]?.toString() != item?.toString()) {
-                render(context, id, false, item?.let(::WidgetSprite))
+                render(context, id, false, item?.let(::WidgetOrbit))
             }
         }
     }
 
     @Synchronized
     fun configure(context: Context, id: Int, key: String): Boolean {
-        if (!valid(context, id, SpriteWidgetProvider::class.java)) return false
-        val sprite = sprites(context).find { it.key == key } ?: return false
-        if (!render(context, id, false, sprite)) return false
+        if (!valid(context, id, OrbitWidgetProvider::class.java)) return false
+        val orbit = orbits(context).find { it.key == key } ?: return false
+        if (!render(context, id, false, orbit)) return false
         prefs(context).edit().putString(binding(id), key).apply()
         return true
     }
@@ -119,14 +119,14 @@ internal object SolarWidgets {
         val id = intent.getIntExtra(WIDGET_ID, 0)
         intent.removeExtra(WIDGET_ID)
         if (valid(context, id, SunWidgetProvider::class.java)) return JSObject().apply { put("page", "inbox") }
-        if (!valid(context, id, SpriteWidgetProvider::class.java)) return null
+        if (!valid(context, id, OrbitWidgetProvider::class.java)) return null
         val key = selection(context, id) ?: return null
-        return sprites(context).find { it.key == key }?.target()
+        return orbits(context).find { it.key == key }?.target()
     }
 
     private fun tap(context: Context, id: Int, choose: Boolean): PendingIntent {
         val intent = if (choose) {
-            Intent(context, SpriteWidgetConfiguration::class.java).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+            Intent(context, OrbitWidgetConfiguration::class.java).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
         } else {
             Intent(context, MainActivity::class.java).setAction(OPEN)
         }
@@ -134,18 +134,18 @@ internal object SolarWidgets {
         return PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun render(context: Context, id: Int, sun: Boolean, sprite: WidgetSprite? = null): Boolean {
-        val choose = !sun && sprite == null
-        val color = if (sun) "#e8aa62" else sprite?.color ?: "#85919a"
-        val identity = sprite?.identity ?: if (sun) "Solar" else "Sprite"
-        val mood = sprite?.mood ?: if (sun) WidgetMood.IDLE else WidgetMood.OFFLINE
+    fun render(context: Context, id: Int, sun: Boolean, orbit: WidgetOrbit? = null): Boolean {
+        val choose = !sun && orbit == null
+        val color = if (sun) "#e8aa62" else orbit?.color ?: "#85919a"
+        val identity = orbit?.identity ?: if (sun) "Solar" else "Orbit"
+        val mood = orbit?.mood ?: if (sun) WidgetMood.IDLE else WidgetMood.OFFLINE
         val description = when {
             sun -> context.getString(R.string.solar_widget_sun_description)
-            sprite == null -> context.getString(R.string.solar_widget_configure)
-            mood == WidgetMood.ATTENTION -> context.getString(R.string.solar_widget_waiting, sprite.name)
-            mood == WidgetMood.BUSY -> context.getString(R.string.solar_widget_working, sprite.name)
-            mood == WidgetMood.OFFLINE -> context.getString(R.string.solar_widget_offline, sprite.name)
-            else -> sprite.name
+            orbit == null -> context.getString(R.string.solar_widget_configure)
+            mood == WidgetMood.ATTENTION -> context.getString(R.string.solar_widget_waiting, orbit.name)
+            mood == WidgetMood.BUSY -> context.getString(R.string.solar_widget_working, orbit.name)
+            mood == WidgetMood.OFFLINE -> context.getString(R.string.solar_widget_offline, orbit.name)
+            else -> orbit.name
         }
         fun layout() = RemoteViews(context.packageName, R.layout.solar_widget).apply {
             setContentDescription(R.id.solar_widget, description)
@@ -166,7 +166,7 @@ internal object SolarWidgets {
             val motion = RemoteViews(context.packageName, if (attention) R.layout.solar_attention else R.layout.solar_blink)
             motion.setImageViewBitmap(R.id.solar_face_a, face)
             motion.setImageViewBitmap(R.id.solar_face_b, face)
-            // A different cadence even for duplicate copies of the same Sprite.
+            // A different cadence even for duplicate copies of the same Orbit.
             val interval = if (attention) 2400 + id * 479L % 1301 else 4100 + id * 1291L % 3503
             motion.setInt(R.id.solar_motion, "setFlipInterval", interval.toInt())
             views.addView(R.id.solar_widget, motion)
@@ -195,10 +195,10 @@ class SunWidgetProvider : AppWidgetProvider() {
     }
 }
 
-class SpriteWidgetProvider : AppWidgetProvider() {
+class OrbitWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        val sprites = SolarWidgets.sprites(context).associateBy { it.key }
-        ids.forEach { SolarWidgets.render(context, it, false, sprites[SolarWidgets.selection(context, it)]) }
+        val orbits = SolarWidgets.orbits(context).associateBy { it.key }
+        ids.forEach { SolarWidgets.render(context, it, false, orbits[SolarWidgets.selection(context, it)]) }
     }
 
     override fun onDeleted(context: Context, ids: IntArray) = SolarWidgets.forget(context, ids)

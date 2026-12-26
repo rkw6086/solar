@@ -9,9 +9,9 @@ fn fields(value: &mut Value) -> bool {
     };
     let mut changed = false;
     for (old, new) in [
-        ("orbitId", "spriteId"),
-        ("orbitIds", "spriteIds"),
-        ("leadOrbitId", "leadSpriteId"),
+        ("spriteId", "orbitId"),
+        ("spriteIds", "orbitIds"),
+        ("leadSpriteId", "leadOrbitId"),
     ] {
         if let Some(id) = object.remove(old) {
             object.entry(new).or_insert(id);
@@ -26,8 +26,8 @@ fn arguments(name: &str, args: &mut Value) -> bool {
         return false;
     }
     let mut changed = fields(args);
-    if name == "memory_save" && args["scope"] == "orbit" {
-        args["scope"] = "sprite".into();
+    if name == "memory_save" && args["scope"] == "sprite" {
+        args["scope"] = "orbit".into();
         changed = true;
     }
     changed
@@ -221,13 +221,13 @@ mod tests {
 
     #[test]
     fn migrates_correlated_receipts_and_preserves_user_and_mcp_content() {
-        let data = r#"{"orbitId":"literal","content":"keep orbitIds verbatim"}"#;
+        let data = r#"{"spriteId":"literal","content":"keep spriteIds verbatim"}"#;
         let mut messages = json!([
             {"role":"User","content":{"Text":data}},
             {"role":"Assistant","content":{"MultiPart":[
-                {"ToolUse":{"tool_use_id":"save","name":"memory_save","input":{"orbitIds":["a"],"scope":"orbit","content":data}}},
-                {"ToolUse":{"tool_use_id":"external","name":"mcp__foo__save","input":{"orbitIds":["unrelated"]}}},
-                {"Reasoning":{"text":data,"signature":"orbitId"}}
+                {"ToolUse":{"tool_use_id":"save","name":"memory_save","input":{"spriteIds":["a"],"scope":"sprite","content":data}}},
+                {"ToolUse":{"tool_use_id":"external","name":"mcp__foo__save","input":{"spriteIds":["unrelated"]}}},
+                {"Reasoning":{"text":data,"signature":"spriteId"}}
             ]}},
             {"role":"User","content":{"MultiPart":[
                 {"ToolResult":{"tool_use_id":"save","content":data}},
@@ -239,22 +239,22 @@ mod tests {
         let parts = &messages[1]["content"]["MultiPart"];
         assert_eq!(
             parts[0]["ToolUse"]["input"],
-            json!({"spriteIds":["a"],"scope":"sprite","content":data})
+            json!({"orbitIds":["a"],"scope":"orbit","content":data})
         );
         assert_eq!(
             parts[1]["ToolUse"]["input"],
-            json!({"orbitIds":["unrelated"]})
+            json!({"spriteIds":["unrelated"]})
         );
         assert_eq!(
             parts[2]["Reasoning"],
-            json!({"text":data,"signature":"orbitId"})
+            json!({"text":data,"signature":"spriteId"})
         );
         let results = &messages[2]["content"]["MultiPart"];
         let saved: Value =
             serde_json::from_str(results[0]["ToolResult"]["content"].as_str().unwrap()).unwrap();
         assert_eq!(
             saved,
-            json!({"spriteId":"literal","content":"keep orbitIds verbatim"})
+            json!({"orbitId":"literal","content":"keep spriteIds verbatim"})
         );
         assert_eq!(results[1]["ToolResult"]["content"], data);
         assert!(!migrate("model_contexts", &mut messages));
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn migrates_rig_journal_and_old_chat_cards() {
-        let raw = r#"{"orbitId":"a","title":"Old routine"}"#;
+        let raw = r#"{"spriteId":"a","title":"Old routine"}"#;
         let mut journal = json!({"run":{"rig_run":{
             "chat_history":[{"role":"assistant","content":[{"id":"act","function":{"name":"routine_create","arguments":{}}}]}],
             "new_messages":[{"role":"user","content":[{"type":"toolresult","id":"act","content":[{"type":"text","text":raw}]}]}]
@@ -273,10 +273,7 @@ mod tests {
             .unwrap()
             .as_str()
             .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(text).unwrap()["spriteId"],
-            "a"
-        );
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap()["orbitId"], "a");
         for mut card in [
             json!({"role":"tool","content":format!("routine_create\n{raw}")}),
             json!({"role":"tool","toolActivity":{"name":"routine_create","output":raw}}),

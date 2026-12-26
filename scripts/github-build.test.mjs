@@ -29,7 +29,7 @@ async function fixture(run, { env: extra={}, current=null, head=sha, dirty=false
     if(args[0]==='rev-parse')return sha;
     if(args[0]==='merge-base')return '';
     if(args[0]==='tag')return tags;
-    if(args[0]==='log')return 'aabbccd Improve Sprites';
+    if(args[0]==='log')return 'aabbccd Improve Orbits';
     throw new Error('Unexpected git '+args.join(' '));
   };
   const api=async (url,missing)=>{
@@ -80,7 +80,7 @@ test('manual beta creates bounded notes and exact source outputs',async()=>fixtu
   assert.match(fs.readFileSync(options.env.GITHUB_ENV,'utf8'),/SOLAR_PREVIOUS_BETA_RELEASE_ID=7/);
   const notes = fs.readFileSync(path.join(options.directory, 'solar-notes-123-1', 'release-notes.md'), 'utf8');
   assert.match(notes, /Changes since Solar 0\.1\.3/);
-  assert.match(notes, /Improve Sprites/);
+  assert.match(notes, /Improve Orbits/);
   assert.ok(!notes.includes(previous));
   assert.ok(calls.includes('/branches/main'));
 },{current:beta(),tags:'0.1.0\n0.1.3\nbeta\nbeta-stage-old'}));
@@ -121,7 +121,7 @@ test('stable tags bind exact version and cannot publish below a newer tag',async
     const notes = fs.readFileSync(path.join(options.directory, 'solar-notes-123-1', 'release-notes.md'), 'utf8');
     assert.match(notes, /^- Stable changes\./);
     assert.match(notes, /Changes since Solar 0\.1\.0/);
-    assert.match(notes, /Improve Sprites/);
+    assert.match(notes, /Improve Orbits/);
   },{env:{GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/tags/0.1.3'}});
   await fixture(async options=>assert.rejects(checkGitHubBuild(options),/newer stable/),{env:{GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/tags/0.1.3'},tags:'0.1.3\n0.1.4'});
 });

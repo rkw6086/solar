@@ -22,12 +22,12 @@ function click(label: string) {
 
 async function run() {
   const task: ThreadTask = {
-    id: "publish", title: "Publish report", status: "in_progress", spriteId: "halo", priority: "high",
+    id: "publish", title: "Publish report", status: "in_progress", orbitId: "halo", priority: "high",
     jobId: "job", threadId: "child", prompt: "Review the export\nCheck " + "x".repeat(300),
     progress: "Draft ready", successCriteria: "Cite sources", verification: "Checked links",
     dependsOn: ["research", "missing-id"],
   };
-  const legacy: ThreadTask = { id: "old", title: "Old task", spriteId: "halo", priority: "normal", status: "completed" };
+  const legacy: ThreadTask = { id: "old", title: "Old task", orbitId: "halo", priority: "normal", status: "completed" };
   let tasks = [task, ...Array.from({ length: 9 }, (_, i) => ({ ...legacy, id: String(i) })),
     { ...legacy, id: "research", title: "Research" }];
   let fail = true;
@@ -71,7 +71,7 @@ async function run() {
   slot.className = "thread-goal-slot";
   slot.style.width = "284px";
   document.body.append(slot);
-  const child = { id: "child", title: "Report", spriteIds: ["halo"], leadSpriteId: "halo", createdAt: "" };
+  const child = { id: "child", title: "Report", orbitIds: ["halo"], leadOrbitId: "halo", createdAt: "" };
   function showLocal(enabled = true, scope: Partial<Conversation> = {}) {
     const parent = { ...child, id: "parent", ...scope };
     const data = { ...emptyBootstrap, conversations: [parent, child], settings: { ...emptyBootstrap.settings, autonomousTasks: enabled } };
@@ -170,7 +170,7 @@ async function run() {
   expect(goalUpdates.join() === "pause launch,resume launch,select other", "Scope lost during goal updates");
   expect(groupButton(other.title)?.ariaExpanded === "true" && groupButton(goal.title)?.ariaExpanded === "false",
     "Selection did not refocus the new goal");
-  for (const scope of [{ spriteIds: ["halo", "mira"] }, { routineRun: true }, { parentConversationId: "origin" }]) {
+  for (const scope of [{ orbitIds: ["halo", "mira"] }, { routineRun: true }, { parentConversationId: "origin" }]) {
     showLocal(true, scope);
     expect(!button("Open in new thread"), "A Team, routine or child could create a direct goal thread");
   }

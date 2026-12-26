@@ -10,7 +10,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     let fields = json!({
         "title": {"type":"string","minLength":1,"maxLength":160,"description":"A short, readable title for this routine."},
         "cron": {"type":"string","description":"Five-field local-time cron expression: minute hour day month weekday. Required for cron triggers; e.g. 0 9 * * 1-5 means weekdays at 9 AM."},
-        "prompt": {"type":"string","minLength":1,"maxLength":16000,"description":"The instructions this Sprite should follow each time the routine runs."},
+        "prompt": {"type":"string","minLength":1,"maxLength":16000,"description":"The instructions this Orbit should follow each time the routine runs."},
         "trigger": {"type":"string","enum":["cron","folder","completion"],"description":"cron: run on the supplied local-time cron schedule; folder: run when the project folder changes; completion: run after a direct user task finishes successfully. Routine runs do not trigger completion routines again."},
         "enabled": {"type":"boolean","description":"Enable or pause automatic runs. Defaults to true on creation."},
         "projectId": {"type":["string","null"],"description":"An accessible project ID from project_list. Required for folder triggers. Null means a private routine; omit on update to preserve the project."}
@@ -25,7 +25,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         ),
         (
             "routine_create",
-            "Create a recurring or event-triggered routine for yourself. Check routine_list first to avoid duplicates. Use cron scheduling, project folder changes, or successful direct-task completion. Available in direct conversations; delegated tasks must ask the user to schedule with the responsible Sprite.",
+            "Create a recurring or event-triggered routine for yourself. Check routine_list first to avoid duplicates. Use cron scheduling, project folder changes, or successful direct-task completion. Available in direct conversations; delegated tasks must ask the user to schedule with the responsible Orbit.",
             json!({"type":"object","properties":fields,"required":["title","prompt","trigger"],"additionalProperties":false}),
         ),
         (
@@ -124,13 +124,13 @@ fn direct_task(ctx: &RunContext) -> Result<(), String> {
     // A scheduled task starts a new root run. Until routines can persist inherited
     // scope, delegation must not turn restricted work into unrestricted future work.
     if ctx.ancestry.len() > 1 {
-        return Err("Delegated tasks cannot change or run routines. Ask the user to schedule this in a direct conversation with the responsible Sprite.".into());
+        return Err("Delegated tasks cannot change or run routines. Ask the user to schedule this in a direct conversation with the responsible Orbit.".into());
     }
     Ok(())
 }
 
 fn visible_routine(routine: &Routine, ctx: &RunContext, projects: &[String]) -> bool {
-    routine.sprite_id == ctx.task.sprite_id
+    routine.orbit_id == ctx.task.orbit_id
         && routine
             .project_id
             .as_ref()
@@ -139,7 +139,7 @@ fn visible_routine(routine: &Routine, ctx: &RunContext, projects: &[String]) -> 
 
 fn check_scope(routine: &Routine, ctx: &RunContext, projects: &[String]) -> Result<(), String> {
     if !visible_routine(routine, ctx, projects) {
-        return Err("Routine not found or not available to this Sprite".into());
+        return Err("Routine not found or not available to this Orbit".into());
     }
     Ok(())
 }
@@ -149,7 +149,7 @@ fn routine_view(routine: &Routine) -> Value {
     // scheduler state, not useful context for the model or user.
     json!({
         "id": routine.id,
-        "spriteId": routine.sprite_id,
+        "orbitId": routine.orbit_id,
         "title": routine.title,
         "cron": routine.cron,
         "prompt": routine.prompt,
@@ -197,7 +197,7 @@ impl Engine {
                     title: args.title,
                     cron: args.cron,
                     id: String::new(),
-                    sprite_id: ctx.task.sprite_id.clone(),
+                    orbit_id: ctx.task.orbit_id.clone(),
                     prompt: args.prompt,
                     trigger: args.trigger,
                     interval_minutes: args.interval_minutes,
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn creation_rejects_owner_and_scheduler_state_injection() {
         for (key, value) in [
-            ("spriteId", json!("someone-else")),
+            ("orbitId", json!("someone-else")),
             ("id", json!("existing-routine")),
             ("lastRunAt", json!("1970-01-01T00:00:00Z")),
             ("observedSignature", json!("fake")),

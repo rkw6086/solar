@@ -54,29 +54,29 @@ pub(crate) async fn take_android_widget_target(
 // Android replaces a notification with the same (tag, id) pair. A host is
 // already Relay-qualified and a Team has its own ID in the paired directory.
 #[cfg(any(target_os = "android", test))]
-fn notification_tag(host: &str, sprite: &str) -> String {
+fn notification_tag(host: &str, orbit: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(host.as_bytes());
     hash.update([0]);
-    hash.update(sprite.as_bytes());
+    hash.update(orbit.as_bytes());
     format!("{:x}", hash.finalize())
 }
 
 #[cfg(any(target_os = "android", test))]
 fn notification_target(
     tag: &str,
-    sprites: &[crate::relay_remote::RemoteSprite],
+    orbits: &[crate::relay_remote::RemoteOrbit],
 ) -> Option<serde_json::Value> {
-    let sprite = sprites
+    let orbit = orbits
         .iter()
-        .find(|s| notification_tag(&s.host_id, &s.sprite_id) == tag)?;
-    // A notification always opens the Sprite's main chat or the Team.
+        .find(|s| notification_tag(&s.host_id, &s.orbit_id) == tag)?;
+    // A notification always opens the Orbit's main chat or the Team.
     // Launcher widgets retain their separate thread-specific behavior.
     Some(serde_json::json!({
         "page": "chat",
-        "hostId": sprite.host_id,
-        "spriteId": sprite.sprite_id
+        "hostId": orbit.host_id,
+        "orbitId": orbit.orbit_id
     }))
 }
 
@@ -179,9 +179,9 @@ mod android {
         // On a cold launch the directory may still be warming up.
         let resolved = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let sprites =
-                    crate::relay_remote::relay_remote_sprites(window.clone(), app.state()).await?;
-                if let Some(route) = super::notification_target(tag, &sprites) {
+                let orbits =
+                    crate::relay_remote::relay_remote_orbits(window.clone(), app.state()).await?;
+                if let Some(route) = super::notification_target(tag, &orbits) {
                     return Ok::<_, String>(route);
                 }
                 if delivery.taps.load(Ordering::Relaxed) != tap {
@@ -202,8 +202,8 @@ mod android {
         // thread. Dismiss the matching sender after verifying the route.
         let remote = app.state::<RemoteAttention>();
         if let Some(notice) = remote.unseen(app).into_iter().find(|notice| {
-            notice.remote.as_ref().is_some_and(|sprite| {
-                super::notification_tag(&sprite.host_id, &sprite.sprite_id) == tag
+            notice.remote.as_ref().is_some_and(|orbit| {
+                super::notification_tag(&orbit.host_id, &orbit.orbit_id) == tag
             })
         }) {
             remote.dismiss(app, &notice.item.id);
@@ -216,7 +216,7 @@ mod android {
     struct Notice {
         id: String,
         voice: String,
-        sprite_name: String,
+        orbit_name: String,
         title: String,
         chime: String,
     }
@@ -241,7 +241,7 @@ mod android {
                 return;
             }
             for notice in notices {
-                let Some(sprite) = notice.remote else {
+                let Some(orbit) = notice.remote else {
                     continue;
                 };
                 if app
@@ -251,16 +251,16 @@ mod android {
                 {
                     continue;
                 }
-                let id = super::notification_tag(&sprite.host_id, &sprite.sprite_id);
-                let voice = format!("{:x}", Sha256::digest(sprite.sprite_id.as_bytes()));
-                let sound = crate::attention_sound::synthesize_chime(&sprite.sprite_id, 1.0);
+                let id = super::notification_tag(&orbit.host_id, &orbit.orbit_id);
+                let voice = format!("{:x}", Sha256::digest(orbit.orbit_id.as_bytes()));
+                let sound = crate::attention_sound::synthesize_chime(&orbit.orbit_id, 1.0);
                 let _ = call::<()>(
                     &app,
                     "postNotice",
                     Notice {
                         id,
                         voice,
-                        sprite_name: sprite.name,
+                        orbit_name: orbit.name,
                         title: notice.item.title,
                         chime: STANDARD.encode(sound),
                     },
@@ -274,11 +274,11 @@ mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relay_remote::RemoteSprite;
-    use solar_relay_protocol::HostedSprite;
+    use crate::relay_remote::RemoteOrbit;
+    use solar_relay_protocol::HostedOrbit;
 
     #[test]
-    fn notifications_replace_by_host_and_sprite_and_open_only_main_chats() {
+    fn notifications_replace_by_host_and_orbit_and_open_only_main_chats() {
         let tag = notification_tag("host", "nova");
         assert_eq!(tag.len(), 64);
         assert!(tag.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -286,10 +286,10 @@ mod tests {
         assert_ne!(tag, notification_tag("host", "other"));
         assert_ne!(tag, notification_tag("other", "nova"));
         assert_ne!(tag, notification_tag("hostn", "ova"));
-        let sprite = |host| {
-            RemoteSprite::from_attention(
+        let orbit = |host| {
+            RemoteOrbit::from_attention(
                 host,
-                HostedSprite {
+                HostedOrbit {
                     id: "nova".into(),
                     name: "Nova".into(),
                     role: "Assistant".into(),
@@ -299,10 +299,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(notification_target(&tag, &[sprite("other")]).is_none());
+        assert!(notification_target(&tag, &[orbit("other")]).is_none());
         assert_eq!(
-            notification_target(&tag, &[sprite("other"), sprite("host")]),
-            Some(serde_json::json!({"page": "chat", "hostId": "host", "spriteId": "nova"}))
+            notification_target(&tag, &[orbit("other"), orbit("host")]),
+            Some(serde_json::json!({"page": "chat", "hostId": "host", "orbitId": "nova"}))
         );
     }
 }

@@ -173,7 +173,7 @@ export function McpForm({ existing, onClose, onSaved }: {
     if (configured !== undefined) setEnabled(configured);
   };
 
-  return <Modal wide title={existing ? `Edit ${existing.name}` : "Add tools for your Sprites"}
+  return <Modal wide title={existing ? `Edit ${existing.name}` : "Add tools for your Orbits"}
     subtitle={existing ? "Use the form or JSON to edit this server. Saved secrets stay private." : "Choose a popular service, import settings, fill in the form, or paste JSON."}
     onClose={close} dismissible={!busy}>
     <div className="mcp-setup-tabs" role="tablist" aria-label={existing ? "How to edit the MCP server" : "How to add an MCP server"}>
@@ -263,7 +263,7 @@ export function McpForm({ existing, onClose, onSaved }: {
                 onChange={event => { setManual(current => ({ ...current, command: event.target.value })); setLastEdited("form"); }} /></label>
               <label className="field"><span>Arguments <span className="optional">JSON array</span></span><textarea rows={3} value={manual.argsText} placeholder={'["--option", "value"]'} spellCheck={false}
                 onChange={event => { setManual(current => ({ ...current, argsText: event.target.value })); setLastEdited("form"); }} /></label>
-              <div className="mcp-setup-info"><ShieldCheck size={17} /><p>A local server runs software on your computer. Choose software you trust. Connected tools follow each Sprite’s approval settings.</p></div>
+              <div className="mcp-setup-info"><ShieldCheck size={17} /><p>A local server runs software on your computer. Choose software you trust. Connected tools follow each Orbit’s approval settings.</p></div>
             </>}
             <label className="field"><span>{manual.transport === "stdio" ? "Environment variables" : "HTTP headers"}<span className="optional">optional JSON object</span></span>
               <textarea rows={3} value={manual.transport === "stdio" ? manual.envText : manual.headersText} disabled={clearCredentials} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
@@ -296,7 +296,7 @@ export function McpForm({ existing, onClose, onSaved }: {
             }
             setEnabled(checked); if (mode === "form") setLastEdited("form");
           }} /><span>Enable this server</span></label>}
-          <p className="mcp-save-note">Saving does not start a server. Use <strong>Connect</strong> when you’re ready to make its tools available to your Sprites.</p>
+          <p className="mcp-save-note">Saving does not start a server. Use <strong>Connect</strong> when you’re ready to make its tools available to your Orbits.</p>
           {busy && <p className="mcp-setup-busy" role="status"><LoaderCircle size={15} className="spin" />{busy}</p>}
           {notice && <p className="mcp-setup-notice" role="status">{notice}</p>}
         </div>

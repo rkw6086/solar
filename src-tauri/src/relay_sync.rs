@@ -56,7 +56,7 @@ impl Default for RelaySyncStatus {
             revision: 0,
             relay_id: None,
             phase: SyncPhase::Unpaired,
-            message: "Pair this computer to sync Sprites.".into(),
+            message: "Pair this computer to sync Orbits.".into(),
             completed: None,
             total: None,
             last_synced_at: None,
@@ -106,7 +106,7 @@ impl Synchronization {
                     app,
                     &mut status,
                     SyncPhase::Connecting,
-                    format!("Looking for remote Sprites. {completed} of {total} devices checked."),
+                    format!("Looking for remote Orbits. {completed} of {total} devices checked."),
                     count,
                 );
             }
@@ -151,13 +151,13 @@ impl Synchronization {
             ManualSyncProgress::Publishing { completed, total } => (
                 SyncPhase::Publishing,
                 format!(
-                    "Sending Sprite updates through Relay. {completed} of {total} devices checked."
+                    "Sending Orbit updates through Relay. {completed} of {total} devices checked."
                 ),
                 Some((completed, total)),
             ),
             ManualSyncProgress::Pulling { completed, total } => (
                 SyncPhase::Pulling,
-                format!("Checking for remote Sprites. {completed} of {total} devices checked."),
+                format!("Checking for remote Orbits. {completed} of {total} devices checked."),
                 Some((completed, total)),
             ),
         };
@@ -218,7 +218,7 @@ fn outcome(report: &ManualSyncReport) -> (SyncPhase, String) {
         return (
             SyncPhase::Complete,
             if report.peer_count == 0 {
-                "Relay is connected. Pair another device to sync Sprites."
+                "Relay is connected. Pair another device to sync Orbits."
             } else {
                 "There are no paired desktops to receive updates."
             }
@@ -288,14 +288,14 @@ pub(crate) async fn relay_sync(
         Some(ResyncDirection::Send | ResyncDirection::Both) => Some(Payload::HostSnapshot {
             host_name: host_name(&session.connection.relay.identity.public().id),
             version: env!("CARGO_PKG_VERSION").into(),
-            sprites: host.inventory_for_relay(
+            orbits: host.inventory_for_relay(
                 &session.connection.trust.audience,
                 session.connection.is_legacy(),
             )?,
             expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
         }),
         None => Some(Payload::HostActivity {
-            sprite_ids: Vec::new(),
+            orbit_ids: Vec::new(),
         }),
     };
     start_sync(&app, running, pull, publish)
@@ -312,7 +312,7 @@ pub(crate) async fn relay_sync(
 ) -> Result<(), String> {
     require_main(&window)?;
     if matches!(direction, Some(ResyncDirection::Send)) {
-        return Err("This companion can receive Sprite updates; it does not host Sprites.".into());
+        return Err("This companion can receive Orbit updates; it does not host Orbits.".into());
     }
     let running = remote
         .selected_session(relay_id.as_deref())

@@ -3,7 +3,7 @@ import { Download, Eye, EyeOff, File, FileKey2, KeyRound, LoaderCircle, LockKeyh
 import { api } from "../api";
 import type { RemoteSecretReference, SecretKind } from "../types";
 import { RemoteResourceSource } from "./remoteResources";
-import type { RemoteSprite } from "./remoteSprites";
+import type { RemoteOrbit } from "./remoteOrbits";
 import type { VaultSecret } from "./SecretsVault";
 import "./secretsVault.css";
 
@@ -15,16 +15,16 @@ const kinds = {
 } satisfies Record<SecretKind, unknown>;
 
 type Secret = VaultSecret | RemoteSecretReference;
-type Access = { secret: Secret; sprite?: RemoteSprite };
+type Access = { secret: Secret; orbit?: RemoteOrbit };
 
-function FileDownload({ secret, sprite }: Access) {
+function FileDownload({ secret, orbit }: Access) {
   const [status, setStatus] = useState<"ready" | "busy" | "saved" | "exists" | "failed">("ready");
   async function download() {
     setStatus("busy");
     try {
       // File contents and the path chosen in the save dialog stay in native code.
-      const saved = sprite
-        ? await api<boolean>("relay_remote_download_secret", { hostId: sprite.hostId, spriteId: sprite.spriteId,
+      const saved = orbit
+        ? await api<boolean>("relay_remote_download_secret", { hostId: orbit.hostId, orbitId: orbit.orbitId,
             secretId: secret.id, revision: "revision" in secret ? secret.revision : undefined })
         : await api<boolean>("download_vault_secret", { secretId: secret.id });
       setStatus(saved ? "saved" : "ready");
@@ -47,7 +47,7 @@ function FileDownload({ secret, sprite }: Access) {
   </div>;
 }
 
-function SecretPreview({ secret, sprite }: Access) {
+function SecretPreview({ secret, orbit }: Access) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [seconds, setSeconds] = useState(0);
@@ -56,9 +56,9 @@ function SecretPreview({ secret, sprite }: Access) {
   const { id: secretId, kind } = secret;
   const revision = "revision" in secret ? secret.revision : undefined;
   const code = kind === "otp";
-  const remote = !!sprite;
-  const hostId = sprite?.hostId;
-  const spriteId = sprite?.spriteId;
+  const remote = !!orbit;
+  const hostId = orbit?.hostId;
+  const orbitId = orbit?.orbitId;
 
   function hide() {
     setOpen(false);
@@ -85,7 +85,7 @@ function SecretPreview({ secret, sprite }: Access) {
       try {
         const args = code ? { secretId } : { secretId, kind };
         const result = remote
-          ? await api<string>(code ? "relay_remote_secret_code" : "relay_remote_reveal_secret", { hostId, spriteId, revision, ...args })
+          ? await api<string>(code ? "relay_remote_secret_code" : "relay_remote_reveal_secret", { hostId, orbitId, revision, ...args })
           : await api<string>(code ? "vault_secret_code" : "reveal_vault_secret", args);
         if (!active) return;
         if (document.hidden) return dismiss();
@@ -130,7 +130,7 @@ function SecretPreview({ secret, sprite }: Access) {
       document.removeEventListener("visibilitychange", dismiss);
       document.removeEventListener("focusin", focus);
     };
-  }, [open, code, remote, hostId, spriteId, revision, secretId, kind]);
+  }, [open, code, remote, hostId, orbitId, revision, secretId, kind]);
 
   const label = `${open ? "Hide" : "Show"} ${code ? "code" : kind}`;
   return <div ref={container} className={`secret-actions${code ? " secret-otp" : ""}`}>
@@ -153,16 +153,16 @@ function SecretPreview({ secret, sprite }: Access) {
   </div>;
 }
 
-export function SecretCard({ secret, sprite, sharedWith, hostOnly, onEdit, onDelete }: Access & {
+export function SecretCard({ secret, orbit, sharedWith, hostOnly, onEdit, onDelete }: Access & {
   sharedWith?: string[];
   hostOnly?: boolean;
   onEdit?: () => void;
   onDelete?: () => void;
 }) {
   const { label, icon: Icon } = kinds[secret.kind] ?? kinds.text;
-  const name = sprite ? `${secret.name} for ${sprite.name}` : secret.name;
-  const reveal = !sprite || secret.kind === "otp" || ("canReveal" in secret && secret.canReveal === true);
-  return <article className={`surface-card vault-card${sprite ? " remote-secret-card" : ""}`}>
+  const name = orbit ? `${secret.name} for ${orbit.name}` : secret.name;
+  const reveal = !orbit || secret.kind === "otp" || ("canReveal" in secret && secret.canReveal === true);
+  return <article className={`surface-card vault-card${orbit ? " remote-secret-card" : ""}`}>
     <div className="surface-card-title">
       <span><Icon size={18} aria-hidden="true" />{label}</span>
       {onEdit && onDelete && <div className="resource-actions">
@@ -172,11 +172,11 @@ export function SecretCard({ secret, sprite, sharedWith, hostOnly, onEdit, onDel
     </div>
     <h3>{secret.name}</h3>
     <code>SOLAR_SECRET_{secret.name}</code>
-    {sprite ? <div className="remote-secret-source"><RemoteResourceSource sprites={[sprite]} /></div>
-      : <p>{sharedWith?.length ? `Shared with ${sharedWith.join(", ")}` : "No Sprites have access."}</p>}
-    {hostOnly && <p>Shared across Sprites. Manage this secret on its host.</p>}
-    {onEdit && (!reveal ? <p>Update this Sprite’s host to {secret.kind === "file" ? "download files" : "show saved values"}.</p>
-      : secret.kind === "file" ? <FileDownload secret={secret} sprite={sprite} />
-      : <SecretPreview secret={secret} sprite={sprite} />)}
+    {orbit ? <div className="remote-secret-source"><RemoteResourceSource orbits={[orbit]} /></div>
+      : <p>{sharedWith?.length ? `Shared with ${sharedWith.join(", ")}` : "No Orbits have access."}</p>}
+    {hostOnly && <p>Shared across Orbits. Manage this secret on its host.</p>}
+    {onEdit && (!reveal ? <p>Update this Orbit’s host to {secret.kind === "file" ? "download files" : "show saved values"}.</p>
+      : secret.kind === "file" ? <FileDownload secret={secret} orbit={orbit} />
+      : <SecretPreview secret={secret} orbit={orbit} />)}
   </article>;
 }

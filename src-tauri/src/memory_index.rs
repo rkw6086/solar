@@ -113,8 +113,8 @@ mod worker {
             .save_memory(Memory {
                 id: "existing-invoicing".into(),
                 content: "Only send bills to customers on Fridays.".into(),
-                sprite_id: None,
-                sprite_ids: Vec::new(),
+                orbit_id: None,
+                orbit_ids: Vec::new(),
                 project_id: None,
                 project_ids: Vec::new(),
                 created_at: String::new(),

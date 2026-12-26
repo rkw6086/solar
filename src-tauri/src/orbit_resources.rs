@@ -1,4 +1,4 @@
-//! Pages of Sprite-scoped data for an authenticated Relay request.
+//! Pages of Orbit-scoped data for an authenticated Relay request.
 use crate::{
     checklist::Item, engine::Engine, model::Routine, secret_vault::VaultKind, skills::Skill,
     validation::validate_id,
@@ -24,7 +24,7 @@ struct SecretReference<'a> {
     can_reveal: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file_name: Option<String>,
-    sprite_id: &'a str,
+    orbit_id: &'a str,
 }
 
 impl Routine {
@@ -37,24 +37,24 @@ impl Routine {
 impl Engine {
     pub fn relay_memories_page(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         before: Option<&str>,
         shared: impl Fn(&str) -> bool,
     ) -> Result<Value, String> {
         self.ensure_running()?;
         let memories = self
-            .memories(Some(sprite_id), None)?
+            .memories(Some(orbit_id), None)?
             .into_iter()
             .filter(|memory| {
                 memory.project_ids().is_empty()
-                    && shared_audience(&memory.sprite_ids(), sprite_id, &shared)
+                    && shared_audience(&memory.orbit_ids(), orbit_id, &shared)
             });
         resource_page(memories, before, |memory| &memory.id)
     }
 
     pub fn relay_skills_page(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         before: Option<&str>,
         shared: impl Fn(&str) -> bool,
     ) -> Result<Value, String> {
@@ -65,15 +65,15 @@ impl Engine {
             .into_iter()
             .filter(|skill| {
                 skill
-                    .relay_sprite_audience()
-                    .is_some_and(|audience| shared_audience(audience, sprite_id, &shared))
+                    .relay_orbit_audience()
+                    .is_some_and(|audience| shared_audience(audience, orbit_id, &shared))
             });
         resource_page(skills, before, Skill::id)
     }
 
     pub fn relay_routines_page(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         before: Option<&str>,
     ) -> Result<Value, String> {
         self.ensure_running()?;
@@ -81,7 +81,7 @@ impl Engine {
             .store
             .list::<Routine>("routines")?
             .into_iter()
-            .filter(|routine| routine.sprite_id == sprite_id)
+            .filter(|routine| routine.orbit_id == orbit_id)
             .map(|mut routine| {
                 routine.strip_host_metadata();
                 routine
@@ -91,13 +91,13 @@ impl Engine {
 
     pub fn relay_secrets_page(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         before: Option<&str>,
     ) -> Result<Value, String> {
         self.ensure_running()?;
         let references =
             self.vault
-                .relay_references(sprite_id)?
+                .relay_references(orbit_id)?
                 .into_iter()
                 .map(|(entry, revision)| SecretReference {
                     id: entry.id,
@@ -106,31 +106,31 @@ impl Engine {
                     can_reveal: revision.as_ref().map(|_| entry.kind != VaultKind::Otp),
                     file_name: entry.file_name.filter(|_| revision.is_some()),
                     revision,
-                    sprite_id,
+                    orbit_id,
                 });
         let mut page = resource_page(references, before, |entry| &entry.id)?;
         page["canManageSecrets"] = json!(true);
         Ok(page)
     }
 
-    pub fn require_relay_routine(&self, sprite_id: &str, routine_id: &str) -> Result<(), String> {
+    pub fn require_relay_routine(&self, orbit_id: &str, routine_id: &str) -> Result<(), String> {
         validate_id(routine_id)?;
         self.store
             .get::<Routine>("routines", routine_id)?
-            .filter(|routine| routine.sprite_id == sprite_id)
+            .filter(|routine| routine.orbit_id == orbit_id)
             .map(|_| ())
-            .ok_or_else(|| "That routine does not belong to this Sprite.".into())
+            .ok_or_else(|| "That routine does not belong to this Orbit.".into())
     }
 
     pub fn relay_checklist(
         &self,
         conversation_id: &str,
-        permits_sprite: impl Fn(&str) -> bool,
+        permits_orbit: impl Fn(&str) -> bool,
         permits_thread: impl Fn(&str) -> bool,
     ) -> Result<(Vec<Value>, bool), String> {
         checklist_snapshot(
             self.get_thread_tasks(conversation_id)?,
-            permits_sprite,
+            permits_orbit,
             permits_thread,
         )
     }
@@ -138,7 +138,7 @@ impl Engine {
 
 fn checklist_snapshot(
     items: Vec<Item>,
-    permits_sprite: impl Fn(&str) -> bool,
+    permits_orbit: impl Fn(&str) -> bool,
     permits_thread: impl Fn(&str) -> bool,
 ) -> Result<(Vec<Value>, bool), String> {
     // A delegated thread can inherit a goal. Authorize its source separately
@@ -154,7 +154,7 @@ fn checklist_snapshot(
     let mut encoded = Vec::new();
     let mut bytes = 2; // JSON array brackets
     for mut item in items {
-        if !permits_sprite(&item.sprite_id)
+        if !permits_orbit(&item.orbit_id)
             || item
                 .goal
                 .as_ref()
@@ -180,8 +180,8 @@ fn checklist_snapshot(
     Ok((snapshot, false))
 }
 
-fn shared_audience(audience: &[String], sprite_id: &str, shared: &impl Fn(&str) -> bool) -> bool {
-    audience.iter().any(|id| id == sprite_id) && audience.iter().all(|id| shared(id))
+fn shared_audience(audience: &[String], orbit_id: &str, shared: &impl Fn(&str) -> bool) -> bool {
+    audience.iter().any(|id| id == orbit_id) && audience.iter().all(|id| shared(id))
 }
 
 fn resource_page<T: Serialize>(
@@ -190,7 +190,7 @@ fn resource_page<T: Serialize>(
     id: impl Fn(&T) -> &str,
 ) -> Result<Value, String> {
     let (items, next_cursor) = page_items(items, before, id)?;
-    Ok(json!({"kind": "spriteResources", "items": items, "nextCursor": next_cursor}))
+    Ok(json!({"kind": "orbitResources", "items": items, "nextCursor": next_cursor}))
 }
 
 pub(crate) fn page_items<T>(
@@ -242,7 +242,7 @@ mod tests {
         let mut private = item.clone();
         private.goal.as_mut().unwrap().conversation_id = "private-origin".into();
         let mut other = item.clone();
-        other.sprite_id = "other".into();
+        other.orbit_id = "other".into();
         let (rows, truncated) = checklist_snapshot(
             vec![private, other, item],
             |id| id == "assistant",
@@ -292,7 +292,7 @@ mod tests {
                     id: "report".into(),
                     title: "Weekly report".into(),
                     cron: "0 9 * * MON".into(),
-                    sprite_id: "assistant".into(),
+                    orbit_id: "assistant".into(),
                     prompt: "Summarize the week".into(),
                     interval_minutes: 1,
                     enabled: true,
@@ -319,9 +319,9 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::open_headless(data.path().into()).unwrap();
         add_assistant(&engine);
-        for (id, scope, sprites, projects) in [
-            ("own", "sprite", vec!["assistant"], vec![]),
-            ("mixed", "sprite", vec!["assistant", "unshared"], vec![]),
+        for (id, scope, orbits, projects) in [
+            ("own", "orbit", vec!["assistant"], vec![]),
+            ("mixed", "orbit", vec!["assistant", "unshared"], vec![]),
             ("system", "system", vec![], vec![]),
             ("project", "project", vec![], vec!["project-id"]),
         ] {
@@ -332,19 +332,26 @@ mod tests {
                     id,
                     &Memory {
                         id: id.into(),
-                        sprite_ids: sprites.iter().map(|id| (*id).into()).collect(),
+                        orbit_ids: orbits.iter().map(|id| (*id).into()).collect(),
                         project_ids: projects.iter().map(|id| (*id).into()).collect(),
-                        sprite_id: None,
+                        orbit_id: None,
                         project_id: None,
                         content: id.into(),
                         created_at: String::new(),
                     },
                 )
                 .unwrap();
-            engine.store.put("skills", id, &json!({
-                "id": id, "title": id, "description": "", "instructions": "Example",
-                "scope": scope, "spriteIds": sprites, "projectIds": projects, "updatedAt": "",
-            })).unwrap();
+            engine
+                .store
+                .put(
+                    "skills",
+                    id,
+                    &json!({
+                        "id": id, "title": id, "description": "", "instructions": "Example",
+                        "scope": scope, "orbitIds": orbits, "projectIds": projects, "updatedAt": "",
+                    }),
+                )
+                .unwrap();
         }
 
         for page in [

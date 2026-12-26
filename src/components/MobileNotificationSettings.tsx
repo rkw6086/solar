@@ -59,7 +59,7 @@ export function MobileNotificationSettings() {
   return <section className="mobile-settings-card mobile-delivery-card" aria-labelledby="mobile-delivery-settings">
     <h2 id="mobile-delivery-settings">Android notifications</h2>
     <div className="mobile-setting">
-      <span><strong>Sprite alerts</strong><small>{settings.notificationsEnabled ? "Android notifications are on." : "Let Android show new messages and approvals."}</small></span>
+      <span><strong>Orbit alerts</strong><small>{settings.notificationsEnabled ? "Android notifications are on." : "Let Android show new messages and approvals."}</small></span>
       <button type="button" className="button button-secondary" disabled={busy}
         onClick={() => void apply(settings.canRequestNotifications ? "requestNotifications" : "openNotificationSettings")}>
         {settings.canRequestNotifications ? "Allow notifications" : "Notification settings"}

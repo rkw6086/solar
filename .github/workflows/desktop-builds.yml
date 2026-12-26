@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source-sha || github.sha }}
-          # Desktop beta builds recognize older Sprite images by ancestry.
+          # Desktop beta builds recognize older Orbit images by ancestry.
           fetch-depth: 257
           persist-credentials: false
       - name: Set up Node

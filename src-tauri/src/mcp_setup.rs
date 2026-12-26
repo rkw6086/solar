@@ -727,7 +727,7 @@ fn add_requirements(server: &mut ParsedServer, map: &Map<String, Value>) -> Resu
             if variable == "SOLAR_WORKSPACE" {
                 server
                     .warnings
-                    .push("Solar sets SOLAR_WORKSPACE to each Sprite’s own workspace.".into());
+                    .push("Solar sets SOLAR_WORKSPACE to each Orbit’s own workspace.".into());
                 continue;
             }
             let input = requirement(Destination::Env(variable.into()), variable, "")?;
@@ -742,7 +742,7 @@ fn add_requirements(server: &mut ParsedServer, map: &Map<String, Value>) -> Resu
                     values.remove(&name);
                     server
                         .warnings
-                        .push("Solar sets SOLAR_WORKSPACE to each Sprite’s own workspace.".into());
+                        .push("Solar sets SOLAR_WORKSPACE to each Orbit’s own workspace.".into());
                     continue;
                 }
                 let key = if headers {

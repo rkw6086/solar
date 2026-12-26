@@ -64,17 +64,17 @@ pub(crate) fn validate_shared_folder(folder: &SharedFolder) -> Result<(), String
     {
         return Err("Select an absolute local file or folder path".into());
     }
-    for id in &folder.sprite_ids {
+    for id in &folder.orbit_ids {
         validate_id(id)?;
     }
-    if !folder.all_sprites && folder.sprite_ids.is_empty() {
-        return Err("Choose at least one Sprite, or share with all Sprites".into());
+    if !folder.all_orbits && folder.orbit_ids.is_empty() {
+        return Err("Choose at least one Orbit, or share with all Orbits".into());
     }
     Ok(())
 }
 
 fn selected(folder: &SharedFolder, orbit: &Orbit) -> bool {
-    folder.all_sprites || folder.sprite_ids.contains(&orbit.id)
+    folder.all_orbits || folder.orbit_ids.contains(&orbit.id)
 }
 
 pub(crate) fn project_mount(project: &Project) -> String {
@@ -221,25 +221,25 @@ impl Engine {
             .to_str()
             .ok_or("Shared folders must have a UTF-8 path")?
             .to_owned();
-        folder.sprite_ids.sort();
-        folder.sprite_ids.dedup();
-        for sprite_id in &folder.sprite_ids {
-            self.orbit(sprite_id)?;
+        folder.orbit_ids.sort();
+        folder.orbit_ids.dedup();
+        for orbit_id in &folder.orbit_ids {
+            self.orbit(orbit_id)?;
         }
         let previous = self
             .store
             .get::<SharedFolder>("shared_folders", &folder.id)?;
         for existing in self.shared_folders()?.iter().filter(|f| f.id != folder.id) {
-            let overlapping_scope = folder.all_sprites
-                || existing.all_sprites
+            let overlapping_scope = folder.all_orbits
+                || existing.all_orbits
                 || folder
-                    .sprite_ids
+                    .orbit_ids
                     .iter()
-                    .any(|id| existing.sprite_ids.contains(id));
+                    .any(|id| existing.orbit_ids.contains(id));
             let a = relative_mount(&folder.mount_path)?;
             let b = relative_mount(&existing.mount_path)?;
             if overlapping_scope && (a.starts_with(&b) || b.starts_with(&a)) {
-                return Err("Workspace share paths cannot overlap for the same Sprites".into());
+                return Err("Workspace share paths cannot overlap for the same Orbits".into());
             }
         }
 
@@ -293,7 +293,7 @@ impl Engine {
 
     pub(crate) fn register_home_links(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         task_id: &str,
         links: &[WorkspaceMount],
     ) -> Result<(), String> {
@@ -302,8 +302,8 @@ impl Engine {
             .lock()
             .map_err(|_| "Sharing settings are unavailable")?;
         self.ensure_running()?;
-        let workspace = self.workspace(sprite_id)?;
-        let orbit = self.orbit(sprite_id)?;
+        let workspace = self.workspace(orbit_id)?;
+        let orbit = self.orbit(orbit_id)?;
         let previous = self.shared_folders()?;
         let mut folders = previous.clone();
         for link in links {
@@ -331,17 +331,17 @@ impl Engine {
                 selected(folder, &orbit)
                     && folder.mount_path == mount_path
                     && folder.directory == directory
-                    && (folder.all_sprites || folder.sprite_ids.len() != 1)
+                    && (folder.all_orbits || folder.orbit_ids.len() != 1)
             }) {
                 if existing.writable != link.writable {
-                    return Err("This item is already shared with multiple Sprites; change its access in Projects > Shared folders".into());
+                    return Err("This item is already shared with multiple Orbits; change its access in Projects > Shared folders".into());
                 }
                 continue;
             }
             let existing = folders.iter_mut().find(|folder| {
-                !folder.all_sprites
-                    && folder.sprite_ids.len() == 1
-                    && folder.sprite_ids[0] == sprite_id
+                !folder.all_orbits
+                    && folder.orbit_ids.len() == 1
+                    && folder.orbit_ids[0] == orbit_id
                     && folder.mount_path == mount_path
                     && folder.directory == directory
             });
@@ -358,8 +358,8 @@ impl Engine {
                         .into_owned(),
                     directory,
                     mount_path,
-                    all_sprites: false,
-                    sprite_ids: vec![sprite_id.into()],
+                    all_orbits: false,
+                    orbit_ids: vec![orbit_id.into()],
                     writable: link.writable,
                 });
             }
@@ -367,12 +367,12 @@ impl Engine {
         for (index, folder) in folders.iter().enumerate() {
             validate_shared_folder(folder)?;
             for other in folders.iter().skip(index + 1) {
-                let overlap = folder.all_sprites
-                    || other.all_sprites
+                let overlap = folder.all_orbits
+                    || other.all_orbits
                     || folder
-                        .sprite_ids
+                        .orbit_ids
                         .iter()
-                        .any(|id| other.sprite_ids.contains(id));
+                        .any(|id| other.orbit_ids.contains(id));
                 let a = relative_mount(&folder.mount_path)?;
                 let b = relative_mount(&other.mount_path)?;
                 if overlap && (a.starts_with(&b) || b.starts_with(&a)) {
@@ -436,7 +436,7 @@ impl Engine {
 
     pub(crate) fn sync_all_workspaces(&self) -> Result<(), String> {
         let orbits = self.store.list::<Orbit>("orbits")?;
-        // Validate every destination before changing the first Sprite. A bad
+        // Validate every destination before changing the first Orbit. A bad
         // private-file collision must not leave an earlier workspace changed.
         for orbit in &orbits {
             self.workspace_plan(&orbit.id)?;
@@ -458,11 +458,11 @@ impl Engine {
         Ok(actual)
     }
 
-    fn workspace_plan(&self, sprite_id: &str) -> Result<LinkPlan, String> {
-        let orbit = self.orbit(sprite_id)?;
+    fn workspace_plan(&self, orbit_id: &str) -> Result<LinkPlan, String> {
+        let orbit = self.orbit(orbit_id)?;
         let storage = self
             .store
-            .orbit_dir(sprite_id)?
+            .orbit_dir(orbit_id)?
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let workspace = storage.join("workspace");
@@ -595,12 +595,12 @@ impl Engine {
         })
     }
 
-    pub(crate) fn sync_workspace(&self, sprite_id: &str) -> Result<Vec<WorkspaceMount>, String> {
+    pub(crate) fn sync_workspace(&self, orbit_id: &str) -> Result<Vec<WorkspaceMount>, String> {
         let _guard = self
             .workspace_write
             .lock()
             .map_err(|_| "Workspace links are unavailable")?;
-        let plan = self.workspace_plan(sprite_id)?;
+        let plan = self.workspace_plan(orbit_id)?;
         let root =
             cap_std::fs::Dir::open_ambient_dir(&plan.workspace, cap_std::ambient_authority())
                 .map_err(|e| e.to_string())?;
@@ -710,7 +710,7 @@ fn discover_in_home(home: &Path) -> Result<Vec<HomeShareCandidate>, String> {
         (
             ".aws",
             "AWS configuration",
-            "Cloud profiles and credentials. Share only with Sprites that need these accounts.",
+            "Cloud profiles and credentials. Share only with Orbits that need these accounts.",
             true,
         ),
         (
@@ -746,7 +746,7 @@ fn discover_in_home(home: &Path) -> Result<Vec<HomeShareCandidate>, String> {
         (
             ".nvm",
             "Node toolchains",
-            "Installed Node versions and global tools stored in your home. Read-only access can make these tools available to Sprites.",
+            "Installed Node versions and global tools stored in your home. Read-only access can make these tools available to Orbits.",
             false,
         ),
         (
@@ -788,7 +788,7 @@ fn discover_in_home(home: &Path) -> Result<Vec<HomeShareCandidate>, String> {
         (
             ".ssh",
             "SSH configuration",
-            "SSH configuration and keys. Share only if all selected Sprites should use these credentials.",
+            "SSH configuration and keys. Share only if all selected Orbits should use these credentials.",
             true,
         ),
         (
@@ -966,14 +966,14 @@ mod tests {
             name: "Shared files".into(),
             directory: path.to_string_lossy().into_owned(),
             mount_path: mount.into(),
-            all_sprites: true,
-            sprite_ids: vec![],
+            all_orbits: true,
+            orbit_ids: vec![],
             writable: false,
         }
     }
 
     #[test]
-    fn global_links_are_live_private_by_default_and_apply_to_future_sprites() {
+    fn global_links_are_live_private_by_default_and_apply_to_future_orbits() {
         let root = tempfile::tempdir().unwrap();
         let external = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
@@ -1022,7 +1022,7 @@ mod tests {
         drop(engine);
         let engine = Engine::open(root.path().into()).unwrap();
         assert_eq!(engine.shared_folders().unwrap().len(), 1);
-        assert!(engine.shared_folders().unwrap()[0].all_sprites);
+        assert!(engine.shared_folders().unwrap()[0].all_orbits);
         assert!(
             engine
                 .sync_workspace("other")
@@ -1039,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn sharing_collisions_are_rejected_before_any_sprite_exists() {
+    fn sharing_collisions_are_rejected_before_any_orbit_exists() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
@@ -1053,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collision_in_second_sprite_does_not_change_the_first() {
+    fn a_collision_in_second_orbit_does_not_change_the_first() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_are_linked_only_for_assigned_sprites_and_revocation_removes_link() {
+    fn projects_are_linked_only_for_assigned_orbits_and_revocation_removes_link() {
         let root = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();

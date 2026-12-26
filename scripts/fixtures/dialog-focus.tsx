@@ -15,13 +15,13 @@ function Editor() {
   refresh = () => setRevision(n => n + 1);
   finish = success => { setBusy(false); if (success) setOpen(false); };
   return <><button id="open" onClick={() => setOpen(true)}>Open editor</button>
-    {open && <><Modal title="Edit Sprite" dismissible={!busy} onClose={() => { closedAt = revision; setOpen(false); }}>
+    {open && <><Modal title="Edit Orbit" dismissible={!busy} onClose={() => { closedAt = revision; setOpen(false); }}>
       <form inert={busy}>
         <input id="name" data-dialog-initial-focus disabled={busy} />
         <textarea id="notes" disabled={busy} />
         <button id="save" type="button" disabled={busy} onClick={() => setBusy(true)}>Save</button>
       </form>
-    </Modal>{busy && <OrbitProgress name="Test Sprite" color="#f0be82" creating />}</>}
+    </Modal>{busy && <OrbitProgress name="Test Orbit" color="#f0be82" creating />}</>}
   </>;
 }
 

@@ -30,7 +30,7 @@ pub use pairing::{
 };
 pub use payload::{
     Attachment, ContainerBusyMode, ContainerSettings, ContainerSettingsUpdate, DISCOVERY_TTL_SECS,
-    HostedSprite, HostedTeam, Payload, RelayAttention, ResourceKind, SecretAction, SecretChange,
+    HostedOrbit, HostedTeam, Payload, RelayAttention, ResourceKind, SecretAction, SecretChange,
     SecretCode, SecretContent, SecretKind, TaskAction, TerminalAction, TerminalDirectory,
     TunnelKeys,
 };
@@ -91,7 +91,7 @@ pub enum Error {
 pub enum Role {
     Owner,
     Client,
-    Sprite,
+    Orbit,
 }
 
 impl Role {
@@ -99,7 +99,7 @@ impl Role {
         match self {
             Self::Owner => b"owner",
             Self::Client => b"client",
-            Self::Sprite => b"sprite",
+            Self::Orbit => b"orbit",
         }
     }
 }

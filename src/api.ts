@@ -54,7 +54,7 @@ function initialPreview(): PreviewState {
     skills: [],
     messages: [],
     mcpServers: [],
-    sharingSpriteIds: [],
+    sharingOrbitIds: [],
     settings: {
       desktopEnabled: true,
       reducedMotion: false,
@@ -85,8 +85,8 @@ function readPreview(): PreviewState {
       const defaults = initialPreview();
       const state = { ...defaults, ...stored } as PreviewState;
       state.settings = { ...defaults.settings, ...state.settings };
-      const missingMain = state.orbits.filter(sprite => !state.conversations.some(thread => thread.mainThread && isDirectThread(thread, sprite.id)));
-      for (const sprite of missingMain) ensurePreviewMainThread(state.conversations, sprite);
+      const missingMain = state.orbits.filter(orbit => !state.conversations.some(thread => thread.mainThread && isDirectThread(thread, orbit.id)));
+      for (const orbit of missingMain) ensurePreviewMainThread(state.conversations, orbit);
       if (missingMain.length) persistPreview(state);
       return state;
     }
@@ -162,9 +162,9 @@ function replaceById<T extends { id: string }>(items: T[], item: T): T[] {
     : [...items, item];
 }
 
-function previewProjectAccess(spriteId: string, projectId: string, allowed: boolean) {
-  const other = (preview.projectDenials ?? []).filter(entry => entry.spriteId !== spriteId || entry.projectId !== projectId);
-  preview.projectDenials = allowed ? other : [...other, { projectId, spriteId }];
+function previewProjectAccess(orbitId: string, projectId: string, allowed: boolean) {
+  const other = (preview.projectDenials ?? []).filter(entry => entry.orbitId !== orbitId || entry.projectId !== projectId);
+  preview.projectDenials = allowed ? other : [...other, { projectId, orbitId }];
 }
 
 function updatePreviewProjectAccess(previous: Orbit | undefined, draft: Orbit) {
@@ -185,10 +185,10 @@ function previewOrbitProfile(draft: Orbit, existing?: Orbit): Orbit {
   }
   const tasks = (draft.tasks ?? "").trim();
   if (!draft.name.trim() || !draft.personality.trim() || !tasks) throw new Error("Name, personality, and tasks are required.");
-  if (!draft.model || !preview.providers.some((item) => item.id === draft.providerId)) throw new Error("Choose a model for your Sprite.");
+  if (!draft.model || !preview.providers.some((item) => item.id === draft.providerId)) throw new Error("Choose a model for your Orbit.");
   const name = draft.name.trim();
   const personality = draft.personality.trim();
-  const role = existing ? draft.role.trim() : "Personal Sprite";
+  const role = existing ? draft.role.trim() : "Personal Orbit";
   if (!role) throw new Error("Role is required.");
   return {
     ...draft, name, personality, tasks, role, toolGrants: ["*"],
@@ -208,7 +208,7 @@ async function previewCommand(
   switch (command) {
     case "create_orbit": {
       const draft = args.orbit as Orbit;
-      if (preview.orbits.some((item) => item.id === draft.id)) throw new Error("This Sprite already exists.");
+      if (preview.orbits.some((item) => item.id === draft.id)) throw new Error("This Orbit already exists.");
       const orbit = previewOrbitProfile(draft);
       preview.orbits = [...preview.orbits, orbit];
       ensurePreviewMainThread(preview.conversations, orbit);
@@ -218,7 +218,7 @@ async function previewCommand(
     case "update_orbit_profile": {
       const draft = args.orbit as Orbit;
       const existing = preview.orbits.find((item) => item.id === draft.id);
-      if (!existing) throw new Error("This Sprite no longer exists.");
+      if (!existing) throw new Error("This Orbit no longer exists.");
       const orbit = previewOrbitProfile(draft, existing);
       updatePreviewProjectAccess(existing, orbit);
       preview.orbits = replaceById(preview.orbits, orbit);
@@ -227,10 +227,10 @@ async function previewCommand(
       return orbit;
     }
     case "set_orbit_avatar": {
-      const spriteId = requiredString(args, "spriteId");
+      const orbitId = requiredString(args, "orbitId");
       const avatarSeed = requiredString(args, "avatarSeed");
-      const existing = preview.orbits.find((item) => item.id === spriteId);
-      if (!existing) throw new Error("This Sprite no longer exists.");
+      const existing = preview.orbits.find((item) => item.id === orbitId);
+      if (!existing) throw new Error("This Orbit no longer exists.");
       if (!/^[a-zA-Z0-9_-]{1,80}$/.test(avatarSeed)) throw new Error("Invalid avatar seed");
       const orbit = { ...existing, avatarSeed };
       preview.orbits = replaceById(preview.orbits, orbit);
@@ -275,14 +275,14 @@ async function previewCommand(
     case "attention_bounds":
       return;
     case "preview_attention": {
-      const orbit = preview.orbits.find((item) => item.id === args.spriteId && item.enabled);
-      if (!orbit) throw new Error("Choose an enabled Sprite to preview.");
+      const orbit = preview.orbits.find((item) => item.id === args.orbitId && item.enabled);
+      if (!orbit) throw new Error("Choose an enabled Orbit to preview.");
       const conversation = preview.conversations.find((item) =>
         isDirectThread(item, orbit.id),
       );
       previewAttention = [{
         id: `preview:${crypto.randomUUID()}`,
-        spriteId: orbit.id,
+        orbitId: orbit.id,
         taskId: "preview",
         conversationId: conversation?.id ?? "preview",
         kind: "message",
@@ -299,7 +299,7 @@ async function previewCommand(
       if (!item) throw new Error("This attention request is no longer waiting.");
       previewAttention = previewAttention.filter((attention) => attention.id !== item.id);
       emitPreviewAttention();
-      if (command === "open_attention") window.location.hash = `chat/${item.spriteId}`;
+      if (command === "open_attention") window.location.hash = `chat/${item.orbitId}`;
       else if (!previewAttention.length) window.location.hash = "";
       return;
     }
@@ -321,12 +321,12 @@ async function previewCommand(
       const source = preview.conversations.find(thread => thread.id === id);
       const items = preview.threadTasks?.[id] ?? [];
       const goal = items.find(task => task.goal?.id === goalId)?.goal;
-      if (!source || !isDirectThread(source, source.leadSpriteId, source.projectId)
+      if (!source || !isDirectThread(source, source.leadOrbitId, source.projectId)
         || !goal || goal.inherited || goal.status === "completed")
         throw new Error("This goal cannot be opened in a new thread.");
       const thread: Conversation = {
         id: crypto.randomUUID(), title: goal.title, createdAt: now(), projectId: source.projectId,
-        spriteIds: [...source.spriteIds], leadSpriteId: source.leadSpriteId,
+        orbitIds: [...source.orbitIds], leadOrbitId: source.leadOrbitId,
       };
       preview.conversations.unshift(thread);
       preview.threadTasks ??= {};
@@ -361,16 +361,16 @@ async function previewCommand(
     }
     case "save_orbit": {
       const orbit = args.orbit as Orbit;
-      updatePreviewProjectAccess(preview.orbits.find(sprite => sprite.id === orbit.id), orbit);
+      updatePreviewProjectAccess(preview.orbits.find(orbit => orbit.id === orbit.id), orbit);
       preview.orbits = replaceById(preview.orbits, orbit);
       ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
       return orbit;
     }
     case "get_orbit_cli_setup": {
-      const spriteId = requiredString(args, "spriteId");
-      const orbit = preview.orbits.find((item) => item.id === spriteId);
-      if (!orbit) throw new Error("This Sprite no longer exists.");
+      const orbitId = requiredString(args, "orbitId");
+      const orbit = preview.orbits.find((item) => item.id === orbitId);
+      if (!orbit) throw new Error("This Orbit no longer exists.");
       const folder = orbit.id.replace(/[^a-zA-Z0-9_-]/g, "_") || "orbit";
       const base = `/Users/you/.solar/orbits/${folder}`;
       return {
@@ -382,30 +382,30 @@ async function previewCommand(
       };
     }
     case "open_orbit_cli_setup":
-      throw new Error("Open Solar’s desktop app to launch your terminal in this Sprite’s workspace.");
+      throw new Error("Open Solar’s desktop app to launch your terminal in this Orbit’s workspace.");
     case "reset_orbit": {
-      if (args.confirmed !== true) throw new Error("Confirm before clearing this Sprite's saved data.");
-      const privateIds = new Set(preview.conversations.filter((chat) => chat.spriteIds.length === 1 && chat.spriteIds[0] === args.spriteId).map((chat) => chat.id));
+      if (args.confirmed !== true) throw new Error("Confirm before clearing this Orbit's saved data.");
+      const privateIds = new Set(preview.conversations.filter((chat) => chat.orbitIds.length === 1 && chat.orbitIds[0] === args.orbitId).map((chat) => chat.id));
       preview.conversations = preview.conversations.filter((chat) => !privateIds.has(chat.id));
       preview.messages = preview.messages.filter((message) => !privateIds.has(message.conversationId));
-      preview.memories = preview.memories.filter((memory) => memory.spriteId !== args.spriteId);
-      preview.tasks = preview.tasks.filter((task) => task.spriteId !== args.spriteId);
-      const owner = preview.orbits.find(sprite => sprite.id === args.spriteId);
+      preview.memories = preview.memories.filter((memory) => memory.orbitId !== args.orbitId);
+      preview.tasks = preview.tasks.filter((task) => task.orbitId !== args.orbitId);
+      const owner = preview.orbits.find(orbit => orbit.id === args.orbitId);
       if (owner) ensurePreviewMainThread(preview.conversations, owner);
-      previewAttention = previewAttention.filter((item) => item.spriteId !== args.spriteId);
+      previewAttention = previewAttention.filter((item) => item.orbitId !== args.orbitId);
       savePreview();
       emitPreviewAttention();
       return;
     }
     case "delete_orbit":
       preview.memories = preview.memories.flatMap(memory => {
-        const ids = [...new Set([...(memory.spriteIds ?? []), ...(memory.spriteId ? [memory.spriteId] : [])])];
+        const ids = [...new Set([...(memory.orbitIds ?? []), ...(memory.orbitId ? [memory.orbitId] : [])])];
         if (!ids.includes(String(args.id))) return [memory];
         const remaining = ids.filter(id => id !== args.id);
-        return remaining.length ? [{ ...memory, spriteIds: remaining, spriteId: undefined }] : [];
+        return remaining.length ? [{ ...memory, orbitIds: remaining, orbitId: undefined }] : [];
       });
       preview.orbits = preview.orbits.filter((orbit) => orbit.id !== args.id);
-      previewAttention = previewAttention.filter((item) => item.spriteId !== args.id);
+      previewAttention = previewAttention.filter((item) => item.orbitId !== args.id);
       if ([`chat/${String(args.id)}`, `orbit/${String(args.id)}`].includes(window.location.hash.slice(1))) window.location.hash = "";
       savePreview();
       emitPreviewAttention();
@@ -437,16 +437,16 @@ async function previewCommand(
       savePreview();
       return;
     case "open_main_thread": {
-      const sprite = preview.orbits.find(item => item.id === args.spriteId);
-      if (!sprite) throw new Error("This Sprite no longer exists.");
-      const main = ensurePreviewMainThread(preview.conversations, sprite);
+      const orbit = preview.orbits.find(item => item.id === args.orbitId);
+      if (!orbit) throw new Error("This Orbit no longer exists.");
+      const main = ensurePreviewMainThread(preview.conversations, orbit);
       savePreview();
       return main;
     }
     case "rename_thread": {
       const thread = preview.conversations.find(item => item.id === args.conversationId);
       if (!thread) throw new Error("This thread is no longer available.");
-      if (thread.mainThread) throw new Error("The main thread follows the Sprite’s name.");
+      if (thread.mainThread) throw new Error("The main thread follows the Orbit’s name.");
       thread.title = threadName(requiredString(args, "title"));
       savePreview();
       return thread;
@@ -455,19 +455,19 @@ async function previewCommand(
     case "update_team": {
       const conversation = command === "update_team" ? preview.conversations.find(item => item.id === args.conversationId && isTeamConversation(item)) : undefined;
       if (command === "update_team" && !conversation) throw new Error("This team is no longer available.");
-      const spriteIds = [...new Set(args.spriteIds as string[])];
-      const leadSpriteId = requiredString(args, "leadSpriteId");
-      if (spriteIds.length < 2 || !spriteIds.includes(leadSpriteId)) throw new Error("Choose at least two Sprites and pick one to lead the team.");
-      if (spriteIds.some(id => !preview.orbits.some(orbit => orbit.id === id && (orbit.enabled || conversation?.spriteIds.includes(id))))) {
-        throw new Error("Choose Sprites that are available for this team.");
+      const orbitIds = [...new Set(args.orbitIds as string[])];
+      const leadOrbitId = requiredString(args, "leadOrbitId");
+      if (orbitIds.length < 2 || !orbitIds.includes(leadOrbitId)) throw new Error("Choose at least two Orbits and pick one to lead the team.");
+      if (orbitIds.some(id => !preview.orbits.some(orbit => orbit.id === id && (orbit.enabled || conversation?.orbitIds.includes(id))))) {
+        throw new Error("Choose Orbits that are available for this team.");
       }
       const objective = typeof args.objective === "string" ? args.objective.trim() : undefined;
       if ((!conversation && !objective) || objective === "" || Array.from(objective ?? "").length > 2000) {
         throw new Error("Enter a team objective between 1 and 2,000 characters.");
       }
       const title = threadName(requiredString(args, "title"));
-      if (!conversation) return previewCommand("create_conversation", { spriteIds, leadSpriteId, title, objective, projectId: args.projectId });
-      Object.assign(conversation, { spriteIds, leadSpriteId, title, objective: objective ?? conversation.objective });
+      if (!conversation) return previewCommand("create_conversation", { orbitIds, leadOrbitId, title, objective, projectId: args.projectId });
+      Object.assign(conversation, { orbitIds, leadOrbitId, title, objective: objective ?? conversation.objective });
       savePreview();
       return conversation;
     }
@@ -494,9 +494,9 @@ async function previewCommand(
       return;
     }
     case "create_conversation": {
-      const ids = args.spriteIds as string[];
+      const ids = args.orbitIds as string[];
       if (ids.length === 1) {
-        if (!args.projectId) return previewCommand("open_main_thread", { spriteId: ids[0] });
+        if (!args.projectId) return previewCommand("open_main_thread", { orbitId: ids[0] });
         const existing = preview.conversations.find(item => isDirectThread(item, ids[0], args.projectId as string | undefined));
         if (existing) return existing;
       }
@@ -520,7 +520,7 @@ async function previewCommand(
       if (!Array.isArray(attachmentIds) || attachmentIds.some(id => typeof id !== "string")) throw new Error("Choose valid attachments before sending.");
       if (!content.trim() && !attachmentIds.length) throw new Error("Write a message or attach a file.");
       const active = preview.tasks.filter(task => task.conversationId === conversationId && activeTask(task));
-      const current = active.find(task => task.spriteId === conversation.leadSpriteId && task.status !== "queued");
+      const current = active.find(task => task.orbitId === conversation.leadOrbitId && task.status !== "queued");
       const recipient = preview.settings.busyMessageMode === "steer" ? current : undefined;
       const delivery = recipient ? "steered" : active.length ? "queued" : "started";
       const taskId = recipient?.id ?? crypto.randomUUID();
@@ -533,7 +533,7 @@ async function previewCommand(
         current.summary = "Reviewing new guidance";
       }
       if (delivery === "queued") preview.tasks.push({
-        id: taskId, conversationId, spriteId: conversation.leadSpriteId, status: "queued", summary: "Queued follow-up", createdAt: now(), userMessageId,
+        id: taskId, conversationId, orbitId: conversation.leadOrbitId, status: "queued", summary: "Queued follow-up", createdAt: now(), userMessageId,
       });
       preview.messages.push({
         id: userMessageId,
@@ -547,7 +547,7 @@ async function previewCommand(
       if (delivery === "started") preview.messages.push({
         id: crypto.randomUUID(),
         conversationId,
-        spriteId: conversation.leadSpriteId,
+        orbitId: conversation.leadOrbitId,
         role: "system",
         content:
           "UI preview — this message was saved locally. Open the native Solar app and connect a model to receive a real response.",
@@ -580,7 +580,7 @@ async function previewCommand(
       if (!folder.name.trim() || !folder.directory.trim()) throw new Error("Choose a folder and give it a name.");
       const mountPath = folder.mountPath.trim() || `shared/${folder.id}`;
       if (mountPath.startsWith("/") || mountPath.split(/[\\/]/).some(part => !part || part === "." || part === "..")) throw new Error("The workspace link must be a relative path without parent shortcuts.");
-      if (!folder.allSprites && !folder.spriteIds.length) throw new Error("Choose at least one Sprite, or share with all Sprites.");
+      if (!folder.allOrbits && !folder.orbitIds.length) throw new Error("Choose at least one Orbit, or share with all Orbits.");
       const saved = { ...folder, name: folder.name.trim(), directory: folder.directory.trim(), mountPath };
       preview.sharedFolders = replaceById(preview.sharedFolders ?? [], saved);
       savePreview();
@@ -603,19 +603,19 @@ async function previewCommand(
       savePreview();
       return saved;
     }
-    case "set_project_sprite_access": {
+    case "set_project_orbit_access": {
       const projectId = requiredString(args, "projectId");
-      const sprite = preview.orbits.find(item => item.id === args.spriteId);
-      if (!sprite || !preview.projects.some(item => item.id === projectId)) throw new Error("The project or Sprite is no longer available.");
+      const orbit = preview.orbits.find(item => item.id === args.orbitId);
+      if (!orbit || !preview.projects.some(item => item.id === projectId)) throw new Error("The project or Orbit is no longer available.");
       const allowed = args.allowed === true;
-      previewProjectAccess(sprite.id, projectId, allowed);
-      const ids = sprite.projectIds.filter(id => id !== projectId);
-      sprite.projectIds = allowed ? [...ids, projectId] : ids;
+      previewProjectAccess(orbit.id, projectId, allowed);
+      const ids = orbit.projectIds.filter(id => id !== projectId);
+      orbit.projectIds = allowed ? [...ids, projectId] : ids;
       savePreview();
-      return structuredClone(sprite);
+      return structuredClone(orbit);
     }
     case "save_routine":
-      if (!preview.routines.some(routine => routine.id === (args.routine as {id: string}).id)) throw new Error("Ask a Sprite to create a routine in chat first.");
+      if (!preview.routines.some(routine => routine.id === (args.routine as {id: string}).id)) throw new Error("Ask an Orbit to create a routine in chat first.");
       preview.routines = replaceById(
         preview.routines,
         args.routine as PreviewState["routines"][number],
@@ -627,11 +627,11 @@ async function previewCommand(
       savePreview();
       return;
     case "run_routine":
-      throw new Error("Run routines in the desktop app with a connected Sprite.");
+      throw new Error("Run routines in the desktop app with a connected Orbit.");
     case "get_memories":
       return preview.memories.filter((memory) =>
-        args.spriteId
-          ? memory.spriteId === args.spriteId || memory.spriteIds?.includes(String(args.spriteId))
+        args.orbitId
+          ? memory.orbitId === args.orbitId || memory.orbitIds?.includes(String(args.orbitId))
           : args.projectId
             ? memory.projectId === args.projectId || memory.projectIds?.includes(String(args.projectId))
             : true,
@@ -711,7 +711,7 @@ async function previewCommand(
       return;
     case "save_position":
       preview.orbits = preview.orbits.map((orbit) =>
-        orbit.id === args.spriteId
+        orbit.id === args.orbitId
           ? { ...orbit, x: Number(args.x), y: Number(args.y) }
           : orbit,
       );
@@ -731,7 +731,7 @@ async function previewCommand(
         orbit: Orbit;
       };
       if (!data.orbit?.name || !data.orbit?.role)
-        throw new Error("Choose an exported Solar Sprite profile.");
+        throw new Error("Choose an exported Solar Orbit profile.");
       const orbit = {
         ...data.orbit,
         id: crypto.randomUUID(),
@@ -755,12 +755,12 @@ async function previewCommand(
     case "set_active_chat":
       return;
     case "open_orbit_chat":
-      window.location.hash = `chat/${String(args.spriteId)}`;
+      window.location.hash = `chat/${String(args.orbitId)}`;
       return;
     case "open_orbit_settings":
-      sessionStorage.setItem("solar.preview.edit-orbit", String(args.spriteId));
+      sessionStorage.setItem("solar.preview.edit-orbit", String(args.orbitId));
       window.location.hash = "";
-      window.dispatchEvent(new CustomEvent("solar-preview-edit-orbit", { detail: { spriteId: args.spriteId } }));
+      window.dispatchEvent(new CustomEvent("solar-preview-edit-orbit", { detail: { orbitId: args.orbitId } }));
       return;
     case "open_launcher":
       window.location.hash = "";
@@ -780,7 +780,7 @@ async function previewCommand(
         task.summary = "Stopped";
         task.canResume = Boolean(task.userMessageId && !previewHasNewerWork(task));
         preview.messages.push({ id: crypto.randomUUID(), conversationId: task.conversationId,
-          spriteId: task.spriteId, taskId: task.id, role: "system", content: "Run stopped.", createdAt: now() });
+          orbitId: task.orbitId, taskId: task.id, role: "system", content: "Run stopped.", createdAt: now() });
         savePreview();
         if (withdrew) emitPreviewAttention();
       }
@@ -797,8 +797,8 @@ async function previewCommand(
       if (previous) return previous;
       const task = preview.tasks.find(item => item.id === taskId);
       if (!task || !previewCanResume(task)) throw new Error("This run cannot be resumed.");
-      const busy = preview.tasks.some(item => item.spriteId === task.spriteId && activeTask(item));
-      const next: Task = { id: crypto.randomUUID(), conversationId: task.conversationId, spriteId: task.spriteId,
+      const busy = preview.tasks.some(item => item.orbitId === task.orbitId && activeTask(item));
+      const next: Task = { id: crypto.randomUUID(), conversationId: task.conversationId, orbitId: task.orbitId,
         userMessageId: task.userMessageId, resumedFromTaskId: task.id, status: busy ? "queued" : "completed",
         summary: busy ? "Queued to resume" : "Resume preview saved", createdAt: now() };
       preview.tasks.push(next);
@@ -821,7 +821,7 @@ export async function api<T = void>(
     try {
       return await invoke<T>(command, args);
     } catch (error) {
-      if (command.startsWith("browser_") || command.endsWith("sprite_shell_access") || command === "local_terminal" || command === "relay_remote_terminal" ||
+      if (command.startsWith("browser_") || command.endsWith("orbit_shell_access") || command === "local_terminal" || command === "relay_remote_terminal" ||
         command.startsWith("tunnel_") || command.startsWith("android_vpn_") || command === "relay_tunnel_access" || command === "relay_set_tunnel_access" ||
         command === "relay_terminal_access" || command === "relay_set_terminal_access" ||
         command === "relay_remote_change_secret" || command === "relay_remote_secret_code" ||
@@ -830,7 +830,7 @@ export async function api<T = void>(
         command === "vault_secret_code" ||
         (command === "relay_remote_resources" && args.kind === "secrets")) throw error;
       const sensitive = command.endsWith("_vault_secret") || command === "list_vault_secrets"
-        || command.endsWith("_sprite_settings") || command.startsWith("kubernetes_");
+        || command.endsWith("_orbit_settings") || command.startsWith("kubernetes_");
       reportDiagnostic("command_failed", sensitive ? "Private operation failed" : error, { command });
       throw error;
     }

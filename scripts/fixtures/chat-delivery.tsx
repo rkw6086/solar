@@ -8,18 +8,18 @@ function expect(condition: unknown, message: string) { if (!condition) throw new
 const step = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 async function check() {
-  const conversation = (id: string, spriteIds: string[]) => ({ id, title: id, spriteIds, leadSpriteId: spriteIds[0], createdAt: "2026-01-01" });
+  const conversation = (id: string, orbitIds: string[]) => ({ id, title: id, orbitIds, leadOrbitId: orbitIds[0], createdAt: "2026-01-01" });
   const main = conversation("main", ["halo"]);
   const child = { ...conversation("child", ["halo"]), parentConversationId: main.id, delegationAncestry: ["halo"] };
   const group = conversation("team", ["halo", "gary"]);
   localStorage.setItem(previewKey, JSON.stringify({
     schemaVersion: previewSchemaVersion, settings: { maxConcurrent: 3 }, conversations: [main, child, group],
     orbits: [{ id: "halo", name: "Halo", color: "#e3b473" }, { id: "gary", name: "Gary", color: "#8dc2bd" }],
-    tasks: [{ id: "original", conversationId: "main", spriteId: "halo", status: "waiting", summary: "Waiting" },
-      { id: "child-task", conversationId: "child", spriteId: "halo", status: "running", summary: "Working" },
-      { id: "unrelated", conversationId: "gary-main", spriteId: "gary", status: "waiting", summary: "Waiting" }],
+    tasks: [{ id: "original", conversationId: "main", orbitId: "halo", status: "waiting", summary: "Waiting" },
+      { id: "child-task", conversationId: "child", orbitId: "halo", status: "running", summary: "Working" },
+      { id: "unrelated", conversationId: "gary-main", orbitId: "gary", status: "waiting", summary: "Waiting" }],
     approvals: ["original", "unrelated"].map((taskId, index) => ({ id: "approval-" + taskId, taskId,
-      spriteId: index ? "gary" : "halo", tool: "shell_run", arguments: { command: "pwd" } })),
+      orbitId: index ? "gary" : "halo", tool: "shell_run", arguments: { command: "pwd" } })),
   }));
   const { api } = await import("../../src/api");
   const { Chat } = await import("../../src/components/Chat");

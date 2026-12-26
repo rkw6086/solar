@@ -43,21 +43,21 @@ fn suggestions_require_older_semver_or_verified_ancestry() {
     assert!(official_image(&pinned));
     assert_eq!(comparison(&pinned, Some(&current), ""), (false, true));
     for image in [
-        "solar-sprite:latest",
-        "ghcr.io/rkw6086/solar-sprite-other:1",
-        "ghcr.io/rkw6086/solar-sprite@sha256:bad",
+        "solar-orbit:latest",
+        "ghcr.io/rkw6086/solar-orbit-other:1",
+        "ghcr.io/rkw6086/solar-orbit@sha256:bad",
     ] {
         assert!(!official_image(image));
     }
 }
 
 #[test]
-fn enforce_names_and_reject_non_sprite_or_malformed_enrollment_keys() {
+fn enforce_names_and_reject_non_orbit_or_malformed_enrollment_keys() {
     assert!(label("nova-2", 52));
     for name in [
         "--privileged",
         "/",
-        "x\nsprite",
+        "x\norbit",
         "one.two",
         "",
         "foo ",
@@ -66,13 +66,13 @@ fn enforce_names_and_reject_non_sprite_or_malformed_enrollment_keys() {
     ] {
         assert!(!label(name, 52));
     }
-    for role in [Role::Owner, Role::Client, Role::Sprite] {
+    for role in [Role::Owner, Role::Client, Role::Orbit] {
         let identity = Identity::generate(role);
         let bytes = serde_json::to_vec(identity.public()).unwrap();
-        assert_eq!(sprite_key(&bytes).is_ok(), role == Role::Sprite);
+        assert_eq!(orbit_key(&bytes).is_ok(), role == Role::Orbit);
         let mut forged = identity.public().clone();
         forged.id = "x".repeat(64);
-        assert!(sprite_key(&serde_json::to_vec(&forged).unwrap()).is_err());
+        assert!(orbit_key(&serde_json::to_vec(&forged).unwrap()).is_err());
     }
 }
 
@@ -99,7 +99,7 @@ fn deploy_an_unprivileged_private_workspace_without_relay_or_provider_secrets() 
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["name"] == "SOLAR_SPRITE_RELAY_URL" && e["value"] == relay.audience)
+            .any(|e| e["name"] == "SOLAR_ORBIT_RELAY_URL" && e["value"] == relay.audience)
     );
     for key in [
         "hostPath",
@@ -216,7 +216,7 @@ esac
             );
         let mut foreign = d.clone();
         foreign["spec"]["template"]["spec"]["containers"][1]["image"] =
-            json!("untrusted.example/solar-sprite:1.0.9");
+            json!("untrusted.example/solar-orbit:1.0.9");
         let mut relay = d.clone();
         relay["metadata"]["labels"]["app.kubernetes.io/component"] = json!("relay");
         fs::write(
@@ -274,7 +274,7 @@ esac
         .unwrap();
         let connections = RelayConnections::new(root.join("relay"));
         let owner = connections.fixture_connection(relay, trust.clone()).await;
-        let worker = Identity::generate(Role::Sprite);
+        let worker = Identity::generate(Role::Orbit);
         let key = worker.public().clone();
         let d = ready(&trust, "1.0.10");
         fs::write(root.join("after"), d.to_string()).unwrap();

@@ -4,14 +4,14 @@ import { orbitPosition, orbitTracks, ORBIT_PERIOD } from "./solarSystemMotion.ts
 
 const roster = (count) => Array.from({ length: count }, (_, index) => ({ id: `orbit-${String(index).padStart(3, '0')}` }));
 
-test("empty systems contain no invented Sprites", () => assert.deepEqual(orbitTracks([]), []));
+test("empty systems contain no invented Orbits", () => assert.deepEqual(orbitTracks([]), []));
 test("tracks are deterministic regardless of input order without changing the roster", () => {
   const orbits = roster(18).reverse();
   const original = [...orbits];
   assert.deepEqual(orbitTracks(orbits), orbitTracks([...orbits].reverse()));
   assert.deepEqual(orbits, original);
 });
-test("every Sprite owns a distinct concentric path", () => {
+test("every Orbit owns a distinct concentric path", () => {
   for (const count of [1, 3, 6, 18, 40, 64]) {
     const tracks = orbitTracks(roster(count));
     assert.equal(tracks.length, count);
@@ -21,7 +21,7 @@ test("every Sprite owns a distinct concentric path", () => {
     for (let index = 1; index < count; index++) assert.ok(tracks[index].x > tracks[index - 1].x);
   }
 });
-test("a complete 1:1 resonance returns all Sprites to their starting positions", () => {
+test("a complete 1:1 resonance returns all Orbits to their starting positions", () => {
   for (const track of orbitTracks(roster(40))) {
     assert.equal(track.period, ORBIT_PERIOD);
     const first = orbitPosition(track, 0, 700, 440);
@@ -53,7 +53,7 @@ test("hover-enlarged characters remain separated in compact and wide scenes", ()
         for (let index = 0; index < points.length; index++) {
           for (let other = 0; other < index; other++) {
             assert.ok(Math.hypot(points[index].x - points[other].x, points[index].y - points[other].y) >= minimum,
-              `collision for ${count} Sprites at ${elapsed}: ${index}, ${other}`);
+              `collision for ${count} Orbits at ${elapsed}: ${index}, ${other}`);
           }
         }
       }

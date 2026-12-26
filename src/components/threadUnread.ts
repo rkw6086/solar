@@ -61,16 +61,16 @@ function mark(key: string, at: number) {
   if (native) void api("mark_thread_read", { key, at }).catch(() => {});
 }
 
-export function useThreadRead({ hostId, spriteId, conversationId, messages, approvals, tasks, pane }: {
+export function useThreadRead({ hostId, orbitId, conversationId, messages, approvals, tasks, pane }: {
   hostId?: string;
-  spriteId: string;
+  orbitId: string;
   conversationId?: string;
   messages?: readonly Message[];
   approvals: readonly Approval[];
   tasks: readonly Task[];
   pane: RefObject<HTMLDivElement | null>;
 }) {
-  const key = conversationId ? threadKey(conversationId, spriteId, hostId) : "";
+  const key = conversationId ? threadKey(conversationId, orbitId, hostId) : "";
   const notice = useSyncExternalStore(subscribe, () => activity.notices.get(key));
   const replyAt = useMemo(() => conversationId ? lastReply(messages, conversationId) : 0, [conversationId, messages]);
   const noticeAt = notice && (notice.kind === "approval"

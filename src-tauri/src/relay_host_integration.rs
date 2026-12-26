@@ -14,7 +14,7 @@ use tokio::{
 
 const DOCUMENT_TEXT: &str = "Encrypted remote attachment fixture.";
 const FILE_TEXT: &str = "The paired user approved this write.";
-const MODEL_REPLY: &str = "The desktop Sprite completed this approved request.";
+const MODEL_REPLY: &str = "The desktop Orbit completed this approved request.";
 
 struct Fixture {
     host: RelayHost,
@@ -109,10 +109,10 @@ impl Fixture {
         Some(response)
     }
 
-    async fn status(&mut self, sprite_id: &str) -> Value {
+    async fn status(&mut self, orbit_id: &str) -> Value {
         let reply = self
             .round_trip(target(
-                sprite_id,
+                orbit_id,
                 Payload::Status {
                     conversation_id: None,
                     before: None,
@@ -127,9 +127,9 @@ impl Fixture {
     }
 }
 
-fn target(sprite_id: &str, payload: Payload) -> Payload {
-    Payload::ForSprite {
-        sprite_id: sprite_id.into(),
+fn target(orbit_id: &str, payload: Payload) -> Payload {
+    Payload::ForOrbit {
+        orbit_id: orbit_id.into(),
         payload: Box::new(payload),
     }
 }
@@ -210,7 +210,7 @@ async fn pair_fixture(root: &Path, engine: Arc<Engine>) -> Fixture {
 
 #[tokio::test]
 #[ignore = "requires a fresh loopback Relay with a trusted TLS certificate"]
-async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_relay() {
+async fn paired_client_discovers_and_controls_local_orbit_through_encrypted_relay() {
     // Includes the paired mailbox test with each vault type and stale-write checks.
     timeout(Duration::from_secs(110), async {
         let root = tempfile::tempdir().unwrap();
@@ -229,16 +229,16 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
                 api_key: None,
             })
             .unwrap();
-        let mut alpha = super::tests::sprite("alpha");
+        let mut alpha = super::tests::orbit("alpha");
         alpha.provider_id = "desktop-provider".into();
         alpha.model = "desktop-fixture".into();
         engine.save_orbit(alpha).unwrap();
-        engine.save_orbit(super::tests::sprite("beta")).unwrap();
+        engine.save_orbit(super::tests::orbit("beta")).unwrap();
         let mut fixture = pair_fixture(root.path(), engine.clone()).await;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         exercise_terminal(&mut fixture, &engine).await;
 
-        let Some(Payload::HostInventory { sprites, .. }) = fixture
+        let Some(Payload::HostInventory { orbits, .. }) = fixture
             .round_trip(Payload::Discover {
                 expires_at: chrono::Utc::now().timestamp() + 30,
             })
@@ -247,9 +247,9 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
             panic!("expected the authenticated desktop inventory");
         };
         assert_eq!(
-            sprites
+            orbits
                 .iter()
-                .map(|sprite| sprite.id.as_str())
+                .map(|orbit| orbit.id.as_str())
                 .collect::<Vec<_>>(),
             ["alpha", "beta"]
         );
@@ -273,14 +273,14 @@ async fn paired_client_discovers_and_controls_local_sprite_through_encrypted_rel
         let chat = Payload::Chat {
             text: "Please review the attachment and write the fixture.".into(),
             conversation_id: None,
-            recipient_sprite_id: None,
+            recipient_orbit_id: None,
             attachments: vec![],
             attachment_transfers: vec![upload],
         };
         let Some(Payload::ChatResult { error: Some(_), .. }) =
             fixture.round_trip(target("beta", chat.clone())).await
         else {
-            panic!("the uploaded file must not cross the intended Sprite");
+            panic!("the uploaded file must not cross the intended Orbit");
         };
         let Some(Payload::State { details, .. }) = fixture.round_trip(target("alpha", chat)).await
         else {

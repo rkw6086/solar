@@ -3,9 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { api, native } from "../api";
 import { errorText, type Approval, type Message, type Task, type ThreadTask } from "../types";
 
-export interface RemoteSprite {
+export interface RemoteOrbit {
   hostId: string;
-  spriteId: string;
+  orbitId: string;
   name: string;
   role: string;
   color: string;
@@ -18,13 +18,13 @@ export interface RemoteSprite {
   configurable?: boolean;
   version?: string;
   objective?: string;
-  spriteIds?: string[];
+  orbitIds?: string[];
   online: boolean;
 }
 
 export interface RemoteUpdate {
   hostId: string;
-  spriteId?: string;
+  orbitId?: string;
 }
 
 export const remoteUpdateEvent = "solar://relay-remote-updated";
@@ -42,12 +42,12 @@ export interface RemoteHistory {
   providerConnected?: boolean;
 }
 
-export function remoteSpriteKey(sprite: Pick<RemoteSprite, "hostId" | "spriteId">) {
-  return JSON.stringify([sprite.hostId, sprite.spriteId]);
+export function remoteOrbitKey(orbit: Pick<RemoteOrbit, "hostId" | "orbitId">) {
+  return JSON.stringify([orbit.hostId, orbit.orbitId]);
 }
 
-export function useRemoteSpriteDirectory(enabled = true) {
-  const [sprites, setSprites] = useState<RemoteSprite[]>([]);
+export function useRemoteOrbitDirectory(enabled = true) {
+  const [orbits, setOrbits] = useState<RemoteOrbit[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -69,11 +69,11 @@ export function useRemoteSpriteDirectory(enabled = true) {
       reading = true;
       setLoading(true);
       try {
-        const next = await api<RemoteSprite[]>("relay_remote_sprites");
-        if (!disposed) { setSprites(next); setError(""); }
+        const next = await api<RemoteOrbit[]>("relay_remote_orbits");
+        if (!disposed) { setOrbits(next); setError(""); }
       } catch (failure) {
         if (!disposed) {
-          setSprites(items => items.map(sprite => ({ ...sprite, online: false })));
+          setOrbits(items => items.map(orbit => ({ ...orbit, online: false })));
           setError(errorText(failure));
         }
       } finally {
@@ -101,9 +101,9 @@ export function useRemoteSpriteDirectory(enabled = true) {
       unsubscribe?.();
     };
   }, [enabled]);
-  return { sprites, loaded, loading, error, refresh };
+  return { orbits, loaded, loading, error, refresh };
 }
 
-export function useRemoteSprites() {
-  return useRemoteSpriteDirectory().sprites;
+export function useRemoteOrbits() {
+  return useRemoteOrbitDirectory().orbits;
 }

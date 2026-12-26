@@ -11,8 +11,8 @@ use crate::model::Orbit;
 use crate::{
     engine::Engine,
     model::{Project, ProjectDiff},
+    orbit_resources::page_items,
     project_location::{git_remote, verify_checkout},
-    sprite_resources::page_items,
     validation::validate_id,
 };
 use futures::{StreamExt, stream};
@@ -288,12 +288,12 @@ async fn owner_for_file<'a>(
     relative: &Path,
     change: &Change,
     observations: &'a Observations,
-    sprites: &BTreeSet<String>,
+    orbits: &BTreeSet<String>,
     remaining_bytes: &mut u64,
 ) -> Option<&'a str> {
     let path = root.join(relative);
     let item = observations.get(&path)?;
-    if !sprites.contains(&item.sprite_id) {
+    if !orbits.contains(&item.orbit_id) {
         return None;
     }
     let matches = match &item.fingerprint {
@@ -310,17 +310,17 @@ async fn owner_for_file<'a>(
         }
         FileFingerprint::Deleted(expected) => deletion_stamp(&path) == Some(*expected),
     };
-    matches.then_some(item.sprite_id.as_str())
+    matches.then_some(item.orbit_id.as_str())
 }
 
 pub(super) async fn materialize(
     root: &Path,
     tree: Worktree,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     select: impl Fn(&Path) -> bool,
 ) -> CheckoutDiff {
     let mut result = CheckoutDiff {
-        sprite_id,
+        orbit_id,
         files: Vec::new(),
         truncated: tree.partial,
     };
@@ -381,7 +381,7 @@ pub(crate) struct Overview {
 #[serde(rename_all = "camelCase")]
 struct OverviewRow {
     project_id: String,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     additions: u64,
     deletions: u64,
     file_count: usize,
@@ -391,7 +391,7 @@ struct OverviewRow {
 
 #[cfg(feature = "desktop")]
 pub(super) struct CachedOverview {
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     generation: u64,
     sampled_at: tokio::time::Instant,
     data: Overview,
@@ -399,7 +399,7 @@ pub(super) struct CachedOverview {
 
 struct CheckoutScope {
     project_id: String,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     root: PathBuf,
 }
 
@@ -407,7 +407,7 @@ struct CheckoutScope {
 fn sources(
     engine: &Engine,
     projects: &[Project],
-    sprites: &BTreeSet<String>,
+    orbits: &BTreeSet<String>,
     filter: Option<&str>,
     unattributed: bool,
     observations: &Observations,
@@ -419,14 +419,14 @@ fn sources(
             if unattributed {
                 continue;
             }
-            for sprite in sprites
+            for orbit in orbits
                 .iter()
-                .filter(|sprite| filter.is_none_or(|id| id == sprite.as_str()))
+                .filter(|orbit| filter.is_none_or(|id| id == orbit.as_str()))
             {
-                match engine.project_directory_for_sprite(project, sprite) {
+                match engine.project_directory_for_orbit(project, orbit) {
                     Ok(root) if root.is_dir() => scopes.push(CheckoutScope {
                         project_id: project.id.clone(),
-                        sprite_id: Some(sprite.clone()),
+                        orbit_id: Some(orbit.clone()),
                         root,
                     }),
                     Ok(_) => {}
@@ -434,9 +434,9 @@ fn sources(
                 }
             }
         } else {
-            if let Some(sprite) = filter
+            if let Some(orbit) = filter
                 && !observations.iter().any(|(path, entry)| {
-                    entry.sprite_id == sprite && path.starts_with(&project.directory)
+                    entry.orbit_id == orbit && path.starts_with(&project.directory)
                 })
             {
                 continue;
@@ -444,7 +444,7 @@ fn sources(
             match engine.approved_source(&project.directory) {
                 Ok(root) if root.is_dir() => scopes.push(CheckoutScope {
                     project_id: project.id.clone(),
-                    sprite_id: None,
+                    orbit_id: None,
                     root,
                 }),
                 _ => partial = true,
@@ -455,12 +455,12 @@ fn sources(
 }
 
 #[cfg(feature = "desktop")]
-fn sprite_ids(engine: &Engine) -> Result<BTreeSet<String>, String> {
+fn orbit_ids(engine: &Engine) -> Result<BTreeSet<String>, String> {
     Ok(engine
         .store
         .list::<Orbit>("orbits")?
         .into_iter()
-        .map(|sprite| sprite.id)
+        .map(|orbit| orbit.id)
         .collect())
 }
 
@@ -473,19 +473,19 @@ pub(super) async fn project_overview(
     let mut cache = state.cache.lock().await;
     let generation = state.generation.load(Ordering::Relaxed);
     if let Some(cached) = cache.as_ref()
-        && cached.sprite_id == filter
+        && cached.orbit_id == filter
         && cached.generation == generation
         && cached.sampled_at.elapsed() < CACHE_FRESHNESS
     {
         return Ok(cached.data.clone());
     }
     let projects = engine.store.list::<Project>("projects")?;
-    let sprites = sprite_ids(engine)?;
+    let orbits = orbit_ids(engine)?;
     let observed = ProjectDiffObservations::load(&engine.store)?;
     let (scopes, partial) = sources(
         engine,
         &projects,
-        &sprites,
+        &orbits,
         filter.as_deref(),
         false,
         &observed,
@@ -498,11 +498,11 @@ pub(super) async fn project_overview(
         .map(|scope| {
             let filter = filter.as_deref();
             let observed = &observed;
-            let sprites = &sprites;
+            let orbits = &orbits;
             async move {
                 match scan(&scope.root).await? {
-                    Some(tree) => Ok(count_rows(&scope, tree, filter, observed, sprites).await),
-                    None => Ok::<_, String>((Vec::new(), scope.sprite_id.is_some())),
+                    Some(tree) => Ok(count_rows(&scope, tree, filter, observed, orbits).await),
+                    None => Ok::<_, String>((Vec::new(), scope.orbit_id.is_some())),
                 }
             }
         })
@@ -524,10 +524,10 @@ pub(super) async fn project_overview(
         }
     }
     overview.rows.sort_unstable_by(|left, right| {
-        (&left.project_id, &left.sprite_id).cmp(&(&right.project_id, &right.sprite_id))
+        (&left.project_id, &left.orbit_id).cmp(&(&right.project_id, &right.orbit_id))
     });
     *cache = Some(CachedOverview {
-        sprite_id: filter.clone(),
+        orbit_id: filter.clone(),
         generation,
         sampled_at: tokio::time::Instant::now(),
         data: overview.clone(),
@@ -549,19 +549,19 @@ async fn count_rows(
     tree: Worktree,
     filter: Option<&str>,
     observed: &Observations,
-    sprites: &BTreeSet<String>,
+    orbits: &BTreeSet<String>,
 ) -> (Vec<OverviewRow>, bool) {
     let mut rows = BTreeMap::<Option<String>, Stats>::new();
     let mut remaining = tree.remaining_bytes;
     for (path, change) in tree.files {
-        let mut owner = scope.sprite_id.as_deref();
+        let mut owner = scope.orbit_id.as_deref();
         if owner.is_none() {
             owner = owner_for_file(
                 &scope.root,
                 &path,
                 &change,
                 observed,
-                sprites,
+                orbits,
                 &mut remaining,
             )
             .await;
@@ -594,9 +594,9 @@ async fn count_rows(
     let partial = tree.partial || rows.values().any(|stats| stats.partial);
     let rows = rows
         .into_iter()
-        .map(|(sprite_id, stats)| OverviewRow {
+        .map(|(orbit_id, stats)| OverviewRow {
             project_id: scope.project_id.clone(),
-            sprite_id,
+            orbit_id,
             additions: stats.additions,
             deletions: stats.deletions,
             file_count: stats.count,
@@ -620,18 +620,18 @@ fn same_project(left: &Project, right: &Project) -> bool {
 }
 
 impl Engine {
-    fn relay_project_grants(&self, sprite_id: &str) -> Result<RelayProjectGrants, String> {
+    fn relay_project_grants(&self, orbit_id: &str) -> Result<RelayProjectGrants, String> {
         let _write = self
             .orbit_write
             .lock()
             .map_err(|_| "Project access is unavailable")?;
         self.ensure_running()?;
-        let sprite = self.orbit(sprite_id)?;
-        if !sprite.enabled {
-            return Err("This Sprite is unavailable.".into());
+        let orbit = self.orbit(orbit_id)?;
+        if !orbit.enabled {
+            return Err("This Orbit is unavailable.".into());
         }
-        let denied = self.denied_project_roots(&[sprite_id.to_owned()])?;
-        let mut projects = self.projects_for_sprites(&[sprite])?;
+        let denied = self.denied_project_roots(&[orbit_id.to_owned()])?;
+        let mut projects = self.projects_for_orbits(&[orbit])?;
         projects.retain(|project| {
             project.git_url.is_some()
                 || !denied
@@ -643,32 +643,32 @@ impl Engine {
 
     pub async fn relay_projects_page(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         before: Option<&str>,
     ) -> Result<Value, String> {
-        let RelayProjectGrants { projects, denied } = self.relay_project_grants(sprite_id)?;
+        let RelayProjectGrants { projects, denied } = self.relay_project_grants(orbit_id)?;
         let (page, next_cursor) = page_items(projects.into_iter(), before, |project| &project.id)?;
         let observed = super::ProjectDiffObservations::load(&self.store)?;
-        let sprites = BTreeSet::from([sprite_id.to_owned()]);
+        let orbits = BTreeSet::from([orbit_id.to_owned()]);
         let mut summaries = BTreeMap::new();
         {
             let scans = stream::iter(page.clone())
                 .map(|project| {
-                    let (observed, sprites, denied) = (&observed, &sprites, &denied);
+                    let (observed, orbits, denied) = (&observed, &orbits, &denied);
                     async move {
                         if project.git_url.is_none()
                             && !observed.iter().any(|(path, item)| {
-                                item.sprite_id == sprite_id && path.starts_with(&project.directory)
+                                item.orbit_id == orbit_id && path.starts_with(&project.directory)
                             })
                         {
                             return None;
                         }
                         let (scope, tree) =
-                            relay_worktree(self, &project, sprite_id, observed, sprites, denied)
+                            relay_worktree(self, &project, orbit_id, observed, orbits, denied)
                                 .await
                                 .ok()??;
                         let (rows, _) =
-                            count_rows(&scope, tree, Some(sprite_id), observed, sprites).await;
+                            count_rows(&scope, tree, Some(orbit_id), observed, orbits).await;
                         rows.into_iter().next()
                     }
                 })
@@ -681,14 +681,14 @@ impl Engine {
                 }
             }
         }
-        let current = self.relay_project_grants(sprite_id)?;
+        let current = self.relay_project_grants(orbit_id)?;
         if denied != current.denied {
             summaries.clear();
         }
         let items: Vec<_> = page.iter().filter_map(|project| {
             let project = current.projects.iter().find(|candidate| same_project(project, candidate))?;
             let mut item = json!({
-                "id": project.id, "spriteId": sprite_id, "name": project.name,
+                "id": project.id, "orbitId": orbit_id, "name": project.name,
                 "source": if project.git_url.is_some() { "git" } else { "folder" },
             });
             if let Some(row) = summaries.remove(&project.id) {
@@ -699,33 +699,33 @@ impl Engine {
             }
             Some(item)
         }).collect();
-        Ok(json!({"kind": "spriteResources", "items": items, "nextCursor": next_cursor}))
+        Ok(json!({"kind": "orbitResources", "items": items, "nextCursor": next_cursor}))
     }
 
     pub async fn relay_project_diff(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         project_id: &str,
     ) -> Result<Value, String> {
         validate_id(project_id)?;
-        let RelayProjectGrants { projects, denied } = self.relay_project_grants(sprite_id)?;
+        let RelayProjectGrants { projects, denied } = self.relay_project_grants(orbit_id)?;
         let project = projects
             .into_iter()
             .find(|project| project.id == project_id)
-            .ok_or("This project is unavailable to the shared Sprite.")?;
+            .ok_or("This project is unavailable to the shared Orbit.")?;
         let observed = super::ProjectDiffObservations::load(&self.store)?;
-        let sprites = BTreeSet::from([sprite_id.to_owned()]);
+        let orbits = BTreeSet::from([orbit_id.to_owned()]);
         let mut diff = ProjectDiff {
             is_git: project.git_url.is_some(),
             checkouts: Vec::new(),
         };
         let operation = async {
             let Some((scope, tree)) =
-                relay_worktree(self, &project, sprite_id, &observed, &sprites, &denied).await?
+                relay_worktree(self, &project, orbit_id, &observed, &orbits, &denied).await?
             else {
                 return Ok::<_, String>(None);
             };
-            let mut checkout = materialize(&scope.root, tree, scope.sprite_id, |_| true).await;
+            let mut checkout = materialize(&scope.root, tree, scope.orbit_id, |_| true).await;
             let redactor = self.vault.redactor()?;
             for file in &mut checkout.files {
                 redactor.scrub(&mut file.path);
@@ -743,7 +743,7 @@ impl Engine {
             diff.is_git = true;
             diff.checkouts.push(checkout);
         }
-        let current = self.relay_project_grants(sprite_id)?;
+        let current = self.relay_project_grants(orbit_id)?;
         if current.denied != denied
             || !current
                 .projects
@@ -751,10 +751,10 @@ impl Engine {
                 .any(|candidate| same_project(candidate, &project))
         {
             return Err(
-                "Project access changed. Refresh the Sprite’s projects and try again.".into(),
+                "Project access changed. Refresh the Orbit’s projects and try again.".into(),
             );
         }
-        self.project_directory_for_sprite(&project, sprite_id)
+        self.project_directory_for_orbit(&project, orbit_id)
             .map_err(
                 |_| "The project folder changed on the host. Refresh the preview and try again.",
             )?;
@@ -765,16 +765,16 @@ impl Engine {
 async fn relay_worktree(
     engine: &Engine,
     project: &Project,
-    sprite_id: &str,
+    orbit_id: &str,
     observed: &Observations,
-    sprites: &BTreeSet<String>,
+    orbits: &BTreeSet<String>,
     denied: &[PathBuf],
 ) -> Result<Option<(CheckoutScope, Worktree)>, String> {
     let root = engine
-        .project_directory_for_sprite(project, sprite_id)
+        .project_directory_for_orbit(project, orbit_id)
         .map_err(|_| "The project folder is unavailable on the host.")?;
     if denied.iter().any(|path| root.starts_with(path)) {
-        return Err("This project is unavailable to the shared Sprite.".into());
+        return Err("This project is unavailable to the shared Orbit.".into());
     }
     if let Some(url) = project.git_url.as_deref() {
         if !root.is_dir() {
@@ -799,8 +799,8 @@ async fn relay_worktree(
         let mut selected = BTreeSet::new();
         let mut remaining = tree.remaining_bytes;
         for (path, change) in &tree.files {
-            if owner_for_file(&root, path, change, observed, sprites, &mut remaining).await
-                == Some(sprite_id)
+            if owner_for_file(&root, path, change, observed, orbits, &mut remaining).await
+                == Some(orbit_id)
             {
                 selected.insert(path.clone());
             }
@@ -811,7 +811,7 @@ async fn relay_worktree(
         CheckoutScope {
             root,
             project_id: project.id.clone(),
-            sprite_id: Some(sprite_id.to_owned()),
+            orbit_id: Some(orbit_id.to_owned()),
         },
         tree,
     )))
@@ -825,15 +825,15 @@ pub(super) async fn project_detail(
     unattributed: bool,
 ) -> Result<ProjectDiff, String> {
     if filter.is_some() && unattributed {
-        return Err("Choose a Sprite or unattributed changes".into());
+        return Err("Choose an Orbit or unattributed changes".into());
     }
     let project = engine.project(project_id)?;
-    let sprites = sprite_ids(engine)?;
+    let orbits = orbit_ids(engine)?;
     let observed = ProjectDiffObservations::load(&engine.store)?;
     let (scopes, partial) = sources(
         engine,
         std::slice::from_ref(&project),
-        &sprites,
+        &orbits,
         None,
         unattributed,
         &observed,
@@ -846,7 +846,7 @@ pub(super) async fn project_detail(
     let mut checkouts = Vec::new();
     for scope in scopes.into_iter().filter(|scope| {
         scope
-            .sprite_id
+            .orbit_id
             .as_deref()
             .is_none_or(|id| filter.is_none_or(|filter| filter == id))
     }) {
@@ -854,7 +854,7 @@ pub(super) async fn project_detail(
             let Some(tree) = scan(&scope.root).await? else {
                 return Ok::<_, String>(None);
             };
-            let selected = if scope.sprite_id.is_none() && (filter.is_some() || unattributed) {
+            let selected = if scope.orbit_id.is_none() && (filter.is_some() || unattributed) {
                 let mut remaining = tree.remaining_bytes;
                 let mut selected = BTreeSet::new();
                 for (path, change) in &tree.files {
@@ -863,7 +863,7 @@ pub(super) async fn project_detail(
                         path,
                         change,
                         &observed,
-                        &sprites,
+                        &orbits,
                         &mut remaining,
                     )
                     .await
@@ -876,8 +876,8 @@ pub(super) async fn project_detail(
             } else {
                 None
             };
-            let sprite_id = scope.sprite_id.or_else(|| filter.map(str::to_owned));
-            let mut checkout = materialize(&scope.root, tree, sprite_id, |path| {
+            let orbit_id = scope.orbit_id.or_else(|| filter.map(str::to_owned));
+            let mut checkout = materialize(&scope.root, tree, orbit_id, |path| {
                 selected.as_ref().is_none_or(|items| items.contains(path))
             })
             .await;
@@ -963,7 +963,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let project = root.join("repo");
-        let workspace = root.join("sprite/workspace");
+        let workspace = root.join("orbit/workspace");
         tokio::fs::create_dir_all(&project).await.unwrap();
         tokio::fs::create_dir_all(&workspace).await.unwrap();
         run_git(&project, &["init", "-q"]).await;
@@ -987,12 +987,12 @@ mod tests {
             ],
         )
         .await;
-        tokio::fs::write(project.join("manual"), "outside the Sprite tool\n")
+        tokio::fs::write(project.join("manual"), "outside the Orbit tool\n")
             .await
             .unwrap();
         let before =
             GitSnapshot::capture_scoped(&workspace, std::slice::from_ref(&project), &[]).await;
-        tokio::fs::write(project.join("written"), "sprite\n")
+        tokio::fs::write(project.join("written"), "orbit\n")
             .await
             .unwrap();
         tokio::fs::remove_file(project.join("deleted"))
@@ -1003,15 +1003,15 @@ mod tests {
         let db = root.join("observations.sqlite");
         let store = Store::open(&db).unwrap();
         ProjectDiffObservations::default()
-            .record("sprite", changes, &store)
+            .record("orbit", changes, &store)
             .unwrap();
         drop(store);
         let observed = ProjectDiffObservations::load(&Store::open(&db).unwrap()).unwrap();
-        let sprites = BTreeSet::from(["sprite".to_owned()]);
+        let orbits = BTreeSet::from(["orbit".to_owned()]);
         let tree = scan(&project).await.unwrap().unwrap();
         for (path, expected) in [
-            ("written", Some("sprite")),
-            ("deleted", Some("sprite")),
+            ("written", Some("orbit")),
+            ("deleted", Some("orbit")),
             ("manual", None),
         ] {
             let relative = Path::new(path);
@@ -1022,7 +1022,7 @@ mod tests {
                     relative,
                     &tree.files[relative],
                     &observed,
-                    &sprites,
+                    &orbits,
                     &mut remaining
                 )
                 .await,
@@ -1042,7 +1042,7 @@ mod tests {
                 relative,
                 &tree.files[relative],
                 &observed,
-                &sprites,
+                &orbits,
                 &mut remaining
             )
             .await,
@@ -1075,11 +1075,11 @@ mod tests {
         assert!(!details.files[0].patch.contains("outside"));
     }
 
-    fn add_review_sprites(engine: &Engine) {
+    fn add_review_orbits(engine: &Engine) {
         crate::test_support::add_assistant(engine);
         let mut other = engine.orbit("assistant").unwrap();
         other.id = "other".into();
-        other.name = "Other Sprite".into();
+        other.name = "Other Orbit".into();
         engine.save_orbit(other).unwrap();
     }
 
@@ -1093,7 +1093,7 @@ mod tests {
         tokio::fs::create_dir_all(&restricted).await.unwrap();
         tokio::fs::create_dir(&unrelated).await.unwrap();
         let engine = Engine::open_headless(root.join("solar")).unwrap();
-        add_review_sprites(&engine);
+        add_review_orbits(&engine);
         // These are distinct approved folders before their parent becomes a Git repo.
         for (id, path) in [
             ("whole", &repo),
@@ -1111,14 +1111,14 @@ mod tests {
                 })
                 .unwrap();
         }
-        for (project, sprite) in [
+        for (project, orbit) in [
             ("whole", "assistant"),
             ("nested", "assistant"),
             ("whole", "other"),
             ("unrelated", "other"),
         ] {
             engine
-                .set_project_sprite_access(project, sprite, true)
+                .set_project_orbit_access(project, orbit, true)
                 .unwrap();
         }
 
@@ -1147,7 +1147,7 @@ mod tests {
             ],
         )
         .await;
-        for (sprite, files) in [
+        for (orbit, files) in [
             (
                 "assistant",
                 &[
@@ -1155,10 +1155,10 @@ mod tests {
                     ("restricted/nested.txt", "restricted edit\n"),
                 ][..],
             ),
-            ("other", &[("other.txt", "other Sprite edit\n")][..]),
+            ("other", &[("other.txt", "other Orbit edit\n")][..]),
         ] {
             let snapshot = GitSnapshot::capture_scoped(
-                &engine.workspace(sprite).unwrap(),
+                &engine.workspace(orbit).unwrap(),
                 std::slice::from_ref(&repo),
                 &[],
             )
@@ -1170,21 +1170,21 @@ mod tests {
             assert_eq!(observed.len(), files.len());
             engine
                 .project_diff_observations
-                .record(sprite, observed, &engine.store)
+                .record(orbit, observed, &engine.store)
                 .unwrap();
         }
         tokio::fs::write(repo.join("manual.txt"), "unattributed edit\n")
             .await
             .unwrap();
         engine
-            .set_project_sprite_access("nested", "assistant", false)
+            .set_project_orbit_access("nested", "assistant", false)
             .unwrap();
 
         let catalog = engine.relay_projects_page("assistant", None).await.unwrap();
         let projects = catalog["items"].as_array().unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0]["id"], "whole");
-        assert_eq!(projects[0]["spriteId"], "assistant");
+        assert_eq!(projects[0]["orbitId"], "assistant");
         assert_eq!(projects[0]["source"], "folder");
         assert_eq!(projects[0]["diff"]["fileCount"], 1);
         assert!(projects[0].get("directory").is_none());
@@ -1197,12 +1197,12 @@ mod tests {
                 .any(|item| item["id"] == "unrelated" && item.get("diff").is_none())
         );
 
-        for (sprite, path, addition) in [
+        for (orbit, path, addition) in [
             ("assistant", "owned.txt", "+assistant edit"),
-            ("other", "other.txt", "+other Sprite edit"),
+            ("other", "other.txt", "+other Orbit edit"),
         ] {
-            let preview = engine.relay_project_diff(sprite, "whole").await.unwrap();
-            assert_eq!(preview["diff"]["checkouts"][0]["spriteId"], sprite);
+            let preview = engine.relay_project_diff(orbit, "whole").await.unwrap();
+            assert_eq!(preview["diff"]["checkouts"][0]["orbitId"], orbit);
             let files = preview["diff"]["checkouts"][0]["files"].as_array().unwrap();
             assert_eq!(files.len(), 1);
             assert_eq!(files[0]["path"], path);
@@ -1217,7 +1217,7 @@ mod tests {
             );
         }
         engine
-            .set_project_sprite_access("whole", "assistant", false)
+            .set_project_orbit_access("whole", "assistant", false)
             .unwrap();
         assert_eq!(
             engine.relay_projects_page("assistant", None).await.unwrap()["items"],
@@ -1235,7 +1235,7 @@ mod tests {
     async fn relay_git_project_reviews_only_the_selected_verified_checkout() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open_headless(directory.path().join("solar")).unwrap();
-        add_review_sprites(&engine);
+        add_review_orbits(&engine);
         let origin = "https://example.invalid/solar/fictional.git";
         let project = engine
             .save_project(Project {
@@ -1247,47 +1247,42 @@ mod tests {
                 git_identity: None,
             })
             .unwrap();
-        for sprite in ["assistant", "other"] {
+        for orbit in ["assistant", "other"] {
             engine
-                .set_project_sprite_access(&project.id, sprite, true)
+                .set_project_orbit_access(&project.id, orbit, true)
                 .unwrap();
-            let checkout = engine
-                .project_directory_for_sprite(&project, sprite)
-                .unwrap();
+            let checkout = engine.project_directory_for_orbit(&project, orbit).unwrap();
             tokio::fs::create_dir_all(&checkout).await.unwrap();
             run_git(&checkout, &["init", "-q"]).await;
             run_git(&checkout, &["remote", "add", "origin", origin]).await;
-            let filename = format!("{sprite}.txt");
-            tokio::fs::write(checkout.join(&filename), format!("{sprite} edits\n"))
+            let filename = format!("{orbit}.txt");
+            tokio::fs::write(checkout.join(&filename), format!("{orbit} edits\n"))
                 .await
                 .unwrap();
         }
 
-        for sprite in ["assistant", "other"] {
-            let catalog = engine.relay_projects_page(sprite, None).await.unwrap();
+        for orbit in ["assistant", "other"] {
+            let catalog = engine.relay_projects_page(orbit, None).await.unwrap();
             let item = &catalog["items"][0];
             assert_eq!(item["source"], "git");
             assert_eq!(item["diff"]["fileCount"], 1);
             assert!(item.get("gitUrl").is_none());
             assert!(item.get("directory").is_none());
-            let result = engine
-                .relay_project_diff(sprite, &project.id)
-                .await
-                .unwrap();
+            let result = engine.relay_project_diff(orbit, &project.id).await.unwrap();
             let checkout = &result["diff"]["checkouts"][0];
-            assert_eq!(checkout["spriteId"], sprite);
+            assert_eq!(checkout["orbitId"], orbit);
             let files = checkout["files"].as_array().unwrap();
             assert_eq!(files.len(), 1);
-            assert_eq!(files[0]["path"], format!("{sprite}.txt"));
+            assert_eq!(files[0]["path"], format!("{orbit}.txt"));
             assert!(
                 files[0]["patch"]
                     .as_str()
                     .unwrap()
-                    .contains(&format!("+{sprite} edits"))
+                    .contains(&format!("+{orbit} edits"))
             );
         }
         let checkout = engine
-            .project_directory_for_sprite(&project, "assistant")
+            .project_directory_for_orbit(&project, "assistant")
             .unwrap();
         run_git(
             &checkout,

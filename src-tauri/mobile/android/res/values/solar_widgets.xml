@@ -1,11 +1,11 @@
 <resources>
     <string name="solar_widget_sun">Sun</string>
-    <string name="solar_widget_sprite">Sprite</string>
+    <string name="solar_widget_orbit">Orbit</string>
     <string name="solar_widget_sun_description">A smiling Sun with occasional visitors. Tap to open your inbox.</string>
-    <string name="solar_widget_sprite_description">Choose a Sprite to see its expressions and jump into chat.</string>
-    <string name="solar_widget_configure">Choose a Sprite</string>
-    <string name="solar_widget_change">Tap a Sprite to put it on your home screen.</string>
-    <string name="solar_widget_empty">Open Solar and connect to a Relay with shared Sprites, then add a Sprite widget here.</string>
+    <string name="solar_widget_orbit_description">Choose an Orbit to see its expressions and jump into chat.</string>
+    <string name="solar_widget_configure">Choose an Orbit</string>
+    <string name="solar_widget_change">Tap an Orbit to put it on your home screen.</string>
+    <string name="solar_widget_empty">Open Solar and connect to a Relay with shared Orbits, then add an Orbit widget here.</string>
     <string name="solar_widget_open">Open Solar</string>
     <string name="solar_widget_waiting">%1$s needs your attention</string>
     <string name="solar_widget_working">%1$s is working</string>

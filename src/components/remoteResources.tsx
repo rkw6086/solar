@@ -4,14 +4,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, native } from "../api";
 import { errorText, type Memory, type RemoteProject, type RemoteSecretReference, type Routine, type Skill } from "../types";
-import { memorySpriteIds } from "./memoryScope";
-import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
-import "./remoteSprites.css";
+import { memoryOrbitIds } from "./memoryScope";
+import { remoteOrbitKey, type RemoteOrbit } from "./remoteOrbits";
+import "./remoteOrbits.css";
 import "./remoteResources.css";
 
 interface ResourceKinds { memories: Memory; skills: Skill; routines: Routine; secrets: RemoteSecretReference; projects: RemoteProject }
 type ResourceKind = keyof ResourceKinds;
-type ResourceTarget = Pick<RemoteSprite, "hostId" | "spriteId">;
+type ResourceTarget = Pick<RemoteOrbit, "hostId" | "orbitId">;
 interface ResourcePage<T> { items: T[]; nextCursor?: string; canManageSecrets?: boolean }
 interface ResourcePages<T> {
   kind: ResourceKind;
@@ -21,19 +21,19 @@ interface ResourcePages<T> {
   loading: boolean;
 }
 
-function resourceSpriteIds(kind: ResourceKind, item: ResourceKinds[ResourceKind]) {
-  if (kind === "routines" && "trigger" in item) return [item.spriteId];
-  if (kind === "skills" && "instructions" in item && item.scope === "sprite") return item.spriteIds;
-  if (kind === "memories" && "content" in item) return memorySpriteIds(item);
-  if (kind === "secrets" && "kind" in item && "spriteId" in item) return [item.spriteId];
-  if (kind === "projects" && "source" in item && "spriteId" in item) return [item.spriteId];
+function resourceOrbitIds(kind: ResourceKind, item: ResourceKinds[ResourceKind]) {
+  if (kind === "routines" && "trigger" in item) return [item.orbitId];
+  if (kind === "skills" && "instructions" in item && item.scope === "orbit") return item.orbitIds;
+  if (kind === "memories" && "content" in item) return memoryOrbitIds(item);
+  if (kind === "secrets" && "kind" in item && "orbitId" in item) return [item.orbitId];
+  if (kind === "projects" && "source" in item && "orbitId" in item) return [item.orbitId];
   return [];
 }
 
-export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: readonly RemoteSprite[], targetSprite?: RemoteSprite) {
-  const available = new Map(sprites.filter(sprite => sprite.online && sprite.kind !== "team")
-    .map(sprite => [remoteSpriteKey(sprite), sprite]));
-  const selectedKey = targetSprite && remoteSpriteKey(targetSprite);
+export function useRemoteResources<K extends ResourceKind>(kind: K, orbits: readonly RemoteOrbit[], targetOrbit?: RemoteOrbit) {
+  const available = new Map(orbits.filter(orbit => orbit.online && orbit.kind !== "team")
+    .map(orbit => [remoteOrbitKey(orbit), orbit]));
+  const selectedKey = targetOrbit && remoteOrbitKey(targetOrbit);
   const targets = [...available.keys()].filter(key => !selectedKey || key === selectedKey).sort();
   const targetKey = JSON.stringify(targets);
   const active = native && targets.length > 0;
@@ -43,8 +43,8 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
   useEffect(() => {
     if (!native) return;
     const targets = (JSON.parse(targetKey) as string[]).map(key => {
-      const [hostId, spriteId] = JSON.parse(key) as [string, string];
-      return { key, route: { hostId, spriteId } satisfies ResourceTarget };
+      const [hostId, orbitId] = JSON.parse(key) as [string, string];
+      return { key, route: { hostId, orbitId } satisfies ResourceTarget };
     });
     if (!targets.length) {
       setState(undefined);
@@ -80,7 +80,7 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
             errors.delete(key);
           } catch (failure) {
             pages.delete(key);
-            errors.set(key, kind === "secrets" ? "Check the Sprite’s connection and refresh." : errorText(failure));
+            errors.set(key, kind === "secrets" ? "Check the Orbit’s connection and refresh." : errorText(failure));
           }
         }));
         publish();
@@ -100,23 +100,23 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
   // Invalidate old content synchronously when a host or participant stops
   // being available. A request started before that change cannot restore it.
   const current = state?.kind === kind && state.targetKey === targetKey ? state : undefined;
-  const items = new Map<string, { key: string; item: ResourceKinds[K]; sprites: RemoteSprite[] }>();
+  const items = new Map<string, { key: string; item: ResourceKinds[K]; orbits: RemoteOrbit[] }>();
   for (const [target, result] of current?.pages ?? []) {
-    const sprite = available.get(target);
-    if (!sprite) continue;
+    const orbit = available.get(target);
+    if (!orbit) continue;
     for (const item of result.items) {
-      const ids = resourceSpriteIds(kind, item);
-      if (!ids.includes(sprite.spriteId)) continue;
-      const keys = ids.map(spriteId => remoteSpriteKey({ hostId: sprite.hostId, spriteId }));
+      const ids = resourceOrbitIds(kind, item);
+      if (!ids.includes(orbit.orbitId)) continue;
+      const keys = ids.map(orbitId => remoteOrbitKey({ hostId: orbit.hostId, orbitId }));
       if (keys.some(key => !available.has(key) || current?.errors.has(key))) continue;
-      const key = JSON.stringify(kind === "secrets" || kind === "projects" ? [sprite.hostId, sprite.spriteId, item.id] : [sprite.hostId, item.id]);
-      items.set(key, { key, item, sprites: keys.map(key => available.get(key)!) });
+      const key = JSON.stringify(kind === "secrets" || kind === "projects" ? [orbit.hostId, orbit.orbitId, item.id] : [orbit.hostId, item.id]);
+      items.set(key, { key, item, orbits: keys.map(key => available.get(key)!) });
     }
   }
 
   return {
     items: [...items.values()],
-    secretAccess: (sprite: RemoteSprite) => current?.pages.get(remoteSpriteKey(sprite))?.canManageSecrets,
+    secretAccess: (orbit: RemoteOrbit) => current?.pages.get(remoteOrbitKey(orbit))?.canManageSecrets,
     active,
     loading: active && (!current || current.loading),
     error: current ? [...current.errors.values()][0] : undefined,
@@ -126,14 +126,14 @@ export function useRemoteResources<K extends ResourceKind>(kind: K, sprites: rea
   };
 }
 
-export function remoteResourceSource(sprite: RemoteSprite) {
-  return sprite.relayName || sprite.relayId || sprite.hostName || "Paired Relay";
+export function remoteResourceSource(orbit: RemoteOrbit) {
+  return orbit.relayName || orbit.relayId || orbit.hostName || "Paired Relay";
 }
 
-export function RemoteResourceSource({ sprites }: { sprites: RemoteSprite[] }) {
+export function RemoteResourceSource({ orbits }: { orbits: RemoteOrbit[] }) {
   return <span className="remote-resource-source">
-    <span className="remote-sprite-badge">Remote</span>
-    <span>{sprites.map(sprite => sprite.name).join(", ")} · {remoteResourceSource(sprites[0])}</span>
+    <span className="remote-orbit-badge">Remote</span>
+    <span>{orbits.map(orbit => orbit.name).join(", ")} · {remoteResourceSource(orbits[0])}</span>
   </span>;
 }
 

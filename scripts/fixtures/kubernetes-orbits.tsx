@@ -31,9 +31,9 @@ function fill(name: string, value: string) {
 
 async function test() {
   const context = "work";
-  const image = "ghcr.io/rkw6086/solar-sprite:sha-" + "a".repeat(40);
+  const image = "ghcr.io/rkw6086/solar-orbit:sha-" + "a".repeat(40);
   const old = { context, namespace: "lab", name: "mars", uid: "original",
-    image: "ghcr.io/rkw6086/solar-sprite:sha-" + "b".repeat(40),
+    image: "ghcr.io/rkw6086/solar-orbit:sha-" + "b".repeat(40),
     helmManaged: true, upgradeAvailable: true, versionDiffers: true, needsPairing: false, ready: true };
   const other = { ...old, uid: "unknown", name: "untracked", upgradeAvailable: false };
   const owner = { id: "https://relay.example", url: "https://relay.example", name: "Research", role: "owner", paired: true };
@@ -44,26 +44,26 @@ async function test() {
     async invoke(command: string, args: any) {
       switch (command) {
         case "kubernetes_contexts": return { contexts, current: "elsewhere", image };
-        case "kubernetes_sprites": scans.push(args); return [active, other];
-        case "kubernetes_upgrade_sprite":
+        case "kubernetes_orbits": scans.push(args); return [active, other];
+        case "kubernetes_upgrade_orbit":
           mutations.push(args); return active = { ...old, image, upgradeAvailable: false, versionDiffers: false };
-        case "kubernetes_deploy_sprite":
+        case "kubernetes_deploy_orbit":
           mutations.push(args); return { ...active, uid: "created", namespace: args.namespace, name: args.name };
         case "relay_connections": return [owner, { ...owner, id: "client", role: "client", name: "Guest" }];
         default: return null;
       }
     },
   }});
-  const { KubernetesSprites, useSpriteUpgrades } = await import("../../src/components/KubernetesSprites");
+  const { KubernetesOrbits, useOrbitUpgrades } = await import("../../src/components/KubernetesOrbits");
   function Surface({ startup }: { startup: boolean }) {
     const [watched, setWatched] = useState(startup ? [{ context, namespace: old.namespace }] : []);
-    const upgrades = useSpriteUpgrades({ onboardingComplete: true, spriteClusters: watched });
+    const upgrades = useOrbitUpgrades({ onboardingComplete: true, orbitClusters: watched });
     const first = upgrades.offers[0];
     return <>
       {first && <button onClick={() => upgrades.setReview({ context: first.context, namespace: first.namespace })}>
         Review {upgrades.offers.length}
       </button>}
-      <KubernetesSprites upgrades={upgrades} watched={watched} onSave={async value => setWatched(value)} />
+      <KubernetesOrbits upgrades={upgrades} watched={watched} onSave={async value => setWatched(value)} />
     </>;
   }
   const root = createRoot(document.getElementById("root")!);
@@ -72,7 +72,7 @@ async function test() {
   assert(!document.querySelector(".kube-panel"), "Advertised Kubernetes without a context");
   contexts = ["elsewhere", context];
   flushSync(() => root.render(<Surface key="first" startup={false} />));
-  await wait(() => named("Find Sprites"), "No Kubernetes panel with configured contexts");
+  await wait(() => named("Find Orbits"), "No Kubernetes panel with configured contexts");
   assert(!scans.length && !mutations.length, "Probed an unselected cluster");
   flushSync(() => root.render(<Surface key="updated" startup />));
   await click("Review 1");
@@ -87,19 +87,19 @@ async function test() {
   await click("Cancel");
   assert(!mutations.length, "Cancel changed a workload");
   await click("Upgrade");
-  await click("Upgrade Sprite");
+  await click("Upgrade Orbit");
   await wait(() => document.querySelector(".kube-success"), "Upgrade did not display status");
   assert(mutations[0]?.uid === old.uid && mutations[0].image === old.image && mutations[0].context === context,
     "Upgrade failed to bind the observed workload and image");
-  await click("New Sprite");
+  await click("New Orbit");
   const dialog = document.querySelector('[role="dialog"]')!;
   assert(dialog.textContent.includes("Research") && !dialog.textContent.includes("Guest") && dialog.textContent.includes("10 GiB"),
-    "New Sprite offered enrollment from a non-owner or omitted storage requirements");
-  fill("Deployment name", "review-sprite");
+    "New Orbit offered enrollment from a non-owner or omitted storage requirements");
+  fill("Deployment name", "review-orbit");
   fill("Existing namespace", "new-space");
-  await click("Deploy Sprite");
+  await click("Deploy Orbit");
   await wait(() => document.querySelector(".kube-success"), "Deployment failed");
-  assert(mutations.length === 2 && mutations[1].name === "review-sprite" && mutations[1].namespace === "new-space"
+  assert(mutations.length === 2 && mutations[1].name === "review-orbit" && mutations[1].namespace === "new-space"
     && mutations[1].context === context && mutations[1].relayId === owner.id && mutations[1].uid === null,
     "Selected Relay, context or deployment changed");
   await click("Stop checking work · new-space at startup");

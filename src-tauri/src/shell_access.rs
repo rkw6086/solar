@@ -1,5 +1,5 @@
-//! Host-only per-Sprite policy. Keep grants out of editable prompts,
-//! exported Sprite configurations, and remote settings operations.
+//! Host-only per-Orbit policy. Keep grants out of editable prompts,
+//! exported Orbit configurations, and remote settings operations.
 use crate::{
     engine::{Engine, SHELL_ACCESS_KIND},
     relay_terminal::require_desktop,
@@ -25,39 +25,39 @@ pub(crate) struct Access {
 }
 
 impl Engine {
-    fn read_shell_access(&self, sprite: &str) -> Result<Access, String> {
+    fn read_shell_access(&self, orbit: &str) -> Result<Access, String> {
         Ok(self
             .store
-            .get(SHELL_ACCESS_KIND, sprite)?
+            .get(SHELL_ACCESS_KIND, orbit)?
             .unwrap_or_default())
     }
 
     fn save_shell_access(
         &self,
-        sprite: &str,
+        orbit: &str,
         access: Access,
         confirmed: bool,
     ) -> Result<Access, String> {
         let _write = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         self.ensure_running()?;
-        self.orbit(sprite)?;
+        self.orbit(orbit)?;
         if self.headless || !crate::relay_terminal::SUPPORTED {
             return Err("Change shell access on a Mac or Linux desktop.".into());
         }
-        let previous = self.read_shell_access(sprite)?;
+        let previous = self.read_shell_access(orbit)?;
         if !confirmed
             && ((access.terminal == Mode::Account && previous.terminal != Mode::Account)
                 || (access.commands == Mode::Account && previous.commands != Mode::Account))
         {
             return Err("Confirm normal account access on this computer first.".into());
         }
-        self.store.put(SHELL_ACCESS_KIND, sprite, &access)?;
+        self.store.put(SHELL_ACCESS_KIND, orbit, &access)?;
         // An already running PTY cannot adopt a more restrictive policy.
         if previous.terminal != access.terminal {
-            self.terminals.close_sprite(sprite);
+            self.terminals.close_orbit(orbit);
         }
         Ok(access)
     }
@@ -78,16 +78,12 @@ impl Engine {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn terminal_roots(
-        &self,
-        sprite: &str,
-        remote: bool,
-    ) -> Result<Vec<PathBuf>, String> {
-        let mode = self.read_shell_access(sprite)?.terminal;
+    pub(crate) fn terminal_roots(&self, orbit: &str, remote: bool) -> Result<Vec<PathBuf>, String> {
+        let mode = self.read_shell_access(orbit)?.terminal;
         if mode == Mode::Account {
             return Ok(Vec::new());
         }
-        let mut denied = self.protected_roots_for(&[sprite.to_owned()])?;
+        let mut denied = self.protected_roots_for(&[orbit.to_owned()])?;
         if remote || mode == Mode::Sandbox {
             self.guard_solar_files(&mut denied);
         }
@@ -104,11 +100,11 @@ impl Engine {
             return Ok(denied);
         }
         // A delegated command cannot inherit broader permissions from a child
-        // or use a parent's exception for a different Sprite. Bound vault
+        // or use a parent's exception for a different Orbit. Bound vault
         // commands always use their dedicated protected path.
         let mut account = !bound_secrets;
-        for sprite in ancestry {
-            match self.read_shell_access(sprite)?.commands {
+        for orbit in ancestry {
+            match self.read_shell_access(orbit)?.commands {
                 Mode::Sandbox => {
                     self.guard_solar_files(&mut denied);
                     return Ok(denied);
@@ -125,26 +121,26 @@ impl Engine {
 }
 
 #[tauri::command]
-pub(crate) fn sprite_shell_access(
+pub(crate) fn orbit_shell_access(
     window: WebviewWindow,
     engine: State<'_, Arc<Engine>>,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<Access, String> {
     require_desktop(&window, &engine)?;
-    engine.orbit(&sprite_id)?;
-    engine.read_shell_access(&sprite_id)
+    engine.orbit(&orbit_id)?;
+    engine.read_shell_access(&orbit_id)
 }
 
 #[tauri::command]
-pub(crate) fn set_sprite_shell_access(
+pub(crate) fn set_orbit_shell_access(
     window: WebviewWindow,
     engine: State<'_, Arc<Engine>>,
-    sprite_id: String,
+    orbit_id: String,
     access: Access,
     confirmed: bool,
 ) -> Result<Access, String> {
     require_desktop(&window, &engine)?;
-    engine.save_shell_access(&sprite_id, access, confirmed)
+    engine.save_shell_access(&orbit_id, access, confirmed)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -229,17 +225,17 @@ mod tests {
                 &Default::default(),
             )
             .unwrap();
-        let mut sprite = engine.orbit(id).unwrap();
-        sprite.project_ids.clear();
-        engine.save_orbit(sprite.clone()).unwrap();
-        // The exception only applies to this Sprite's regular shell commands.
+        let mut orbit = engine.orbit(id).unwrap();
+        orbit.project_ids.clear();
+        engine.save_orbit(orbit.clone()).unwrap();
+        // The exception only applies to this Orbit's regular shell commands.
         let protected = engine.protected_roots_for(&ancestry).unwrap();
         assert!(protected.contains(&project.path().canonicalize().unwrap()));
         assert!(engine.shell_roots(&ancestry, false).unwrap().is_empty());
         assert_eq!(engine.shell_roots(&ancestry, true).unwrap(), protected);
-        sprite.id = "other".into();
-        sprite.name = "Other".into();
-        engine.save_orbit(sprite).unwrap();
+        orbit.id = "other".into();
+        orbit.name = "Other".into();
+        engine.save_orbit(orbit).unwrap();
         for chain in [[id, "other"], ["other", id]] {
             let chain = chain.map(str::to_owned);
             assert_eq!(engine.shell_roots(&chain, false).unwrap(), protected);

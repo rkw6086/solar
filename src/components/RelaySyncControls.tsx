@@ -85,7 +85,7 @@ function RelaySyncStatus({ relayId, onConnections }: { relayId?: string; onConne
   const lastSync = status?.lastSyncedAt ? Date.parse(status.lastSyncedAt) : NaN;
   return <section className="surface-card relay-sync" aria-labelledby={heading}>
     <div className="relay-sync-info">
-      <h3 id={heading}>Sync Sprites</h3>
+      <h3 id={heading}>Sync Orbits</h3>
       <p role="status" className={status?.phase === "partial" || status?.phase === "unavailable" ? "relay-sync-attention" : undefined}>
         {status?.message ?? "Checking Relay sync status…"}
       </p>
@@ -106,16 +106,16 @@ function RelaySyncStatus({ relayId, onConnections }: { relayId?: string; onConne
       }}>Force Resync</button>
       </>}
     </div>
-    {choosingDirection && <Modal title="Force Resync" subtitle="Choose which shared Sprite lists to refresh." onClose={() => setChoosingDirection(false)}>
+    {choosingDirection && <Modal title="Force Resync" subtitle="Choose which shared Orbit lists to refresh." onClose={() => setChoosingDirection(false)}>
       <form onSubmit={event => { event.preventDefault(); void sync(direction); }}>
         <div className="form-body">
           <fieldset className="relay-sync-directions">
             <legend>Direction</legend>
             <label><input type="radio" name={heading} value="both" checked={direction === "both"} onChange={() => setDirection("both")} /> Both directions</label>
-            <label><input type="radio" name={heading} value="send" checked={direction === "send"} onChange={() => setDirection("send")} /> Send this computer’s full Sprite list through Relay</label>
-            <label><input type="radio" name={heading} value="receive" checked={direction === "receive"} onChange={() => setDirection("receive")} /> Rebuild the remote Sprite list from paired devices</label>
+            <label><input type="radio" name={heading} value="send" checked={direction === "send"} onChange={() => setDirection("send")} /> Send this computer’s full Orbit list through Relay</label>
+            <label><input type="radio" name={heading} value="receive" checked={direction === "receive"} onChange={() => setDirection("receive")} /> Rebuild the remote Orbit list from paired devices</label>
           </fieldset>
-          <p className="relay-sync-note">Open remote chats refresh from the computer hosting the Sprite.</p>
+          <p className="relay-sync-note">Open remote chats refresh from the computer hosting the Orbit.</p>
         </div>
         <footer className="form-footer">
           <button type="button" className="button button-quiet" onClick={() => setChoosingDirection(false)}>Cancel</button>

@@ -1,7 +1,7 @@
 // Keep the existing storage key so the upgrade is a single atomic write,
 // including when the browser is near its storage quota.
 export const previewKey = "solar.preview.v1";
-export const previewSchemaVersion = 2;
+export const previewSchemaVersion = 3;
 
 type Row = Record<string, unknown>;
 const object = (value: unknown): value is Row =>
@@ -15,16 +15,17 @@ function rename(row: Row, oldKey: string, newKey: string) {
 
 function migrateIds(value: unknown) {
   if (!object(value)) return;
-  rename(value, "orbitId", "spriteId");
-  rename(value, "orbitIds", "spriteIds");
-  rename(value, "leadOrbitId", "leadSpriteId");
+  rename(value, "spriteId", "orbitId");
+  rename(value, "spriteIds", "orbitIds");
+  rename(value, "leadSpriteId", "leadOrbitId");
+  rename(value, "allSprites", "allOrbits");
 }
 
 function migrateArguments(tool: unknown, args: unknown) {
   if (!object(args)) return;
   if (tool === "memory_save") {
     migrateIds(args);
-    if (args.scope === "orbit") args.scope = "sprite";
+    if (args.scope === "sprite") args.scope = "orbit";
   } else if (tool === "orbit_delegate" || tool === "routine_create" || tool === "routine_update") {
     migrateIds(args);
   }
@@ -66,7 +67,14 @@ export function readPreviewStorage(storage: Pick<Storage, "getItem" | "setItem">
   const state: unknown = JSON.parse(raw);
   if (!object(state)) return undefined;
   if (typeof state.schemaVersion === "number" && state.schemaVersion >= previewSchemaVersion) return state;
-  rename(state, "sharingOrbitIds", "sharingSpriteIds");
+  rename(state, "sharingSpriteIds", "sharingOrbitIds");
+  if (Array.isArray(state.skills)) {
+    for (const row of state.skills) {
+      if (!object(row)) continue;
+      migrateIds(row);
+      if (row.scope === "sprite") row.scope = "orbit";
+    }
+  }
   for (const key of ["conversations", "sharedFolders", "messages", "memories", "routines", "tasks", "approvals", "attentionItems"]) {
     const rows = state[key];
     if (!Array.isArray(rows)) continue;

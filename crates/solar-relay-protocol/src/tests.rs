@@ -5,12 +5,12 @@ const RELAY: &str = "https://relay.example.net";
 #[test]
 fn signed_envelope_is_readable_only_by_its_destination() {
     let sender = Identity::generate(Role::Client);
-    let recipient = Identity::generate(Role::Sprite);
-    let unrelated = Identity::generate(Role::Sprite);
+    let recipient = Identity::generate(Role::Orbit);
+    let unrelated = Identity::generate(Role::Orbit);
     let message = Payload::Chat {
         text: "private text".into(),
         conversation_id: None,
-        recipient_sprite_id: None,
+        recipient_orbit_id: None,
         attachments: vec![Attachment {
             name: "private.png".into(),
             data: URL_SAFE_NO_PAD.encode(b"private image"),
@@ -62,17 +62,17 @@ fn signed_envelope_is_readable_only_by_its_destination() {
 #[test]
 fn enrollment_authenticates_full_device_records_and_membership() {
     let owner = Identity::generate(Role::Owner);
-    let sprite = Identity::generate(Role::Sprite);
-    let substitute = Identity::generate(Role::Sprite);
+    let orbit = Identity::generate(Role::Orbit);
+    let substitute = Identity::generate(Role::Orbit);
 
     let mut claim = owner.claim("one-time-token".into(), RELAY).unwrap();
     assert!(claim.verify(RELAY).is_ok());
-    assert!(sprite.claim("one-time-token".into(), RELAY).is_err());
+    assert!(orbit.claim("one-time-token".into(), RELAY).is_err());
     claim.token.push('X');
     assert!(claim.verify(RELAY).is_err());
 
     let member = owner
-        .membership(sprite.public().clone(), true, 1, RELAY)
+        .membership(orbit.public().clone(), true, 1, RELAY)
         .unwrap();
     let mut forged = member.clone();
     forged.device.recipient = substitute.public().recipient.clone();
@@ -81,7 +81,7 @@ fn enrollment_authenticates_full_device_records_and_membership() {
     forged.active = false;
     assert!(forged.verify(owner.public(), RELAY).is_err());
     let revoke = owner
-        .membership(sprite.public().clone(), false, 2, RELAY)
+        .membership(orbit.public().clone(), false, 2, RELAY)
         .unwrap();
     assert!(revoke.verify(owner.public(), RELAY).is_ok());
 
@@ -210,7 +210,7 @@ fn request_signing_frame_is_stable() {
 
 #[test]
 fn serialized_identity_keeps_the_corresponding_public_and_private_keys() {
-    let identity = Identity::generate(Role::Sprite);
+    let identity = Identity::generate(Role::Orbit);
     let stored = serde_json::to_vec(&identity).unwrap();
     let loaded: Identity = serde_json::from_slice(&stored).unwrap();
     assert!(loaded.validate().is_ok());
@@ -235,7 +235,7 @@ fn payload_wire_uses_camel_case_and_defaults_for_optional_inputs() {
         Payload::Chat {
             text: "Hello".into(),
             conversation_id: None,
-            recipient_sprite_id: None,
+            recipient_orbit_id: None,
             attachments: Vec::new(),
             attachment_transfers: Vec::new(),
         }
@@ -247,12 +247,12 @@ fn payload_wire_uses_camel_case_and_defaults_for_optional_inputs() {
     let addressed = Payload::Chat {
         text: "Please reply".into(),
         conversation_id: Some("team-id".into()),
-        recipient_sprite_id: Some("sprite-id".into()),
+        recipient_orbit_id: Some("orbit-id".into()),
         attachments: Vec::new(),
         attachment_transfers: Vec::new(),
     };
     let raw = serde_json::json!({
-        "type": "chat", "text": "Please reply", "conversationId": "team-id", "recipientSpriteId": "sprite-id"
+        "type": "chat", "text": "Please reply", "conversationId": "team-id", "recipientOrbitId": "orbit-id"
     });
     assert_eq!(serde_json::to_value(&addressed).unwrap(), raw);
     assert_eq!(serde_json::from_value::<Payload>(raw).unwrap(), addressed);
@@ -432,7 +432,7 @@ fn pairing_approval_requires_the_pinned_owner_and_exact_applicant_certificate() 
 }
 
 #[test]
-fn desktop_targets_use_existing_sprite_request_payloads_without_changing_headless_json() {
+fn desktop_targets_use_existing_orbit_request_payloads_without_changing_headless_json() {
     let status = Payload::Status {
         conversation_id: None,
         before: None,
@@ -441,30 +441,28 @@ fn desktop_targets_use_existing_sprite_request_payloads_without_changing_headles
     let plain = serde_json::json!({ "type": "status", "limit": 24 });
     assert_eq!(serde_json::to_value(&status).unwrap(), plain);
 
-    let addressed = Payload::for_sprite("sprite-one".into(), status.clone()).unwrap();
+    let addressed = Payload::for_orbit("orbit-one".into(), status.clone()).unwrap();
     let wire = serde_json::to_value(&addressed).unwrap();
     assert_eq!(
         wire,
         serde_json::json!({
-            "type": "forSprite", "spriteId": "sprite-one", "payload": plain,
+            "type": "forOrbit", "orbitId": "orbit-one", "payload": plain,
         })
     );
     let decoded: Payload = serde_json::from_value(wire).unwrap();
     assert_eq!(
-        decoded.sprite_request().unwrap(),
-        Some(("sprite-one", &status))
+        decoded.orbit_request().unwrap(),
+        Some(("orbit-one", &status))
     );
-    assert_eq!(status.sprite_request().unwrap(), None);
-    assert!(Payload::for_sprite("../sprite-one".into(), Payload::Ping).is_err());
-    assert!(Payload::for_sprite("sprite-two".into(), addressed.clone()).is_err());
-    let invalid = Payload::ForSprite {
-        sprite_id: "sprite-two".into(),
+    assert_eq!(status.orbit_request().unwrap(), None);
+    assert!(Payload::for_orbit("../orbit-one".into(), Payload::Ping).is_err());
+    assert!(Payload::for_orbit("orbit-two".into(), addressed.clone()).is_err());
+    let invalid = Payload::ForOrbit {
+        orbit_id: "orbit-two".into(),
         payload: Box::new(addressed),
     };
-    assert!(invalid.sprite_request().is_err());
-    assert!(
-        Payload::for_sprite("sprite-one".into(), Payload::Discover { expires_at: 100 }).is_err()
-    );
+    assert!(invalid.orbit_request().is_err());
+    assert!(Payload::for_orbit("orbit-one".into(), Payload::Discover { expires_at: 100 }).is_err());
 }
 
 #[test]
@@ -484,17 +482,17 @@ fn paired_hosts_encrypt_their_inventory_and_correlate_it_to_discovery() {
         request_id: request.id.clone(),
         host_name: "Example personal desktop".into(),
         version: "1.0.9".into(),
-        sprites: vec![
-            HostedSprite {
-                id: "sprite-one".into(),
-                name: "Private research Sprite".into(),
+        orbits: vec![
+            HostedOrbit {
+                id: "orbit-one".into(),
+                name: "Private research Orbit".into(),
                 role: "Research".into(),
                 color: "#aabbcc".into(),
                 avatar_seed: "research".into(),
             },
-            HostedSprite {
-                id: "sprite-two".into(),
-                name: "Private notes Sprite".into(),
+            HostedOrbit {
+                id: "orbit-two".into(),
+                name: "Private notes Orbit".into(),
                 role: "Notes".into(),
                 color: "#ccbbdd".into(),
                 avatar_seed: "notes".into(),
@@ -503,16 +501,14 @@ fn paired_hosts_encrypt_their_inventory_and_correlate_it_to_discovery() {
     };
     let response = host.seal(client.public(), RELAY, &inventory).unwrap();
     let wire = serde_json::to_string(&response).unwrap();
-    assert!(
-        !wire.contains("Private research Sprite") && !wire.contains("Example personal desktop")
-    );
+    assert!(!wire.contains("Private research Orbit") && !wire.contains("Example personal desktop"));
     assert!(outsider.open(&response, host.public(), RELAY).is_err());
     let decoded = client.open(&response, host.public(), RELAY).unwrap();
     assert_eq!(decoded.response_to(), Some(request.id.as_str()));
     assert_eq!(decoded, inventory);
     assert_eq!(
         Payload::HostActivity {
-            sprite_ids: vec!["sprite-one".into()]
+            orbit_ids: vec!["orbit-one".into()]
         }
         .response_to(),
         None
@@ -526,7 +522,7 @@ fn a_full_push_is_encrypted_and_does_not_need_a_pending_request() {
     let snapshot = Payload::HostSnapshot {
         host_name: "Example desktop".into(),
         version: "1.0.9".into(),
-        sprites: Vec::new(),
+        orbits: Vec::new(),
         expires_at: 100,
     };
     let envelope = host.seal(client.public(), RELAY, &snapshot).unwrap();
@@ -548,9 +544,9 @@ fn attention_details_are_visible_only_to_the_intended_recipient() {
     let notice = Payload::HostAttention {
         items: vec![RelayAttention {
             id: "approval:private-approval".into(),
-            sprite: HostedSprite {
-                id: "private-sprite".into(),
-                name: "Private Sprite".into(),
+            orbit: HostedOrbit {
+                id: "private-orbit".into(),
+                name: "Private Orbit".into(),
                 role: "Helper".into(),
                 color: "#8899aa".into(),
                 avatar_seed: "private-seed".into(),
@@ -574,8 +570,8 @@ fn attention_details_are_visible_only_to_the_intended_recipient() {
 
 #[test]
 fn worker_settings_are_direct_encrypted_requests_with_a_write_only_key() {
-    let worker = Identity::generate(Role::Sprite);
-    let secret = "test-only-sprite-credential";
+    let worker = Identity::generate(Role::Orbit);
+    let secret = "test-only-orbit-credential";
     let draft: ContainerSettingsUpdate = serde_json::from_value(serde_json::json!({
         "name":"Nova","role":"Research","tasks":"","personality":"Kind","instructions":"Verify.",
         "color":"#8290bd","avatarSeed":null,"autonomy":"workspace","revision":"old",
@@ -587,13 +583,13 @@ fn worker_settings_are_direct_encrypted_requests_with_a_write_only_key() {
     let response = serde_json::to_string(&draft.settings).unwrap();
     assert!(!response.contains(secret) && !response.contains("apiKey"));
     let command = Payload::ContainerSettings {
-        sprite_id: worker.public().id.clone(),
+        orbit_id: worker.public().id.clone(),
         expires_at: 100,
         update: Some(Box::new(draft)),
     };
     assert!(!format!("{command:?}").contains(secret));
-    assert!(!command.is_sprite_request());
-    assert!(Payload::for_sprite("desktop".into(), command.clone()).is_err());
+    assert!(!command.is_orbit_request());
+    assert!(Payload::for_orbit("desktop".into(), command.clone()).is_err());
     assert!(Payload::for_team("team".into(), command.clone()).is_err());
     for role in [Role::Owner, Role::Client] {
         let client = Identity::generate(role);
@@ -616,7 +612,7 @@ fn a_revealed_value_is_a_private_response_and_cannot_be_routed_as_an_action() {
     let viewer = Identity::generate(Role::Client);
     let host = Identity::generate(Role::Owner);
     let request = Payload::Secret {
-        sprite_id: "one".into(),
+        orbit_id: "one".into(),
         expires_at: 30,
         action: SecretAction::Reveal {
             id: "entry".into(),
@@ -625,7 +621,7 @@ fn a_revealed_value_is_a_private_response_and_cannot_be_routed_as_an_action() {
         },
     };
     assert!(Payload::for_team("team".into(), request.clone()).is_err());
-    let request = Payload::for_sprite("one".into(), request).unwrap();
+    let request = Payload::for_orbit("one".into(), request).unwrap();
     let envelope = viewer.seal(host.public(), RELAY, &request).unwrap();
     assert_eq!(
         host.open(&envelope, viewer.public(), RELAY).unwrap(),
@@ -645,13 +641,13 @@ fn a_revealed_value_is_a_private_response_and_cannot_be_routed_as_an_action() {
     ] {
         let reply = Payload::SecretValue {
             request_id: envelope.id.clone(),
-            sprite_id: "one".into(),
+            orbit_id: "one".into(),
             id: "entry".into(),
             revision: "current".into(),
             content,
         };
         assert_eq!(reply.response_to(), Some(envelope.id.as_str()));
-        assert!(!reply.is_sprite_request());
+        assert!(!reply.is_orbit_request());
         assert!(!format!("{reply:?}").contains("private-fixture"));
         let sent = host.seal(viewer.public(), RELAY, &reply).unwrap();
         assert!(
@@ -669,7 +665,7 @@ fn secret_changes_and_codes_stay_with_the_target_user_and_out_of_debug() {
     let host = Identity::generate(Role::Owner);
     let sample = "disposable-private-seed";
     let request = Payload::Secret {
-        sprite_id: "one".into(),
+        orbit_id: "one".into(),
         expires_at: 30,
         action: SecretAction::Change(Box::new(SecretChange::Save {
             id: None,
@@ -682,13 +678,13 @@ fn secret_changes_and_codes_stay_with_the_target_user_and_out_of_debug() {
         })),
     };
     assert!(Payload::for_team("team".into(), request.clone()).is_err());
-    let request = Payload::for_sprite("one".into(), request).unwrap();
+    let request = Payload::for_orbit("one".into(), request).unwrap();
     assert!(!format!("{request:?}").contains(sample));
     let sent = client.seal(host.public(), RELAY, &request).unwrap();
     assert!(!serde_json::to_string(&sent).unwrap().contains(sample));
     assert_eq!(host.open(&sent, client.public(), RELAY).unwrap(), request);
     let reply = Payload::SecretResult {
-        sprite_id: "one".into(),
+        orbit_id: "one".into(),
         request_id: sent.id.clone(),
         code: Some(SecretCode {
             value: "818204".into(),
@@ -701,7 +697,7 @@ fn secret_changes_and_codes_stay_with_the_target_user_and_out_of_debug() {
     assert_eq!(client.open(&sent, host.public(), RELAY).unwrap(), reply);
     assert!(
         serde_json::from_value::<SecretChange>(serde_json::json!({
-            "action":"save","kind":"text","name":"KEY","value":sample,"spriteIds":["other"]
+            "action":"save","kind":"text","name":"KEY","value":sample,"orbitIds":["other"]
         }))
         .is_err()
     );

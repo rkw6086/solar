@@ -26,11 +26,11 @@ async function check() {
   document.head.append(css);
   const count = 1200;
   const make = (id: string, index: number): Message => ({
-    id: `${id}-${index}`, conversationId: id, role: "assistant", spriteId: "halo", createdAt: "2026-11-30T08:00:00Z",
+    id: `${id}-${index}`, conversationId: id, role: "assistant", orbitId: "halo", createdAt: "2026-11-30T08:00:00Z",
     content: `Message ${index}\n\n${"Variable height markdown text. ".repeat((index % 9) + 1)}`
   });
   const entries = Array.from({ length: count }, (_, i) => make("long", i));
-  const conversation = (id: string) => ({ id, title: id, spriteIds: ["halo"], leadSpriteId: "halo", mainThread: id==="long", createdAt: "2026-11-30T08:00:00Z" });
+  const conversation = (id: string) => ({ id, title: id, orbitIds: ["halo"], leadOrbitId: "halo", mainThread: id==="long", createdAt: "2026-11-30T08:00:00Z" });
   localStorage.setItem(previewKey, JSON.stringify({ schemaVersion: previewSchemaVersion, settings: {},
     orbits: [{ id: "halo", name: "Halo", color: "#a97" }], conversations: [conversation("short"),conversation("long")],
     tasks: [], approvals: [], messages: [make("short", 0), ...entries] }));

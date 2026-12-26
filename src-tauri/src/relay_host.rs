@@ -1,4 +1,4 @@
-//! Executes paired-device requests for Sprites and Teams shared with this Relay.
+//! Executes paired-device requests for Orbits and Teams shared with this Relay.
 use crate::{
     AttachmentUpload,
     engine::{Engine, validate_id, validate_text},
@@ -15,8 +15,8 @@ use solar_relay_client::{
     journal::{CHUNK_MAX, FILE_MAX, Journal, Part, TOTAL_MAX},
 };
 use solar_relay_protocol::{
-    Attachment, HostedSprite, HostedTeam, Payload, PublicDevice, RelayAttention, ResourceKind,
-    Role, TaskAction,
+    Attachment, HostedOrbit, HostedTeam, Payload, PublicDevice, RelayAttention, ResourceKind, Role,
+    TaskAction,
 };
 use std::{
     collections::HashSet,
@@ -37,24 +37,24 @@ pub(crate) struct RelayHost {
 
 #[derive(Clone, Copy)]
 struct Target<'a> {
-    sprite: &'a Orbit,
+    orbit: &'a Orbit,
     team: Option<&'a Conversation>,
 }
 
 impl Target<'_> {
     fn id(&self) -> &str {
         self.team
-            .map_or(self.sprite.id.as_str(), |team| team.id.as_str())
+            .map_or(self.orbit.id.as_str(), |team| team.id.as_str())
     }
 
     fn name(&self) -> &str {
         self.team
-            .map_or(self.sprite.name.as_str(), |team| team.title.as_str())
+            .map_or(self.orbit.name.as_str(), |team| team.title.as_str())
     }
 
-    fn contains(&self, sprite_id: &str) -> bool {
-        self.team.map_or(self.sprite.id == sprite_id, |team| {
-            team.sprite_ids.iter().any(|id| id == sprite_id)
+    fn contains(&self, orbit_id: &str) -> bool {
+        self.team.map_or(self.orbit.id == orbit_id, |team| {
+            team.orbit_ids.iter().any(|id| id == orbit_id)
         })
     }
 }
@@ -131,7 +131,7 @@ impl RelayHost {
                     request_id: request_id.to_owned(),
                     host_name: host_name(&host.id),
                     version: env!("CARGO_PKG_VERSION").into(),
-                    sprites: self.inventory(&self.scope()?)?,
+                    orbits: self.inventory(&self.scope()?)?,
                 }))
             }
             Payload::DiscoverTeams { expires_at } if valid_discovery(expires_at) => {
@@ -145,13 +145,13 @@ impl RelayHost {
                         .collect(),
                 }))
             }
-            Payload::ForSprite { sprite_id, payload } if payload.is_sprite_request() => {
-                validate_id(&sprite_id)?;
-                if let Payload::SpriteResources { kind, before } = &*payload
+            Payload::ForOrbit { orbit_id, payload } if payload.is_orbit_request() => {
+                validate_id(&orbit_id)?;
+                if let Payload::OrbitResources { kind, before } = &*payload
                     && *kind != ResourceKind::Projects
                 {
                     return self
-                        .sprite_resources(&sprite_id, request_id, *kind, before.as_deref())
+                        .orbit_resources(&orbit_id, request_id, *kind, before.as_deref())
                         .map(Some);
                 }
                 if let Payload::Terminal { expires_at, action } = *payload {
@@ -165,12 +165,12 @@ impl RelayHost {
                     };
                     let details = self
                         .engine
-                        .terminal_action(&sprite_id, access, action)
+                        .terminal_action(&orbit_id, access, action)
                         .await?;
-                    let sprite = self.engine.orbit(&sprite_id)?;
+                    let orbit = self.engine.orbit(&orbit_id)?;
                     return Ok(Some(state(
                         Target {
-                            sprite: &sprite,
+                            orbit: &orbit,
                             team: None,
                         },
                         request_id,
@@ -178,12 +178,12 @@ impl RelayHost {
                     )));
                 }
                 let scope = self.scope()?;
-                if !scope.permits_sprite(&sprite_id) {
-                    return Err("This Sprite is unavailable on this Relay.".into());
+                if !scope.permits_orbit(&orbit_id) {
+                    return Err("This Orbit is unavailable on this Relay.".into());
                 }
-                let sprite = self.engine.orbit(&sprite_id)?;
+                let orbit = self.engine.orbit(&orbit_id)?;
                 let target = Target {
-                    sprite: &sprite,
+                    orbit: &orbit,
                     team: None,
                 };
                 let (_, legacy) = self.connection.as_ref().ok_or("No Relay connection.")?;
@@ -191,7 +191,7 @@ impl RelayHost {
                     return self
                         .engine
                         .relay_vault_request(
-                            &sprite_id,
+                            &orbit_id,
                             request_id,
                             *payload,
                             Some((relay.audience.clone(), *legacy)),
@@ -208,7 +208,7 @@ impl RelayHost {
                         relay: relay.audience.clone(),
                         host: host.id.clone(),
                         device: sender.id.clone(),
-                        sprite: sprite_id.clone(),
+                        orbit: orbit_id.clone(),
                     };
                     let keys = self
                         .engine
@@ -225,25 +225,23 @@ impl RelayHost {
                 if let Some(Payload::State { details, .. }) = &mut reply
                     && details["kind"] == "status"
                 {
-                    details["terminalEnabled"] =
-                        json!(scope.permits_terminal(&sprite_id, &host.id));
-                    details["tunnelEnabled"] = json!(
-                        !self.engine.headless && scope.tunnel(&sprite_id, &host.id).is_some()
-                    );
+                    details["terminalEnabled"] = json!(scope.permits_terminal(&orbit_id, &host.id));
+                    details["tunnelEnabled"] =
+                        json!(!self.engine.headless && scope.tunnel(&orbit_id, &host.id).is_some());
                 }
                 Ok(reply)
             }
-            Payload::ForTeam { team_id, payload } if payload.is_sprite_request() => {
+            Payload::ForTeam { team_id, payload } if payload.is_orbit_request() => {
                 if matches!(
                     *payload,
-                    Payload::SpriteResources { .. }
+                    Payload::OrbitResources { .. }
                         | Payload::RoutineThreads { .. }
                         | Payload::ProjectDiff { .. }
                         | Payload::Terminal { .. }
                         | Payload::OpenTunnel { .. }
                         | Payload::Secret { .. }
                 ) {
-                    return Err("Open the shared Sprite to view its resources.".into());
+                    return Err("Open the shared Orbit to view its resources.".into());
                 }
                 validate_id(&team_id)?;
                 let scope = self.scope()?;
@@ -253,10 +251,10 @@ impl RelayHost {
                     .get::<Conversation>("conversations", &team_id)?
                     .filter(|team| scope.permits_team(team))
                     .ok_or("This Team is unavailable on this Relay.")?;
-                let sprite = self.engine.orbit(&team.lead_sprite_id)?;
+                let orbit = self.engine.orbit(&team.lead_orbit_id)?;
                 self.handle_target(
                     Target {
-                        sprite: &sprite,
+                        orbit: &orbit,
                         team: Some(&team),
                     },
                     sender,
@@ -270,9 +268,9 @@ impl RelayHost {
         }
     }
 
-    fn sprite_resources(
+    fn orbit_resources(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         request_id: &str,
         kind: ResourceKind,
         before: Option<&str>,
@@ -287,23 +285,23 @@ impl RelayHost {
             .lock()
             .map_err(|_| "Relay sharing is unavailable.")?;
         let scope = read_locked(&self.engine, relay_id, *legacy)?;
-        if !scope.permits_sprite(sprite_id) {
-            return Err("This Sprite is unavailable on this Relay.".into());
+        if !scope.permits_orbit(orbit_id) {
+            return Err("This Orbit is unavailable on this Relay.".into());
         }
-        let shared = |id: &str| scope.permits_sprite(id);
+        let shared = |id: &str| scope.permits_orbit(id);
         let details = match kind {
-            ResourceKind::Memories => self.engine.relay_memories_page(sprite_id, before, shared)?,
-            ResourceKind::Skills => self.engine.relay_skills_page(sprite_id, before, shared)?,
-            ResourceKind::Routines => self.engine.relay_routines_page(sprite_id, before)?,
-            ResourceKind::Secrets => self.engine.relay_secrets_page(sprite_id, before)?,
+            ResourceKind::Memories => self.engine.relay_memories_page(orbit_id, before, shared)?,
+            ResourceKind::Skills => self.engine.relay_skills_page(orbit_id, before, shared)?,
+            ResourceKind::Routines => self.engine.relay_routines_page(orbit_id, before)?,
+            ResourceKind::Secrets => self.engine.relay_secrets_page(orbit_id, before)?,
             ResourceKind::Projects => {
-                return Err("Project lists require a direct Sprite request.".into());
+                return Err("Project lists require a direct Orbit request.".into());
             }
         };
-        let sprite = self.engine.orbit(sprite_id)?;
+        let orbit = self.engine.orbit(orbit_id)?;
         Ok(state(
             Target {
-                sprite: &sprite,
+                orbit: &orbit,
                 team: None,
             },
             request_id,
@@ -311,28 +309,28 @@ impl RelayHost {
         ))
     }
 
-    fn enabled_sprites(&self) -> Result<Vec<Orbit>, String> {
+    fn enabled_orbits(&self) -> Result<Vec<Orbit>, String> {
         Ok(self
             .engine
             .store
             .list::<Orbit>("orbits")?
             .into_iter()
-            .filter(|sprite| sprite.enabled)
+            .filter(|orbit| orbit.enabled)
             .collect())
     }
 
-    fn inventory(&self, scope: &RelayShareScope) -> Result<Vec<HostedSprite>, String> {
-        let mut sprites = self.enabled_sprites()?;
-        sprites.retain(|sprite| scope.permits_sprite(&sprite.id));
-        sprites.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-        Ok(sprites.into_iter().map(hosted_sprite).collect())
+    fn inventory(&self, scope: &RelayShareScope) -> Result<Vec<HostedOrbit>, String> {
+        let mut orbits = self.enabled_orbits()?;
+        orbits.retain(|orbit| scope.permits_orbit(&orbit.id));
+        orbits.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(orbits.into_iter().map(hosted_orbit).collect())
     }
 
     pub(crate) fn inventory_for_relay(
         &self,
         relay_id: &str,
         legacy: bool,
-    ) -> Result<Vec<HostedSprite>, String> {
+    ) -> Result<Vec<HostedOrbit>, String> {
         self.inventory(&sharing_scope(&self.engine, relay_id, legacy)?)
     }
 
@@ -374,7 +372,7 @@ impl RelayHost {
                 .task(&approval.task_id)
                 .map_err(anyhow::Error::msg)?
                 && self
-                    .conversation_target(&scope, &task.conversation_id, Some(&approval.sprite_id))
+                    .conversation_target(&scope, &task.conversation_id, Some(&approval.orbit_id))
                     .map_err(anyhow::Error::msg)?
                     .is_some()
             {
@@ -394,29 +392,29 @@ impl RelayHost {
                 continue;
             }
             let Some((target_id, team)) = self
-                .conversation_target(&scope, &item.conversation_id, Some(&item.sprite_id))
+                .conversation_target(&scope, &item.conversation_id, Some(&item.orbit_id))
                 .map_err(anyhow::Error::msg)?
             else {
                 continue;
             };
-            let Some(sprite) = self
+            let Some(orbit) = self
                 .engine
                 .store
-                .get::<Orbit>("orbits", &item.sprite_id)
+                .get::<Orbit>("orbits", &item.orbit_id)
                 .map_err(anyhow::Error::msg)?
-                .filter(|sprite| sprite.enabled)
+                .filter(|orbit| orbit.enabled)
             else {
                 continue;
             };
-            let mut sprite = hosted_sprite(sprite);
+            let mut orbit = hosted_orbit(orbit);
             if let Some(team) = team {
-                sprite.id = target_id;
-                sprite.name = team.title;
-                sprite.role = "Team".into();
+                orbit.id = target_id;
+                orbit.name = team.title;
+                orbit.role = "Team".into();
             }
             items.push(RelayAttention {
                 id: item.id.clone(),
-                sprite,
+                orbit,
                 conversation_id: item.conversation_id.clone(),
                 kind: item.kind.clone(),
                 title: item.title.clone(),
@@ -429,7 +427,7 @@ impl RelayHost {
     }
 
     /// A coalesced, content-free hint. The paired device fetches history or
-    /// approvals only for the Sprite it has on screen.
+    /// approvals only for the Orbit it has on screen.
     pub(crate) fn updates(&self) -> Result<Option<Payload>, String> {
         let mut inventory_changed = false;
         let mut conversations = HashSet::new();
@@ -448,10 +446,10 @@ impl RelayHost {
                         conversations.insert((message.conversation_id, None));
                     }
                     Ok(AppEvent::Task(task)) => {
-                        conversations.insert((task.conversation_id, Some(task.sprite_id)));
+                        conversations.insert((task.conversation_id, Some(task.orbit_id)));
                     }
                     Ok(AppEvent::Approval(approval)) => {
-                        approvals.insert((approval.task_id, approval.sprite_id));
+                        approvals.insert((approval.task_id, approval.orbit_id));
                     }
                     Ok(AppEvent::ProjectDiffs) => {}
                     Err(TryRecvError::Empty | TryRecvError::Closed) => break,
@@ -464,18 +462,18 @@ impl RelayHost {
         let scope = self.scope()?;
         if inventory_changed {
             return Ok(Some(Payload::HostActivity {
-                sprite_ids: Vec::new(),
+                orbit_ids: Vec::new(),
             }));
         }
         let mut targets = HashSet::new();
-        for (task_id, sprite_id) in approvals {
+        for (task_id, orbit_id) in approvals {
             if let Some(task) = self.engine.task(&task_id)? {
-                conversations.insert((task.conversation_id, Some(sprite_id)));
+                conversations.insert((task.conversation_id, Some(orbit_id)));
             }
         }
-        for (id, sprite_id) in conversations {
+        for (id, orbit_id) in conversations {
             if let Some((target_id, _)) =
-                self.conversation_target(&scope, &id, sprite_id.as_deref())?
+                self.conversation_target(&scope, &id, orbit_id.as_deref())?
             {
                 targets.insert(target_id);
             }
@@ -483,16 +481,16 @@ impl RelayHost {
         if targets.is_empty() {
             return Ok(None);
         }
-        let mut sprite_ids: Vec<_> = targets.into_iter().collect();
-        sprite_ids.sort();
-        Ok(Some(Payload::HostActivity { sprite_ids }))
+        let mut orbit_ids: Vec<_> = targets.into_iter().collect();
+        orbit_ids.sort();
+        Ok(Some(Payload::HostActivity { orbit_ids }))
     }
 
     fn conversation_target(
         &self,
         scope: &RelayShareScope,
         conversation_id: &str,
-        sprite_id: Option<&str>,
+        orbit_id: Option<&str>,
     ) -> Result<Option<(String, Option<Conversation>)>, String> {
         let Some(conversation) = self
             .engine
@@ -502,16 +500,16 @@ impl RelayHost {
             return Ok(None);
         };
         if scope.permits_team(&conversation)
-            && sprite_id.is_none_or(|id| conversation.sprite_ids.iter().any(|member| member == id))
+            && orbit_id.is_none_or(|id| conversation.orbit_ids.iter().any(|member| member == id))
         {
             return Ok(Some((conversation.id.clone(), Some(conversation))));
         }
-        let lead = &conversation.lead_sprite_id;
-        if scope.permits_sprite(lead)
-            && sprite_id.is_none_or(|id| id == lead)
+        let lead = &conversation.lead_orbit_id;
+        if scope.permits_orbit(lead)
+            && orbit_id.is_none_or(|id| id == lead)
             && self.direct_conversation(&conversation, lead)?
         {
-            return Ok(Some((conversation.lead_sprite_id, None)));
+            return Ok(Some((conversation.lead_orbit_id, None)));
         }
         Ok(None)
     }
@@ -524,33 +522,33 @@ impl RelayHost {
         payload: Payload,
         journal: &mut Journal,
     ) -> Result<Option<Payload>, String> {
-        let sprite_id = target.id();
+        let orbit_id = target.id();
         let uploader = if target.team.is_some() {
-            format!("{}:team:{sprite_id}", sender.id)
+            format!("{}:team:{orbit_id}", sender.id)
         } else {
-            format!("{}:{sprite_id}", sender.id)
+            format!("{}:{orbit_id}", sender.id)
         };
         let response = match payload {
-            Payload::SpriteResources {
+            Payload::OrbitResources {
                 kind: ResourceKind::Projects,
                 before,
             } => {
                 let details = self
                     .engine
-                    .relay_projects_page(sprite_id, before.as_deref())
+                    .relay_projects_page(orbit_id, before.as_deref())
                     .await?;
-                if !self.scope()?.permits_sprite(sprite_id) {
-                    return Err("This Sprite is unavailable on this Relay.".into());
+                if !self.scope()?.permits_orbit(orbit_id) {
+                    return Err("This Orbit is unavailable on this Relay.".into());
                 }
                 state(target, request_id, details)
             }
             Payload::ProjectDiff { project_id } => {
                 let details = self
                     .engine
-                    .relay_project_diff(sprite_id, &project_id)
+                    .relay_project_diff(orbit_id, &project_id)
                     .await?;
-                if !self.scope()?.permits_sprite(sprite_id) {
-                    return Err("This Sprite is unavailable on this Relay.".into());
+                if !self.scope()?.permits_orbit(orbit_id) {
+                    return Err("This Orbit is unavailable on this Relay.".into());
                 }
                 state(target, request_id, details)
             }
@@ -561,7 +559,7 @@ impl RelayHost {
                 conversation_id,
                 before,
                 limit,
-            } => self.sprite_status(
+            } => self.orbit_status(
                 target,
                 request_id,
                 conversation_id.as_deref(),
@@ -585,22 +583,22 @@ impl RelayHost {
             Payload::Chat {
                 text,
                 conversation_id,
-                recipient_sprite_id,
+                recipient_orbit_id,
                 attachments,
                 attachment_transfers,
             } => {
-                if let Some(id) = recipient_sprite_id.as_deref() {
+                if let Some(id) = recipient_orbit_id.as_deref() {
                     validate_id(id)?;
                     if target.team.is_none() || !target.contains(id) {
-                        return Err("Choose a Sprite from this Team.".into());
+                        return Err("Choose an Orbit from this Team.".into());
                     }
                 }
                 let transcript = self.conversation(target, conversation_id.as_deref())?;
                 // Bind a pending upload to the peer which sent it and the
-                // local Sprite which received it.
+                // local Orbit which received it.
                 let uploads = chat_uploads(journal, &uploader, attachments, &attachment_transfers)?;
                 let submission = self
-                    .submit(target, &transcript.id, text, uploads, recipient_sprite_id)
+                    .submit(target, &transcript.id, text, uploads, recipient_orbit_id)
                     .await?;
                 if !attachment_transfers.is_empty() {
                     let _ = journal.delete_files(&uploader, &attachment_transfers);
@@ -610,7 +608,7 @@ impl RelayHost {
                     request_id,
                     json!({
                         "kind": "chatAccepted",
-                        "spriteId": sprite_id,
+                        "orbitId": orbit_id,
                         "conversationId": transcript.id,
                         "submission": submission,
                     }),
@@ -661,7 +659,7 @@ impl RelayHost {
                     target,
                     request_id,
                     json!({
-                        "kind": "approvalResolved", "spriteId": sprite_id, "approvalId": approval_id,
+                        "kind": "approvalResolved", "orbitId": orbit_id, "approvalId": approval_id,
                     }),
                 )
             }
@@ -670,11 +668,11 @@ impl RelayHost {
                 let details = match action {
                     TaskAction::Stop => {
                         self.engine.stop_task(&task_id)?;
-                        json!({"kind":"stopRequested","spriteId":sprite_id,"taskId":task_id})
+                        json!({"kind":"stopRequested","orbitId":orbit_id,"taskId":task_id})
                     }
                     TaskAction::Resume => {
                         let task = self.engine.resume_task(&task_id)?;
-                        json!({"kind":"taskResumed","spriteId":sprite_id,"task":task})
+                        json!({"kind":"taskResumed","orbitId":orbit_id,"task":task})
                     }
                 };
                 state(target, request_id, details)
@@ -695,29 +693,29 @@ impl RelayHost {
             }
             return Err("That conversation does not belong to this Team.".into());
         }
-        let sprite_id = target.id();
+        let orbit_id = target.id();
         let Some(id) = requested else {
-            return self.engine.open_main_thread(sprite_id);
+            return self.engine.open_main_thread(orbit_id);
         };
         validate_id(id)?;
         if let Some(conversation) = self.engine.store.get::<Conversation>("conversations", id)?
-            && self.direct_conversation(&conversation, sprite_id)?
+            && self.direct_conversation(&conversation, orbit_id)?
         {
             return Ok(conversation);
         }
-        Err("That conversation does not belong to this Sprite.".into())
+        Err("That conversation does not belong to this Orbit.".into())
     }
 
     fn direct_conversation(
         &self,
         conversation: &Conversation,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<bool, String> {
-        let Some(mut parent) = direct_parent(conversation, sprite_id) else {
+        let Some(mut parent) = direct_parent(conversation, orbit_id) else {
             return Ok(false);
         };
         // A child can carry private context from its parent. Only follow a
-        // fully verifiable chain of direct conversations owned by this Sprite.
+        // fully verifiable chain of direct conversations owned by this Orbit.
         for _ in 0..32 {
             let Some(parent_id) = parent else {
                 return Ok(true);
@@ -729,7 +727,7 @@ impl RelayHost {
             else {
                 return Ok(false);
             };
-            let Some(next) = direct_parent(&ancestor, sprite_id) else {
+            let Some(next) = direct_parent(&ancestor, orbit_id) else {
                 return Ok(false);
             };
             parent = next;
@@ -737,10 +735,10 @@ impl RelayHost {
         Ok(false)
     }
 
-    fn threads(&self, sprite_id: &str) -> Result<Vec<Conversation>, String> {
+    fn threads(&self, orbit_id: &str) -> Result<Vec<Conversation>, String> {
         let mut threads = Vec::new();
         for thread in self.engine.store.list::<Conversation>("conversations")? {
-            if self.direct_conversation(&thread, sprite_id)? {
+            if self.direct_conversation(&thread, orbit_id)? {
                 threads.push(thread);
             }
         }
@@ -775,11 +773,11 @@ impl RelayHost {
                 thread.project_id = None;
             }
         }
-        let sprite_ids = match target.team {
-            Some(team) => team.sprite_ids.as_slice(),
-            None => std::slice::from_ref(&target.sprite.id),
+        let orbit_ids = match target.team {
+            Some(team) => team.orbit_ids.as_slice(),
+            None => std::slice::from_ref(&target.orbit.id),
         };
-        let working = self.engine.working_thread_ids(sprite_ids)?;
+        let working = self.engine.working_thread_ids(orbit_ids)?;
         // Keep the history cursor stable as work starts and finishes. Include
         // working rows even if their history pages have not been requested.
         let mut active_team = target
@@ -821,14 +819,14 @@ impl RelayHost {
             target,
             request_id,
             json!({
-                "kind": "threads", "spriteId": target.id(),
+                "kind": "threads", "orbitId": target.id(),
                 "conversations": &threads[start..last], "nextCursor": next_cursor,
                 "activeConversations": active_conversations,
             }),
         ))
     }
 
-    fn sprite_status(
+    fn orbit_status(
         &self,
         target: Target<'_>,
         request_id: &str,
@@ -837,9 +835,9 @@ impl RelayHost {
         limit: Option<u16>,
     ) -> Result<Payload, String> {
         let conversation = self.conversation(target, conversation_id)?;
-        let sprite = target.sprite;
+        let orbit = target.orbit;
         let mut tasks = Vec::new();
-        for member in &conversation.sprite_ids {
+        for member in &conversation.orbit_ids {
             tasks.extend(self.engine.relay_thread_tasks(member, &conversation.id)?);
         }
         if target.team.is_some() {
@@ -854,7 +852,7 @@ impl RelayHost {
             .values()
             .map(|(approval, _)| approval)
             .filter(|approval| {
-                target.contains(&approval.sprite_id) && task_ids.contains(approval.task_id.as_str())
+                target.contains(&approval.orbit_id) && task_ids.contains(approval.task_id.as_str())
             })
             .cloned()
             .collect();
@@ -873,7 +871,7 @@ impl RelayHost {
             (Vec::new(), false)
         };
         let provider_connected = target.team.map_or_else(
-            || self.engine.sprite_has_model(sprite),
+            || self.engine.orbit_has_model(orbit),
             |team| self.engine.team_responders(team, None).is_ok(),
         );
         Ok(state(
@@ -881,10 +879,10 @@ impl RelayHost {
             request_id,
             json!({
                 "kind": "status",
-                "spriteId": target.id(),
-                "avatarSeed": sprite.avatar_seed,
-                "color": sprite.color,
-                "role": sprite.role,
+                "orbitId": target.id(),
+                "avatarSeed": orbit.avatar_seed,
+                "color": orbit.color,
+                "role": orbit.role,
                 "providerConnected": provider_connected,
                 "conversationId": conversation.id,
                 "objective": target.team.map(|team| &team.objective),
@@ -903,7 +901,7 @@ impl RelayHost {
         conversation_id: &str,
         text: String,
         uploads: Vec<AttachmentUpload>,
-        recipient_sprite_id: Option<String>,
+        recipient_orbit_id: Option<String>,
     ) -> Result<crate::model::ChatSubmission, String> {
         if uploads.is_empty() || !text.trim().is_empty() {
             validate_text(&text, "Message", 64_000)?;
@@ -926,15 +924,15 @@ impl RelayHost {
             conversation_id,
             text,
             attachment_ids.clone(),
-            recipient_sprite_id,
+            recipient_orbit_id,
             &|conversation| {
                 let (relay_id, legacy) = self.connection.as_ref().ok_or("Relay sharing is unavailable.")?;
                 let scope = read_locked(&self.engine, relay_id, *legacy)?;
                 let authorized = if let Some(previous) = target.team {
-                    scope.permits_team(conversation) && previous.sprite_ids == conversation.sprite_ids
-                        && previous.lead_sprite_id == conversation.lead_sprite_id
+                    scope.permits_team(conversation) && previous.orbit_ids == conversation.orbit_ids
+                        && previous.lead_orbit_id == conversation.lead_orbit_id
                 } else {
-                    scope.permits_sprite(target.id()) && self.direct_conversation(conversation, target.id())?
+                    scope.permits_orbit(target.id()) && self.direct_conversation(conversation, target.id())?
                 };
                 if authorized { Ok(()) } else { Err("Relay sharing changed while this message was being prepared. Reopen the chat and try again.".into()) }
             },
@@ -952,7 +950,7 @@ impl RelayHost {
         let task = self
             .engine
             .task(task_id)?
-            .filter(|task| target.contains(&task.sprite_id))
+            .filter(|task| target.contains(&task.orbit_id))
             .ok_or("That task does not belong to this chat.")?;
         self.conversation(target, Some(&task.conversation_id))?;
         Ok(task)
@@ -973,7 +971,7 @@ impl RelayHost {
             .map_err(|_| "Approvals are unavailable.")?
             .get(approval_id)
             .map(|(approval, _)| approval)
-            .filter(|approval| target.contains(&approval.sprite_id))
+            .filter(|approval| target.contains(&approval.orbit_id))
             .map(|approval| approval.task_id.clone())
             .ok_or("That approval does not belong to this chat or is no longer pending.")?;
         self.selected_task(target, &task_id)?;
@@ -982,10 +980,10 @@ impl RelayHost {
     }
 }
 
-fn direct_parent(conversation: &Conversation, sprite_id: &str) -> Option<Option<String>> {
-    (conversation.lead_sprite_id == sprite_id
-        && !conversation.sprite_ids.is_empty()
-        && conversation.sprite_ids.iter().all(|id| id == sprite_id)
+fn direct_parent(conversation: &Conversation, orbit_id: &str) -> Option<Option<String>> {
+    (conversation.lead_orbit_id == orbit_id
+        && !conversation.orbit_ids.is_empty()
+        && conversation.orbit_ids.iter().all(|id| id == orbit_id)
         && (conversation.parent_conversation_id.is_some()
             || conversation.delegation_ancestry.is_empty()))
     .then(|| conversation.parent_conversation_id.clone())
@@ -995,13 +993,13 @@ pub(crate) fn host_name(host_id: &str) -> String {
     format!("Solar Desktop · {}", host_id.get(..6).unwrap_or(host_id))
 }
 
-fn hosted_sprite(sprite: Orbit) -> HostedSprite {
-    HostedSprite {
-        avatar_seed: sprite.avatar_seed.unwrap_or_else(|| sprite.id.clone()),
-        id: sprite.id,
-        name: sprite.name,
-        role: sprite.role,
-        color: sprite.color,
+fn hosted_orbit(orbit: Orbit) -> HostedOrbit {
+    HostedOrbit {
+        avatar_seed: orbit.avatar_seed.unwrap_or_else(|| orbit.id.clone()),
+        id: orbit.id,
+        name: orbit.name,
+        role: orbit.role,
+        color: orbit.color,
     }
 }
 
@@ -1010,8 +1008,8 @@ fn hosted_team(team: Conversation) -> HostedTeam {
         id: team.id,
         name: team.title,
         objective: team.objective,
-        sprite_ids: team.sprite_ids,
-        lead_sprite_id: team.lead_sprite_id,
+        orbit_ids: team.orbit_ids,
+        lead_orbit_id: team.lead_orbit_id,
     }
 }
 
@@ -1089,7 +1087,7 @@ mod tests {
     use crate::model::{Approval, now};
     use solar_relay_protocol::Identity;
 
-    pub(super) fn sprite(id: &str) -> Orbit {
+    pub(super) fn orbit(id: &str) -> Orbit {
         Orbit {
             id: id.into(),
             name: id.into(),
@@ -1116,8 +1114,8 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().to_owned()).unwrap();
-        let alpha = engine.save_orbit(sprite("alpha")).unwrap();
-        let beta = engine.save_orbit(sprite("beta")).unwrap();
+        let alpha = engine.save_orbit(orbit("alpha")).unwrap();
+        let beta = engine.save_orbit(orbit("beta")).unwrap();
         let alpha_main = engine.open_main_thread(&alpha.id).unwrap();
         let beta_main = engine.open_main_thread(&beta.id).unwrap();
         engine
@@ -1129,7 +1127,7 @@ mod tests {
                     id: "report".into(),
                     title: "Report".into(),
                     cron: "0 9 * * *".into(),
-                    sprite_id: alpha.id.clone(),
+                    orbit_id: alpha.id.clone(),
                     prompt: "Prepare the report".into(),
                     interval_minutes: 1,
                     enabled: true,
@@ -1170,7 +1168,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        for (id, thread, sprite_id, status) in [
+        for (id, thread, orbit_id, status) in [
             ("queued", &alpha_main, &alpha.id, "queued"),
             ("routine", &report, &alpha.id, "running"),
             ("private-child", &private_child, &alpha.id, "running"),
@@ -1185,7 +1183,7 @@ mod tests {
                     &Task {
                         id: id.into(),
                         conversation_id: thread.id.clone(),
-                        sprite_id: sprite_id.clone(),
+                        orbit_id: orbit_id.clone(),
                         status: status.into(),
                         summary: String::new(),
                         error: None,
@@ -1200,7 +1198,7 @@ mod tests {
         }
         let host = RelayHost::new(engine.clone());
         let target = Target {
-            sprite: &alpha,
+            orbit: &alpha,
             team: None,
         };
         let page = |target, before, routine| {
@@ -1245,7 +1243,7 @@ mod tests {
         assert!(routine["activeConversations"][0]["projectId"].is_null());
         let team_page = page(
             Target {
-                sprite: &alpha,
+                orbit: &alpha,
                 team: Some(&team),
             },
             None,
@@ -1274,12 +1272,12 @@ mod tests {
     fn relay_attention_remains_available_after_local_dismissal_and_delivery_failure() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().to_owned()).unwrap();
-        engine.save_orbit(sprite("notice-sprite")).unwrap();
-        let conversation = engine.open_main_thread("notice-sprite").unwrap();
+        engine.save_orbit(orbit("notice-orbit")).unwrap();
+        let conversation = engine.open_main_thread("notice-orbit").unwrap();
         let host = RelayHost::new(engine.clone()).session_host("https://relay.example", true);
         let item = AttentionItem {
             id: "task:completion".into(),
-            sprite_id: "notice-sprite".into(),
+            orbit_id: "notice-orbit".into(),
             task_id: "completion".into(),
             conversation_id: conversation.id.clone(),
             kind: "message".into(),
@@ -1304,7 +1302,7 @@ mod tests {
         host.publish_attention(|items, _| {
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].id, item.id);
-            assert_eq!(items[0].sprite.id, item.sprite_id);
+            assert_eq!(items[0].orbit.id, item.orbit_id);
             assert_eq!(items[0].conversation_id, conversation.id);
             Ok(())
         })
@@ -1317,11 +1315,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_lists_enabled_sprites_without_exporting_private_profiles() {
+    async fn discovery_lists_enabled_orbits_without_exporting_private_profiles() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().join("engine")).unwrap();
-        engine.save_orbit(sprite("served")).unwrap();
-        let mut disabled = sprite("disabled");
+        engine.save_orbit(orbit("served")).unwrap();
+        let mut disabled = orbit("disabled");
         disabled.enabled = false;
         engine.save_orbit(disabled).unwrap();
         let relay = Relay::new(
@@ -1333,7 +1331,7 @@ mod tests {
         .unwrap();
         let host = RelayHost::new(engine).session_host(&relay.audience, true);
         let peer = Identity::generate(Role::Client);
-        let worker = Identity::generate(Role::Sprite);
+        let worker = Identity::generate(Role::Orbit);
         let mut journal = Journal::open(&root.path().join("mailbox.sqlite3")).unwrap();
         let discovery = Payload::Discover {
             expires_at: chrono::Utc::now().timestamp() + 30,
@@ -1350,7 +1348,7 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        let Payload::HostInventory { sprites, .. } = host
+        let Payload::HostInventory { orbits, .. } = host
             .handle(&relay, peer.public(), "request", discovery, &mut journal)
             .await
             .unwrap()
@@ -1358,19 +1356,19 @@ mod tests {
         else {
             panic!("expected an inventory");
         };
-        assert_eq!(sprites.len(), 1);
-        assert_eq!(sprites[0].id, "served");
-        let exported = serde_json::to_string(&sprites).unwrap();
+        assert_eq!(orbits.len(), 1);
+        assert_eq!(orbits[0].id, "served");
+        let exported = serde_json::to_string(&orbits).unwrap();
         assert!(!exported.contains("private-model"));
         assert!(!exported.contains("Private instructions"));
     }
 
     #[tokio::test]
-    async fn conversations_tasks_and_approvals_cannot_cross_selected_sprite() {
+    async fn conversations_tasks_and_approvals_cannot_cross_selected_orbit() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().to_owned()).unwrap();
-        engine.save_orbit(sprite("alpha")).unwrap();
-        engine.save_orbit(sprite("beta")).unwrap();
+        engine.save_orbit(orbit("alpha")).unwrap();
+        engine.save_orbit(orbit("beta")).unwrap();
         let conversation = engine.open_main_thread("alpha").unwrap();
         let group = engine
             .create_conversation(
@@ -1383,7 +1381,7 @@ mod tests {
         let task = Task {
             id: "fixture-task".into(),
             conversation_id: conversation.id.clone(),
-            sprite_id: "alpha".into(),
+            orbit_id: "alpha".into(),
             status: "waiting".into(),
             summary: "Waiting".into(),
             error: None,
@@ -1397,7 +1395,7 @@ mod tests {
         let approval = Approval {
             id: "fixture-approval".into(),
             task_id: task.id.clone(),
-            sprite_id: "alpha".into(),
+            orbit_id: "alpha".into(),
             tool: "shell_run".into(),
             arguments: json!({"command":"printf ok"}),
         };
@@ -1411,15 +1409,15 @@ mod tests {
         let alpha = engine.orbit("alpha").unwrap();
         let beta = engine.orbit("beta").unwrap();
         let a = Target {
-            sprite: &alpha,
+            orbit: &alpha,
             team: None,
         };
         let b = Target {
-            sprite: &beta,
+            orbit: &beta,
             team: None,
         };
         let team = Target {
-            sprite: &alpha,
+            orbit: &alpha,
             team: Some(&group),
         };
         assert!(host.conversation(b, Some(&conversation.id)).is_err());
@@ -1456,7 +1454,7 @@ mod tests {
             assert!(host.approve(team, &proposed.id, true, true).is_err());
             assert!(host.approve(a, &proposed.id, true, false).is_err());
             let Payload::State { details, .. } = host
-                .sprite_status(a, "review", Some(&conversation.id), None, Some(1))
+                .orbit_status(a, "review", Some(&conversation.id), None, Some(1))
                 .unwrap()
             else {
                 panic!("expected remote approval details");
@@ -1487,13 +1485,13 @@ mod tests {
 
     #[tokio::test]
     async fn team_discovery_and_requests_obey_the_connection_and_current_roster() {
-        use crate::relay_sharing::{set_sprite_sharing, set_team_sharing};
+        use crate::relay_sharing::{set_orbit_sharing, set_team_sharing};
         use std::collections::BTreeSet;
 
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().join("engine")).unwrap();
         for id in ["nova", "halo"] {
-            engine.save_orbit(sprite(id)).unwrap();
+            engine.save_orbit(orbit(id)).unwrap();
         }
         let team = engine
             .create_team(
@@ -1566,12 +1564,12 @@ mod tests {
         let addressed_chat = |recipient: &str| Payload::Chat {
             text: "A targeted request".into(),
             conversation_id: None,
-            recipient_sprite_id: Some(recipient.into()),
+            recipient_orbit_id: Some(recipient.into()),
             attachments: vec![],
             attachment_transfers: vec![],
         };
         for request in [
-            Payload::for_sprite("nova".into(), addressed_chat("nova")).unwrap(),
+            Payload::for_orbit("nova".into(), addressed_chat("nova")).unwrap(),
             Payload::for_team(team.id.clone(), addressed_chat("outside")).unwrap(),
         ] {
             assert_eq!(
@@ -1584,7 +1582,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err(),
-                "Choose a Sprite from this Team."
+                "Choose an Orbit from this Team."
             );
         }
         let other = Relay::new(
@@ -1607,11 +1605,11 @@ mod tests {
             .is_none()
         );
         let lead = engine.orbit("nova").unwrap();
-        set_sprite_sharing(&engine, &relay.audience, false, "halo", false).unwrap();
+        set_orbit_sharing(&engine, &relay.audience, false, "halo", false).unwrap();
         let rejected = host
             .submit(
                 Target {
-                    sprite: &lead,
+                    orbit: &lead,
                     team: Some(&team),
                 },
                 &team.id,
@@ -1633,13 +1631,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relay_resource_reads_recheck_every_sprites_grant() {
-        use crate::{model::Memory, relay_sharing::set_sprite_sharing};
+    async fn relay_resource_reads_recheck_every_orbits_grant() {
+        use crate::{model::Memory, relay_sharing::set_orbit_sharing};
 
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().join("engine")).unwrap();
         for id in ["nova", "halo"] {
-            engine.save_orbit(sprite(id)).unwrap();
+            engine.save_orbit(orbit(id)).unwrap();
         }
         let relay = Relay::new(
             Identity::generate(Role::Owner),
@@ -1651,9 +1649,9 @@ mod tests {
         let host = RelayHost::new(engine.clone()).session_host(&relay.audience, false);
         let peer = Identity::generate(Role::Client);
         let mut journal = Journal::open(&root.path().join("mailbox.sqlite3")).unwrap();
-        let request = Payload::for_sprite(
+        let request = Payload::for_orbit(
             "nova".into(),
-            Payload::SpriteResources {
+            Payload::OrbitResources {
                 kind: ResourceKind::Memories,
                 before: None,
             },
@@ -1663,9 +1661,9 @@ mod tests {
             engine
                 .save_memory(Memory {
                     id: id.into(),
-                    sprite_ids: owners.into_iter().map(str::to_owned).collect(),
+                    orbit_ids: owners.into_iter().map(str::to_owned).collect(),
                     project_ids: vec![],
-                    sprite_id: None,
+                    orbit_id: None,
                     project_id: None,
                     content: id.into(),
                     created_at: now(),
@@ -1684,8 +1682,8 @@ mod tests {
             .await
             .is_err()
         );
-        set_sprite_sharing(&engine, &relay.audience, false, "nova", true).unwrap();
-        set_sprite_sharing(&engine, &relay.audience, false, "halo", true).unwrap();
+        set_orbit_sharing(&engine, &relay.audience, false, "nova", true).unwrap();
+        set_orbit_sharing(&engine, &relay.audience, false, "halo", true).unwrap();
         let response = host
             .handle(
                 &relay,
@@ -1700,7 +1698,7 @@ mod tests {
             matches!(response, Some(Payload::State { details, .. }) if details["items"].as_array().unwrap().len() == 2)
         );
 
-        set_sprite_sharing(&engine, &relay.audience, false, "halo", false).unwrap();
+        set_orbit_sharing(&engine, &relay.audience, false, "halo", false).unwrap();
         let response = host
             .handle(&relay, peer.public(), "revoked", request, &mut journal)
             .await

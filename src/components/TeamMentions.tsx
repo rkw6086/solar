@@ -144,7 +144,7 @@ export function useTeamMentions(
       "aria-controls": options.length ? id : undefined,
       "aria-activedescendant": options.length ? `${id}-${active}` : undefined,
     },
-    picker: options.length ? <ul className="team-mention-picker" id={id} role="listbox" aria-label="Team Sprites">
+    picker: options.length ? <ul className="team-mention-picker" id={id} role="listbox" aria-label="Team Orbits">
       {options.map((member, index) => <li key={member.id} id={`${id}-${index}`} role="option" aria-selected={index === active}
         onMouseDown={event => event.preventDefault()} onClick={() => choose(member)}>
         <span aria-hidden="true"><Planet identity={member.avatarSeed || member.id} name={member.name} color={member.color} size={25} /></span>

@@ -48,13 +48,13 @@ export function TaskAutonomySettings({ settings, onSave }: {
   return <section className="settings-section" aria-labelledby="task-autonomy-title" aria-busy={saving}>
     <h2 id="task-autonomy-title">Task autonomy</h2>
     {toggle("autonomousTasks", "Continue through tasks",
-      "Sprites continue through ready tasks across the goals in your request. Pause individual goals in Tasks. Approval settings and model turn limits still apply.")}
+      "Orbits continue through ready tasks across the goals in your request. Pause individual goals in Tasks. Approval settings and model turn limits still apply.")}
     {toggle("autoDelegateTasks", "Delegate tasks automatically",
-      "Let Sprites assign independent checklist items to linked threads as they work through a job.")}
+      "Let Orbits assign independent checklist items to linked threads as they work through a job.")}
     {limit("maxConcurrentSubagents", "Concurrent sub-agents",
       "Limit how many delegated tasks can run at once. Your limit on concurrent model turns still applies.")}
     {limit("maxStalledAttempts", "Attempts without progress",
-      "Choose how many times a Sprite can try the same step without making progress before it moves on or asks for help.")}
+      "Choose how many times an Orbit can try the same step without making progress before it moves on or asks for help.")}
     {toggle("resumeUnfinishedJobs", "Resume unfinished jobs on startup",
       "Continue eligible jobs after Solar restarts. You decide when to resume jobs you paused or stopped.")}
     {toggle("notifyJobCompletion", "Notify me when a job finishes",

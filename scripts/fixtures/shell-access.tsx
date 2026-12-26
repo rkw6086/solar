@@ -34,22 +34,22 @@ function click(label: string) {
 }
 
 async function check() {
-  const sprite: Orbit = { id: "local", name: "Mira", role: "QA", color: "#7da9ce", personality: "",
+  const orbit: Orbit = { id: "local", name: "Mira", role: "QA", color: "#7da9ce", personality: "",
     model: "model", providerId: "test", autonomy: "ask", instructions: "", toolGrants: [], projectIds: [], enabled: true };
   const currentWindow = { label: "main" };
   let reads = 0, failRead = true, failSave = false;
-  const saved: { spriteId: string; confirmed: boolean; access: typeof access }[] = [];
+  const saved: { orbitId: string; confirmed: boolean; access: typeof access }[] = [];
   let access = { terminal: "auto", commands: "auto" };
   Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
     metadata: { currentWindow, currentWebview: { label: "main", windowLabel: "main" } },
     async invoke(command: string, args: Record<string, unknown> = {}) {
       if (command === "relay_connections") return [];
-      if (command === "sprite_shell_access") {
+      if (command === "orbit_shell_access") {
         reads++;
         if (failRead) throw new Error("Load failed");
         return access;
       }
-      if (command === "set_sprite_shell_access") {
+      if (command === "set_orbit_shell_access") {
         if (failSave) throw new Error("Write failed");
         saved.push(args as typeof saved[number]);
         return access = args.access as typeof access;
@@ -59,23 +59,23 @@ async function check() {
   } });
   const { OrbitSettingsPanel } = await import("../../src/components/OrbitSettingsPanel");
   const root = createRoot(document.getElementById("root")!);
-  function show(platform: string, orbit = sprite) {
+  function show(platform: string, current = orbit) {
     Object.defineProperty(navigator, "userAgent", { configurable: true, value: platform });
     flushSync(() => root.render(<StrictMode>
-      <OrbitSettingsPanel orbit={orbit} data={{ ...emptyBootstrap, orbits: [sprite] }}
-        onClose={() => {}} onChanged={() => { throw new Error("Shell access edited unrelated Sprite settings"); }} />
+      <OrbitSettingsPanel orbit={current} data={{ ...emptyBootstrap, orbits: [orbit] }}
+        onClose={() => {}} onChanged={() => { throw new Error("Shell access edited unrelated Orbit settings"); }} />
     </StrictMode>));
   }
-  const terminals = "Interactive terminals", commands = "Sprite commands";
+  const terminals = "Interactive terminals", commands = "Orbit commands";
   const visible = () => !!field(terminals) && !!field(commands);
   const ready = () => visible() && !field(commands)!.disabled && !button("Use account access");
   for (const agent of ["Windows NT 10.0", "Linux Android", "Macintosh Mobile"]) show(agent);
-  currentWindow.label = "sprite-widget";
+  currentWindow.label = "orbit-widget";
   show("Macintosh");
   currentWindow.label = "main";
-  show("Linux", { ...sprite, id: "other" });
-  show("Linux", { ...sprite, hostId: "remote" } as Orbit);
-  show("Linux", { ...sprite, container: true } as Orbit);
+  show("Linux", { ...orbit, id: "other" });
+  show("Linux", { ...orbit, hostId: "remote" } as Orbit);
+  show("Linux", { ...orbit, container: true } as Orbit);
   expect(reads === 0 && !visible(), "A non-host window queried shell settings");
   show("Macintosh");
   await until(() => button("Try again"), "A read failure left the settings stuck");
@@ -101,7 +101,7 @@ async function check() {
     "Confirming a terminal setting changed command policy");
   choose(commands, "account");
   expect(document.querySelector(".shell-access-confirm")?.textContent?.includes("vault secrets") && saved.length === 2,
-    "Sprite commands need a separate warning");
+    "Orbit commands need a separate warning");
   click("Use account access");
   await until(ready, "Command access did not save");
   expect(saved.length === 3 && saved[2].confirmed && access.commands === "account", "Missing command confirmation");
@@ -113,7 +113,7 @@ async function check() {
   failSave = false;
   choose(terminals, "auto");
   await until(ready, "Restoring automatic access failed");
-  expect(!saved[3].confirmed && saved.every(entry => entry.spriteId === sprite.id), "Wrong Sprite or confirmation flag");
+  expect(!saved[3].confirmed && saved.every(entry => entry.orbitId === orbit.id), "Wrong Orbit or confirmation flag");
   show("Windows NT");
   show("Linux");
   await until(ready, "Linux host could not reload shell settings");
