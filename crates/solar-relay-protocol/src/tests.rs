@@ -702,3 +702,41 @@ fn secret_changes_and_codes_stay_with_the_target_user_and_out_of_debug() {
         .is_err()
     );
 }
+
+#[test]
+fn agent_role_is_distinct_and_cannot_claim_or_delegate() {
+    let owner = Identity::generate(Role::Owner);
+    let client = Identity::generate(Role::Client);
+    let agent = Identity::generate(Role::Agent);
+    assert!(Role::Agent.is_agent());
+    assert!(!Role::Agent.is_user());
+    assert!(!Role::Agent.is_orbit());
+    assert!(Role::Owner.is_user() && Role::Client.is_user());
+    assert!(agent.claim("one-time-token".into(), RELAY).is_err());
+    let member = owner
+        .membership(agent.public().clone(), true, 1, RELAY)
+        .unwrap();
+    assert!(member.verify(owner.public(), RELAY).is_ok());
+    let request = agent
+        .pairing_request(&owner.public().id, RELAY, 1_800_000_000)
+        .unwrap();
+    let issuer = owner
+        .membership(client.public().clone(), true, 1, RELAY)
+        .unwrap();
+    assert!(
+        agent
+            .delegated_membership(owner.public(), &issuer, &request, RELAY, 1_800_000_000)
+            .is_err()
+    );
+    let roster = Roster {
+        owner: owner.public().clone(),
+        members: vec![member, issuer],
+    };
+    assert!(roster.verify(owner.public(), RELAY).is_ok());
+    assert_eq!(
+        roster
+            .active_device(&agent.public().id)
+            .map(|device| device.role),
+        Some(Role::Agent)
+    );
+}

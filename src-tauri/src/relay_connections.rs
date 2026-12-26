@@ -61,7 +61,7 @@ impl RelayConnections {
         }
     }
 
-    async fn open(&self) -> Result<PairingStorage, String> {
+    pub(crate) async fn open(&self) -> Result<PairingStorage, String> {
         let operation = self.operation.clone().lock_owned().await;
         let data = private_dir(&self.data_dir).map_err(local_error)?;
         let lock = File::options()
@@ -147,7 +147,7 @@ impl RelayConnections {
     }
 }
 
-struct PairingStorage {
+pub(crate) struct PairingStorage {
     data: PathBuf,
     state_path: PathBuf,
     // Serialize changes across windows and multiple instances of Solar.
@@ -210,7 +210,7 @@ impl PairingStorage {
         Ok(profiles)
     }
 
-    fn select(&mut self, url: Option<&str>) -> Result<(), String> {
+    pub(crate) fn select(&mut self, url: Option<&str>) -> Result<(), String> {
         if let Some(url) = url {
             if !matches!(PairingLink::parse(url, false), Ok(PairingLink::Relay { audience }) if audience == url)
             {
@@ -300,7 +300,9 @@ impl PairingStorage {
                         .as_bytes()
                 )
             ),
-            Role::Orbit => return Err("Desktop Relay pairing needs a user device.".into()),
+            Role::Orbit | Role::Agent => {
+                return Err("Desktop Relay pairing needs a user device.".into());
+            }
         };
         private_dir(&directory.join(role)).map_err(local_error)
     }
@@ -395,6 +397,7 @@ struct ApprovalRequest {
     device_id: String,
     code: String,
     expires_at: i64,
+    role: Role,
 }
 
 #[derive(Serialize)]
@@ -927,6 +930,12 @@ fn load_paired_device(
     Ok((path, relay))
 }
 
+pub(crate) fn paired_connection_for_mcp(
+    storage: &PairingStorage,
+) -> Result<(PathBuf, Trust, Relay), String> {
+    paired_connection(storage)
+}
+
 fn paired_connection(storage: &PairingStorage) -> Result<(PathBuf, Trust, Relay), String> {
     let Some(SavedPairing::Connected {
         trust,
@@ -981,6 +990,7 @@ pub(crate) async fn relay_pairing_requests(
             id: entry.id,
             device_id: entry.device.id,
             expires_at: entry.expires_at,
+            role: entry.device.role,
         })
         .collect();
     Ok(ApprovalRequests { requests })

@@ -205,7 +205,7 @@ impl Identity {
         audience: &str,
         now: i64,
     ) -> Result<PairingRequest, Error> {
-        if self.public().role != Role::Client {
+        if !matches!(self.public().role, Role::Client | Role::Agent) {
             return Err(Error::InvalidRole);
         }
         if !valid_owner_id(owner_id) {
@@ -227,7 +227,7 @@ impl Identity {
 impl PairingRequest {
     /// Checks the applicant's persistent proof, independent of HTTP authentication.
     pub fn verify(&self, owner: &PublicDevice, audience: &str, now: i64) -> Result<(), Error> {
-        if owner.role != Role::Owner || self.device.role != Role::Client {
+        if owner.role != Role::Owner || !matches!(self.device.role, Role::Client | Role::Agent) {
             return Err(Error::InvalidRole);
         }
         if !valid_pairing_id(&self.id) || self.owner_id != owner.id || self.device.id == owner.id {

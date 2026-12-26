@@ -114,14 +114,24 @@ impl RelayHost {
         journal: &mut Journal,
     ) -> Result<Option<Payload>, String> {
         let host = relay.identity.public();
-        if !paired_user(host.role)
-            || !paired_user(sender.role)
-            || sender.id == host.id
+        if sender.id == host.id
             || self
                 .connection
                 .as_ref()
                 .is_none_or(|(relay_id, _)| relay_id != &relay.audience)
         {
+            return Ok(None);
+        }
+        if sender.role.is_agent() {
+            if !paired_user(host.role) {
+                return Ok(None);
+            }
+            self.engine.ensure_running()?;
+            return self
+                .handle_agent(&host.id, sender, request_id, payload, journal)
+                .await;
+        }
+        if !paired_user(host.role) || !paired_user(sender.role) {
             return Ok(None);
         }
         self.engine.ensure_running()?;
@@ -231,6 +241,57 @@ impl RelayHost {
                 }
                 Ok(reply)
             }
+            Payload::StandIn {
+                orbit_id,
+                expires_at,
+                update,
+            } if valid_discovery(expires_at) => {
+                validate_id(&orbit_id)?;
+                if !self.scope()?.permits_orbit(&orbit_id) {
+                    return Err("This Orbit is unavailable on this Relay.".into());
+                }
+                let policy = if let Some(update) = update {
+                    crate::standin::apply_update(&self.engine, &orbit_id, &update)?
+                } else {
+                    crate::standin::policy(&self.engine, &orbit_id)?
+                };
+                Ok(Some(state(
+                    Target {
+                        orbit: &self.engine.orbit(&orbit_id)?,
+                        team: None,
+                    },
+                    request_id,
+                    json!({"kind":"standIn","policy": policy}),
+                )))
+            }
+            Payload::AgentGrant {
+                device_id,
+                expires_at,
+                update,
+            } if valid_discovery(expires_at) => {
+                crate::standin::require_user(sender.role)?;
+                let grant = if let Some(update) = update {
+                    crate::standin::save_grant(&self.engine, &update)?
+                } else {
+                    crate::standin::grant(&self.engine, &device_id)?
+                        .ok_or("That MCP agent is not configured on this host.")?
+                };
+                Ok(Some(Payload::State {
+                    request_id: Some(request_id.to_owned()),
+                    name: host_name(&host.id),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    details: json!({"kind":"agentGrant","grant": grant}),
+                }))
+            }
+            Payload::StandInHistory { orbit_id } => {
+                let items = crate::standin::history(&self.engine, orbit_id.as_deref())?;
+                Ok(Some(Payload::State {
+                    request_id: Some(request_id.to_owned()),
+                    name: host_name(&host.id),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    details: json!({"kind":"standInHistory","items": items}),
+                }))
+            }
             Payload::ForTeam { team_id, payload } if payload.is_orbit_request() => {
                 if matches!(
                     *payload,
@@ -265,6 +326,211 @@ impl RelayHost {
                 .await
             }
             _ => Ok(None),
+        }
+    }
+
+    async fn handle_agent(
+        &self,
+        host_id: &str,
+        sender: &PublicDevice,
+        request_id: &str,
+        payload: Payload,
+        journal: &mut Journal,
+    ) -> Result<Option<Payload>, String> {
+        match payload {
+            Payload::Discover { expires_at } if valid_discovery(expires_at) => {
+                let allowed = crate::standin::permitted_orbits(&self.engine, &sender.id)?;
+                let scope = self.scope()?;
+                let mut orbits = self.inventory(&scope)?;
+                orbits.retain(|orbit| allowed.contains(&orbit.id));
+                Ok(Some(Payload::HostInventory {
+                    request_id: request_id.to_owned(),
+                    host_name: host_name(host_id),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    orbits,
+                }))
+            }
+            Payload::AgentApprovals { orbit_id } => {
+                if let Some(orbit_id) = orbit_id.as_deref() {
+                    validate_id(orbit_id)?;
+                    if !crate::standin::permits_orbit(&self.engine, &sender.id, orbit_id)? {
+                        return Err("This MCP agent cannot use that Orbit.".into());
+                    }
+                }
+                let approvals = crate::standin::pending_approvals(
+                    &self.engine,
+                    &sender.id,
+                    orbit_id.as_deref(),
+                )?;
+                Ok(Some(Payload::State {
+                    request_id: Some(request_id.to_owned()),
+                    name: host_name(host_id),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    details: json!({"kind":"agentApprovals","approvals": approvals}),
+                }))
+            }
+            Payload::StandInHistory { orbit_id } => {
+                if let Some(orbit_id) = orbit_id.as_deref()
+                    && !crate::standin::permits_orbit(&self.engine, &sender.id, orbit_id)?
+                {
+                    return Err("This MCP agent cannot use that Orbit.".into());
+                }
+                let items = crate::standin::history(&self.engine, orbit_id.as_deref())?;
+                Ok(Some(Payload::State {
+                    request_id: Some(request_id.to_owned()),
+                    name: host_name(host_id),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    details: json!({"kind":"standInHistory","items": items}),
+                }))
+            }
+            Payload::ForOrbit { orbit_id, payload } if payload.is_orbit_request() => {
+                validate_id(&orbit_id)?;
+                if !crate::standin::permits_orbit(&self.engine, &sender.id, &orbit_id)?
+                    || !self.scope()?.permits_orbit(&orbit_id)
+                {
+                    return Err("This MCP agent cannot use that Orbit.".into());
+                }
+                self.handle_agent_orbit(sender, request_id, &orbit_id, *payload, journal)
+                    .await
+            }
+            Payload::Secret { .. }
+            | Payload::ContainerSettings { .. }
+            | Payload::OpenTunnel { .. }
+            | Payload::Terminal { .. }
+            | Payload::DiscoverTeams { .. }
+            | Payload::ForTeam { .. }
+            | Payload::AgentGrant { .. }
+            | Payload::StandIn { .. }
+            | Payload::OrbitResources { .. }
+            | Payload::ProjectDiff { .. } => {
+                Err("This MCP agent is not allowed to perform that action.".into())
+            }
+            _ => Err("This MCP agent is not allowed to perform that action.".into()),
+        }
+    }
+
+    async fn handle_agent_orbit(
+        &self,
+        sender: &PublicDevice,
+        request_id: &str,
+        orbit_id: &str,
+        payload: Payload,
+        journal: &mut Journal,
+    ) -> Result<Option<Payload>, String> {
+        let orbit = self.engine.orbit(orbit_id)?;
+        let target = Target {
+            orbit: &orbit,
+            team: None,
+        };
+        match payload {
+            Payload::Ping => Ok(Some(Payload::Pong {
+                request_id: request_id.to_owned(),
+            })),
+            Payload::Chat {
+                text,
+                conversation_id,
+                recipient_orbit_id: _,
+                attachments,
+                attachment_transfers,
+            } => {
+                let thread = crate::standin::agent_thread(&self.engine, &sender.id, orbit_id)?;
+                if conversation_id.as_deref().is_some_and(|id| id != thread.id) {
+                    return Err("That conversation does not belong to this MCP agent.".into());
+                }
+                let uploader = format!("{}:{orbit_id}", sender.id);
+                let uploads = chat_uploads(journal, &uploader, attachments, &attachment_transfers)?;
+                let submission = self.submit(target, &thread.id, text, uploads, None).await?;
+                if !attachment_transfers.is_empty() {
+                    let _ = journal.delete_files(&uploader, &attachment_transfers);
+                }
+                Ok(Some(state(
+                    target,
+                    request_id,
+                    json!({
+                        "kind": "chatAccepted",
+                        "orbitId": orbit_id,
+                        "conversationId": thread.id,
+                        "submission": submission,
+                    }),
+                )))
+            }
+            Payload::Status {
+                conversation_id,
+                before,
+                limit,
+            } => {
+                let thread = crate::standin::agent_thread(&self.engine, &sender.id, orbit_id)?;
+                if conversation_id.as_deref().is_some_and(|id| id != thread.id) {
+                    return Err("That conversation does not belong to this MCP agent.".into());
+                }
+                self.orbit_status(
+                    target,
+                    request_id,
+                    Some(&thread.id),
+                    before.as_deref(),
+                    limit,
+                )
+                .map(Some)
+            }
+            Payload::Threads { before, limit } => {
+                let thread = crate::standin::agent_thread(&self.engine, &sender.id, orbit_id)?;
+                let _ = (before, limit);
+                Ok(Some(state(
+                    target,
+                    request_id,
+                    json!({
+                        "kind": "threads",
+                        "conversations": [thread],
+                        "nextCursor": null,
+                        "activeConversations": [],
+                    }),
+                )))
+            }
+            Payload::Approval {
+                approval_id,
+                allow,
+                reviewed_command,
+                reason,
+            } => {
+                validate_id(&approval_id)?;
+                let approval = self
+                    .engine
+                    .approvals
+                    .lock()
+                    .map_err(|_| "Approvals are unavailable.")?
+                    .get(&approval_id)
+                    .map(|(approval, _)| approval.clone())
+                    .filter(|approval| approval.orbit_id == orbit_id)
+                    .ok_or("That approval does not belong to this chat or is no longer pending.")?;
+                let reason = crate::standin::require_stand_in(
+                    &self.engine,
+                    sender,
+                    &approval,
+                    reason.as_deref(),
+                )?;
+                self.approve(target, &approval_id, allow, reviewed_command || allow)?;
+                crate::standin::record_decision(&self.engine, sender, &approval, allow, &reason)?;
+                Ok(Some(state(
+                    target,
+                    request_id,
+                    json!({
+                        "kind": "approvalResolved",
+                        "orbitId": orbit_id,
+                        "approvalId": approval_id,
+                        "standIn": true,
+                    }),
+                )))
+            }
+            Payload::AgentApprovals { .. } => {
+                let approvals =
+                    crate::standin::pending_approvals(&self.engine, &sender.id, Some(orbit_id))?;
+                Ok(Some(state(
+                    target,
+                    request_id,
+                    json!({"kind":"agentApprovals","approvals": approvals}),
+                )))
+            }
+            _ => Err("This MCP agent is not allowed to perform that action.".into()),
         }
     }
 
@@ -653,6 +919,7 @@ impl RelayHost {
                 approval_id,
                 allow,
                 reviewed_command,
+                reason: _,
             } => {
                 self.approve(target, &approval_id, allow, reviewed_command)?;
                 state(
@@ -661,6 +928,33 @@ impl RelayHost {
                     json!({
                         "kind": "approvalResolved", "orbitId": orbit_id, "approvalId": approval_id,
                     }),
+                )
+            }
+            Payload::StandIn {
+                orbit_id,
+                expires_at,
+                update,
+            } if valid_discovery(expires_at) && orbit_id == target.id() => {
+                let policy = if let Some(update) = update {
+                    crate::standin::apply_update(&self.engine, &orbit_id, &update)?
+                } else {
+                    crate::standin::policy(&self.engine, &orbit_id)?
+                };
+                state(
+                    target,
+                    request_id,
+                    json!({"kind":"standIn","policy": policy}),
+                )
+            }
+            Payload::StandInHistory { orbit_id } => {
+                let items = crate::standin::history(
+                    &self.engine,
+                    orbit_id.as_deref().or(Some(target.id())),
+                )?;
+                state(
+                    target,
+                    request_id,
+                    json!({"kind":"standInHistory","items": items}),
                 )
             }
             Payload::Action { task_id, action } => {
@@ -1023,7 +1317,7 @@ fn state(target: Target<'_>, request_id: &str, details: Value) -> Payload {
 }
 
 fn paired_user(role: Role) -> bool {
-    matches!(role, Role::Owner | Role::Client)
+    role.is_user()
 }
 
 fn valid_discovery(expires_at: i64) -> bool {
@@ -1706,6 +2000,90 @@ mod tests {
         assert!(
             matches!(response, Some(Payload::State { details, .. }) if details["items"].as_array().unwrap().len() == 1 && details["items"][0]["id"] == "personal")
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_agent_is_never_treated_as_a_full_user_device() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().join("engine")).unwrap();
+        engine.save_orbit(orbit("nova")).unwrap();
+        engine.save_orbit(orbit("halo")).unwrap();
+        let relay = Relay::new(
+            Identity::generate(Role::Owner),
+            "https://relay.example".into(),
+            None,
+            false,
+        )
+        .unwrap();
+        let host = RelayHost::new(engine.clone()).session_host(&relay.audience, true);
+        let agent = Identity::generate(Role::Agent);
+        crate::standin::save_grant(
+            &engine,
+            &solar_relay_protocol::AgentGrant {
+                device_id: agent.public().id.clone(),
+                name: "Relay helper".into(),
+                orbit_ids: vec!["nova".into()],
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let mut journal = Journal::open(&root.path().join("mailbox.sqlite3")).unwrap();
+        let discovery = Payload::Discover {
+            expires_at: chrono::Utc::now().timestamp() + 30,
+        };
+        let Payload::HostInventory { orbits, .. } = host
+            .handle(&relay, agent.public(), "list", discovery, &mut journal)
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected a filtered inventory");
+        };
+        assert_eq!(orbits.len(), 1);
+        assert_eq!(orbits[0].id, "nova");
+        for blocked in [
+            Payload::Secret {
+                orbit_id: "nova".into(),
+                expires_at: chrono::Utc::now().timestamp() + 30,
+                action: solar_relay_protocol::SecretAction::Reveal {
+                    id: "secret".into(),
+                    revision: "1".into(),
+                    kind: solar_relay_protocol::SecretKind::Password,
+                },
+            },
+            Payload::for_orbit(
+                "nova".into(),
+                Payload::Terminal {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                    action: solar_relay_protocol::TerminalAction::Open {
+                        directory: solar_relay_protocol::TerminalDirectory::Workspace,
+                        cols: 80,
+                        rows: 24,
+                    },
+                },
+            )
+            .unwrap(),
+            Payload::for_orbit(
+                "nova".into(),
+                Payload::OpenTunnel {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                    session_id: "session".into(),
+                },
+            )
+            .unwrap(),
+            Payload::for_orbit("halo".into(), Payload::Ping).unwrap(),
+            Payload::AgentGrant {
+                device_id: agent.public().id.clone(),
+                expires_at: chrono::Utc::now().timestamp() + 30,
+                update: None,
+            },
+        ] {
+            assert!(
+                host.handle(&relay, agent.public(), "blocked", blocked, &mut journal)
+                    .await
+                    .is_err()
+            );
+        }
     }
 }
 

@@ -4,7 +4,7 @@ import { Copy, LoaderCircle, RefreshCw } from "lucide-react";
 
 type PairingCode = { link: string; width: number; modules: boolean[] };
 type Invite = { link: string; qr?: PairingCode };
-export type RelayDeviceRequest = { id: string; deviceId: string; code: string; expiresAt: number };
+export type RelayDeviceRequest = { id: string; deviceId: string; code: string; expiresAt: number; role?: "owner" | "client" | "orbit" | "agent" };
 
 function showError(reason: unknown) {
   return typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "Solar could not complete this request.";
@@ -144,7 +144,7 @@ export function RelayApprovalInbox({ relayId, client, onBusy, approved, onApprov
         {client && " If the other device runs an older version of Solar, approve it on the owner’s device."}</p>}
     {requests?.map(request => <div className="relay-request" key={request.id} role="group" aria-label={`Pairing request ${request.code}`}>
       <code className="relay-comparison">{request.code}</code>
-      <p>Compare the full code on the other device before approving.</p>
+      <p>{request.role === "agent" ? "This is an MCP agent. Compare the confirmation code shown by the MCP client before approving." : "Compare the full code on the other device before approving."}</p>
       <div className="button-row">
         <button type="button" className="button button-primary button-small" disabled={!!acting} onClick={() => void decide(request, true)}>
           {acting === request.id && <LoaderCircle size={13} className="spin" />} Approve</button>

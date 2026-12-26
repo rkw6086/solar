@@ -1,5 +1,7 @@
 # Solar Relay and Solar Orbit
 
+To let an external MCP client chat with selected Orbits, run the [Solar Relay MCP sidecar](relay-mcp.md). It pairs as a limited agent and never puts decryption keys in Relay.
+
 Solar Relay delivers encrypted messages between paired devices. Solar desktop pairs from **Connections** and can chat with Orbits hosted by other paired devices. Solar Orbit runs the Solar engine in a headless Linux container and uses its own data volume. The native mobile pairing screen scans QR codes.
 
 ## Docker Compose
@@ -159,7 +161,7 @@ If rollout or pairing stops midway, use **Find Orbits** in the same context and 
 
 ### Deploy with Helm
 
-The generic chart starts one Relay and optionally one Orbit. Both use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Orbit settings in an override file. [Helm chart](../deploy/helm/solar)
+The generic chart starts one Relay and optionally one Orbit or MCP sidecar. They use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Orbit or MCP settings in an override file. [Helm chart](../deploy/helm/solar) Enable `mcp.enabled` to serve `/mcp` on the Relay ingress.
 
 ```yaml
 relay:

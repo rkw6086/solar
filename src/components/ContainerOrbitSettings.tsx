@@ -8,6 +8,7 @@ import { Planet } from "./Planet";
 import { generateOrbitAvatarSeed } from "./orbitIdentity";
 import { useMobileDialogHistory } from "./mobileNavigation";
 import type { RemoteOrbit } from "./remoteOrbits";
+import { OrbitStandInSettings } from "./OrbitStandInSettings";
 import "./containerSettings.css";
 
 type OrbitConfig = {
@@ -186,6 +187,7 @@ function ContainerOrbitSettings({ orbit, close }: { orbit: RemoteOrbit; close: (
           setKey(""); setClear(false); setInitial(undefined); setDraft(undefined); setRetry(n => n + 1);
         }}>{draft ? "Discard edits and reload" : "Retry"}</button>
       </div>}
+      <OrbitStandInSettings orbitId={orbit.orbitId} hostId={orbit.hostId} name={orbit.name} />
       <div className="form-footer">
         {saved ? <span role="status"><Check size={15} /> Saved on Orbit</span> : <span />}
         <div className="form-footer-right">

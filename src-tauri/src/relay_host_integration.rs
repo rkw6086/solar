@@ -307,6 +307,7 @@ async fn paired_client_discovers_and_controls_local_orbit_through_encrypted_rela
                     approval_id: approval,
                     allow: true,
                     reviewed_command: false,
+                    reason: None,
                 },
             ))
             .await

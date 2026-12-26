@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Pair a Solar Relay MCP sidecar as a limited agent. Choose which Orbits it can use, keep end-to-end encryption on the sidecar, and revoke the agent without disconnecting desktop or phone devices.
+- Turn on per-Orbit stand-in approvals with a 15-minute default timeout, an away switch, and a kill switch. Stand-in decisions are logged with the agent name and reason. Secrets, pairing, and permission changes stay blocked.
 - **Breaking:** Renamed agent companions from Sprites to Orbits throughout the interface, CLI, Relay protocol, container images, configuration, and storage. Update Relay clients, headless workers, Compose/Helm values, and `SOLAR_SPRITE_*` environment variables to the matching Orbit names. Existing Sprite-era profiles are migrated on startup.
 - Connect a SuperGrok subscription in desktop setup or Connections. This experimental option supports browser sign-in, model discovery, streamed replies, and Orbit tools.
 - Use Solar on Android and iOS to chat with Relay Orbits, browse threads, and send photos or files.

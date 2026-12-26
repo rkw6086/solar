@@ -8,6 +8,7 @@ import { remoteRoutineTitle, RemoteRoutineCard, RemoteRoutineHistory } from "./R
 import { RemoteSecrets } from "./RemoteSecrets";
 import { remoteResourceSource, RemoteResourceControls, RemoteResourceMarkdown, RemoteResourceSource, useRemoteResources } from "./remoteResources";
 import type { RemoteOrbit } from "./remoteOrbits";
+import { OrbitStandInSettings } from "./OrbitStandInSettings";
 
 const sections = { routines: "Routines", memories: "Memories", skills: "Skills", secrets: "Secrets", projects: "Projects" } as const;
 type Section = keyof typeof sections | "vpn";
@@ -40,6 +41,7 @@ export function MobileOrbitResources({ orbit, hostOrbits, tunnelEnabled, onClose
             : section === "projects" ? <MobileProjectFeed orbit={orbit} hostOrbits={hostOrbits} onReview={project => setDetail({ project })} />
             : section === "secrets" ? <RemoteSecrets orbits={hostOrbits} target={orbit} mobile />
             : <MobileResourceFeed key={section} kind={section} orbit={orbit} hostOrbits={hostOrbits} onBrowse={routine => setDetail({ routine })} />}
+          {orbit.online && orbit.kind !== "team" && <OrbitStandInSettings orbitId={orbit.orbitId} hostId={orbit.hostId} name={orbit.name} />}
         </div>
       </Modal>
     </div>

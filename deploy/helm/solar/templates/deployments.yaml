@@ -142,3 +142,71 @@ spec:
         {{- end }}
 {{- end }}
 {{- end }}
+{{- if .Values.mcp.enabled }}
+{{- if not (hasPrefix (printf "%s/" (trimSuffix "/" .Values.mcp.persistence.mountPath)) .Values.mcp.dataDirectory) }}
+{{- fail "mcp.dataDirectory must be inside mcp.persistence.mountPath" }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "solar.name" . }}-mcp
+  labels:
+    {{- include "solar.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: mcp
+  template:
+    metadata:
+      labels:
+        {{- include "solar.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mcp
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "solar.podSecurity" . | nindent 8 }}
+      containers:
+        - name: mcp
+          image: {{ .Values.mcp.image | quote }}
+          imagePullPolicy: {{ .Values.mcp.imagePullPolicy }}
+          securityContext:
+            {{- include "solar.containerSecurity" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.mcp.port }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          env:
+            - name: HOME
+              value: {{ .Values.mcp.dataDirectory | quote }}
+            - name: SOLAR_RELAY_MCP_LISTEN
+              value: {{ printf "0.0.0.0:%v" .Values.mcp.port | quote }}
+            - name: SOLAR_RELAY_MCP_DATA_DIR
+              value: {{ .Values.mcp.dataDirectory | quote }}
+            - name: SOLAR_RELAY_MCP_RELAY_URL
+              value: {{ default .Values.relay.publicUrl .Values.mcp.relayUrl | quote }}
+            {{- if .Values.mcp.webhookUrl }}
+            - name: SOLAR_RELAY_MCP_WEBHOOK_URL
+              value: {{ .Values.mcp.webhookUrl | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.mcp.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.mcp.persistence.mountPath | quote }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-mcp-data" (include "solar.name" .)) .Values.mcp.persistence.existingClaim }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

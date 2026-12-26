@@ -344,6 +344,7 @@ pub(crate) async fn verify_pairing_mailboxes(
                 approval_id: approval.id.clone(),
                 allow: true,
                 reviewed_command: false,
+                reason: None,
             },
         )
         .await

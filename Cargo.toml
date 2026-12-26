@@ -4,6 +4,7 @@ members = [
     "crates/solar-providers",
     "crates/solar-relay",
     "crates/solar-relay-client",
+    "crates/solar-relay-mcp",
     "crates/solar-relay-protocol",
     "crates/solar-orbit",
     "crates/solar-tools",

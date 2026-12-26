@@ -4,7 +4,7 @@ use axum::body::{Body, to_bytes};
 use serde::{Serialize, de::DeserializeOwned};
 use solar_relay_protocol::{
     Identity, PAIRING_REQUEST_TTL_SECS, PairingDiscovery, PairingRequests, PairingResult,
-    PairingStatus, Payload,
+    PairingStatus, Payload, Role,
 };
 use tower::ServiceExt;
 
@@ -949,4 +949,92 @@ async fn browser_stream_pairs_only_the_signed_peers_and_closes_on_revocation() {
     assert!(owner.connect_browser_stream(b, &session()).await.is_err());
     assert!(owner.inbox().await.unwrap().is_empty());
     server.abort();
+}
+
+#[tokio::test]
+async fn mcp_agent_can_pair_but_cannot_approve_devices_or_open_browser_streams() {
+    let directory = tempfile::tempdir().unwrap();
+    let relay = test_relay(directory.path()).await;
+    let owner = Identity::generate(Role::Owner);
+    let agent = Identity::generate(Role::Agent);
+    assert_eq!(
+        call(
+            &relay,
+            "POST",
+            "/v1/claim",
+            json(&owner.claim(TOKEN.to_owned(), AUDIENCE).unwrap()),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    let request = agent
+        .pairing_request(&owner.public().id, AUDIENCE, unix_time().unwrap())
+        .unwrap();
+    assert_eq!(
+        signed_call(
+            &relay,
+            &agent,
+            "POST",
+            "/v2/pairing/requests",
+            json(&request)
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    let membership = owner
+        .membership(agent.public().clone(), true, 1, AUDIENCE)
+        .unwrap();
+    assert_eq!(
+        signed_call(
+            &relay,
+            &owner,
+            "POST",
+            &format!("/v2/pairing/requests/{}/approve", request.id),
+            json(&membership)
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        signed_call(&relay, &agent, "GET", "/v2/pairing/requests", vec![])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let applicant = Identity::generate(Role::Client);
+    let pairing = applicant
+        .pairing_request(&owner.public().id, AUDIENCE, unix_time().unwrap())
+        .unwrap();
+    assert_eq!(
+        signed_call(
+            &relay,
+            &applicant,
+            "POST",
+            "/v2/pairing/requests",
+            json(&pairing)
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        signed_call(
+            &relay,
+            &agent,
+            "POST",
+            &format!("/v2/pairing/requests/{}/approve", pairing.id),
+            json(
+                &owner
+                    .membership(applicant.public().clone(), true, 1, AUDIENCE)
+                    .unwrap()
+            )
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
 }

@@ -57,7 +57,7 @@ jobs:
           namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
-          for target in relay orbit; do
+          for target in relay orbit mcp; do
             image="$namespace/solar-$target:sha-$GITHUB_SHA-$ARCH"
             docker buildx build --builder default --load --platform "linux/$ARCH" --target "$target" \
               --build-arg "SOLAR_SOURCE_COMMIT=$GITHUB_SHA" \
@@ -102,7 +102,7 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
 
-          for target in relay orbit; do
+          for target in relay orbit mcp; do
             image="$namespace/solar-$target"
             docker buildx imagetools create --tag "$image:$image_tag" \
               "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
@@ -113,7 +113,8 @@ jobs:
           cp -R deploy/helm/solar "$release_dir"
           sed -i \
             -e "s|image: solar-relay:local|image: $namespace/solar-relay:$image_tag|" \
-            -e "s|image: solar-orbit:local|image: $namespace/solar-orbit:$image_tag|" "$release_dir/values.yaml"
+            -e "s|image: solar-orbit:local|image: $namespace/solar-orbit:$image_tag|" \
+            -e "s|image: solar-relay-mcp:local|image: $namespace/solar-relay-mcp:$image_tag|" "$release_dir/values.yaml"
           helm lint --strict "$release_dir"
           helm package "$release_dir" --version "$chart_version" --app-version "$app_version" --destination "$RUNNER_TEMP"
           # A registry can accept a digest and briefly fail when tagging it.
@@ -134,7 +135,7 @@ jobs:
           done
 
           if [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == main ]]; then
-            for target in relay orbit; do
+            for target in relay orbit mcp; do
               image="$namespace/solar-$target"
               docker buildx imagetools create --tag "$image:beta" "$image:$image_tag"
               docker buildx imagetools inspect "$image:beta"

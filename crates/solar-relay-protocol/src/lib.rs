@@ -29,10 +29,11 @@ pub use pairing::{
     valid_pairing_id,
 };
 pub use payload::{
-    Attachment, ContainerBusyMode, ContainerSettings, ContainerSettingsUpdate, DISCOVERY_TTL_SECS,
-    HostedOrbit, HostedTeam, Payload, RelayAttention, ResourceKind, SecretAction, SecretChange,
-    SecretCode, SecretContent, SecretKind, TaskAction, TerminalAction, TerminalDirectory,
-    TunnelKeys,
+    AgentGrant, Attachment, ContainerBusyMode, ContainerSettings, ContainerSettingsUpdate,
+    DISCOVERY_TTL_SECS, HostedOrbit, HostedTeam, MAX_STAND_IN_REASON_BYTES, Payload,
+    RelayAttention, ResourceKind, STAND_IN_TIMEOUT_SECS, SecretAction, SecretChange, SecretCode,
+    SecretContent, SecretKind, StandInDecision, StandInPolicy, StandInUpdate, TaskAction,
+    TerminalAction, TerminalDirectory, TunnelKeys,
 };
 
 mod pairing;
@@ -92,6 +93,8 @@ pub enum Role {
     Owner,
     Client,
     Orbit,
+    /// Limited Relay device used by the MCP sidecar. Never a full user device.
+    Agent,
 }
 
 impl Role {
@@ -100,7 +103,21 @@ impl Role {
             Self::Owner => b"owner",
             Self::Client => b"client",
             Self::Orbit => b"orbit",
+            Self::Agent => b"agent",
         }
+    }
+
+    /// Desktop, phone, and owner devices that Solar treats as human operators.
+    pub fn is_user(self) -> bool {
+        matches!(self, Self::Owner | Self::Client)
+    }
+
+    pub fn is_agent(self) -> bool {
+        matches!(self, Self::Agent)
+    }
+
+    pub fn is_orbit(self) -> bool {
+        matches!(self, Self::Orbit)
     }
 }
 
