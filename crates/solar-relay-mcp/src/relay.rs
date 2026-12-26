@@ -1,14 +1,26 @@
 //! Encrypted Relay mailbox client for the MCP sidecar. Keys stay in this process.
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use solar_relay_client::{Relay, Trust, active_device, identity, pin_trust, read_trust};
-use solar_relay_protocol::{
-    PairingDiscovery, PairingStatus, Payload, PublicDevice, Role, Roster, pairing_code,
+use solar_relay_client::{
+    Relay, RelayStatus, Trust, active_device, identity, pin_trust, read_local_record, read_trust,
+    write_local_record,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use solar_relay_protocol::{
+    PairingRequest, PairingStatus, Payload, PublicDevice, Role, Roster, pairing_code,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::RwLock;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const PAIRING_POLL: Duration = Duration::from_secs(2);
+const PAIRING_BACKOFF_MIN: Duration = Duration::from_secs(1);
+const PAIRING_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const PENDING_PAIRING_FILE: &str = "pairing.json";
 
 #[derive(Clone)]
 pub struct AgentRelay {
@@ -31,6 +43,15 @@ pub struct PairingView {
     pub paired: bool,
     pub pairing_code: Option<String>,
     pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PendingPairing {
+    audience: String,
+    owner: PublicDevice,
+    request: PairingRequest,
+    pairing_code: String,
 }
 
 impl AgentRelay {
@@ -57,26 +78,91 @@ impl AgentRelay {
         }
     }
 
-    pub async fn ensure_paired(&self, audience: &str) -> Result<()> {
+    pub async fn restore_pairing_state(&self, audience: &str) -> Result<()> {
         std::fs::create_dir_all(&self.data)?;
-        let identity = identity(&self.data, Role::Agent)?;
-        if self.data.join("relay.json").exists() {
-            let trust = read_trust(&self.data)?;
-            let relay = Relay::new(identity, trust.audience.clone(), None, self.allow_http)?;
-            if relay.roster(&self.data, &trust).await.is_ok() {
-                let mut inner = self.inner.write().await;
-                inner.trust = Some(trust);
-                inner.paired = true;
-                inner.pairing_code = None;
-                return Ok(());
-            }
+        identity(&self.data, Role::Agent)?;
+        if self.try_restore_paired().await {
+            return Ok(());
         }
-        self.begin_pairing(audience).await
+        if let Some(pending) = load_pending(&self.data)?
+            && pending_matches(&pending, audience, self.allow_http)
+            && pending.request.expires_at > chrono::Utc::now().timestamp()
+        {
+            self.apply_pending(&pending).await;
+        }
+        Ok(())
     }
 
-    async fn begin_pairing(&self, audience: &str) -> Result<()> {
+    pub async fn run_pairing(&self, audience: &str) {
+        if let Err(error) = self.restore_pairing_state(audience).await {
+            eprintln!("Solar Relay MCP pairing restore failed: {error}");
+        }
+        let mut backoff = PAIRING_BACKOFF_MIN;
+        loop {
+            if self.pairing().await.paired {
+                return;
+            }
+            match self.advance_pairing(audience).await {
+                Ok(()) => {
+                    backoff = PAIRING_BACKOFF_MIN;
+                    if self.pairing().await.paired {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Solar Relay MCP pairing retry: {error}");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(PAIRING_BACKOFF_MAX);
+                }
+            }
+        }
+    }
+
+    async fn try_restore_paired(&self) -> bool {
+        if !self.data.join("relay.json").exists() {
+            return false;
+        }
+        let Ok(trust) = read_trust(&self.data) else {
+            return false;
+        };
+        let Ok(identity) = identity(&self.data, Role::Agent) else {
+            return false;
+        };
+        let Ok(relay) = Relay::new(identity, trust.audience.clone(), None, self.allow_http) else {
+            return false;
+        };
+        if relay.roster(&self.data, &trust).await.is_err() {
+            return false;
+        }
+        let mut inner = self.inner.write().await;
+        inner.trust = Some(trust);
+        inner.paired = true;
+        inner.pairing_code = None;
+        inner.pairing_id = None;
+        clear_pending(&self.data);
+        true
+    }
+
+    async fn advance_pairing(&self, audience: &str) -> Result<()> {
+        if let Some(pending) = load_pending(&self.data)? {
+            if pending_matches(&pending, audience, self.allow_http)
+                && pending.request.expires_at > chrono::Utc::now().timestamp()
+            {
+                self.apply_pending(&pending).await;
+                return self.wait_for_pending(&pending).await;
+            }
+            clear_pending(&self.data);
+        }
+        match self.begin_pairing(audience).await {
+            Ok(pending) => self.wait_for_pending(&pending).await,
+            Err(error) if is_conflict(&error) => self.recover_conflict(audience).await,
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn begin_pairing(&self, audience: &str) -> Result<PendingPairing> {
         let identity = identity(&self.data, Role::Agent)?;
-        let discovery = Relay::discover(audience).await?;
+        let discovery = Relay::discover_with(audience, self.allow_http).await?;
         let owner = discovery
             .owner
             .clone()
@@ -94,59 +180,125 @@ impl AgentRelay {
             self.allow_http,
         )?;
         relay.request_pairing(&request).await?;
-        {
-            let mut inner = self.inner.write().await;
-            inner.pairing_code = Some(code.clone());
-            inner.pairing_id = Some(request.id.clone());
-            inner.paired = false;
-        }
+        let pending = PendingPairing {
+            audience: discovery.public_url,
+            owner,
+            request,
+            pairing_code: code.clone(),
+        };
+        write_local_record(&pending_path(&self.data), &pending)?;
+        self.apply_pending(&pending).await;
         eprintln!("Solar Relay MCP confirmation code: {code}");
-        let data = self.data.clone();
-        let allow_http = self.allow_http;
-        let this = self.clone();
-        tokio::spawn(async move {
-            if let Err(error) = this
-                .finish_pairing(data, discovery, request.id, allow_http)
-                .await
-            {
-                eprintln!("Solar Relay MCP pairing failed: {error}");
+        Ok(pending)
+    }
+
+    async fn wait_for_pending(&self, pending: &PendingPairing) -> Result<()> {
+        let identity = identity(&self.data, Role::Agent)?;
+        let relay = Relay::new(identity, pending.audience.clone(), None, self.allow_http)?;
+        loop {
+            if pending.request.expires_at <= chrono::Utc::now().timestamp() {
+                clear_pending(&self.data);
+                self.clear_pending_view().await;
+                bail!("The pending MCP pairing request expired.");
             }
-        });
+            match relay.pairing_result(&pending.request.id).await {
+                Ok(result) => match result.status {
+                    PairingStatus::Approved => {
+                        return self
+                            .complete_pairing(pending.audience.clone(), pending.owner.clone())
+                            .await;
+                    }
+                    PairingStatus::Rejected => {
+                        clear_pending(&self.data);
+                        self.clear_pending_view().await;
+                        bail!("The owner declined this MCP agent.");
+                    }
+                    PairingStatus::Pending => tokio::time::sleep(PAIRING_POLL).await,
+                },
+                Err(error) if is_missing(&error) => {
+                    if self
+                        .try_recover_membership(&pending.audience, &pending.owner)
+                        .await
+                    {
+                        return Ok(());
+                    }
+                    clear_pending(&self.data);
+                    self.clear_pending_view().await;
+                    return Err(error);
+                }
+                Err(error) => {
+                    eprintln!("Solar Relay MCP pairing poll failed: {error}");
+                    tokio::time::sleep(PAIRING_POLL).await;
+                }
+            }
+        }
+    }
+
+    async fn recover_conflict(&self, audience: &str) -> Result<()> {
+        let discovery = Relay::discover_with(audience, self.allow_http).await?;
+        if let Some(owner) = discovery.owner.clone()
+            && self
+                .try_recover_membership(&discovery.public_url, &owner)
+                .await
+        {
+            return Ok(());
+        }
+        if let Some(pending) = load_pending(&self.data)?
+            && pending_matches(&pending, audience, self.allow_http)
+            && pending.request.expires_at > chrono::Utc::now().timestamp()
+        {
+            self.apply_pending(&pending).await;
+            return self.wait_for_pending(&pending).await;
+        }
+        bail!("Relay already has a pending pairing request for this MCP agent.");
+    }
+
+    async fn try_recover_membership(&self, audience: &str, owner: &PublicDevice) -> bool {
+        let Ok(identity) = identity(&self.data, Role::Agent) else {
+            return false;
+        };
+        let Ok(relay) = Relay::new(identity, audience.to_owned(), None, self.allow_http) else {
+            return false;
+        };
+        let trust = Trust {
+            audience: audience.to_owned(),
+            owner: owner.clone(),
+        };
+        if relay.roster(&self.data, &trust).await.is_err() {
+            return false;
+        }
+        self.complete_pairing(audience.to_owned(), owner.clone())
+            .await
+            .is_ok()
+    }
+
+    async fn complete_pairing(&self, audience: String, owner: PublicDevice) -> Result<()> {
+        let identity = identity(&self.data, Role::Agent)?;
+        let trust = Trust { audience, owner };
+        pin_trust(&self.data, &trust, self.allow_http)?;
+        let relay = Relay::new(identity, trust.audience.clone(), None, self.allow_http)?;
+        relay.roster(&self.data, &trust).await?;
+        clear_pending(&self.data);
+        let mut inner = self.inner.write().await;
+        inner.trust = Some(trust);
+        inner.paired = true;
+        inner.pairing_code = None;
+        inner.pairing_id = None;
         Ok(())
     }
 
-    async fn finish_pairing(
-        &self,
-        data: PathBuf,
-        discovery: PairingDiscovery,
-        request_id: String,
-        allow_http: bool,
-    ) -> Result<()> {
-        let identity = identity(&data, Role::Agent)?;
-        let relay = Relay::new(identity, discovery.public_url.clone(), None, allow_http)?;
-        loop {
-            let result = relay.pairing_result(&request_id).await?;
-            match result.status {
-                PairingStatus::Approved => {
-                    let owner = discovery
-                        .owner
-                        .clone()
-                        .context("Pairing lost the Relay owner.")?;
-                    let trust = Trust {
-                        audience: discovery.public_url.clone(),
-                        owner,
-                    };
-                    pin_trust(&data, &trust, allow_http)?;
-                    relay.roster(&data, &trust).await?;
-                    let mut inner = self.inner.write().await;
-                    inner.trust = Some(trust);
-                    inner.paired = true;
-                    inner.pairing_code = None;
-                    return Ok(());
-                }
-                PairingStatus::Rejected => bail!("The owner declined this MCP agent."),
-                PairingStatus::Pending => tokio::time::sleep(Duration::from_secs(2)).await,
-            }
+    async fn apply_pending(&self, pending: &PendingPairing) {
+        let mut inner = self.inner.write().await;
+        inner.pairing_code = Some(pending.pairing_code.clone());
+        inner.pairing_id = Some(pending.request.id.clone());
+        inner.paired = false;
+    }
+
+    async fn clear_pending_view(&self) {
+        let mut inner = self.inner.write().await;
+        if !inner.paired {
+            inner.pairing_code = None;
+            inner.pairing_id = None;
         }
     }
 
@@ -396,4 +548,287 @@ pub fn relay_url() -> Result<String> {
     std::env::var("SOLAR_RELAY_MCP_RELAY_URL")
         .or_else(|_| std::env::var("SOLAR_RELAY_PUBLIC_URL"))
         .context("Set SOLAR_RELAY_MCP_RELAY_URL to the Relay address.")
+}
+
+fn pending_path(data: &Path) -> PathBuf {
+    data.join(PENDING_PAIRING_FILE)
+}
+
+fn load_pending(data: &Path) -> Result<Option<PendingPairing>> {
+    let path = pending_path(data);
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(read_local_record(&path)?))
+}
+
+fn clear_pending(data: &Path) {
+    let _ = std::fs::remove_file(pending_path(data));
+}
+
+fn pending_matches(pending: &PendingPairing, audience: &str, allow_http: bool) -> bool {
+    solar_relay_client::canonical_url(audience, allow_http)
+        .ok()
+        .is_some_and(|audience| audience == pending.audience)
+}
+
+fn relay_status(error: &anyhow::Error) -> Option<u16> {
+    error
+        .downcast_ref::<RelayStatus>()
+        .map(|status| status.0.as_u16())
+}
+
+fn is_conflict(error: &anyhow::Error) -> bool {
+    relay_status(error) == Some(409)
+}
+
+fn is_missing(error: &anyhow::Error) -> bool {
+    relay_status(error) == Some(404)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        extract::{Path as AxumPath, State},
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use solar_relay_client::load_identity;
+    use solar_relay_protocol::{Identity, PairingDiscovery, PairingResult, PairingStatus};
+    use std::sync::Mutex;
+    use tokio::task::JoinHandle;
+
+    #[derive(Clone)]
+    struct MockRelay {
+        inner: Arc<Mutex<MockState>>,
+    }
+
+    struct MockState {
+        audience: String,
+        owner: Identity,
+        pending: Option<PairingRequest>,
+        approved: bool,
+        request_count: u32,
+    }
+
+    impl MockRelay {
+        fn new(audience: String, owner: Identity) -> Self {
+            Self {
+                inner: Arc::new(Mutex::new(MockState {
+                    audience,
+                    owner,
+                    pending: None,
+                    approved: false,
+                    request_count: 0,
+                })),
+            }
+        }
+
+        fn approve(&self) {
+            self.inner.lock().unwrap().approved = true;
+        }
+
+        fn expire_pending(&self) {
+            let mut state = self.inner.lock().unwrap();
+            state.pending = None;
+            state.approved = false;
+        }
+
+        fn request_count(&self) -> u32 {
+            self.inner.lock().unwrap().request_count
+        }
+    }
+
+    async fn start_mock(owner: Identity) -> (String, MockRelay, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let audience = format!("http://{}", listener.local_addr().unwrap());
+        let mock = MockRelay::new(audience.clone(), owner);
+        let app = Router::new()
+            .route("/v1/pairing", get(discover))
+            .route("/v2/pairing/requests", post(request_pairing))
+            .route("/v1/pairing/requests", post(request_pairing))
+            .route("/v2/pairing/requests/{id}", get(pairing_result))
+            .route("/v1/pairing/requests/{id}", get(pairing_result))
+            .route("/v2/members", get(members))
+            .route("/v1/members", get(members))
+            .with_state(mock.clone());
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (audience, mock, handle)
+    }
+
+    async fn discover(State(mock): State<MockRelay>) -> Json<PairingDiscovery> {
+        let state = mock.inner.lock().unwrap();
+        Json(PairingDiscovery {
+            public_url: state.audience.clone(),
+            owner: Some(state.owner.public().clone()),
+        })
+    }
+
+    async fn request_pairing(
+        State(mock): State<MockRelay>,
+        Json(request): Json<PairingRequest>,
+    ) -> StatusCode {
+        let mut state = mock.inner.lock().unwrap();
+        state.request_count += 1;
+        if state.approved {
+            return StatusCode::CONFLICT;
+        }
+        match &state.pending {
+            Some(existing) if existing.id == request.id => StatusCode::NO_CONTENT,
+            Some(_) => StatusCode::CONFLICT,
+            None => {
+                state.pending = Some(request);
+                StatusCode::NO_CONTENT
+            }
+        }
+    }
+
+    async fn pairing_result(
+        State(mock): State<MockRelay>,
+        AxumPath(id): AxumPath<String>,
+    ) -> Result<Json<PairingResult>, StatusCode> {
+        let state = mock.inner.lock().unwrap();
+        let Some(pending) = state.pending.as_ref() else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        if pending.id != id {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let membership = if state.approved {
+            Some(
+                state
+                    .owner
+                    .membership(pending.device.clone(), true, 1, &state.audience)
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        Ok(Json(PairingResult {
+            owner: state.owner.public().clone(),
+            expires_at: pending.expires_at,
+            status: if state.approved {
+                PairingStatus::Approved
+            } else {
+                PairingStatus::Pending
+            },
+            membership,
+            issuer_chain: Vec::new(),
+        }))
+    }
+
+    async fn members(State(mock): State<MockRelay>) -> Result<Json<Roster>, StatusCode> {
+        let state = mock.inner.lock().unwrap();
+        if !state.approved {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let pending = state.pending.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+        let membership = state
+            .owner
+            .membership(pending.device.clone(), true, 1, &state.audience)
+            .unwrap();
+        Ok(Json(Roster {
+            owner: state.owner.public().clone(),
+            members: vec![membership],
+        }))
+    }
+
+    async fn wait_for_status(agent: &AgentRelay, status: &str) -> PairingView {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let view = agent.pairing().await;
+            if view.status == status {
+                return view;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!(
+                    "timed out waiting for {status}, last status {}",
+                    view.status
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn spawn_pairing(agent: AgentRelay, audience: String) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            agent.run_pairing(&audience).await;
+        })
+    }
+
+    #[tokio::test]
+    async fn restart_resumes_pending_pairing_without_a_new_request() {
+        let owner = Identity::generate(Role::Owner);
+        let (audience, mock, _server) = start_mock(owner).await;
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().to_path_buf();
+
+        let first = AgentRelay::new(data.clone(), true);
+        let first_task = spawn_pairing(first.clone(), audience.clone());
+        let waiting = wait_for_status(&first, "awaitingApproval").await;
+        let code = waiting.pairing_code.clone().expect("confirmation code");
+        assert!(data.join(PENDING_PAIRING_FILE).exists());
+        assert_eq!(mock.request_count(), 1);
+        first_task.abort();
+
+        let restarted = AgentRelay::new(data.clone(), true);
+        restarted.restore_pairing_state(&audience).await.unwrap();
+        let resumed = restarted.pairing().await;
+        assert_eq!(resumed.status, "awaitingApproval");
+        assert_eq!(resumed.pairing_code.as_deref(), Some(code.as_str()));
+        assert!(!resumed.paired);
+
+        let restarted_task = spawn_pairing(restarted.clone(), audience.clone());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(mock.request_count(), 1);
+        mock.approve();
+        let connected = wait_for_status(&restarted, "connected").await;
+        assert!(connected.paired);
+        assert!(connected.pairing_code.is_none());
+        assert!(!data.join(PENDING_PAIRING_FILE).exists());
+        restarted_task.abort();
+        let _ = load_identity(&data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_conflict_without_local_pending_state_retries_until_expiry() {
+        let owner = Identity::generate(Role::Owner);
+        let (audience, mock, _server) = start_mock(owner).await;
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().to_path_buf();
+
+        let first = AgentRelay::new(data.clone(), true);
+        let first_task = spawn_pairing(first.clone(), audience.clone());
+        wait_for_status(&first, "awaitingApproval").await;
+        first_task.abort();
+        std::fs::remove_file(data.join(PENDING_PAIRING_FILE)).unwrap();
+
+        let restarted = AgentRelay::new(data.clone(), true);
+        let restarted_task = spawn_pairing(restarted.clone(), audience.clone());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if mock.request_count() >= 2 {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("sidecar did not retry pairing after HTTP 409");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let conflicted = restarted.pairing().await;
+        assert!(!conflicted.paired);
+        assert_ne!(conflicted.status, "connected");
+
+        mock.expire_pending();
+        let waiting = wait_for_status(&restarted, "awaitingApproval").await;
+        assert!(waiting.pairing_code.is_some());
+        mock.approve();
+        let connected = wait_for_status(&restarted, "connected").await;
+        assert!(connected.paired);
+        restarted_task.abort();
+    }
 }

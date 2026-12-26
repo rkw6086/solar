@@ -114,7 +114,7 @@ jobs:
           sed -i \
             -e "s|image: solar-relay:local|image: $namespace/solar-relay:$image_tag|" \
             -e "s|image: solar-orbit:local|image: $namespace/solar-orbit:$image_tag|" \
-            -e "s|image: solar-relay-mcp:local|image: $namespace/solar-relay-mcp:$image_tag|" "$release_dir/values.yaml"
+            -e "s|image: solar-mcp:local|image: $namespace/solar-mcp:$image_tag|" "$release_dir/values.yaml"
           helm lint --strict "$release_dir"
           helm package "$release_dir" --version "$chart_version" --app-version "$app_version" --destination "$RUNNER_TEMP"
           # A registry can accept a digest and briefly fail when tagging it.
@@ -146,6 +146,6 @@ jobs:
             echo "### Solar container release"
             printf -- '- %s/solar-relay:%s\n' "$namespace" "$image_tag"
             printf -- '- %s/solar-orbit:%s\n' "$namespace" "$image_tag"
-            printf -- '- %s/solar-relay-mcp:%s\n' "$namespace" "$image_tag"
+            printf -- '- %s/solar-mcp:%s\n' "$namespace" "$image_tag"
             printf -- '- oci://%s/charts/solar version %s\n' "$namespace" "$chart_version"
           } >> "$GITHUB_STEP_SUMMARY"

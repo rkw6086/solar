@@ -54,7 +54,7 @@ services:
     restart: "no"
 
   mcp:
-    image: ${SOLAR_RELAY_MCP_IMAGE:-solar-relay-mcp:local}
+    image: ${SOLAR_RELAY_MCP_IMAGE:-solar-mcp:local}
     build:
       context: .
       target: mcp

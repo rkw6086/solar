@@ -26,16 +26,20 @@ relay:
 
 mcp:
   enabled: false
-  image: solar-relay-mcp:local
+  image: solar-mcp:local
   imagePullPolicy: IfNotPresent
   relayUrl: ""
   dataDirectory: /data/state
   port: 8081
   servicePort: 81
   webhookUrl: ""
-  # Host headers accepted by the MCP transport. When empty and ingress is
+  # Host headers accepted by the MCP transport. When empty and MCP ingress is
   # enabled, the chart uses ingress.host.
   allowedHosts: []
+  ingress:
+    # Publish /mcp on the Relay ingress. Set false to keep the sidecar
+    # reachable only through its ClusterIP Service.
+    enabled: true
   # Existing Secret that holds the Bearer token for /mcp and /mcp/pairing.
   authTokenSecret: ""
   authTokenKey: auth-token

@@ -399,7 +399,11 @@ impl Relay {
     }
 
     pub async fn discover(audience: &str) -> Result<PairingDiscovery> {
-        let audience = canonical_url(audience, false)?;
+        Self::discover_with(audience, false).await
+    }
+
+    pub async fn discover_with(audience: &str, allow_http: bool) -> Result<PairingDiscovery> {
+        let audience = canonical_url(audience, allow_http)?;
         let request = http_client()?.get(format!("{audience}/v1/pairing"));
         decode_response(checked_response(request).await?, RECORD_LIMIT as usize).await
     }
