@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Require Solar Relay MCP to be paired before OAuth sign-in, give every OAuth client its own confirmation-code approval, expire unused dynamic client registrations, prune finished sign-in sessions, acknowledge ignored mailbox messages, and allow native-app redirect URI schemes.
 - Add standard MCP OAuth 2.1 to Solar Relay MCP, with PKCE, Dynamic Client Registration, and a Solar confirmation-code approval on desktop and phone before any client receives a token.
 - Require a Bearer token on Solar Relay MCP `/mcp` and `/mcp/pairing`, refuse to start without that token except in explicit loopback development, and publish the sidecar image with matching Helm host, pull-secret, and auth settings.
 - Keep MCP agent and stand-in commands compiling on Android and iOS by using one command signature on desktop and mobile.
