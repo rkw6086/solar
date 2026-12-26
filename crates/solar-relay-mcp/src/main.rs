@@ -17,6 +17,7 @@ use axum::{
 };
 use oauth::{
     AuthorizeRequest, Oauth, RegisterRequest, TokenRequest, approval_page, public_url_from_env,
+    unpaired_authorize_page,
 };
 use relay::{AgentRelay, allow_http, data_dir, notify_timeouts, relay_url};
 use rmcp::transport::streamable_http_server::{
@@ -122,12 +123,6 @@ async fn watch_pairing(agent: AgentRelay, oauth: Oauth) {
     let mut was_paired = agent.pairing().await.paired;
     loop {
         let pairing = agent.pairing().await;
-        if let Some(code) = pairing.pairing_code.as_deref() {
-            oauth.bind_pairing_code(code).await;
-        }
-        if pairing.paired && !was_paired {
-            let _ = oauth.complete_pairing_sessions().await;
-        }
         if !pairing.paired && was_paired {
             let _ = oauth.revoke_all().await;
         }
@@ -234,32 +229,26 @@ async fn authorize(State(app): State<App>, Query(query): Query<AuthorizeQuery>) 
             &anyhow::anyhow!("client_id, redirect_uri, state, and code_challenge are required."),
         );
     };
-    let mut pairing = app.agent.pairing().await;
-    for _ in 0..20 {
-        if pairing.paired || pairing.pairing_code.is_some() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        pairing = app.agent.pairing().await;
+    if !app.agent.pairing().await.paired {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Html(unpaired_authorize_page()),
+        )
+            .into_response();
     }
     match oauth
-        .start_session(
-            AuthorizeRequest {
-                client_id,
-                redirect_uri,
-                state,
-                challenge,
-            },
-            pairing.pairing_code.clone(),
-            pairing.paired,
-        )
+        .start_session(AuthorizeRequest {
+            client_id,
+            redirect_uri,
+            state,
+            challenge,
+        })
         .await
     {
         Ok(started) => Html(approval_page(
             &started.client_name,
             &started.confirmation_code,
             &started.session_token,
-            started.pairing_bound,
         ))
         .into_response(),
         Err(error) => oauth_error(StatusCode::BAD_REQUEST, "invalid_request", &error),
@@ -421,6 +410,10 @@ mod tests {
     }
 
     fn test_app_oauth(auth: Auth, oauth: Option<Oauth>) -> Router {
+        test_app_oauth_agent(auth, oauth).0
+    }
+
+    fn test_app_oauth_agent(auth: Auth, oauth: Option<Oauth>) -> (Router, AgentRelay) {
         let agent = AgentRelay::new(tempfile::tempdir().unwrap().keep(), true);
         let mcp = StreamableHttpService::new(
             {
@@ -430,12 +423,15 @@ mod tests {
             Arc::new(LocalSessionManager::default()),
             StreamableHttpServerConfig::default(),
         );
-        router(App {
+        (
+            router(App {
+                agent: agent.clone(),
+                mcp,
+                auth,
+                oauth,
+            }),
             agent,
-            mcp,
-            auth,
-            oauth,
-        })
+        )
     }
 
     async fn send(app: Router, uri: &str, authorization: Option<&str>) -> (StatusCode, Vec<u8>) {
@@ -659,6 +655,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpaired_oauth_authorize_returns_503_without_pairing_code() {
+        let oauth = oauth_fixture();
+        let registered = oauth
+            .register(RegisterRequest {
+                redirect_uris: vec!["http://127.0.0.1:3456/callback".into()],
+                client_name: Some("Grok Bot".into()),
+                token_endpoint_auth_method: Some("none".into()),
+                grant_types: None,
+                response_types: None,
+            })
+            .await
+            .unwrap();
+        let (app, agent) =
+            test_app_oauth_agent(Auth::from_token(None).unwrap(), Some(oauth.clone()));
+        agent.set_pairing_code_for_test("ABCD-EF01-2345-6789").await;
+        let uri = format!(
+            "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&state=abc&code_challenge={}&code_challenge_method=S256",
+            registered.client_id,
+            urlencoding_lite("http://127.0.0.1:3456/callback"),
+            challenge_s256(&"v".repeat(43))
+        );
+        let (status, body, _) = send_full(app, "GET", &uri, None, None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains("not yet paired with Solar"));
+        assert!(!html.contains("ABCD-EF01-2345-6789"));
+        assert!(oauth.pending_approvals().await.is_empty());
+        agent.mark_paired_for_test().await;
+        assert!(oauth.pending_approvals().await.is_empty());
+        assert!(oauth.grants().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn oauth_approval_issues_tokens_and_revocation_rejects_them() {
         let oauth = oauth_fixture();
         let registered = oauth
@@ -673,7 +702,9 @@ mod tests {
             .unwrap();
         let verifier = "v".repeat(43);
         let challenge = challenge_s256(&verifier);
-        let app = test_app_oauth(Auth::from_token(None).unwrap(), Some(oauth.clone()));
+        let (app, agent) =
+            test_app_oauth_agent(Auth::from_token(None).unwrap(), Some(oauth.clone()));
+        agent.mark_paired_for_test().await;
         let uri = format!(
             "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&state=abc&code_challenge={}&code_challenge_method=S256",
             registered.client_id,
@@ -685,23 +716,24 @@ mod tests {
         let html = String::from_utf8(body).unwrap();
         assert!(html.contains("Grok Bot"));
         assert!(html.contains("Connections"));
+        agent.mark_unpaired_for_test().await;
 
         let started = oauth
-            .start_session(
-                AuthorizeRequest {
-                    client_id: registered.client_id.clone(),
-                    redirect_uri: "http://127.0.0.1:3456/callback".into(),
-                    state: "abc".into(),
-                    challenge: challenge.clone(),
-                },
-                None,
-                true,
-            )
+            .start_session(AuthorizeRequest {
+                client_id: registered.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:3456/callback".into(),
+                state: "abc".into(),
+                challenge: challenge.clone(),
+            })
             .await
             .unwrap();
         let pending = oauth.pending_approvals().await;
+        let request = pending
+            .iter()
+            .find(|item| item.confirmation_code == started.confirmation_code)
+            .expect("pending approval for this sign-in");
         oauth
-            .decide(&pending[0].request_id, true, &started.confirmation_code)
+            .decide(&request.request_id, true, &started.confirmation_code)
             .await
             .unwrap();
         let view = oauth.session_view(&started.session_token).await;

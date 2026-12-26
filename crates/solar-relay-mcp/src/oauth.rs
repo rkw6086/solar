@@ -20,9 +20,12 @@ const ACCESS_TTL_SECS: i64 = 15 * 60;
 const REFRESH_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 const CODE_TTL_SECS: i64 = 5 * 60;
 const SESSION_TTL_SECS: i64 = 10 * 60;
+const CLIENT_TTL_SECS: i64 = 30 * 60;
 const MAX_CLIENTS: usize = 256;
 const MAX_REDIRECTS: usize = 8;
 const MAX_NAME: usize = 80;
+const DANGEROUS_REDIRECT_SCHEMES: &[&str] =
+    &["javascript", "data", "vbscript", "file", "blob", "about"];
 
 #[derive(Clone)]
 pub struct Oauth {
@@ -104,7 +107,6 @@ struct Session {
     state: String,
     challenge: String,
     confirmation_code: String,
-    pairing_bound: bool,
     status: SessionStatus,
     expires_at: i64,
     auth_code: Option<String>,
@@ -115,6 +117,7 @@ enum SessionStatus {
     Pending,
     Approved,
     Denied,
+    Redeemed,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -148,7 +151,6 @@ pub struct StartedSession {
     pub session_token: String,
     pub client_name: String,
     pub confirmation_code: String,
-    pub pairing_bound: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -271,10 +273,7 @@ impl Oauth {
         let name = sanitize_name(request.client_name.as_deref().unwrap_or("MCP client"))?;
         let mut inner = self.inner.write().await;
         inner.purge();
-        ensure!(
-            inner.store.clients.len() < MAX_CLIENTS,
-            "Too many registered MCP clients."
-        );
+        inner.make_client_capacity()?;
         let client = Client {
             client_id: random_token()?,
             client_name: name.clone(),
@@ -295,12 +294,7 @@ impl Oauth {
         Ok(response)
     }
 
-    pub async fn start_session(
-        &self,
-        request: AuthorizeRequest,
-        pairing_code: Option<String>,
-        paired: bool,
-    ) -> Result<StartedSession> {
+    pub async fn start_session(&self, request: AuthorizeRequest) -> Result<StartedSession> {
         let mut inner = self.inner.write().await;
         inner.purge();
         let client = inner
@@ -327,12 +321,7 @@ impl Oauth {
             "PKCE S256 code_challenge is required."
         );
         let session_token = random_token()?;
-        let pairing_bound = !paired;
-        let confirmation_code = if pairing_bound {
-            pairing_code.unwrap_or_else(|| "waiting".into())
-        } else {
-            confirmation_code()?
-        };
+        let confirmation_code = confirmation_code()?;
         let session = Session {
             token_hash: hash_hex(&session_token),
             client_id: client.client_id,
@@ -341,7 +330,6 @@ impl Oauth {
             state: request.state,
             challenge: request.challenge,
             confirmation_code: confirmation_code.clone(),
-            pairing_bound,
             status: SessionStatus::Pending,
             expires_at: now() + SESSION_TTL_SECS,
             auth_code: None,
@@ -351,38 +339,7 @@ impl Oauth {
             session_token,
             client_name: client.client_name,
             confirmation_code,
-            pairing_bound,
         })
-    }
-
-    pub async fn bind_pairing_code(&self, code: &str) {
-        let mut inner = self.inner.write().await;
-        for session in inner.sessions.values_mut() {
-            if session.pairing_bound
-                && session.status == SessionStatus::Pending
-                && session.confirmation_code == "waiting"
-            {
-                session.confirmation_code = code.to_owned();
-            }
-        }
-    }
-
-    pub async fn complete_pairing_sessions(&self) -> Result<()> {
-        let mut inner = self.inner.write().await;
-        inner.purge();
-        let pending: Vec<String> = inner
-            .sessions
-            .iter()
-            .filter(|(_, session)| {
-                session.pairing_bound && session.status == SessionStatus::Pending
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in pending {
-            inner.approve_session(&key)?;
-        }
-        inner.persist()?;
-        Ok(())
     }
 
     pub async fn session_view(&self, token: &str) -> SessionView {
@@ -420,6 +377,10 @@ impl Oauth {
                 status: "denied".into(),
                 redirect: Some(deny_redirect(session)),
             },
+            SessionStatus::Redeemed => SessionView {
+                status: "expired".into(),
+                redirect: None,
+            },
         }
     }
 
@@ -430,9 +391,7 @@ impl Oauth {
             .sessions
             .values()
             .filter(|session| {
-                session.status == SessionStatus::Pending
-                    && !session.pairing_bound
-                    && session.expires_at > now()
+                session.status == SessionStatus::Pending && session.expires_at > now()
             })
             .map(|session| PendingApproval {
                 request_id: session.token_hash.clone(),
@@ -453,7 +412,7 @@ impl Oauth {
             .cloned()
             .context("That OAuth approval is no longer pending.")?;
         ensure!(
-            session.status == SessionStatus::Pending && !session.pairing_bound,
+            session.status == SessionStatus::Pending,
             "That OAuth approval is no longer pending."
         );
         ensure!(
@@ -527,6 +486,8 @@ impl Oauth {
             pkce_matches(verifier, &stored.challenge),
             "PKCE verification failed."
         );
+        inner.redeem_sessions_for_code(code);
+        inner.purge();
         inner.issue_tokens(&stored.client_id, &stored.grant_id)
     }
 
@@ -606,6 +567,49 @@ impl Oauth {
         }
         inner.persist()
     }
+
+    #[cfg(test)]
+    async fn has_client(&self, client_id: &str) -> bool {
+        self.inner
+            .read()
+            .await
+            .store
+            .clients
+            .iter()
+            .any(|client| client.client_id == client_id)
+    }
+
+    #[cfg(test)]
+    async fn client_count(&self) -> usize {
+        self.inner.read().await.store.clients.len()
+    }
+
+    #[cfg(test)]
+    async fn session_count(&self) -> usize {
+        self.inner.read().await.sessions.len()
+    }
+
+    #[cfg(test)]
+    async fn backdate_client(&self, client_id: &str, age_secs: i64) {
+        let mut inner = self.inner.write().await;
+        if let Some(client) = inner
+            .store
+            .clients
+            .iter_mut()
+            .find(|client| client.client_id == client_id)
+        {
+            client.issued_at -= age_secs;
+        }
+    }
+
+    #[cfg(test)]
+    async fn expire_sessions(&self) {
+        let mut inner = self.inner.write().await;
+        for session in inner.sessions.values_mut() {
+            session.expires_at = now() - 1;
+        }
+        inner.purge();
+    }
 }
 
 impl Inner {
@@ -617,12 +621,95 @@ impl Inner {
         let now = now();
         self.store.codes.retain(|code| code.expires_at > now);
         self.store.tokens.retain(|token| token.expires_at > now);
-        self.sessions.retain(|_, session| {
-            session.expires_at + 60 > now || session.status != SessionStatus::Pending
-        });
         for session in self.sessions.values_mut() {
             if session.status == SessionStatus::Pending && session.expires_at <= now {
                 session.status = SessionStatus::Denied;
+            }
+            if session.status == SessionStatus::Approved
+                && session.auth_code.as_ref().is_some_and(|code| {
+                    let digest = hash_hex(code);
+                    !self
+                        .store
+                        .codes
+                        .iter()
+                        .any(|stored| hashes_equal(&stored.code_hash, &digest))
+                })
+            {
+                session.status = SessionStatus::Redeemed;
+                session.auth_code = None;
+            }
+        }
+        self.sessions.retain(|_, session| {
+            session.expires_at > now && session.status != SessionStatus::Redeemed
+        });
+        self.purge_unused_clients(now);
+    }
+
+    fn client_is_protected(&self, client_id: &str) -> bool {
+        self.store
+            .grants
+            .iter()
+            .any(|grant| grant.client_id == client_id)
+            || self
+                .store
+                .tokens
+                .iter()
+                .any(|token| token.client_id == client_id && token.expires_at > now())
+    }
+
+    fn purge_unused_clients(&mut self, now: i64) {
+        let expired: Vec<String> = self
+            .store
+            .clients
+            .iter()
+            .filter(|client| {
+                !self.client_is_protected(&client.client_id)
+                    && client.issued_at + CLIENT_TTL_SECS <= now
+            })
+            .map(|client| client.client_id.clone())
+            .collect();
+        self.remove_clients(&expired);
+    }
+
+    fn make_client_capacity(&mut self) -> Result<()> {
+        self.purge_unused_clients(now());
+        while self.store.clients.len() >= MAX_CLIENTS {
+            let oldest = self
+                .store
+                .clients
+                .iter()
+                .filter(|client| !self.client_is_protected(&client.client_id))
+                .min_by_key(|client| client.issued_at)
+                .map(|client| client.client_id.clone());
+            let Some(client_id) = oldest else {
+                bail!("Too many registered MCP clients.");
+            };
+            self.remove_clients(&[client_id]);
+        }
+        Ok(())
+    }
+
+    fn remove_clients(&mut self, client_ids: &[String]) {
+        if client_ids.is_empty() {
+            return;
+        }
+        self.store
+            .clients
+            .retain(|client| !client_ids.iter().any(|id| id == &client.client_id));
+        self.sessions
+            .retain(|_, session| !client_ids.iter().any(|id| id == &session.client_id));
+    }
+
+    fn redeem_sessions_for_code(&mut self, code: &str) {
+        let digest = hash_hex(code);
+        for session in self.sessions.values_mut() {
+            if session
+                .auth_code
+                .as_ref()
+                .is_some_and(|stored| hashes_equal(&hash_hex(stored), &digest))
+            {
+                session.status = SessionStatus::Redeemed;
+                session.auth_code = None;
             }
         }
     }
@@ -728,6 +815,10 @@ impl Inner {
 }
 
 pub fn validate_redirect_uri(value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty() && value.len() <= 2048 && !value.chars().any(char::is_control),
+        "redirect_uri must be an absolute URL."
+    );
     let url = Url::parse(value).context("redirect_uri must be an absolute URL.")?;
     ensure!(
         url.username().is_empty() && url.password().is_none(),
@@ -737,21 +828,44 @@ pub fn validate_redirect_uri(value: &str) -> Result<()> {
         url.fragment().is_none(),
         "redirect_uri must not include a fragment."
     );
-    match url.scheme() {
+    let scheme = url.scheme();
+    ensure!(
+        valid_uri_scheme(scheme),
+        "redirect_uri must be an absolute URL."
+    );
+    if DANGEROUS_REDIRECT_SCHEMES
+        .iter()
+        .any(|blocked| scheme.eq_ignore_ascii_case(blocked))
+    {
+        bail!("redirect_uri uses a blocked scheme.");
+    }
+    match scheme {
         "https" => {
             ensure!(url.host_str().is_some(), "redirect_uri host is required.");
             Ok(())
         }
         "http" => {
-            let host = url.host_str().unwrap_or_default();
             ensure!(
-                host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"),
+                is_loopback_http_host(url.host_str().unwrap_or_default()),
                 "HTTP redirect URIs are limited to loopback."
             );
             Ok(())
         }
-        _ => bail!("redirect_uri must use https or loopback http."),
+        _ => Ok(()),
     }
+}
+
+fn valid_uri_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic())
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+}
+
+fn is_loopback_http_host(host: &str) -> bool {
+    host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host == "[::1]"
 }
 
 pub fn pkce_matches(verifier: &str, challenge: &str) -> bool {
@@ -779,20 +893,34 @@ pub fn public_url_from_env() -> Result<Option<String>> {
     Ok(Some(raw))
 }
 
-pub fn approval_page(
-    client_name: &str,
-    code: &str,
-    session_token: &str,
-    pairing_bound: bool,
-) -> String {
+pub fn unpaired_authorize_page() -> String {
+    r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar Relay MCP is not paired</title>
+<style>
+body { font-family: ui-sans-serif, system-ui, sans-serif; background: #10141a; color: #e8eef4; margin: 0; }
+main { max-width: 32rem; margin: 12vh auto; padding: 1.5rem; }
+h1 { font-size: 1.35rem; margin: 0 0 .75rem; }
+p { line-height: 1.5; color: #c5d0da; }
+</style>
+</head>
+<body>
+<main>
+<h1>MCP server is not paired with Solar</h1>
+<p>This MCP server is not yet paired with Solar and must be paired in Solar first. Open Solar, go to Connections, and approve the MCP agent pairing request. After pairing finishes, start this client sign-in again. Each OAuth client then receives its own confirmation code.</p>
+</main>
+</body>
+</html>"#
+        .into()
+}
+
+pub fn approval_page(client_name: &str, code: &str, session_token: &str) -> String {
     let name = html_escape(client_name);
     let code = html_escape(code);
     let token = html_escape(session_token);
-    let pairing_note = if pairing_bound {
-        "This MCP agent is not paired yet. Approving the pairing request also authorizes this client."
-    } else {
-        "Match this code in Solar before approving. A new approval is required for every client."
-    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -814,7 +942,7 @@ code {{ display: block; font-size: 1.6rem; letter-spacing: .12em; margin: 1.25re
 <h1>Approve {name}</h1>
 <p>Open Solar on your desktop or phone, go to <strong>Connections</strong>, match this confirmation code, and approve the request.</p>
 <code id="code">{code}</code>
-<p>{pairing_note}</p>
+<p>Match this code in Solar before approving. A new approval is required for every client.</p>
 <p class="status" id="status">Waiting for approval in Solar…</p>
 </main>
 <script>
@@ -951,13 +1079,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redirect_uri_allows_https_and_loopback_http_only() {
+    fn redirect_uri_allows_https_loopback_http_and_native_schemes() {
         assert!(validate_redirect_uri("https://client.example/callback").is_ok());
         assert!(validate_redirect_uri("http://127.0.0.1:9876/callback").is_ok());
         assert!(validate_redirect_uri("http://localhost:9876/callback").is_ok());
+        assert!(validate_redirect_uri("http://[::1]:9876/callback").is_ok());
+        assert!(validate_redirect_uri("cursor://anysphere.cursor-mcp/oauth/callback").is_ok());
+        assert!(
+            validate_redirect_uri("vscode://vscode.github-authentication/did-authenticate").is_ok()
+        );
+        assert!(validate_redirect_uri("claude://oauth/callback").is_ok());
+        assert!(validate_redirect_uri("com.example.app:/oauth2redirect/example-provider").is_ok());
         assert!(validate_redirect_uri("http://example.com/callback").is_err());
         assert!(validate_redirect_uri("https://user:pass@client.example/callback").is_err());
-        assert!(validate_redirect_uri("ftp://127.0.0.1/callback").is_err());
+        assert!(validate_redirect_uri("javascript:alert(1)").is_err());
+        assert!(validate_redirect_uri("data:text/html,hi").is_err());
+        assert!(validate_redirect_uri("vbscript:msgbox(1)").is_err());
+        assert!(validate_redirect_uri("file:///tmp/callback").is_err());
+        assert!(validate_redirect_uri("blob:https://client.example/1").is_err());
+        assert!(validate_redirect_uri("about:blank").is_err());
+        assert!(validate_redirect_uri("https://client.example/callback#frag").is_err());
+        assert!(validate_redirect_uri("not a uri").is_err());
+        assert!(validate_redirect_uri("://missing-scheme").is_err());
     }
 
     #[test]
@@ -985,16 +1128,12 @@ mod tests {
             .unwrap();
         let verifier = "v".repeat(43);
         let started = oauth
-            .start_session(
-                AuthorizeRequest {
-                    client_id: registered.client_id.clone(),
-                    redirect_uri: "https://client.example/callback".into(),
-                    state: "xyz".into(),
-                    challenge: challenge_s256(&verifier),
-                },
-                None,
-                true,
-            )
+            .start_session(AuthorizeRequest {
+                client_id: registered.client_id.clone(),
+                redirect_uri: "https://client.example/callback".into(),
+                state: "xyz".into(),
+                challenge: challenge_s256(&verifier),
+            })
             .await
             .unwrap();
         let pending = oauth.pending_approvals().await;
@@ -1064,16 +1203,12 @@ mod tests {
             .await
             .unwrap();
         let started = oauth
-            .start_session(
-                AuthorizeRequest {
-                    client_id: registered.client_id,
-                    redirect_uri: "https://client.example/callback".into(),
-                    state: "xyz".into(),
-                    challenge: challenge_s256(&"v".repeat(43)),
-                },
-                None,
-                true,
-            )
+            .start_session(AuthorizeRequest {
+                client_id: registered.client_id,
+                redirect_uri: "https://client.example/callback".into(),
+                state: "xyz".into(),
+                challenge: challenge_s256(&"v".repeat(43)),
+            })
             .await
             .unwrap();
         let pending = oauth.pending_approvals().await;
@@ -1084,5 +1219,197 @@ mod tests {
         let view = oauth.session_view(&started.session_token).await;
         assert_eq!(view.status, "denied");
         assert!(view.redirect.unwrap().contains("error=access_denied"));
+    }
+
+    async fn register_named(oauth: &Oauth, name: &str) -> RegisterResponse {
+        oauth
+            .register(RegisterRequest {
+                redirect_uris: vec!["https://client.example/callback".into()],
+                client_name: Some(name.into()),
+                token_endpoint_auth_method: Some("none".into()),
+                grant_types: None,
+                response_types: None,
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn approve_client(oauth: &Oauth, client_id: &str) -> StartedSession {
+        let started = oauth
+            .start_session(AuthorizeRequest {
+                client_id: client_id.to_owned(),
+                redirect_uri: "https://client.example/callback".into(),
+                state: "xyz".into(),
+                challenge: challenge_s256(&"v".repeat(43)),
+            })
+            .await
+            .unwrap();
+        let pending = oauth.pending_approvals().await;
+        let request = pending
+            .iter()
+            .find(|item| item.client_id == client_id)
+            .expect("pending approval");
+        oauth
+            .decide(&request.request_id, true, &started.confirmation_code)
+            .await
+            .unwrap();
+        started
+    }
+
+    #[tokio::test]
+    async fn each_authorize_session_has_its_own_confirmation_code() {
+        let directory = tempfile::tempdir().unwrap();
+        let oauth =
+            Oauth::open(directory.path().to_path_buf(), "https://mcp.example".into()).unwrap();
+        let first = register_named(&oauth, "First").await;
+        let second = register_named(&oauth, "Second").await;
+        let started_first = oauth
+            .start_session(AuthorizeRequest {
+                client_id: first.client_id.clone(),
+                redirect_uri: "https://client.example/callback".into(),
+                state: "one".into(),
+                challenge: challenge_s256(&"v".repeat(43)),
+            })
+            .await
+            .unwrap();
+        let started_second = oauth
+            .start_session(AuthorizeRequest {
+                client_id: second.client_id.clone(),
+                redirect_uri: "https://client.example/callback".into(),
+                state: "two".into(),
+                challenge: challenge_s256(&"w".repeat(43)),
+            })
+            .await
+            .unwrap();
+        assert_ne!(
+            started_first.confirmation_code,
+            started_second.confirmation_code
+        );
+        let pending = oauth.pending_approvals().await;
+        assert_eq!(pending.len(), 2);
+        let first_request = pending
+            .iter()
+            .find(|item| item.client_id == first.client_id)
+            .unwrap();
+        oauth
+            .decide(
+                &first_request.request_id,
+                true,
+                &started_first.confirmation_code,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            oauth
+                .session_view(&started_first.session_token)
+                .await
+                .status,
+            "approved"
+        );
+        assert_eq!(
+            oauth
+                .session_view(&started_second.session_token)
+                .await
+                .status,
+            "pending"
+        );
+        assert!(
+            oauth
+                .decide(
+                    &pending
+                        .iter()
+                        .find(|item| item.client_id == second.client_id)
+                        .unwrap()
+                        .request_id,
+                    true,
+                    &started_first.confirmation_code,
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn registration_flood_cannot_starve_or_evict_approved_clients() {
+        let directory = tempfile::tempdir().unwrap();
+        let oauth =
+            Oauth::open(directory.path().to_path_buf(), "https://mcp.example".into()).unwrap();
+        let approved = register_named(&oauth, "Approved").await;
+        approve_client(&oauth, &approved.client_id).await;
+        for index in 0..MAX_CLIENTS + 8 {
+            register_named(&oauth, &format!("Flood {index}")).await;
+        }
+        let late = register_named(&oauth, "Late legitimate").await;
+        assert!(oauth.has_client(&approved.client_id).await);
+        assert!(oauth.has_client(&late.client_id).await);
+        assert!(oauth.client_count().await <= MAX_CLIENTS);
+        assert!(
+            oauth
+                .grants()
+                .await
+                .iter()
+                .any(|grant| grant.client_id == approved.client_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_unapproved_clients_are_purged_before_capacity_eviction() {
+        let directory = tempfile::tempdir().unwrap();
+        let oauth =
+            Oauth::open(directory.path().to_path_buf(), "https://mcp.example".into()).unwrap();
+        let stale = register_named(&oauth, "Stale").await;
+        oauth
+            .backdate_client(&stale.client_id, CLIENT_TTL_SECS + 5)
+            .await;
+        let fresh = register_named(&oauth, "Fresh").await;
+        assert!(!oauth.has_client(&stale.client_id).await);
+        assert!(oauth.has_client(&fresh.client_id).await);
+    }
+
+    #[tokio::test]
+    async fn finished_and_expired_oauth_sessions_are_pruned() {
+        let directory = tempfile::tempdir().unwrap();
+        let oauth =
+            Oauth::open(directory.path().to_path_buf(), "https://mcp.example".into()).unwrap();
+        let registered = register_named(&oauth, "Grok Bot").await;
+        let started = approve_client(&oauth, &registered.client_id).await;
+        assert_eq!(oauth.session_count().await, 1);
+        let view = oauth.session_view(&started.session_token).await;
+        let redirect = view.redirect.expect("redirect");
+        let code = Url::parse(&redirect)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .unwrap()
+            .1
+            .into_owned();
+        oauth
+            .exchange(TokenRequest {
+                grant_type: Some("authorization_code".into()),
+                code: Some(code),
+                redirect_uri: Some("https://client.example/callback".into()),
+                client_id: Some(registered.client_id.clone()),
+                code_verifier: Some("v".repeat(43)),
+                refresh_token: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(oauth.session_count().await, 0);
+
+        let expired = oauth
+            .start_session(AuthorizeRequest {
+                client_id: registered.client_id.clone(),
+                redirect_uri: "https://client.example/callback".into(),
+                state: "expired".into(),
+                challenge: challenge_s256(&"v".repeat(43)),
+            })
+            .await
+            .unwrap();
+        oauth.expire_sessions().await;
+        assert_eq!(
+            oauth.session_view(&expired.session_token).await.status,
+            "expired"
+        );
+        assert_eq!(oauth.session_count().await, 0);
     }
 }
