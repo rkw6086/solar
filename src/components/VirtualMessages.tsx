@@ -49,7 +49,7 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
       </div>
       <div className="message-body">
         <header>
-          <strong>{message.role === "assistant" ? author?.name ?? "Sprite" : "You"}</strong>
+          <strong>{message.role === "assistant" ? author?.name ?? "Orbit" : "You"}</strong>
           {Number.isFinite(timestamp) && <time dateTime={message.createdAt}>{time.format(timestamp)}</time>}
         </header>
         {onRemoteAttachment ? (message.attachments ?? []).map(attachment => <button
@@ -142,7 +142,7 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
       const noticeId = message.role === "system" ? message.taskId : undefined;
       return <div key={item.key} ref={list.measureElement} data-index={item.index} data-message-id={message.id}
         className="virtual-message-row" style={{ top: item.start }}>
-        <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.spriteId) ?? leadOrbit}
+        <MessageRow message={message} author={orbits.find(orbit => orbit.id === message.orbitId) ?? leadOrbit}
           servers={servers} toolExpansion={toolExpansion.current} onError={onError}
           recovery={!onRemoteAttachment && noticeId ? records.get(noticeId) : undefined} onResume={resume}
           onRemoteAttachment={onRemoteAttachment} remoteAttachmentDisabled={remoteAttachmentDisabled}

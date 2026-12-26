@@ -10,8 +10,8 @@ import "./terminalButton.css";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel"));
 
-export function TerminalButton({ name, spriteId, hostId, hostName, relayName, mobile = false, enabled = true, online = true }: {
-  name: string; spriteId: string; hostId?: string; hostName?: string; relayName?: string;
+export function TerminalButton({ name, orbitId, hostId, hostName, relayName, mobile = false, enabled = true, online = true }: {
+  name: string; orbitId: string; hostId?: string; hostName?: string; relayName?: string;
   mobile?: boolean; enabled?: boolean; online?: boolean;
 }) {
   const [step, setStep] = useState<"closed" | "setup" | "shell">("closed");
@@ -34,7 +34,7 @@ export function TerminalButton({ name, spriteId, hostId, hostName, relayName, mo
     setOpening(true);
     setFailed(false);
     try {
-      await openViewer({ kind: "terminal", name, spriteId, hostId, hostName, directory });
+      await openViewer({ kind: "terminal", name, orbitId, hostId, hostName, directory });
       close();
     } catch {
       setFailed(true);
@@ -59,7 +59,7 @@ export function TerminalButton({ name, spriteId, hostId, hostName, relayName, mo
             {(["workspace", "home"] as const).map(value =>
               <button type="button" key={value} disabled={opening} aria-pressed={directory === value} onClick={() => setDirectory(value)}>
                 {value === "workspace" ? <Folder size={17} /> : <House size={17} />}
-                {value === "workspace" ? "Sprite workspace" : "My home"}
+                {value === "workspace" ? "Orbit workspace" : "My home"}
                 {directory === value && <Check size={16} aria-hidden="true" />}
               </button>)}
           </div>
@@ -73,7 +73,7 @@ export function TerminalButton({ name, spriteId, hostId, hostName, relayName, mo
         </div>
       </Modal>
       : <Suspense fallback={<Modal title="Opening terminal…" onClose={() => close()}>{null}</Modal>}>
-          <TerminalPanel name={name} location={location} hostId={hostId} spriteId={spriteId} directory={directory}
+          <TerminalPanel name={name} location={location} hostId={hostId} orbitId={orbitId} directory={directory}
             mobile={mobile} onClose={() => close()} />
         </Suspense>, (mobile && document.querySelector(".mobile-companion")) || document.body)}
   </>;

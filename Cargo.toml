@@ -5,7 +5,7 @@ members = [
     "crates/solar-relay",
     "crates/solar-relay-client",
     "crates/solar-relay-protocol",
-    "crates/solar-sprite",
+    "crates/solar-orbit",
     "crates/solar-tools",
     "src-tauri",
 ]

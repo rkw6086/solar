@@ -14,19 +14,19 @@ import net.solar.orbits.MainActivity
 import net.solar.orbits.R
 
 /** The launcher opens this picker for every new instance and for Edit widget. */
-class SpriteWidgetConfiguration : Activity() {
+class OrbitWidgetConfiguration : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
         val result = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
         setResult(RESULT_CANCELED, result)
-        if (!SolarWidgets.valid(this, id, SpriteWidgetProvider::class.java)) {
+        if (!SolarWidgets.valid(this, id, OrbitWidgetProvider::class.java)) {
             finish()
             return
         }
 
         setContentView(R.layout.solar_picker)
-        val choices = SolarWidgets.sprites(this).sortedWith(compareBy({ it.name.lowercase() }, { it.source }))
+        val choices = SolarWidgets.orbits(this).sortedWith(compareBy({ it.name.lowercase() }, { it.source }))
         val selected = SolarWidgets.selection(this, id)
         val list = findViewById<ListView>(R.id.solar_list)
         if (choices.isEmpty()) {
@@ -34,21 +34,21 @@ class SpriteWidgetConfiguration : Activity() {
             findViewById<View>(R.id.solar_open).apply {
                 visibility = View.VISIBLE
                 setOnClickListener {
-                    startActivity(Intent(this@SpriteWidgetConfiguration, MainActivity::class.java))
+                    startActivity(Intent(this@OrbitWidgetConfiguration, MainActivity::class.java))
                     finish()
                 }
             }
         } else {
-            list.adapter = object : ArrayAdapter<WidgetSprite>(this, R.layout.solar_choice, choices) {
+            list.adapter = object : ArrayAdapter<WidgetOrbit>(this, R.layout.solar_choice, choices) {
                 override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
                     val row = recycled ?: layoutInflater.inflate(R.layout.solar_choice, parent, false)
-                    val sprite = choices[position]
-                    row.findViewById<TextView>(R.id.solar_name).text = sprite.name
-                    row.findViewById<TextView>(R.id.solar_source).text = sprite.source
+                    val orbit = choices[position]
+                    row.findViewById<TextView>(R.id.solar_name).text = orbit.name
+                    row.findViewById<TextView>(R.id.solar_source).text = orbit.source
                     row.findViewById<ImageView>(R.id.solar_avatar).setImageBitmap(
-                        WidgetArt.render(sprite.color, sprite.identity, false, WidgetMood.IDLE)
+                        WidgetArt.render(orbit.color, orbit.identity, false, WidgetMood.IDLE)
                     )
-                    row.isActivated = selected == sprite.key
+                    row.isActivated = selected == orbit.key
                     return row
                 }
             }

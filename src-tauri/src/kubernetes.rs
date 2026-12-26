@@ -1,4 +1,4 @@
-//! Desktop-only, explicit Kubernetes deployment of a single Solar Sprite.
+//! Desktop-only, explicit Kubernetes deployment of a single Solar Orbit.
 //! kubectl owns context selection and authentication. Neither a kubeconfig nor
 //! cluster credentials, raw Deployment specs or CLI diagnostics go to the UI.
 #[path = "kubernetes_registry.rs"]
@@ -24,14 +24,14 @@ use tokio::{
     time::timeout,
 };
 
-const REPOSITORY: &str = "ghcr.io/rkw6086/solar-sprite";
-const SELECTOR: &str = "app.kubernetes.io/name=solar,app.kubernetes.io/component=sprite";
+const REPOSITORY: &str = "ghcr.io/rkw6086/solar-orbit";
+const SELECTOR: &str = "app.kubernetes.io/name=solar,app.kubernetes.io/component=orbit";
 const OWNER: &str = "net.solar.orbits/relay-owner";
 const PENDING: &str = "net.solar.orbits/enrollment-pending";
 const CLI_LIMIT: u64 = 8 * 1024 * 1024;
 const INVALID: &str =
-    "The selected Solar Sprite changed. Refresh the Kubernetes list and try again.";
-const UNAVAILABLE: &str = "Install an official Solar release or beta to manage Sprite images.";
+    "The selected Solar Orbit changed. Refresh the Kubernetes list and try again.";
+const UNAVAILABLE: &str = "Install an official Solar release or beta to manage Orbit images.";
 
 #[derive(Serialize)]
 pub(crate) struct Contexts {
@@ -42,7 +42,7 @@ pub(crate) struct Contexts {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SpriteWorkload {
+pub(crate) struct OrbitWorkload {
     context: String,
     namespace: String,
     name: String,
@@ -90,11 +90,11 @@ pub(crate) async fn kubernetes_contexts(window: WebviewWindow) -> Result<Context
 }
 
 #[tauri::command]
-pub(crate) async fn kubernetes_sprites(
+pub(crate) async fn kubernetes_orbits(
     window: WebviewWindow,
     context: String,
     namespace: String,
-) -> Result<Vec<SpriteWorkload>, String> {
+) -> Result<Vec<OrbitWorkload>, String> {
     main_window(&window)?;
     Kubectl::select(&context, &namespace, true)
         .await?
@@ -103,14 +103,14 @@ pub(crate) async fn kubernetes_sprites(
 }
 
 #[tauri::command]
-pub(crate) async fn kubernetes_upgrade_sprite(
+pub(crate) async fn kubernetes_upgrade_orbit(
     window: WebviewWindow,
     context: String,
     namespace: String,
     name: String,
     uid: String,
     image: String,
-) -> Result<SpriteWorkload, String> {
+) -> Result<OrbitWorkload, String> {
     main_window(&window)?;
     let target = target_image().ok_or(UNAVAILABLE)?;
     Kubectl::select(&context, &namespace, false)
@@ -120,7 +120,7 @@ pub(crate) async fn kubernetes_upgrade_sprite(
 }
 
 #[tauri::command]
-pub(crate) async fn kubernetes_deploy_sprite(
+pub(crate) async fn kubernetes_deploy_orbit(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
     context: String,
@@ -128,7 +128,7 @@ pub(crate) async fn kubernetes_deploy_sprite(
     name: String,
     relay_id: String,
     uid: Option<String>,
-) -> Result<SpriteWorkload, String> {
+) -> Result<OrbitWorkload, String> {
     main_window(&window)?;
     let target = target_image().ok_or(UNAVAILABLE)?;
     if !label(&name, 52) {
@@ -143,7 +143,7 @@ pub(crate) async fn kubernetes_deploy_sprite(
         .await?
         .into_iter()
         .find(|c| c.trust.audience == relay_id && c.relay.identity.public() == &c.trust.owner)
-        .ok_or("Choose a Relay owned by this desktop to enroll a new Sprite.")?;
+        .ok_or("Choose a Relay owned by this desktop to enroll a new Orbit.")?;
     // Check reachability and signed owner identity before creating resources.
     owner_roster(&owner).await?;
     cluster.deploy(&name, &target, &owner, uid.as_deref()).await
@@ -407,7 +407,7 @@ impl Cluster {
             .map_err(|_| INVALID.into())
     }
 
-    async fn list(&self) -> Result<Vec<SpriteWorkload>, String> {
+    async fn list(&self) -> Result<Vec<OrbitWorkload>, String> {
         let bytes = self
             .command(
                 &["get", "deployments.apps", "-l", SELECTOR, "-o", "json"],
@@ -447,7 +447,7 @@ impl Cluster {
         Ok(workloads)
     }
 
-    fn workload(&self, d: &Value, target: Option<&str>) -> Option<SpriteWorkload> {
+    fn workload(&self, d: &Value, target: Option<&str>) -> Option<OrbitWorkload> {
         let meta = &d["metadata"];
         let labels = &meta["labels"];
         let namespace = meta["namespace"].as_str()?;
@@ -462,13 +462,13 @@ impl Cluster {
             || !label(namespace, 63)
             || (!self.namespace.is_empty() && self.namespace != namespace)
             || labels["app.kubernetes.io/name"] != "solar"
-            || labels["app.kubernetes.io/component"] != "sprite"
+            || labels["app.kubernetes.io/component"] != "orbit"
             || (!helm && labels["app.kubernetes.io/managed-by"] != "Solar")
         {
             return None;
         }
         let containers = d.pointer("/spec/template/spec/containers")?.as_array()?;
-        let image = containers.iter().find(|c| c["name"] == "sprite")?["image"].as_str()?;
+        let image = containers.iter().find(|c| c["name"] == "orbit")?["image"].as_str()?;
         if !official_image(image) {
             return None;
         }
@@ -486,7 +486,7 @@ impl Cluster {
             && status["readyReplicas"] == 1
             && status["updatedReplicas"] == 1
             && status["availableReplicas"] == 1;
-        Some(SpriteWorkload {
+        Some(OrbitWorkload {
             context: self.context.clone(),
             namespace: namespace.into(),
             name: name.into(),
@@ -539,7 +539,7 @@ impl Cluster {
         uid: &str,
         image: &str,
         target: &str,
-    ) -> Result<SpriteWorkload, String> {
+    ) -> Result<OrbitWorkload, String> {
         let d = self.get("deployment.apps", name).await?.ok_or(INVALID)?;
         let old = self.workload(&d, Some(target)).ok_or(INVALID)?;
         if old.uid != uid
@@ -550,13 +550,13 @@ impl Cluster {
             || d["spec"]["paused"] == true
             || d["spec"]["strategy"]["type"] != "Recreate"
         {
-            return Err("Refresh Kubernetes and choose a single, unpaused Solar Sprite with a different image and the Recreate strategy.".into());
+            return Err("Refresh Kubernetes and choose a single, unpaused Solar Orbit with a different image and the Recreate strategy.".into());
         }
         let index = d["spec"]["template"]["spec"]["containers"]
             .as_array()
             .ok_or(INVALID)?
             .iter()
-            .position(|c| c["name"] == "sprite")
+            .position(|c| c["name"] == "orbit")
             .ok_or(INVALID)?;
         let path = format!("/spec/template/spec/containers/{index}/image");
         self.patch(
@@ -577,7 +577,7 @@ impl Cluster {
         target: &str,
         owner: &ConnectedRelay,
         expected_uid: Option<&str>,
-    ) -> Result<SpriteWorkload, String> {
+    ) -> Result<OrbitWorkload, String> {
         // Reserve the Deployment first. A failed claim/pairing can be retried
         // without adopting an existing volume or replacing another workload.
         let d = match (self.get("deployment.apps", name).await?, expected_uid) {
@@ -598,7 +598,7 @@ impl Cluster {
             || w.image != target
             || d["metadata"]["annotations"][OWNER] != owner.trust.owner.id
         {
-            return Err("This name is in use. To finish enrollment, choose its original Relay and the matching Sprite image.".into());
+            return Err("This name is in use. To finish enrollment, choose its original Relay and the matching Orbit image.".into());
         }
         let labels = &d["metadata"]["labels"];
         let instance = labels["app.kubernetes.io/instance"]
@@ -606,7 +606,7 @@ impl Cluster {
             .ok_or(INVALID)?;
         let claim = format!("{instance}-data");
         if !label(instance, 50)
-            || !instance.starts_with("sprite-")
+            || !instance.starts_with("orbit-")
             || d["spec"]["template"]["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"]
                 != claim
         {
@@ -616,7 +616,7 @@ impl Cluster {
             None => {
                 let pvc = json!({
                     "apiVersion":"v1","kind":"PersistentVolumeClaim",
-                    "metadata":{"name":claim, "namespace":self.namespace, "labels":sprite_labels(instance),
+                    "metadata":{"name":claim, "namespace":self.namespace, "labels":orbit_labels(instance),
                         "annotations":{"net.solar.orbits/deployment-uid":w.uid}},
                     "spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"10Gi"}}}
                 });
@@ -637,9 +637,9 @@ impl Cluster {
         self.enroll(name, owner).await?;
         let clear = json!({"op":"remove","path":"/metadata/annotations/net.solar.orbits~1enrollment-pending"});
         self.patch(&ready, vec![clear]).await.map_err(|_| {
-            "Sprite paired. Retry enrollment to clear the pending status in Kubernetes.".to_owned()
+            "Orbit paired. Retry enrollment to clear the pending status in Kubernetes.".to_owned()
         })?;
-        Ok(SpriteWorkload {
+        Ok(OrbitWorkload {
             ready: true,
             needs_pairing: false,
             ..w
@@ -648,7 +648,7 @@ impl Cluster {
 
     async fn enroll(&self, name: &str, owner: &ConnectedRelay) -> Result<(), String> {
         // The identity is generated on the worker PVC. Only a validated public
-        // Sprite key leaves the cluster and only the public trust record enters.
+        // Orbit key leaves the cluster and only the public trust record enters.
         let deployment = format!("deployment/{name}");
         let init = self
             .command(
@@ -656,51 +656,69 @@ impl Cluster {
                     "exec",
                     &deployment,
                     "-c",
-                    "sprite",
+                    "orbit",
                     "--",
-                    "/usr/local/bin/solar-sprite",
+                    "/usr/local/bin/solar-orbit",
                     "init",
                 ],
                 None,
             )
             .await?;
-        let device = sprite_key(&init)?;
+        let device = orbit_key(&init)?;
         let roster = owner_roster(owner).await?;
         if active_device(&roster, &device.id) != Some(&device) {
             if roster.members.iter().any(|m| m.device.id == device.id) {
-                return Err("This Sprite identity was revoked. Create a separate Sprite to enroll a new identity.".into());
+                return Err("This Orbit identity was revoked. Create a separate Orbit to enroll a new identity.".into());
             }
             let membership = owner
                 .relay
                 .identity
                 .membership(device.clone(), true, 1, &owner.trust.audience)
-                .map_err(|_| "Could not sign the Sprite enrollment.")?;
+                .map_err(|_| "Could not sign the Orbit enrollment.")?;
             timeout(
                 Duration::from_secs(15),
                 owner.relay.post("/v1/members", &membership),
             )
             .await
             .map_err(|_| "Relay enrollment timed out. Retry enrollment to confirm the result.")?
-            .map_err(|_| "The Relay could not enroll this Sprite. Check the owner connection.")?;
+            .map_err(|_| "The Relay could not enroll this Orbit. Check the owner connection.")?;
             if active_device(&owner_roster(owner).await?, &device.id) != Some(&device) {
-                return Err("The Relay did not confirm this Sprite identity.".into());
+                return Err("The Relay did not confirm this Orbit identity.".into());
             }
         }
-        let pinned = self.command(&["exec","-i",&deployment,"-c","sprite","--","/usr/local/bin/solar-sprite","trust","-"], Some(&json!(owner.trust))).await
-            .map_err(|_| "Sprite enrolled. Check that the pod can reach the selected Relay and retry pairing.".to_owned())?;
-        if sprite_key(&pinned)? != device {
+        let pinned = self
+            .command(
+                &[
+                    "exec",
+                    "-i",
+                    &deployment,
+                    "-c",
+                    "orbit",
+                    "--",
+                    "/usr/local/bin/solar-orbit",
+                    "trust",
+                    "-",
+                ],
+                Some(&json!(owner.trust)),
+            )
+            .await
+            .map_err(|_| {
+                "Orbit enrolled. Check that the pod can reach the selected Relay and retry pairing."
+                    .to_owned()
+            })?;
+        if orbit_key(&pinned)? != device {
             return Err(
-                "Sprite identity changed during pairing. Verify the deployed volume.".into(),
+                "Orbit identity changed during pairing. Verify the deployed volume.".into(),
             );
         }
         Ok(())
     }
 }
 
-fn sprite_key(bytes: &[u8]) -> Result<PublicDevice, String> {
-    let invalid = "The deployment did not return a valid public Sprite identity.";
+fn orbit_key(bytes: &[u8]) -> Result<PublicDevice, String> {
+    let invalid = "The deployment did not return a valid public Orbit identity.";
     let device: PublicDevice = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-    if device.role != Role::Sprite {
+    if device.role != Role::Orbit {
         return Err(invalid.into());
     }
     device.validate().map_err(|_| invalid)?;
@@ -720,8 +738,8 @@ async fn owner_roster(owner: &ConnectedRelay) -> Result<solar_relay_protocol::Ro
     .map_err(|_| "Could not verify the signed Relay roster.".into())
 }
 
-fn sprite_labels(instance: &str) -> Value {
-    json!({"app.kubernetes.io/name":"solar","app.kubernetes.io/component":"sprite",
+fn orbit_labels(instance: &str) -> Value {
+    json!({"app.kubernetes.io/name":"solar","app.kubernetes.io/component":"orbit",
         "app.kubernetes.io/managed-by":"Solar","app.kubernetes.io/instance":instance})
 }
 
@@ -731,22 +749,22 @@ fn new_deployment(
     image: &str,
     trust: &solar_relay_client::Trust,
 ) -> Value {
-    let instance = format!("sprite-{}", uuid::Uuid::new_v4().simple());
-    let labels = sprite_labels(&instance);
+    let instance = format!("orbit-{}", uuid::Uuid::new_v4().simple());
+    let labels = orbit_labels(&instance);
     json!({
         "apiVersion":"apps/v1","kind":"Deployment",
         "metadata":{"name":name,"namespace":namespace,"labels":labels,"annotations":{(PENDING):"true",(OWNER):trust.owner.id}},
         "spec":{"replicas":1,"strategy":{"type":"Recreate"},
-            "selector":{"matchLabels":{"app.kubernetes.io/instance":instance,"app.kubernetes.io/component":"sprite"}},
+            "selector":{"matchLabels":{"app.kubernetes.io/instance":instance,"app.kubernetes.io/component":"orbit"}},
             "template":{"metadata":{"labels":labels},"spec":{
                 "automountServiceAccountToken":false,
                 "securityContext":{"runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001,
                     "fsGroupChangePolicy":"OnRootMismatch","seccompProfile":{"type":"RuntimeDefault"}},
-                "containers":[{"name":"sprite","image":image,"imagePullPolicy":"IfNotPresent",
+                "containers":[{"name":"orbit","image":image,"imagePullPolicy":"IfNotPresent",
                     "securityContext":{"readOnlyRootFilesystem":true,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
-                    "env":[{"name":"HOME","value":"/data/state"},{"name":"SOLAR_SPRITE_DATA_DIR","value":"/data/state"},
-                        {"name":"SOLAR_SPRITE_RELAY_URL","value":trust.audience},{"name":"SOLAR_SPRITE_NAME","value":name},
-                        {"name":"SOLAR_SPRITE_AUTONOMY","value":"workspace"}],
+                    "env":[{"name":"HOME","value":"/data/state"},{"name":"SOLAR_ORBIT_DATA_DIR","value":"/data/state"},
+                        {"name":"SOLAR_ORBIT_RELAY_URL","value":trust.audience},{"name":"SOLAR_ORBIT_NAME","value":name},
+                        {"name":"SOLAR_ORBIT_AUTONOMY","value":"workspace"}],
                     "volumeMounts":[{"name":"data","mountPath":"/data"},{"name":"tmp","mountPath":"/tmp"}],
                     "resources":{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"2Gi"}}}],
                 "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":format!("{instance}-data")}},

@@ -1,4 +1,4 @@
-//! Clicking away folds chats back into their Sprites without gathering the
+//! Clicking away folds chats back into their Orbits without gathering the
 //! formation. Native choosers and saves hold dismissal open.
 use crate::desktop_motion::CompanionDismissal;
 use std::{
@@ -79,7 +79,7 @@ fn schedule_blur(app: tauri::AppHandle, revision: u64) {
         let on_main = app.clone();
         // Losing key-window status is not a deliberate request to gather the
         // planets. Closing a popup can itself move focus through its restored
-        // Sprite before another app takes it, producing a second blur after
+        // Orbit before another app takes it, producing a second blur after
         // there are no chats left. Focus changes never gather the group.
         let _ = app.run_on_main_thread(move || dismiss(&on_main, Some(revision)));
     });

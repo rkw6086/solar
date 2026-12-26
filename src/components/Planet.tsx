@@ -145,7 +145,7 @@ function Rings({ appearance, color, front = false }: { appearance: OrbitAppearan
   </g>;
 }
 
-export const Planet = memo(function Planet({ color = "#79bcb5", name = "Sprite", size = 88, sun = false, busy = false, attention = false, widgetId, className = "", identity, mood }: PlanetProps) {
+export const Planet = memo(function Planet({ color = "#79bcb5", name = "Orbit", size = 88, sun = false, busy = false, attention = false, widgetId, className = "", identity, mood }: PlanetProps) {
   const appearance = useMemo(() => orbitAppearance(identity ?? name, color), [identity, name, color]);
   const blink = useMemo(() => widgetId ? widgetBlinkTiming(widgetId) : undefined, [widgetId]);
   const eyeStyle: EyeStyle = mood === "awe" ? "star" : mood === "toothy" ? "happy"

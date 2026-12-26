@@ -300,7 +300,7 @@ impl PairingStorage {
                         .as_bytes()
                 )
             ),
-            Role::Sprite => return Err("Desktop Relay pairing needs a user device.".into()),
+            Role::Orbit => return Err("Desktop Relay pairing needs a user device.".into()),
         };
         private_dir(&directory.join(role)).map_err(local_error)
     }

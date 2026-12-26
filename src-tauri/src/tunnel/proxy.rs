@@ -124,7 +124,7 @@ async fn forward(
     let Some(host) = policy.destination(authority.host(), port, tls) else {
         return Ok(reply(
             StatusCode::FORBIDDEN,
-            "This site or port is not allowed by the Sprite's network settings.",
+            "This site or port is not allowed by the Orbit's network settings.",
         ));
     };
     // Reject ambiguous routing. The connection, HTTP Host header and URL
@@ -234,7 +234,7 @@ async fn serve(
                                 .unwrap_or_else(|_| {
                                     reply(
                                         StatusCode::BAD_GATEWAY,
-                                        "The Sprite host could not reach this site.",
+                                        "The Orbit host could not reach this site.",
                                     )
                                 }),
                         )

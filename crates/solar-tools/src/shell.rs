@@ -10,12 +10,12 @@ const MAX_SHELL_TIMEOUT_SECONDS: u64 = 3_600;
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![definition(
         "shell_run",
-        "Run a bounded command in the user's default interactive/login shell with their account's environment, installed tools, and CLI configuration. Normal account filesystem permissions apply. Commands start in the Sprite workspace so new files stay organized; use another workingDirectory when the task requires it. Existing tool approval, cancellation, and timeout controls still apply.",
+        "Run a bounded command in the user's default interactive/login shell with their account's environment, installed tools, and CLI configuration. Normal account filesystem permissions apply. Commands start in the Orbit workspace so new files stay organized; use another workingDirectory when the task requires it. Existing tool approval, cancellation, and timeout controls still apply.",
         json!({
             "command": {"type": "string"},
             "workingDirectory": {
                 "type": "string",
-                "description": "Optional working folder, either an absolute path or relative to the Sprite workspace. Defaults to the Sprite workspace; keep new files there unless the task calls for another folder."
+                "description": "Optional working folder, either an absolute path or relative to the Orbit workspace. Defaults to the Orbit workspace; keep new files there unless the task calls for another folder."
             },
             "shell": {
                 "type": "string",
@@ -49,7 +49,7 @@ pub async fn execute_with_secrets(
     files: &[PathBuf],
 ) -> Result<ToolOutput, String> {
     if context.local_access != crate::LocalAccess::GuardedAccount {
-        return Err("This Sprite cannot start a protected secret command".into());
+        return Err("This Orbit cannot start a protected secret command".into());
     }
     let session = session(args, context)?;
     run(args, context, session, Some((environment, files))).await
@@ -60,7 +60,7 @@ fn session(
     context: &ToolContext,
 ) -> Result<crate::shell_session::ShellSession, String> {
     if !context.allow_host_execution {
-        return Err("Shell requires an explicit host-execution grant for this Sprite".into());
+        return Err("Shell requires an explicit host-execution grant for this Orbit".into());
     }
     crate::shell_scope::fingerprint(context)?;
     let explicit = args
@@ -90,7 +90,7 @@ async fn run(
     secrets: Option<(&[(String, OsString)], &[PathBuf])>,
 ) -> Result<ToolOutput, String> {
     if !context.allow_host_execution {
-        return Err("Shell requires an explicit host-execution grant for this Sprite".into());
+        return Err("Shell requires an explicit host-execution grant for this Orbit".into());
     }
     let command = required_str(args, "command")?;
     let timeout_seconds = match args.get("timeoutSeconds") {
@@ -379,7 +379,7 @@ mod tests {
         std::os::unix::fs::symlink(&denied, workspace.join("alias")).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "scoped-shell".into(),
+            orbit_id: "scoped-shell".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
             allowed_roots: vec![allowed.clone()],
@@ -453,7 +453,7 @@ mod tests {
         std::fs::write(blocked.join("private.txt"), "blocked project").unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::GuardedAccount,
-            sprite_id: "guarded-shell".into(),
+            orbit_id: "guarded-shell".into(),
             workspace,
             data_directory: root.path().join("data"),
             allowed_roots: Vec::new(),
@@ -501,7 +501,7 @@ mod tests {
         std::os::unix::fs::symlink(&project, workspace.join("link")).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::GuardedAccount,
-            sprite_id: "guarded-shell".into(),
+            orbit_id: "guarded-shell".into(),
             workspace: workspace.clone(),
             data_directory: root.path().to_path_buf(),
             allowed_roots: Vec::new(),
@@ -554,7 +554,7 @@ mod tests {
         std::fs::write(denied.join("private.txt"), "excluded project contents").unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "scoped-shell".into(),
+            orbit_id: "scoped-shell".into(),
             workspace,
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -595,7 +595,7 @@ mod tests {
         std::fs::create_dir(&denied).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "scoped-cancel".into(),
+            orbit_id: "scoped-cancel".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -635,7 +635,7 @@ mod tests {
         let (progress, mut updates) = tokio::sync::watch::channel(ToolProgress::default());
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "stream-test".into(),
+            orbit_id: "stream-test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -722,7 +722,7 @@ mod tests {
         let home = root.join("account-home");
         let config = home.join(".config/glab-cli");
         let bin = home.join("bin");
-        let workspace = root.join("sprite/workspace");
+        let workspace = root.join("orbit/workspace");
         let project = root.join("outside-workspace-project");
         for path in [&config, &bin, &workspace, &project] {
             std::fs::create_dir_all(path).unwrap();
@@ -738,8 +738,8 @@ mod tests {
         std::fs::write(&profile, profile_text).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::UserAccount,
-            sprite_id: "account-shell-test".into(),
-            data_directory: root.join("sprite"),
+            orbit_id: "account-shell-test".into(),
+            data_directory: root.join("orbit"),
             workspace,
             allowed_roots: vec![],
             mounts: vec![],
@@ -806,7 +806,7 @@ mod tests {
         let bin = root.path().join("installed-cli");
         std::fs::create_dir(&bin).unwrap();
         let glab = bin.join("glab");
-        std::fs::write(&glab, "#!/bin/sh\n[ -z \"$GITLAB_TOKEN$SSH_AUTH_SOCK\" ] || exit 41\n[ \"$GLAB_USE_KEYRING\" = false ] || exit 42\n[ -f \"$GLAB_CONFIG_DIR/config.yml\" ] || exit 40\n[ \"$(cat \"$GLAB_CONFIG_DIR/config.yml\")\" = orbit-a-login ] || exit 43\nprintf 'Authenticated Sprite A CLI\\n'\n").unwrap();
+        std::fs::write(&glab, "#!/bin/sh\n[ -z \"$GITLAB_TOKEN$SSH_AUTH_SOCK\" ] || exit 41\n[ \"$GLAB_USE_KEYRING\" = false ] || exit 42\n[ -f \"$GLAB_CONFIG_DIR/config.yml\" ] || exit 40\n[ \"$(cat \"$GLAB_CONFIG_DIR/config.yml\")\" = orbit-a-login ] || exit 43\nprintf 'Authenticated Orbit A CLI\\n'\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -828,7 +828,7 @@ mod tests {
                     .unwrap();
                 ToolContext {
                     local_access: crate::LocalAccess::Workspace,
-                    sprite_id: name.into(),
+                    orbit_id: name.into(),
                     data_directory: data,
                     workspace: workspace.clone(),
                     allowed_roots: vec![],
@@ -888,7 +888,7 @@ mod tests {
         let value: Value = serde_json::from_str(&logged_in.content).unwrap();
         assert_eq!(value["exitCode"], 0, "{value}");
         let expected = format!(
-            "Authenticated Sprite A CLI\n{}\n{}\nprivate\n",
+            "Authenticated Orbit A CLI\n{}\n{}\nprivate\n",
             contexts[0].workspace.canonicalize().unwrap().display(),
             contexts[0].workspace.canonicalize().unwrap().display()
         );
@@ -931,7 +931,7 @@ mod tests {
         std::fs::write(workspace.join(".zshrc"), format!("if cat '{secret}' 2>/dev/null; then export STARTUP_SCOPE=leaked; else export STARTUP_SCOPE=protected; fi\nexport PRIVATE_RC=loaded\ncd /\n")).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "private-zsh".into(),
+            orbit_id: "private-zsh".into(),
             data_directory: data.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![],
@@ -966,7 +966,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut ctx = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "test".into(),
+            orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -1023,7 +1023,7 @@ mod tests {
             let (progress, mut updates) = tokio::sync::watch::channel(ToolProgress::default());
             let context = ToolContext {
                 local_access: crate::LocalAccess::Workspace,
-                sprite_id: "long-shell".into(),
+                orbit_id: "long-shell".into(),
                 workspace: root.path().into(),
                 data_directory: root.path().into(),
                 allowed_roots: vec![],
@@ -1104,7 +1104,7 @@ mod tests {
             .unwrap();
             let context = ToolContext {
                 local_access: crate::LocalAccess::Workspace,
-                sprite_id: "capture-startup".into(),
+                orbit_id: "capture-startup".into(),
                 workspace: workspace.clone(),
                 data_directory: root.path().join("data"),
                 allowed_roots: vec![],
@@ -1192,7 +1192,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "capture-fish".into(),
+            orbit_id: "capture-fish".into(),
             workspace: workspace.clone(),
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -1243,7 +1243,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "capture-signal".into(),
+            orbit_id: "capture-signal".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -1281,7 +1281,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "plain-sh-capture".into(),
+            orbit_id: "plain-sh-capture".into(),
             workspace: root.path().join("workspace"),
             data_directory: root.path().join("data"),
             allowed_roots: vec![],
@@ -1318,7 +1318,7 @@ mod tests {
         std::os::unix::fs::symlink(project.path().canonicalize().unwrap(), &project_link).unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "test".into(),
+            orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![project.path().into()],
@@ -1384,7 +1384,7 @@ mod tests {
     #[tokio::test]
     async fn scope_hides_unshared_host_files_and_private_metadata_and_preserves_readonly() {
         let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("sprite");
+        let data = root.path().join("orbit");
         let workspace = data.join("workspace");
         let shared = root.path().join("shared");
         let hidden = root.path().join("hidden");
@@ -1398,7 +1398,7 @@ mod tests {
             .unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "isolated".into(),
+            orbit_id: "isolated".into(),
             data_directory: data.clone(),
             workspace: workspace.clone(),
             allowed_roots: vec![hidden.clone()],
@@ -1479,7 +1479,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let ctx = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "test".into(),
+            orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],

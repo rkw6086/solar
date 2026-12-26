@@ -41,7 +41,7 @@ async function verify() {
         expect(args.model === "example-model" && args.providerId === "provider", "The rewrite used a different model");
         const source = args.source as SkillDraft;
         expect(source.title === "Release checklist" && source.instructions.includes("Check the version")
-          && !source.spriteIds && !source.projectIds, "The rewrite did not limit itself to the draft text");
+          && !source.orbitIds && !source.projectIds, "The rewrite did not limit itself to the draft text");
         return revised;
       }
       if (command === "save_skill") {
@@ -68,7 +68,7 @@ async function verify() {
   type(title, "Release checklist");
   type(description, "Use it before publishing a tagged build.");
   type(document.querySelector("[role=dialog] textarea")!, "## Smoke test\n- Check the version");
-  choose("sprite");
+  choose("orbit");
   click(button("Save skill"));
   expect(document.querySelector("[role=alert]")?.textContent?.includes("Choose at least one"), "Empty audience did not get validation");
   document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]").forEach(click);
@@ -84,7 +84,7 @@ async function verify() {
   expect(entries.length === 0 && textarea.value === revised, "Applying the revision skipped the draft or saved automatically");
   click(button("Save skill"));
   await until(() => !document.querySelector("[role=dialog]") && entries.length === 1, "Skill could not be saved");
-  expect(entries[0].scope === "sprite" && entries[0].spriteIds.join() === "one,two" && entries[0].projectIds.length === 0, "The created Sprite scope was incorrect");
+  expect(entries[0].scope === "orbit" && entries[0].orbitIds.join() === "one,two" && entries[0].projectIds.length === 0, "The created Orbit scope was incorrect");
   expect(entries[0].instructions === revised, "Saving lost the accepted revision");
   expect(!document.querySelector(".skill-instructions h2"), "Collapsed instructions mounted Markdown");
   click(document.querySelector("summary"));
@@ -94,7 +94,7 @@ async function verify() {
   document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]").forEach(click);
   click(button("Save skill"));
   await until(() => !document.querySelector("[role=dialog]") && entries[0].scope === "project", "Skill scope could not be changed");
-  expect(entries[0].projectIds.join() === "a,b" && entries[0].spriteIds.length === 0, "Previous recipients stayed on the project skill");
+  expect(entries[0].projectIds.join() === "a,b" && entries[0].orbitIds.length === 0, "Previous recipients stayed on the project skill");
   click(button("Delete Release checklist"));
   expect(entries.length === 1, "Delete ran before confirmation");
   click(button("Delete skill"));

@@ -1,7 +1,7 @@
 use crate::{
     engine::{Engine, McpServerDraft, ProviderDraft},
     model::*,
-    relay_remote::{RelayRemote, RemoteSprite},
+    relay_remote::{RelayRemote, RemoteOrbit},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -41,18 +41,18 @@ static ORBIT_MOTION: LazyLock<Mutex<crate::desktop_motion::MotionState>> =
     LazyLock::new(|| Mutex::new(crate::desktop_motion::MotionState::default()));
 static READY_WIDGETS: LazyLock<Mutex<std::collections::HashSet<String>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
-static REMOTE_WIDGETS: LazyLock<Mutex<BTreeMap<String, RemoteSprite>>> =
+static REMOTE_WIDGETS: LazyLock<Mutex<BTreeMap<String, RemoteOrbit>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 const REMOTE_PLANET_PREFIX: &str = "remote:";
 
-pub(crate) fn remote_planet_id(host_id: &str, sprite_id: &str) -> String {
+pub(crate) fn remote_planet_id(host_id: &str, orbit_id: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(host_id.as_bytes());
     hash.update([0]);
-    hash.update(sprite_id.as_bytes());
+    hash.update(orbit_id.as_bytes());
     // The literal colon is valid in a native window label and excluded from
-    // local Sprite IDs. Neither Relay identifier becomes part of the label.
+    // local Orbit IDs. Neither Relay identifier becomes part of the label.
     format!("{REMOTE_PLANET_PREFIX}{:x}", hash.finalize())
 }
 
@@ -73,10 +73,10 @@ fn remote_planet_ids_keep_hosts_separate_and_do_not_overlap_local_ids() {
 fn update_remote_widgets(app: &tauri::AppHandle) -> Option<bool> {
     let remote = app.try_state::<RelayRemote>()?;
     let next: BTreeMap<_, _> = remote
-        .try_sprites()?
+        .try_orbits()?
         .into_iter()
-        .filter(|sprite| !sprite.is_team())
-        .map(|sprite| (remote_planet_id(&sprite.host_id, &sprite.sprite_id), sprite))
+        .filter(|orbit| !orbit.is_team())
+        .map(|orbit| (remote_planet_id(&orbit.host_id, &orbit.orbit_id), orbit))
         .collect();
     let mut previous = REMOTE_WIDGETS.lock().ok()?;
     if *previous == next {
@@ -115,7 +115,7 @@ fn refresh_remote_formation(app: &tauri::AppHandle) {
 #[serde(rename_all = "camelCase")]
 struct DesktopWidgetView {
     planet_count: usize,
-    remote: Option<RemoteSprite>,
+    remote: Option<RemoteOrbit>,
     needs_attention: bool,
 }
 
@@ -123,7 +123,7 @@ struct DesktopWidgetView {
 fn get_desktop_widget_view(window: tauri::WebviewWindow) -> Result<DesktopWidgetView, String> {
     let label = window.label();
     if label != "sun" && !label.starts_with("orbit-") && !label.starts_with("chat-") {
-        return Err("This window is not a Sprite companion.".into());
+        return Err("This window is not an Orbit companion.".into());
     }
     let planet_count = ORBIT_MOTION
         .lock()
@@ -149,20 +149,20 @@ fn open_remote_widget_chat(window: tauri::WebviewWindow) -> Result<(), String> {
         .label()
         .strip_prefix("orbit-")
         .filter(|id| id.starts_with(REMOTE_PLANET_PREFIX))
-        .ok_or("This window is not a remote Sprite companion.")?;
+        .ok_or("This window is not a remote Orbit companion.")?;
     let app = window.app_handle();
-    let sprites = app
+    let orbits = app
         .state::<RelayRemote>()
-        .try_sprites()
+        .try_orbits()
         .ok_or("Solar Relay is refreshing. Try again in a moment.")?;
-    let sprite = sprites
+    let orbit = orbits
         .into_iter()
-        .find(|sprite| {
-            !sprite.is_team() && remote_planet_id(&sprite.host_id, &sprite.sprite_id) == expected
+        .find(|orbit| {
+            !orbit.is_team() && remote_planet_id(&orbit.host_id, &orbit.orbit_id) == expected
         })
-        .ok_or("This remote Sprite is no longer shared with this device.")?;
+        .ok_or("This remote Orbit is no longer shared with this device.")?;
     let notice = crate::desktop_attention::widget_notice(app, expected)?;
-    open_remote_chat(app, &sprite)?;
+    open_remote_chat(app, &orbit)?;
     if let Some(item) = notice {
         app.state::<crate::remote_attention::RemoteAttention>()
             .dismiss(app, &item.id);
@@ -292,7 +292,7 @@ fn chat_origin(
     let id = window
         .label()
         .strip_prefix("chat-")
-        .ok_or("This is not a Sprite chat")?;
+        .ok_or("This is not an Orbit chat")?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let chat = window.outer_position().map_err(|e| e.to_string())?;
     let planet = app.get_webview_window(&format!("orbit-{id}"));
@@ -346,13 +346,13 @@ async fn get_bootstrap(engine: AppState<'_>) -> Result<Bootstrap, String> {
 #[tauri::command]
 fn get_orbit_cli_setup(
     engine: AppState<'_>,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<crate::orbit_cli::OrbitCliSetup, String> {
-    crate::orbit_cli::describe(&engine, &sprite_id)
+    crate::orbit_cli::describe(&engine, &orbit_id)
 }
 #[tauri::command]
-async fn open_orbit_cli_setup(engine: AppState<'_>, sprite_id: String) -> Result<(), String> {
-    crate::orbit_cli::open(&engine, &sprite_id).await
+async fn open_orbit_cli_setup(engine: AppState<'_>, orbit_id: String) -> Result<(), String> {
+    crate::orbit_cli::open(&engine, &orbit_id).await
 }
 #[tauri::command]
 fn save_orbit(app: tauri::AppHandle, engine: AppState<'_>, orbit: Orbit) -> Result<Orbit, String> {
@@ -439,37 +439,37 @@ async fn save_project(engine: AppState<'_>, project: Project) -> Result<Project,
 #[tauri::command]
 fn create_conversation(
     engine: AppState<'_>,
-    sprite_ids: Vec<String>,
-    lead_sprite_id: String,
+    orbit_ids: Vec<String>,
+    lead_orbit_id: String,
     title: String,
     project_id: Option<String>,
 ) -> Result<Conversation, String> {
-    engine.create_conversation(sprite_ids, lead_sprite_id, title, project_id)
+    engine.create_conversation(orbit_ids, lead_orbit_id, title, project_id)
 }
 #[tauri::command]
 fn create_team(
     engine: AppState<'_>,
-    sprite_ids: Vec<String>,
-    lead_sprite_id: String,
+    orbit_ids: Vec<String>,
+    lead_orbit_id: String,
     title: String,
     objective: String,
     project_id: Option<String>,
 ) -> Result<Conversation, String> {
-    engine.create_team(sprite_ids, lead_sprite_id, &title, &objective, project_id)
+    engine.create_team(orbit_ids, lead_orbit_id, &title, &objective, project_id)
 }
 #[tauri::command]
 fn update_team(
     engine: AppState<'_>,
     conversation_id: String,
-    sprite_ids: Vec<String>,
-    lead_sprite_id: String,
+    orbit_ids: Vec<String>,
+    lead_orbit_id: String,
     title: String,
     objective: Option<String>,
 ) -> Result<Conversation, String> {
     engine.update_team(
         &conversation_id,
-        sprite_ids,
-        lead_sprite_id,
+        orbit_ids,
+        lead_orbit_id,
         &title,
         objective.as_deref(),
     )
@@ -489,8 +489,8 @@ async fn delete_team_chat(
         .map_err(|_| "Could not delete the Team chat".to_owned())?
 }
 #[tauri::command]
-fn open_main_thread(engine: AppState<'_>, sprite_id: String) -> Result<Conversation, String> {
-    engine.open_main_thread(&sprite_id)
+fn open_main_thread(engine: AppState<'_>, orbit_id: String) -> Result<Conversation, String> {
+    engine.open_main_thread(&orbit_id)
 }
 #[tauri::command]
 fn rename_thread(
@@ -582,17 +582,17 @@ fn send_message(
     conversation_id: String,
     content: String,
     attachment_ids: Option<Vec<String>>,
-    recipient_sprite_id: Option<String>,
+    recipient_orbit_id: Option<String>,
 ) -> Result<ChatSubmission, String> {
     crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
-    if let Some(id) = recipient_sprite_id.as_deref() {
+    if let Some(id) = recipient_orbit_id.as_deref() {
         crate::validation::validate_id(id)?;
     }
     engine.inner().submit_chat_message_to(
         &conversation_id,
         content,
         attachment_ids.unwrap_or_default(),
-        recipient_sprite_id,
+        recipient_orbit_id,
     )
 }
 #[tauri::command]
@@ -649,10 +649,10 @@ fn resolve_approval(
 #[tauri::command]
 fn get_memories(
     engine: AppState<'_>,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<Vec<Memory>, String> {
-    engine.memories(sprite_id.as_deref(), project_id.as_deref())
+    engine.memories(orbit_id.as_deref(), project_id.as_deref())
 }
 #[tauri::command]
 fn save_memory(engine: AppState<'_>, memory: Memory) -> Result<Memory, String> {
@@ -711,24 +711,22 @@ fn run_routine(engine: AppState<'_>, id: String) -> Result<Conversation, String>
 async fn start_screen_share(
     window: tauri::WebviewWindow,
     engine: AppState<'_>,
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: String,
 ) -> Result<(), String> {
     crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
     let _popup = crate::desktop_popup::hold(&window);
-    engine
-        .start_screen_share(&sprite_id, &conversation_id)
-        .await
+    engine.start_screen_share(&orbit_id, &conversation_id).await
 }
 #[tauri::command]
 async fn stop_screen_share(
     window: tauri::WebviewWindow,
     engine: AppState<'_>,
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: String,
 ) -> Result<(), String> {
     crate::chat_attachments::require_chat_window(&window, &engine, &conversation_id)?;
-    engine.stop_screen_share(&sprite_id, &conversation_id).await
+    engine.stop_screen_share(&orbit_id, &conversation_id).await
 }
 #[tauri::command]
 async fn save_mcp_server(
@@ -767,14 +765,14 @@ fn open_launcher(app: tauri::AppHandle) -> Result<(), String> {
 fn open_orbit_settings(
     app: tauri::AppHandle,
     engine: AppState<'_>,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<(), String> {
-    engine.orbit(&sprite_id)?;
+    engine.orbit(&orbit_id)?;
     show_launcher(&app)?;
     app.emit_to(
         "main",
         "solar://edit-orbit",
-        serde_json::json!({"spriteId":sprite_id}),
+        serde_json::json!({"orbitId":orbit_id}),
     )
     .map_err(|error| error.to_string())
 }
@@ -801,13 +799,13 @@ pub(crate) fn open_full_chat(app: tauri::AppHandle, conversation_id: String) -> 
 
 pub(crate) fn open_remote_chat(
     app: &tauri::AppHandle,
-    sprite: &crate::relay_remote::RemoteSprite,
+    orbit: &crate::relay_remote::RemoteOrbit,
 ) -> Result<(), String> {
     show_launcher(app)?;
     app.emit_to(
         "main",
         "solar://navigate-remote",
-        serde_json::json!({"sprite": sprite}),
+        serde_json::json!({"orbit": orbit}),
     )
     .map_err(|error| error.to_string())
 }
@@ -828,10 +826,10 @@ pub(crate) fn set_desktop_expanded(
 ) -> Result<(), String> {
     let settings = engine.settings()?;
     if !settings.onboarding_complete {
-        return Err("Finish or skip the welcome tour before opening desktop Sprites".into());
+        return Err("Finish or skip the welcome tour before opening desktop Orbits".into());
     }
     if expanded && !settings.desktop_enabled {
-        return Err("Enable desktop companions in Settings before opening desktop Sprites".into());
+        return Err("Enable desktop companions in Settings before opening desktop Orbits".into());
     }
     if expanded {
         crate::desktop_popup::cancel(&app);
@@ -1136,11 +1134,11 @@ pub(crate) fn set_desktop_expanded(
 fn open_orbit_chat(
     app: tauri::AppHandle,
     engine: AppState<'_>,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<(), String> {
-    crate::validation::validate_id(&sprite_id)?;
-    let notice = crate::desktop_attention::widget_notice(&app, &sprite_id)?;
-    open_main_orbit_chat(app.clone(), engine.clone(), sprite_id)?;
+    crate::validation::validate_id(&orbit_id)?;
+    let notice = crate::desktop_attention::widget_notice(&app, &orbit_id)?;
+    open_main_orbit_chat(app.clone(), engine.clone(), orbit_id)?;
     if let Some(item) = notice {
         crate::desktop_attention::dismiss_attention(app, engine, item.id)?;
     }
@@ -1150,15 +1148,15 @@ fn open_orbit_chat(
 pub(crate) fn open_main_orbit_chat(
     app: tauri::AppHandle,
     engine: AppState<'_>,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<(), String> {
-    let orbit = engine.orbit(&sprite_id)?;
-    let direct_chat = || engine.open_main_thread(&sprite_id);
+    let orbit = engine.orbit(&orbit_id)?;
+    let direct_chat = || engine.open_main_thread(&orbit_id);
     if launcher_open(&app) {
         let conversation = direct_chat()?;
         return open_full_chat(app, conversation.id);
     }
-    let label = format!("chat-{sprite_id}");
+    let label = format!("chat-{orbit_id}");
     if let Some(window) = app.get_webview_window(&label) {
         app.emit_to(&label, "solar://open-main-thread", ())
             .map_err(|e| e.to_string())?;
@@ -1168,7 +1166,7 @@ pub(crate) fn open_main_orbit_chat(
         return Ok(());
     }
     let position = app
-        .get_webview_window(&format!("orbit-{sprite_id}"))
+        .get_webview_window(&format!("orbit-{orbit_id}"))
         .or_else(|| app.get_webview_window("sun"))
         .and_then(|w| Some((w.outer_position().ok()?, w.scale_factor().ok()?)))
         .map(|(p, s)| p.to_logical::<f64>(s));
@@ -1177,7 +1175,7 @@ pub(crate) fn open_main_orbit_chat(
     let mut builder = WebviewWindowBuilder::new(
         &app,
         &label,
-        WebviewUrl::App(format!("index.html#chat/{sprite_id}").into()),
+        WebviewUrl::App(format!("index.html#chat/{orbit_id}").into()),
     )
     .title(format!("{} · Solar", orbit.name))
     .incognito(true)
@@ -1755,7 +1753,7 @@ pub fn run() {
                 .collect();
             TrayIconBuilder::new()
                 .icon(tauri::image::Image::new_owned(pixels, 32, 32))
-                .tooltip("Solar — your Sprites")
+                .tooltip("Solar — your Orbits")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
@@ -1996,13 +1994,13 @@ pub fn run() {
             crate::desktop_attention::preview_attention,
             crate::relay_connections::relay_connections,
             crate::kubernetes::kubernetes_contexts,
-            crate::kubernetes::kubernetes_sprites,
-            crate::kubernetes::kubernetes_deploy_sprite,
-            crate::kubernetes::kubernetes_upgrade_sprite,
+            crate::kubernetes::kubernetes_orbits,
+            crate::kubernetes::kubernetes_deploy_orbit,
+            crate::kubernetes::kubernetes_upgrade_orbit,
             crate::relay_sharing::relay_team_sharing,
             crate::relay_sharing::relay_set_team_sharing,
-            crate::relay_sharing::relay_sprite_sharing,
-            crate::relay_sharing::relay_set_sprite_sharing,
+            crate::relay_sharing::relay_orbit_sharing,
+            crate::relay_sharing::relay_set_orbit_sharing,
             crate::relay_sharing::relay_terminal_access,
             crate::relay_sharing::relay_tunnel_access,
             crate::relay_sharing::relay_set_tunnel_access,
@@ -2013,8 +2011,8 @@ pub fn run() {
             crate::tunnel::tunnel_status,
             crate::relay_sharing::relay_set_terminal_access,
             crate::relay_terminal::local_terminal,
-            crate::shell_access::sprite_shell_access,
-            crate::shell_access::set_sprite_shell_access,
+            crate::shell_access::orbit_shell_access,
+            crate::shell_access::set_orbit_shell_access,
             crate::relay_connections::relay_pair,
             crate::relay_connections::relay_pairing_status,
             crate::relay_connections::relay_confirm_pairing,
@@ -2025,9 +2023,9 @@ pub fn run() {
             crate::relay_connections::relay_pairing_qr,
             crate::relay_remote::synchronization::relay_sync_status,
             crate::relay_remote::synchronization::relay_sync,
-            crate::relay_remote::relay_remote_sprites,
-            crate::relay_remote::relay_remote_sprite_settings,
-            crate::relay_remote::relay_remote_save_sprite_settings,
+            crate::relay_remote::relay_remote_orbits,
+            crate::relay_remote::relay_remote_orbit_settings,
+            crate::relay_remote::relay_remote_save_orbit_settings,
             crate::relay_remote::relay_remote_resources,
             crate::relay_remote::secrets::relay_remote_change_secret,
             crate::relay_remote::secrets::relay_remote_secret_code,
@@ -2070,7 +2068,7 @@ pub fn run() {
             crate::sharing::choose_shared_directory,
             crate::project_location::choose_project_directory,
             crate::project_location::resolve_project_directory,
-            crate::project_access::set_project_sprite_access,
+            crate::project_access::set_project_orbit_access,
             create_conversation,
             create_team,
             update_team,

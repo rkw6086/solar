@@ -10,12 +10,12 @@ async function check() {
   const style = document.createElement("style");
   style.textContent = ".chat-messages{height:440px;width:640px;overflow:auto}.system-message{padding:6px;}";
   document.head.append(style);
-  const original = { id: "stopped", spriteId: "halo", conversationId: "main", status: "cancelled", summary: "Stopped",
+  const original = { id: "stopped", orbitId: "halo", conversationId: "main", status: "cancelled", summary: "Stopped",
     canResume: true, userMessageId: "u", createdAt: "2026-11-30T10:00:00Z" };
   const note = (id: string, taskId?: string, conversationId = "main") => ({ id, taskId, role: "system", conversationId,
     content: "Cancelled " + id, createdAt: original.createdAt });
-  const thread = (id: string) => ({ id, title: id, mainThread: id === "main", spriteIds: ["halo"],
-    leadSpriteId: "halo", createdAt: original.createdAt });
+  const thread = (id: string) => ({ id, title: id, mainThread: id === "main", orbitIds: ["halo"],
+    leadOrbitId: "halo", createdAt: original.createdAt });
   localStorage.setItem(previewKey, JSON.stringify({
     schemaVersion: previewSchemaVersion, settings: { busyMessageMode: "steer" }, orbits: [{ id: "halo", name: "Halo" }],
     conversations: [thread("main"), thread("follow-up"), thread("external"), thread("steer")],

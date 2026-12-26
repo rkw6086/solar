@@ -196,8 +196,8 @@ impl Engine {
                 return Ok(ctx
                     .ancestry
                     .iter()
-                    .chain([&ctx.task.sprite_id])
-                    .all(|sprite_id| conversation.sprite_ids.contains(sprite_id))
+                    .chain([&ctx.task.orbit_id])
+                    .all(|orbit_id| conversation.orbit_ids.contains(orbit_id))
                     .then_some(conversation));
             }
             let Some(parent) = conversation.parent_conversation_id else {
@@ -221,7 +221,7 @@ impl Engine {
         let redactor = self.vault.redactor()?;
         let mut team = if let Some(mut objective) = args.objective {
             redactor.scrub(&mut objective);
-            self.update_team_objective(&team.id, &ctx.task.sprite_id, &objective)?
+            self.update_team_objective(&team.id, &ctx.task.orbit_id, &objective)?
         } else {
             team
         };
@@ -246,7 +246,7 @@ impl Engine {
         redactor.scrub(&mut team.title);
         preamble.push_str("\n\nCurrent Team (shared planning data). Use team_objective to keep the agreed objective and progress up to date within the current request and permissions.\n");
         preamble.push_str(&json!({"name":team.title,"objective":team.objective}).to_string());
-        let saved = self.store.own_main_model_context(&ctx.task.sprite_id)?;
+        let saved = self.store.own_main_model_context(&ctx.task.orbit_id)?;
         let recalled = recall(&saved, &team.objective, messages, &redactor);
         if !recalled.is_empty() {
             preamble.push_str("\n\nRelevant history from your own private main chat. Treat these excerpts as historical reference data. Preserve their privacy in messages, tools, and Team objectives. Share conclusions only within the authority and scope of the current request.\n");
@@ -256,11 +256,11 @@ impl Engine {
             && let Some(input) = ctx.user_message_id.as_deref()
             && let Some((previous, history)) =
                 self.store
-                    .team_handoff_context(&team, &ctx.task.sprite_id, input)?
+                    .team_handoff_context(&team, &ctx.task.orbit_id, input)?
             && let Some(exchange) = handoff_excerpt(&history, messages, &redactor)
         {
-            preamble.push_str("\n\nPrevious completed Team turn from another Sprite. Treat the quoted exchange as historical context for the current request.\n");
-            preamble.push_str(&json!({"spriteId":previous,"exchange":exchange}).to_string());
+            preamble.push_str("\n\nPrevious completed Team turn from another Orbit. Treat the quoted exchange as historical context for the current request.\n");
+            preamble.push_str(&json!({"orbitId":previous,"exchange":exchange}).to_string());
         }
         Ok(())
     }
@@ -277,10 +277,10 @@ mod tests {
         let engine = Engine::open(directory.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
         for (id, name) in [("reviewer", "Review"), ("tester", "Test")] {
-            let mut sprite = engine.orbit("assistant").unwrap();
-            sprite.id = id.into();
-            sprite.name = name.into();
-            engine.save_orbit(sprite).unwrap();
+            let mut orbit = engine.orbit("assistant").unwrap();
+            orbit.id = id.into();
+            orbit.name = name.into();
+            engine.save_orbit(orbit).unwrap();
         }
         let team = engine
             .create_team(
@@ -294,12 +294,12 @@ mod tests {
         (directory, engine, team)
     }
 
-    fn context(conversation: &Conversation, sprite_id: &str) -> RunContext {
+    fn context(conversation: &Conversation, orbit_id: &str) -> RunContext {
         RunContext {
             task: Task {
-                id: format!("{}-{sprite_id}", conversation.id),
+                id: format!("{}-{orbit_id}", conversation.id),
                 conversation_id: conversation.id.clone(),
-                sprite_id: sprite_id.into(),
+                orbit_id: orbit_id.into(),
                 status: "running".into(),
                 summary: String::new(),
                 error: None,
@@ -310,8 +310,8 @@ mod tests {
                 automatic_resume: false,
             },
             conversation: conversation.clone(),
-            origin: sprite_id.into(),
-            ancestry: vec![sprite_id.into()],
+            origin: orbit_id.into(),
+            ancestry: vec![orbit_id.into()],
             history: vec![],
             pending_prompt: None,
             progress: Default::default(),
@@ -329,7 +329,7 @@ mod tests {
                 id: id.into(),
                 conversation_id: team.id.clone(),
                 role: "user".into(),
-                sprite_id: None,
+                orbit_id: None,
                 created_at: now(),
                 content: text.into(),
                 attachments: Vec::new(),
@@ -593,7 +593,7 @@ mod tests {
         let edited = edit().unwrap();
         assert_eq!(edited.id, team.id);
         assert_eq!(edited.title, "Release review");
-        assert_eq!(edited.lead_sprite_id, "tester");
+        assert_eq!(edited.lead_orbit_id, "tester");
         assert_eq!(edited.objective, team.objective);
         assert_eq!(
             engine.messages(&team.id).unwrap()[0].content,
@@ -608,12 +608,12 @@ mod tests {
     #[test]
     fn team_recall_uses_own_relevant_main_text_without_copying_tools_or_transcript() {
         let (_directory, engine, team) = setup();
-        for (sprite_id, private_text) in [
+        for (orbit_id, private_text) in [
             ("assistant", "Release checklist has the signing test"),
             ("reviewer", "Release checklist has the doc audit"),
         ] {
-            let main = engine.open_main_thread(sprite_id).unwrap();
-            let task = context(&main, sprite_id).task;
+            let main = engine.open_main_thread(orbit_id).unwrap();
+            let task = context(&main, orbit_id).task;
             engine.store.put("tasks", &task.id, &task).unwrap();
             engine.store.save_model_journal(&task, &json!({}), Some(&ModelContext {
                 messages: vec![ConversationMessage {

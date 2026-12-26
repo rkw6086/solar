@@ -11,25 +11,25 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         definition(
             "files_list",
-            "List a directory accessible to your user account. Relative paths start in this Sprite's workspace; explicit account paths and symlinks are supported, subject to OS permissions.",
+            "List a directory accessible to your user account. Relative paths start in this Orbit's workspace; explicit account paths and symlinks are supported, subject to OS permissions.",
             json!({"path":{"type":"string"}}),
             &[],
         ),
         definition(
             "files_read",
-            "Read a UTF-8 text file accessible to your user account, subject to OS permissions. Relative paths start in this Sprite's workspace; explicit account paths and symlinks are supported. Output is limited to 1 MiB.",
+            "Read a UTF-8 text file accessible to your user account, subject to OS permissions. Relative paths start in this Orbit's workspace; explicit account paths and symlinks are supported. Output is limited to 1 MiB.",
             json!({"path":{"type":"string"}}),
             &["path"],
         ),
         definition(
             "files_write",
-            "Atomically write a UTF-8 text file with your user account's OS permissions. Create new files in this Sprite's workspace by default; use an explicit path when the task identifies another project or file. Relative paths start in the workspace, symlink targets are preserved, and parent directories must exist.",
+            "Atomically write a UTF-8 text file with your user account's OS permissions. Create new files in this Orbit's workspace by default; use an explicit path when the task identifies another project or file. Relative paths start in the workspace, symlink targets are preserved, and parent directories must exist.",
             json!({"path":{"type":"string"},"content":{"type":"string"}}),
             &["path", "content"],
         ),
         definition(
             "files_search",
-            "Search text files recursively in a directory accessible to your user account, returning bounded line matches. Relative paths start in this Sprite's workspace; explicit account paths are supported. Nested symlink directories are skipped to avoid loops.",
+            "Search text files recursively in a directory accessible to your user account, returning bounded line matches. Relative paths start in this Orbit's workspace; explicit account paths are supported. Nested symlink directories are skipped to avoid loops.",
             json!({"path":{"type":"string"},"query":{"type":"string"}}),
             &["query"],
         ),
@@ -298,9 +298,9 @@ pub(crate) fn workspace_path(input: &str, context: &ToolContext) -> Result<PathB
     let workspace = context
         .workspace
         .canonicalize()
-        .map_err(|_| "Sprite workspace is unavailable")?;
+        .map_err(|_| "Orbit workspace is unavailable")?;
     if workspace.parent().is_none() {
-        return Err("A filesystem root cannot be a Sprite workspace".into());
+        return Err("A filesystem root cannot be an Orbit workspace".into());
     }
     let input = Path::new(input);
     if input
@@ -326,7 +326,7 @@ pub(crate) fn workspace_path(input: &str, context: &ToolContext) -> Result<PathB
         .filter(|part| !matches!(part, Component::CurDir))
         .collect::<PathBuf>();
     if !absolute.starts_with(&workspace) {
-        return Err("Use a path inside the Sprite workspace, including its approved links".into());
+        return Err("Use a path inside the Orbit workspace, including its approved links".into());
     }
     Ok(absolute)
 }
@@ -353,7 +353,7 @@ pub(crate) fn validate_mount(context: &ToolContext, mount: &WorkspaceMount) -> R
         == context
             .workspace
             .canonicalize()
-            .map_err(|_| "Sprite workspace is unavailable")?
+            .map_err(|_| "Orbit workspace is unavailable")?
         || !mount.target.is_absolute()
     {
         return Err("Invalid workspace link boundary".into());
@@ -362,12 +362,12 @@ pub(crate) fn validate_mount(context: &ToolContext, mount: &WorkspaceMount) -> R
         .iter()
         .any(|root| mount.target.starts_with(root))
     {
-        return Err("System process, device and service-socket trees cannot be shared into a Sprite workspace".into());
+        return Err("System process, device and service-socket trees cannot be shared into an Orbit workspace".into());
     }
     let workspace = context
         .workspace
         .canonicalize()
-        .map_err(|_| "Sprite workspace is unavailable")?;
+        .map_err(|_| "Orbit workspace is unavailable")?;
     let relative = path
         .strip_prefix(&workspace)
         .map_err(|_| "Workspace link is outside its home")?;
@@ -410,7 +410,7 @@ fn resolve_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, Strin
     let workspace = context
         .workspace
         .canonicalize()
-        .map_err(|_| "Sprite workspace is unavailable")?;
+        .map_err(|_| "Orbit workspace is unavailable")?;
     let mounts = context
         .mounts
         .iter()
@@ -462,7 +462,7 @@ fn resolve_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, Strin
         } else {
             let relative = absolute
                 .strip_prefix(&workspace)
-                .map_err(|_| "Path is outside the Sprite workspace")?;
+                .map_err(|_| "Path is outside the Orbit workspace")?;
             (
                 workspace.clone(),
                 workspace,
@@ -475,7 +475,7 @@ fn resolve_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, Strin
             )
         };
     if denied(&physical_root.join(&relative), context) {
-        return Err("This path is in a project the Sprite cannot access".into());
+        return Err("This path is in a project the Orbit cannot access".into());
     }
     // A second writable alias must not reopen a read-only shared target.
     writable &= !context
@@ -491,7 +491,7 @@ fn resolve_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, Strin
     })
 }
 
-/// Account access uses the Sprite workspace only as the default working
+/// Account access uses the Orbit workspace only as the default working
 /// directory. Resolve OS symlinks before holding the parent directory so atomic
 /// writes update a link's target, rather than replacing the link itself.
 fn resolve_account_scope(input: &str, context: &ToolContext) -> Result<ScopedPath, String> {
@@ -503,7 +503,7 @@ fn resolve_account_scope(input: &str, context: &ToolContext) -> Result<ScopedPat
     };
     let absolute = account_path(&absolute, 0)?;
     if denied(&absolute, context) {
-        return Err("This path is protected or in a project the Sprite cannot access".into());
+        return Err("This path is protected or in a project the Orbit cannot access".into());
     }
     let (physical_root, relative) = if absolute.is_dir() {
         (absolute, PathBuf::from("."))
@@ -737,7 +737,7 @@ mod tests {
     fn context(root: &Path) -> ToolContext {
         ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "test".into(),
+            orbit_id: "test".into(),
             workspace: root.into(),
             data_directory: root.into(),
             allowed_roots: vec![],

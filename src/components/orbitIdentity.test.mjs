@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { eyeStyles, smileStyles, planetStyles, generateOrbitAvatarSeed, generateOrbitName, generateOrbitPersonality, orbitAppearance, widgetBlinkTiming } from "./orbitIdentity.ts";
 
-test("the Sun and Sprite widgets have stable, staggered blink phases and periods", () => {
+test("the Sun and Orbit widgets have stable, staggered blink phases and periods", () => {
   const ids = ["sun", "orbit-remote:halo", ...Array.from({ length: 18 }, (_, i) => `orbit-${i}`)];
   const clocks = ids.map(widgetBlinkTiming);
   assert.deepEqual(ids.map(widgetBlinkTiming), clocks);
@@ -32,7 +32,7 @@ test("personality suggestions combine readable temperament, approach, and a quir
   assert(calm.length < 8000);
 });
 
-test("faces stay stable and an eighteen-Sprite team has varied eyes and smiles", () => {
+test("faces stay stable and an eighteen-Orbit team has varied eyes and smiles", () => {
   const names = Array.from({length: 18}, (_, i) => `orbit-${i}`);
   const looks = names.map((name) => orbitAppearance(name, "#abcdef"));
   assert.deepEqual(looks, names.map((name) => orbitAppearance(name, "#abcdef")));
@@ -43,7 +43,7 @@ test("faces stay stable and an eighteen-Sprite team has varied eyes and smiles",
 });
 
 test("the avatar seed can reach every face, surface, and ring style", () => {
-  const looks = Array.from({ length: 512 }, (_, index) => orbitAppearance(`sprite-${index}`, "#83b6ab"));
+  const looks = Array.from({ length: 512 }, (_, index) => orbitAppearance(`orbit-${index}`, "#83b6ab"));
   assert.deepEqual(new Set(looks.map(look => look.eyes)), new Set(eyeStyles));
   assert.deepEqual(new Set(looks.map(look => look.smile)), new Set(smileStyles));
   assert.deepEqual(new Set(looks.map(look => look.surface)), new Set(planetStyles));
@@ -52,7 +52,7 @@ test("the avatar seed can reach every face, surface, and ring style", () => {
 });
 
 test("regenerating an avatar changes its face and remains stable afterwards", () => {
-  const identity = "sprite-123";
+  const identity = "orbit-123";
   const color = "#83b6ab";
   const first = generateOrbitAvatarSeed(identity, color, () => "new-avatar");
   assert.notEqual(first, identity);

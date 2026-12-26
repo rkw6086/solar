@@ -116,11 +116,11 @@ fn read_limited_record<T: DeserializeOwned>(file: impl Read, limit: u64) -> Resu
 }
 
 pub fn private_dir(path: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(path).context("Create the Solar Sprite data directory")?;
+    fs::create_dir_all(path).context("Create the Solar Orbit data directory")?;
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         metadata.is_dir(),
-        "Solar Sprite data must be in a real directory"
+        "Solar Orbit data must be in a real directory"
     );
     #[cfg(unix)]
     {

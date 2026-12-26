@@ -11,11 +11,11 @@ import { Chat } from "./components/Chat";
 import { isDirectThread } from "./components/conversationSidebar";
 import { ThreadBrowser } from "./components/ThreadBrowser";
 import { SunVisitors, useSunAntics } from "./components/SunVisitors";
-import type { RemoteSprite } from "./components/remoteSprites";
+import type { RemoteOrbit } from "./components/remoteOrbits";
 
 interface DesktopWidgetView {
   planetCount: number;
-  remote: RemoteSprite | null;
+  remote: RemoteOrbit | null;
   needsAttention: boolean;
 }
 
@@ -55,10 +55,10 @@ function useCharacterDrag() {
 
 export function DesktopWidget({
   type,
-  spriteId,
+  orbitId,
 }: {
   type: "sun" | "orbit" | "chat";
-  spriteId?: string;
+  orbitId?: string;
 }) {
   const { data, loading, error, refresh } = useSolar();
   const [expanded, setExpanded] = useState(false);
@@ -80,15 +80,15 @@ export function DesktopWidget({
     setSelectedThreadId(thread.id);
     closeThreads();
   }
-  const threadScope = useMemo(() => ({ spriteId: spriteId ?? "" }), [spriteId]);
+  const threadScope = useMemo(() => ({ orbitId: orbitId ?? "" }), [orbitId]);
   const openingConversation = useRef<{
-    spriteId: string;
+    orbitId: string;
     promise: Promise<Conversation>;
   } | null>(null);
   const drag = useCharacterDrag();
-  const orbit = data.orbits.find((item) => item.id === spriteId);
+  const orbit = data.orbits.find((item) => item.id === orbitId);
   const remote = widgetView?.remote;
-  const namedSprite = remote ?? orbit;
+  const namedOrbit = remote ?? orbit;
   const visibleCount = widgetView?.planetCount || data.orbits.filter(item => item.enabled).length;
   const planetSize = visibleCount > 36 ? 56 : visibleCount > 18 ? 72 : 88;
   const sunAlert = type === "sun" && !expanded && Boolean(widgetView?.needsAttention);
@@ -156,9 +156,9 @@ export function DesktopWidget({
   }, [type]);
 
   useEffect(() => {
-    if (!native || loading || error || type === "chat" || (type === "orbit" && !namedSprite)) return;
+    if (!native || loading || error || type === "chat" || (type === "orbit" && !namedOrbit)) return;
     void api("widget_ready").catch((reason) => setFailure(errorText(reason)));
-  }, [loading, error, type, orbit?.id, remote?.hostId, remote?.spriteId]);
+  }, [loading, error, type, orbit?.id, remote?.hostId, remote?.orbitId]);
 
   useEffect(() => {
     // A refresh from the previous click must not undo the next click's intent.
@@ -170,25 +170,25 @@ export function DesktopWidget({
   }, [data.desktopExpanded]);
 
   useEffect(() => {
-    if (type !== "chat" || !spriteId || loading) return;
+    if (type !== "chat" || !orbitId || loading) return;
     let current = true;
     const selected = selectedThreadId && data.conversations.find(
-      item => item.id === selectedThreadId && item.spriteIds.includes(spriteId),
+      item => item.id === selectedThreadId && item.orbitIds.includes(orbitId),
     );
     if (selectedThreadId && !selected) {
       openingConversation.current = null;
       setSelectedThreadId(null);
       setBrowsingThreads(false);
     }
-    const existing = selected || data.conversations.find(item => item.mainThread && isDirectThread(item, spriteId));
+    const existing = selected || data.conversations.find(item => item.mainThread && isDirectThread(item, orbitId));
     if (existing) {
       setConversation(existing);
       return;
     }
-    if (openingConversation.current?.spriteId !== spriteId) {
+    if (openingConversation.current?.orbitId !== orbitId) {
       openingConversation.current = {
-        spriteId,
-        promise: api<Conversation>("open_main_thread", { spriteId }),
+        orbitId,
+        promise: api<Conversation>("open_main_thread", { orbitId }),
       };
     }
     void openingConversation.current.promise
@@ -201,7 +201,7 @@ export function DesktopWidget({
     return () => {
       current = false;
     };
-  }, [type, spriteId, loading, orbit?.name, data.conversations, selectedThreadId]);
+  }, [type, orbitId, loading, orbit?.name, data.conversations, selectedThreadId]);
 
   function toggle(keyboard = false) {
     if (!keyboard && !drag.wasClick()) return;
@@ -290,7 +290,7 @@ export function DesktopWidget({
         <SunVisitors kind={sunAntic.visitor} />
         <button
           className="character-button sun-character"
-          aria-label={expanded ? "Gather Sprites" : sunAlert ? "Expand Sprites, a Sprite needs your attention" : "Expand Sprites"}
+          aria-label={expanded ? "Gather Orbits" : sunAlert ? "Expand Orbits, an Orbit needs your attention" : "Expand Orbits"}
           aria-expanded={expanded}
           onPointerDown={drag.onPointerDown}
           onPointerMove={drag.onPointerMove}
@@ -306,7 +306,7 @@ export function DesktopWidget({
       </div>
     );
 
-  if (!namedSprite)
+  if (!namedOrbit)
     return (
       <button
         className="character-button"
@@ -317,31 +317,31 @@ export function DesktopWidget({
       </button>
     );
   const busy = data.tasks.some(
-    (task) => task.spriteId === orbit?.id && activeTask(task),
+    (task) => task.orbitId === orbit?.id && activeTask(task),
   );
-  // Native badges use the unseen alerts scoped to this window's host and Sprite.
+  // Native badges use the unseen alerts scoped to this window's host and Orbit.
   const needsAttention = native ? Boolean(widgetView?.needsAttention) :
-    Boolean(data.attentionItems?.some(item => !item.remote && item.spriteId === spriteId)) ||
-    data.approvals.some(approval => approval.spriteId === spriteId);
+    Boolean(data.attentionItems?.some(item => !item.remote && item.orbitId === orbitId)) ||
+    data.approvals.some(approval => approval.orbitId === orbitId);
   return (
     <div className="orbit-widget" onPointerEnter={() => interaction(true)} onPointerLeave={() => interaction(false)} onPointerMove={() => interaction()}>
       <button
         className="character-button"
-        aria-label={`Chat with ${namedSprite.name}${remote ? ", remote Sprite" : ""}${needsAttention ? ", needs your attention" : ""}`}
+        aria-label={`Chat with ${namedOrbit.name}${remote ? ", remote Orbit" : ""}${needsAttention ? ", needs your attention" : ""}`}
         onClick={() => {
-          const open = remote ? api("open_remote_widget_chat") : api("open_orbit_chat", { spriteId: orbit?.id });
+          const open = remote ? api("open_remote_widget_chat") : api("open_orbit_chat", { orbitId: orbit?.id });
           void open.catch((reason) =>
             setFailure(errorText(reason)),
           );
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          if (orbit) void api("open_orbit_settings", { spriteId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
+          if (orbit) void api("open_orbit_settings", { orbitId: orbit.id }).catch((reason) => setFailure(errorText(reason)));
         }}
       >
-        <Planet color={namedSprite.color} size={planetSize} name={namedSprite.name}
-          identity={namedSprite.avatarSeed || remote?.spriteId || orbit?.id}
-          widgetId={`orbit-${spriteId}`} busy={busy} attention={needsAttention} />
+        <Planet color={namedOrbit.color} size={planetSize} name={namedOrbit.name}
+          identity={namedOrbit.avatarSeed || remote?.orbitId || orbit?.id}
+          widgetId={`orbit-${orbitId}`} busy={busy} attention={needsAttention} />
       </button>
       {failure && <span className="widget-error">{failure}</span>}
     </div>

@@ -12,9 +12,9 @@ FROM build AS relay-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/source/target \
     cargo build --locked --release -p solar-relay && install target/release/solar-relay /solar-relay
 
-FROM build AS sprite-build
+FROM build AS orbit-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/source/target \
-    cargo build --locked --release -p solar-sprite && install target/release/solar-sprite /solar-sprite
+    cargo build --locked --release -p solar-orbit && install target/release/solar-orbit /solar-orbit
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -29,10 +29,10 @@ USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["solar-relay"]
 
-FROM runtime AS sprite
+FROM runtime AS orbit
 RUN apt-get update && apt-get install -y --no-install-recommends bash git openssh-client \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=sprite-build /solar-sprite /usr/local/bin/solar-sprite
+COPY --from=orbit-build /solar-orbit /usr/local/bin/solar-orbit
 USER 10001:10001
-ENTRYPOINT ["solar-sprite"]
+ENTRYPOINT ["solar-orbit"]
 CMD ["run"]

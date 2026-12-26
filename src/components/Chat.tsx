@@ -120,10 +120,10 @@ export function Chat({
   const dragDepth = useRef(0);
   const stagedAttachments = useRef<{ conversationId: string; items: ChatAttachment[] }>({ conversationId: conversation.id, items: [] });
   const orbit = data.orbits.find(
-    (item) => item.id === conversation.leadSpriteId,
+    (item) => item.id === conversation.leadOrbitId,
   );
   const team = data.orbits.filter((item) =>
-    conversation.spriteIds.includes(item.id),
+    conversation.orbitIds.includes(item.id),
   );
   const teamChat = isTeamConversation(conversation);
   const localTerminal = native && !compact && orbit && orbit.enabled !== false && isDirectThread(conversation, orbit.id, conversation.projectId)
@@ -136,8 +136,8 @@ export function Chat({
   const working = running.filter(task => task.status !== "queued");
   const queuedCount = running.length - working.length;
   const preferSteer = data.settings.busyMessageMode === "steer";
-  const steerTarget = teamChat ? mentions.recipient?.id : conversation.leadSpriteId;
-  const steering = preferSteer && working.some(task => steerTarget ? task.spriteId === steerTarget : conversation.spriteIds.includes(task.spriteId));
+  const steerTarget = teamChat ? mentions.recipient?.id : conversation.leadOrbitId;
+  const steering = preferSteer && working.some(task => steerTarget ? task.orbitId === steerTarget : conversation.orbitIds.includes(task.orbitId));
   // The native worker can accept steering before its public status changes
   // from queued. Don't promise to queue a message when the route is uncertain.
   const queueReply = !preferSteer || (teamChat && mentions.recipient && working.length > 0 && !steering);
@@ -148,12 +148,12 @@ export function Chat({
     running.some((task) => task.id === approval.taskId),
   );
   useThreadActivity(compact ? data : undefined);
-  useThreadRead({ spriteId: conversation.leadSpriteId, conversationId: loaded ? conversation.id : undefined,
+  useThreadRead({ orbitId: conversation.leadOrbitId, conversationId: loaded ? conversation.id : undefined,
     messages, tasks: data.tasks, approvals, pane: messagePane });
   const sharing = data.sharingConversationId === conversation.id;
-  const sharingSpriteId = sharing
-    ? data.sharingSpriteIds?.[0] ?? conversation.leadSpriteId
-    : conversation.leadSpriteId;
+  const sharingOrbitId = sharing
+    ? data.sharingOrbitIds?.[0] ?? conversation.leadOrbitId
+    : conversation.leadOrbitId;
   const connected = data.providers.some(
     (provider) =>
       isProviderConfigured(provider) && (teamChat ? team.some(member => member.enabled && member.model?.trim()
@@ -242,17 +242,17 @@ export function Chat({
     setError("");
     try {
       const receipt = await api<SendMessageReceipt>("send_message", {
-        conversationId, content, attachmentIds, ...(recipient && { recipientSpriteId: recipient.id }),
+        conversationId, content, attachmentIds, ...(recipient && { recipientOrbitId: recipient.id }),
       });
       if (!mounted.current || activeConversation.current !== conversationId || request !== sendRevision.current) return;
       previousRecoveries.delete(receipt.taskId);
       if (previousRecoveries.size) setDismissedRecoveryIds(dismissed => new Set([...dismissed, ...previousRecoveries]));
       if (receipt.delivery === "steered") setDeliveryNotice({ text: teamChat ? "The current responder will use your guidance on its next turn."
-        : "Accepted for the current run. The Sprite will use your message on its next turn." });
+        : "Accepted for the current run. The Orbit will use your message on its next turn." });
       else if (receipt.delivery === "queued") setDeliveryNotice({ text: recipient
         ? `Queued for ${recipient.name}’s reply when they’re available.` : teamChat ? "Queued for a separate run when the Team can reply."
-        : "Queued for a separate run when the Sprite is available." });
-      else if (teamChat) setDeliveryNotice({ text: recipient ? `${recipient.name} is starting a reply.` : "A Team Sprite is starting a reply." });
+        : "Queued for a separate run when the Orbit is available." });
+      else if (teamChat) setDeliveryNotice({ text: recipient ? `${recipient.name} is starting a reply.` : "A Team Orbit is starting a reply." });
       else if (running.length) setDeliveryNotice({ text: "Started a new run for your message." });
       if (textarea.current?.value.trim() === content) { setDraft(""); mentions.reset(); }
       stagedAttachments.current = { conversationId, items: [] };
@@ -365,7 +365,7 @@ export function Chat({
     setSharingBusy(true);
     try {
       await action(sharing ? "stop_screen_share" : "start_screen_share", {
-        spriteId: sharingSpriteId,
+        orbitId: sharingOrbitId,
         conversationId: conversation.id,
       });
     } finally {
@@ -434,13 +434,13 @@ export function Chat({
           <p>
             {teamChat
               ? `${team.map((item) => item.name).join(", ")}${orbit ? ` · ${orbit.name} first when available` : ""}`
-              : (orbit?.role ?? "Sprite conversation")}
+              : (orbit?.role ?? "Orbit conversation")}
           </p>
         </div>
         {diffStats && diffStats.files > 0 && onOpenDiffs && (
           <ChatDiffButton stats={diffStats} onClick={onOpenDiffs} />
         )}
-        {localTerminal && <TerminalButton key={orbit.id} spriteId={orbit.id} name={orbit.name} />}
+        {localTerminal && <TerminalButton key={orbit.id} orbitId={orbit.id} name={orbit.name} />}
         <ThreadTasks key={conversation.id} conversationId={conversation.id} data={data} onOpenThread={onOpenThread}
           bannerSlot={goalSlot} />
         {onBrowseThreads && <button type="button" className="button button-quiet chat-threads-button" onClick={onBrowseThreads}
@@ -495,11 +495,11 @@ export function Chat({
             <h3>
               {team.length > 1
                 ? "A team for your next idea"
-                : `Say hello to ${orbit?.name ?? "your Sprite"}`}
+                : `Say hello to ${orbit?.name ?? "your Orbit"}`}
             </h3>
             <p>
               {team.length > 1
-                ? "Share the goal and an available Sprite will reply. Use @ to choose who replies."
+                ? "Share the goal and an available Orbit will reply. Use @ to choose who replies."
                 : orbit?.personality ||
                   "Start with a question, a task, or something you’re thinking about."}
             </p>
@@ -538,14 +538,14 @@ export function Chat({
             <LoaderCircle size={14} className="spin" />
             <span>
               {working.length > 0 && `${[...new Set(working.map(task =>
-                data.orbits.find(item => item.id === task.spriteId)?.name ?? "Sprite"))].join(", ")} ${approvals.length ? "waiting for your approval" : "working"}`}
+                data.orbits.find(item => item.id === task.orbitId)?.name ?? "Orbit"))].join(", ")} ${approvals.length ? "waiting for your approval" : "working"}`}
               {queuedCount > 0 && `${working.length ? " · " : ""}${queuedCount} ${queuedCount === 1 ? "run" : "runs"} queued`}
             </span>
           </div>
         )}
         {approvals.map((approval) => (
           <ToolApprovalCard key={approval.id} approval={approval} servers={data.mcpServers}
-            name={data.orbits.find((item) => item.id === approval.spriteId)?.name ?? "Sprite"}
+            name={data.orbits.find((item) => item.id === approval.orbitId)?.name ?? "Orbit"}
             onResolve={decision => void action("resolve_approval", { id: approval.id, ...decision })} />
         ))}
         </div>
@@ -562,8 +562,8 @@ export function Chat({
         {!connected && onConnections && (
           <div className="connection-hint">
             <span>
-              {teamChat ? "Connect a model and assign it to an enabled Team Sprite to begin."
-                : `Connect a model and assign it to ${orbit?.name ?? "this Sprite"} to begin.`}
+              {teamChat ? "Connect a model and assign it to an enabled Team Orbit to begin."
+                : `Connect a model and assign it to ${orbit?.name ?? "this Orbit"} to begin.`}
             </span>
             <button onClick={onConnections}>
               Set up connection <ArrowUp size={12} />
@@ -595,12 +595,12 @@ export function Chat({
           <textarea
             ref={textarea}
             rows={compact ? 2 : 3}
-            aria-label={teamChat ? "Message your Team" : "Message your Sprite"}
+            aria-label={teamChat ? "Message your Team" : "Message your Orbit"}
             {...mentions.inputProps}
             placeholder={
               team.length > 1
                 ? "Tell your team what you have in mind…"
-                : `Message ${orbit?.name ?? "your Sprite"}…`
+                : `Message ${orbit?.name ?? "your Orbit"}…`
             }
             onChange={event => {
               const filled = Boolean(event.target.value.trim());
@@ -692,11 +692,11 @@ export function Chat({
         </form>
         <p className={deliveryNotice || running.length ? "composer-delivery-hint" : "composer-caption"} role="status">
           {deliveryNotice?.text ?? (running.length ? (steering
-            ? "Steer interrupts the current tool and redirects the Sprite on its next turn."
+            ? "Steer interrupts the current tool and redirects the Orbit on its next turn."
             : teamChat ? (queueReply ? "Queue saves your message for a separate Team reply." : "The current responder can receive guidance at its next model turn.")
             : preferSteer ? "Solar will steer this thread’s active run if it can accept the message, or start a separate run."
             : "Queue sends your message as a separate run after the current work.") : teamChat
-            ? "An available Sprite replies. Type @ to choose a teammate."
+            ? "An available Orbit replies. Type @ to choose a teammate."
             : compact
             ? "Enter to send · Shift + Enter for a new line"
             : "Tools use your account access. Your approval preferences still apply. Verify important work.")}

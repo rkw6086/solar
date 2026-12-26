@@ -21,15 +21,15 @@ function click(label: string) {
 }
 
 async function check() {
-  const sprite = { id: "halo", name: "Halo", role: "Researcher", color: "#e3b473" };
-  const main: Conversation = { id: "direct", title: "Halo", leadSpriteId: sprite.id, spriteIds: [sprite.id], createdAt: "2026-12-10" };
+  const orbit = { id: "halo", name: "Halo", role: "Researcher", color: "#e3b473" };
+  const main: Conversation = { id: "direct", title: "Halo", leadOrbitId: orbit.id, orbitIds: [orbit.id], createdAt: "2026-12-10" };
   const currentWindow = { label: "main" };
   const opens: string[] = [], closes: string[] = [], polls: string[] = [];
   const widths: number[] = [];
   const unexpected: string[] = [];
   const callbacks = new Map<number, (event: unknown) => void>();
   const closeEvents = new Set<number>();
-  const requests: { kind: string; spriteId: string; hostId?: string; directory: string }[] = [];
+  const requests: { kind: string; orbitId: string; hostId?: string; directory: string }[] = [];
   let destroyed = 0, rejectFirst = true;
   let finishClose: (() => void) | undefined;
   let finishOpen: (() => void) | undefined;
@@ -58,7 +58,7 @@ async function check() {
       }
       const action = args.action as { kind: string; directory: string; sessionId: string; input: string; cols: number };
       const remote = requests.at(-1)?.hostId;
-      if (args.spriteId !== sprite.id || args.hostId !== remote || action.input || currentWindow.label === "main"
+      if (args.orbitId !== orbit.id || args.hostId !== remote || action.input || currentWindow.label === "main"
         || command !== (remote ? "relay_remote_terminal" : "local_terminal")) unexpected.push("wrong terminal target or unsolicited input");
       if (action.kind === "open") {
         opens.push(action.directory);
@@ -78,7 +78,7 @@ async function check() {
   const root = createRoot(document.getElementById("root")!);
   function show(userAgent: string, conversation = main, compact = false) {
     Object.defineProperty(navigator, "userAgent", { value: userAgent, configurable: true });
-    const data = { ...emptyBootstrap, orbits: [sprite], conversations: [conversation] } as Bootstrap;
+    const data = { ...emptyBootstrap, orbits: [orbit], conversations: [conversation] } as Bootstrap;
     flushSync(() => root.render(<StrictMode>
       <Chat conversation={conversation} data={data} compact={compact} onOpenThread={() => {}} />
     </StrictMode>));
@@ -87,7 +87,7 @@ async function check() {
     show(agent);
     expect(!button("Terminal"), "Unsupported platform exposed a terminal");
   }
-  show("Linux", { ...main, spriteIds: ["halo", "nova"] });
+  show("Linux", { ...main, orbitIds: ["halo", "nova"] });
   expect(!button("Terminal"), "Team chat exposed a local terminal");
   show("Linux", { ...main, routineRun: true });
   expect(!button("Terminal"), "A routine exposed a local terminal");
@@ -95,17 +95,17 @@ async function check() {
   expect(!button("Terminal"), "A delegated task exposed a local terminal");
   show("Linux", main, true);
   expect(!button("Terminal"), "Compact chat exposed a local terminal");
-  currentWindow.label = "sprite-widget";
+  currentWindow.label = "orbit-widget";
   show("Macintosh");
   expect(!button("Terminal"), "A secondary window exposed a local terminal");
   currentWindow.label = "main";
   for (const [index, directory] of ["workspace", "home", "workspace"].entries()) {
     const hostId = index === 2 ? "work-mac" : undefined;
-    if (hostId) flushSync(() => root.render(<TerminalButton name="Halo" spriteId="halo" hostId={hostId} hostName="Office" />));
+    if (hostId) flushSync(() => root.render(<TerminalButton name="Halo" orbitId="halo" hostId={hostId} hostName="Office" />));
     else show(index ? "Macintosh" : "Linux");
     click("Terminal");
     await until(() => button("Open terminal"), "Missing starting directory chooser");
-    expect(button("Sprite workspace") && button("My home"), "Missing directory choices");
+    expect(button("Orbit workspace") && button("My home"), "Missing directory choices");
     if (directory === "home") click("My home");
     if (rejectFirst) {
       click("Open terminal");
@@ -117,7 +117,7 @@ async function check() {
     await until(() => requests.length > index && !button("Open terminal"), "Missing viewer request");
     const options = requests[index];
     expect(!document.querySelector(".terminal-panel") && opens.length === index && options.kind === "terminal"
-      && options.spriteId === sprite.id && options.directory === directory && options.hostId === hostId, "Wrong window or target");
+      && options.orbitId === orbit.id && options.directory === directory && options.hostId === hostId, "Wrong window or target");
     currentWindow.label = "viewer-terminal-" + index;
     flushSync(() => root.render(<StrictMode><ViewerWindow /></StrictMode>));
     const session = "shell-" + (index + 1);

@@ -1,11 +1,11 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { RemoteSprite } from "../../src/components/remoteSprites";
+import type { RemoteOrbit } from "../../src/components/remoteOrbits";
 import type { RemoteSecretReference } from "../../src/types";
 import "../../src/styles.css";
 import "../../src/components/mobileApp.css";
 
-const work: RemoteSprite = { hostId: "office", spriteId: "same/id", name: "Atlas", role: "Assistant",
+const work: RemoteOrbit = { hostId: "office", orbitId: "same/id", name: "Atlas", role: "Assistant",
   relayName: "Work Relay", color: "#6688bb", online: true };
 const home = { ...work, hostId: "home", name: "Beacon", relayName: "Home Relay", container: true };
 const legacy = { ...work, hostId: "legacy", name: "Luna", relayName: "Older Relay" };
@@ -63,7 +63,7 @@ const card = (name: string) => [...document.querySelectorAll(".remote-secret-car
 
 async function verify() {
   type Change = Partial<RemoteSecretReference> & { action: string; value?: string; dataBase64?: string; fileName?: string };
-  type Args = { hostId: string; spriteId: string; kind?: string; secretId?: string; revision?: string; change: Change };
+  type Args = { hostId: string; orbitId: string; kind?: string; secretId?: string; revision?: string; change: Change };
   const writes: Args[] = [], codes: Args[] = [], reads: Args[] = [], downloads: Args[] = [], diagnostics: unknown[] = [];
   const items: RemoteSecretReference[] = [];
   // Start in the middle of a time step so a slow CI run cannot cross a boundary.
@@ -79,11 +79,11 @@ async function verify() {
     async invoke(command: string, args: Args) {
       if (command === "report_frontend_event") { diagnostics.push(args); return; }
       if (simulateError) throw new Error(password);
-      if (command === "list_vault_secrets") return [{ id: "local", name: "LOCAL_CODE", kind: "otp", spriteIds: [] }];
+      if (command === "list_vault_secrets") return [{ id: "local", name: "LOCAL_CODE", kind: "otp", orbitIds: [] }];
       if (command === "vault_secret_code" && args.secretId === "local") { localCodes++; return code; }
       if (command === "relay_remote_resources") {
         if (args.kind !== "secrets") return { items: [] };
-        const common = { id: "secret-1", spriteId: args.spriteId, kind: "text" };
+        const common = { id: "secret-1", orbitId: args.orbitId, kind: "text" };
         if (args.hostId === legacy.hostId) return { items: [{ ...common, name: "LEGACY" }] };
         if (args.hostId === home.hostId) return { canManageSecrets: true, items: [
           { ...common, name: "SHARED" },
@@ -117,7 +117,7 @@ async function verify() {
         const index = items.findIndex(item => item.id === change.id);
         if (change.action === "delete") { items.splice(index, 1); return; }
         const entry = { id: change.id ?? "secret-" + writes.length, name: change.name!, kind: change.kind!,
-          revision: "revision-" + writes.length, spriteId: args.spriteId, canReveal: change.kind !== "otp",
+          revision: "revision-" + writes.length, orbitId: args.orbitId, canReveal: change.kind !== "otp",
           fileName: change.fileName ?? items[index]?.fileName };
         if (index === -1) items.push(entry);
         else items[index] = entry;
@@ -127,15 +127,15 @@ async function verify() {
     },
   } });
 
-  const [{ SecretsVault }, { MobileSpriteResources }, { RemoteSecretsButton }] = await Promise.all([
-    import("../../src/components/SecretsVault"), import("../../src/components/MobileSpriteResources"),
+  const [{ SecretsVault }, { MobileOrbitResources }, { RemoteSecretsButton }] = await Promise.all([
+    import("../../src/components/SecretsVault"), import("../../src/components/MobileOrbitResources"),
     import("../../src/components/RemoteSecrets"),
   ]);
   const root = createRoot(document.getElementById("root")!);
-  const mobile = (sprite: RemoteSprite) => flushSync(() => root.render(
+  const mobile = (orbit: RemoteOrbit) => flushSync(() => root.render(
     // Keep fixed-position dialogs within a folded phone’s cover display.
     <main className="mobile-companion" style={{ width: 320, transform: "translateZ(0)" }}>
-      <MobileSpriteResources sprite={sprite} hostSprites={[sprite]} onClose={() => {}} onOpenThread={() => {}} />
+      <MobileOrbitResources orbit={orbit} hostOrbits={[orbit]} onClose={() => {}} onOpenThread={() => {}} />
     </main>));
   function fitsPhone() {
     const modal = [...document.querySelectorAll<HTMLElement>(".mobile-companion [role=dialog]")].at(-1)!;
@@ -158,10 +158,10 @@ async function verify() {
     return writes[before].change;
   }
 
-  flushSync(() => root.render(<SecretsVault sprites={[]} remoteSprites={[legacy, work, home]} />));
+  flushSync(() => root.render(<SecretsVault orbits={[]} remoteOrbits={[legacy, work, home]} />));
   await wait(() => card("LEGACY") && card("SHARED") && button("Add remote secret"), "Remote vault unavailable");
   expect(!card("LEGACY")?.querySelector("button") && !card("SHARED")?.querySelector("button"),
-    "Legacy or multi-Sprite grants became editable");
+    "Legacy or multi-Orbit grants became editable");
   expect(button("Edit ROTATE_ONLY for Beacon") && !button("Show password for ROTATE_ONLY") && card("ROTATE_ONLY")?.textContent?.includes("Update"),
     "A host lacking reveal support offered the wrong actions");
   expect(!button("Download file for LOCKED_FILE") && !card("LOCKED_FILE")?.textContent?.includes(fileName),
@@ -172,13 +172,13 @@ async function verify() {
   click("Hide code for LOCAL_CODE");
   privateDataHidden();
 
-  // Two hosts share a Sprite ID. An empty vault must still allow adding a first secret.
+  // Two hosts share an Orbit ID. An empty vault must still allow adding a first secret.
   click("Add remote secret");
-  const picker = document.querySelector<HTMLSelectElement>('select[aria-label="Remote Sprite"]')!;
+  const picker = document.querySelector<HTMLSelectElement>('select[aria-label="Remote Orbit"]')!;
   const option = [...picker.options].find(option => option.text.includes(work.name));
   expect(!picker.value && option && ![...picker.options].some(o => o.text.includes(legacy.name)),
     "A target was chosen implicitly or an unsupported host was selectable");
-  function choose(target: RemoteSprite) {
+  function choose(target: RemoteOrbit) {
     picker.value = [...picker.options].find(option => option.text.includes(target.name))!.value;
     flushSync(() => picker.dispatchEvent(new Event("change", { bubbles: true })));
   }
@@ -196,10 +196,10 @@ async function verify() {
   masked(password); // A draft entered for the previous destination must be cleared.
   const created = await save("LOGIN");
   expect(created.action === "save" && created.kind === "password" && created.value === password &&
-    !created.id && !created.revision && !("spriteIds" in created), "Invalid password creation or remote grant escalation");
-  flushSync(() => root.render(<RemoteSecretsButton sprite={work} />));
+    !created.id && !created.revision && !("orbitIds" in created), "Invalid password creation or remote grant escalation");
+  flushSync(() => root.render(<RemoteSecretsButton orbit={work} />));
   click("Secrets");
-  await wait(() => card("LOGIN") && button("Add secret"), "The remote chat did not show the selected Sprite’s vault");
+  await wait(() => card("LOGIN") && button("Add secret"), "The remote chat did not show the selected Orbit’s vault");
   expect(!reads.length, "Listing the saved password fetched it without a gesture");
   click("Show password for LOGIN");
   await wait(() => card("LOGIN")?.textContent?.includes(password), "Remote password missing from its card");
@@ -255,7 +255,7 @@ async function verify() {
     await wait(() => downloads.length === attempt && !button("Download file for SIGNING")?.disabled, "Download action did not recover");
     const args = downloads[attempt - 1];
     expect(args.secretId === "secret-4" && args.revision === "revision-4" &&
-      Object.keys(args).sort().join() === "hostId,revision,secretId,spriteId" && !card("SIGNING")?.querySelector('[role="alert"]'),
+      Object.keys(args).sort().join() === "hostId,orbitId,revision,secretId" && !card("SIGNING")?.querySelector('[role="alert"]'),
       "A download sent more than a scoped reference or reported cancellation as failure");
     privateDataHidden();
   }
@@ -307,8 +307,8 @@ async function verify() {
   expect(reads.at(-1)?.kind === "text" && reads.at(-1)?.revision === "revision-7", "Wrong note revision requested");
   click("Hide text for NOTE");
   privateDataHidden();
-  expect([...writes, ...codes, ...reads, ...downloads].every(call => call.hostId === work.hostId && call.spriteId === work.spriteId),
-    "Remote secrets crossed host or Sprite boundaries");
+  expect([...writes, ...codes, ...reads, ...downloads].every(call => call.hostId === work.hostId && call.orbitId === work.orbitId),
+    "Remote secrets crossed host or Orbit boundaries");
 
   // An unconfirmed write might already have succeeded on the host.
   simulateError = true;
@@ -323,7 +323,7 @@ async function verify() {
   click("Show code for LOGIN_CODE");
   await wait(() => document.body.textContent?.includes(code), "Could not reveal the code again");
   mobile({ ...work, online: false });
-  expect(!card("LOGIN_CODE") && !button("Add secret"), "Offline Sprite retained live vault controls");
+  expect(!card("LOGIN_CODE") && !button("Add secret"), "Offline Orbit retained live vault controls");
   privateDataHidden();
   root.unmount();
 

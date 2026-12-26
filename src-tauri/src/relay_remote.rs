@@ -163,36 +163,36 @@ impl RelayRemote {
     }
 
     #[cfg(any(feature = "desktop", target_os = "android"))]
-    pub(crate) fn try_sprites(&self) -> Option<Vec<RemoteSprite>> {
+    pub(crate) fn try_orbits(&self) -> Option<Vec<RemoteOrbit>> {
         let sessions = self.0.sessions.try_read().ok()?;
-        Some(sprite_directory(&sessions))
+        Some(orbit_directory(&sessions))
     }
 
     async fn target(
         &self,
         host_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<(Arc<Session>, PublicDevice), String> {
         validate_id(host_id)?;
-        validate_id(sprite_id)?;
+        validate_id(orbit_id)?;
         let sessions: Vec<_> = self.0.sessions.read().await.values().cloned().collect();
         for running in sessions {
             let session = &running.session;
             if let Some(peer) = session.peer_for_route(host_id) {
-                let peer = session.target(&peer, sprite_id).await?;
+                let peer = session.target(&peer, orbit_id).await?;
                 return Ok((session.clone(), peer));
             }
         }
-        Err("This Sprite’s Relay or host is unavailable.".into())
+        Err("This Orbit’s Relay or host is unavailable.".into())
     }
 
     #[cfg(target_os = "android")]
-    pub(crate) fn vpn_sprite_name(&self, host: &str, sprite: &str) -> Option<String> {
-        self.try_sprites()?
+    pub(crate) fn vpn_orbit_name(&self, host: &str, orbit: &str) -> Option<String> {
+        self.try_orbits()?
             .into_iter()
             .find(|s| {
                 s.host_id == host
-                    && s.sprite_id == sprite
+                    && s.orbit_id == orbit
                     && s.online
                     && s.kind != Some("team")
                     && !s.container
@@ -219,7 +219,7 @@ impl RelayRemote {
             || !session
                 .authorized_hosts()
                 .is_some_and(|hosts| hosts.contains(&peer.host))
-            || session.is_team(&peer.host, &peer.sprite)
+            || session.is_team(&peer.host, &peer.orbit)
             || active
                 .as_ref()
                 .is_some_and(|(_, current)| !current.is_cancelled())
@@ -234,7 +234,7 @@ impl RelayRemote {
     pub(crate) async fn connect_tunnel(
         &self,
         host_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
         id: uuid::Uuid,
     ) -> Result<
         (
@@ -244,22 +244,22 @@ impl RelayRemote {
         ),
         String,
     > {
-        let (session, peer) = self.target(host_id, sprite_id).await?;
-        if peer.role == Role::Sprite || session.is_team(&peer.id, sprite_id) {
-            return Err("Choose a shared desktop Sprite to use its network.".into());
+        let (session, peer) = self.target(host_id, orbit_id).await?;
+        if peer.role == Role::Orbit || session.is_team(&peer.id, orbit_id) {
+            return Err("Choose a shared desktop Orbit to use its network.".into());
         }
         let relay = &session.connection.relay;
         let route = crate::tunnel::Peer {
             relay: relay.audience.clone(),
             host: peer.id.clone(),
             device: relay.identity.public().id.clone(),
-            sprite: sprite_id.into(),
+            orbit: orbit_id.into(),
         };
         let request = Payload::OpenTunnel {
             expires_at: chrono::Utc::now().timestamp() + 30,
             session_id: id.to_string(),
         };
-        let reply = sprite_call(&session, &peer, sprite_id, request)
+        let reply = orbit_call(&session, &peer, orbit_id, request)
             .await
             .map_err(|error| match error.as_str() {
                 crate::tunnel::MISSING_ROUTE => crate::tunnel::MISSING_ROUTE,
@@ -278,11 +278,11 @@ impl RelayRemote {
     async fn request(
         &self,
         host_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
         payload: Payload,
     ) -> Result<Payload, String> {
-        let (session, peer) = self.target(host_id, sprite_id).await?;
-        sprite_call(&session, &peer, sprite_id, payload).await
+        let (session, peer) = self.target(host_id, orbit_id).await?;
+        orbit_call(&session, &peer, orbit_id, payload).await
     }
 }
 
@@ -327,13 +327,13 @@ async fn run_session(
     let notify: mailbox::Notify = {
         let app = app.clone();
         let relay_id = relay_id.to_owned();
-        Arc::new(move |host_id, sprite_id| {
+        Arc::new(move |host_id, orbit_id| {
             let key = if host_id.is_empty() {
                 String::new()
             } else {
                 qualified_host(&relay_id, host_id)
             };
-            announce(&app, &key, sprite_id);
+            announce(&app, &key, orbit_id);
         })
     };
     let notify_attention: mailbox::AttentionNotify = {
@@ -365,7 +365,7 @@ async fn run_session(
                 sync.background(
                     app,
                     SyncPhase::Connecting,
-                    "Relay reconnected. Checking for remote Sprites…",
+                    "Relay reconnected. Checking for remote Orbits…",
                 );
             } else if !ok {
                 sync.background(
@@ -432,11 +432,7 @@ async fn run_session(
     session.retire(&notify);
     app.state::<RemoteAttention>()
         .retain_hosts(app, relay_id, &[]);
-    sync.background(
-        app,
-        SyncPhase::Unpaired,
-        "Pair this device to sync Sprites.",
-    );
+    sync.background(app, SyncPhase::Unpaired, "Pair this device to sync Orbits.");
     notify("", None);
 }
 
@@ -462,9 +458,9 @@ fn report_mailbox(ready: bool, phase: &'static str) {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RemoteSprite {
+pub(crate) struct RemoteOrbit {
     pub(crate) host_id: String,
-    pub(crate) sprite_id: String,
+    pub(crate) orbit_id: String,
     pub(crate) name: String,
     pub(crate) relay_id: String,
     relay_name: String,
@@ -473,7 +469,7 @@ pub(crate) struct RemoteSprite {
     #[serde(skip_serializing_if = "Option::is_none")]
     objective: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    sprite_ids: Vec<String>,
+    orbit_ids: Vec<String>,
     role: String,
     color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,7 +483,7 @@ pub(crate) struct RemoteSprite {
     online: bool,
 }
 
-impl RemoteSprite {
+impl RemoteOrbit {
     #[cfg(feature = "desktop")]
     pub(crate) fn is_team(&self) -> bool {
         self.kind == Some("team")
@@ -500,9 +496,9 @@ impl RemoteSprite {
 
     pub(crate) fn from_attention(
         host_id: &str,
-        sprite: solar_relay_protocol::HostedSprite,
+        orbit: solar_relay_protocol::HostedOrbit,
     ) -> Option<Self> {
-        mailbox::display_sprite(host_id, None, sprite)
+        mailbox::display_orbit(host_id, None, orbit)
     }
 }
 
@@ -511,24 +507,24 @@ impl RemoteSprite {
 struct RemoteUpdate<'a> {
     host_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sprite_id: Option<&'a str>,
+    orbit_id: Option<&'a str>,
 }
 
-fn announce(app: &AppHandle, host_id: &str, sprite_id: Option<&str>) {
+fn announce(app: &AppHandle, host_id: &str, orbit_id: Option<&str>) {
     #[cfg(target_os = "android")]
-    if sprite_id.is_none() {
+    if orbit_id.is_none() {
         widgets::refresh(app);
     }
     let _ = app.emit_to(
         "main",
         "solar://relay-remote-updated",
-        RemoteUpdate { host_id, sprite_id },
+        RemoteUpdate { host_id, orbit_id },
     );
 }
 
 fn require_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
-        return Err("Open Solar’s main window to use remote Sprites.".into());
+        return Err("Open Solar’s main window to use remote Orbits.".into());
     }
     Ok(())
 }
@@ -536,31 +532,27 @@ fn require_main(window: &WebviewWindow) -> Result<(), String> {
 fn route(
     session: &Session,
     peer: &PublicDevice,
-    sprite_id: &str,
+    orbit_id: &str,
     payload: Payload,
 ) -> Result<Payload, String> {
-    if peer.role == Role::Sprite {
+    if peer.role == Role::Orbit {
         Ok(payload)
-    } else if session.is_team(&peer.id, sprite_id) {
-        Payload::for_team(sprite_id.to_owned(), payload).map_err(|error| error.to_string())
+    } else if session.is_team(&peer.id, orbit_id) {
+        Payload::for_team(orbit_id.to_owned(), payload).map_err(|error| error.to_string())
     } else {
-        Payload::for_sprite(sprite_id.to_owned(), payload).map_err(|error| error.to_string())
+        Payload::for_orbit(orbit_id.to_owned(), payload).map_err(|error| error.to_string())
     }
 }
 
-async fn sprite_call(
+async fn orbit_call(
     session: &Session,
     peer: &PublicDevice,
-    sprite_id: &str,
+    orbit_id: &str,
     request: Payload,
 ) -> Result<Payload, String> {
-    session.target(&peer.id, sprite_id).await?;
+    session.target(&peer.id, orbit_id).await?;
     let reply = session
-        .call(
-            peer,
-            route(session, peer, sprite_id, request)?,
-            REQUEST_WAIT,
-        )
+        .call(peer, route(session, peer, orbit_id, request)?, REQUEST_WAIT)
         .await?;
     if let Payload::ChatResult {
         error: Some(error), ..
@@ -575,97 +567,97 @@ fn state_details<T: DeserializeOwned>(payload: Payload, expected_kind: &str) -> 
     match payload {
         Payload::State { details, .. } if details["kind"] == expected_kind => {
             serde_json::from_value(details)
-                .map_err(|_| "The remote Sprite returned invalid state.".to_owned())
+                .map_err(|_| "The remote Orbit returned invalid state.".to_owned())
         }
-        _ => Err("The remote Sprite returned an unexpected response.".into()),
+        _ => Err("The remote Orbit returned an unexpected response.".into()),
     }
 }
 
 #[tauri::command]
-pub(crate) async fn relay_remote_sprites(
+pub(crate) async fn relay_remote_orbits(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
-) -> Result<Vec<RemoteSprite>, String> {
+) -> Result<Vec<RemoteOrbit>, String> {
     require_main(&window)?;
     let sessions = remote.0.sessions.read().await;
-    Ok(sprite_directory(&sessions))
+    Ok(orbit_directory(&sessions))
 }
 
-fn sprite_directory(sessions: &BTreeMap<String, Arc<RunningRelay>>) -> Vec<RemoteSprite> {
-    let mut sprites = Vec::new();
+fn orbit_directory(sessions: &BTreeMap<String, Arc<RunningRelay>>) -> Vec<RemoteOrbit> {
+    let mut orbits = Vec::new();
     for running in sessions.values() {
         let relay_id = &running.session.connection.trust.audience;
-        sprites.extend(running.session.sprites().into_iter().map(|mut sprite| {
-            sprite.host_id = qualified_host(relay_id, &sprite.host_id);
-            sprite.set_relay(relay_id);
-            sprite
+        orbits.extend(running.session.orbits().into_iter().map(|mut orbit| {
+            orbit.host_id = qualified_host(relay_id, &orbit.host_id);
+            orbit.set_relay(relay_id);
+            orbit
         }));
     }
-    sprites
+    orbits
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsReply {
-    sprite_id: String,
+    orbit_id: String,
     settings: ContainerSettings,
 }
 
 async fn worker_settings(
     remote: &RelayRemote,
     host_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     update: Option<ContainerSettingsUpdate>,
 ) -> Result<ContainerSettings, String> {
-    let (session, peer) = remote.target(host_id, sprite_id).await?;
+    let (session, peer) = remote.target(host_id, orbit_id).await?;
     // Check the verified device, even if the UI or a desktop inventory is spoofed.
-    if peer.role != Role::Sprite || peer.id != sprite_id {
-        return Err("Only a container Sprite can be configured through Relay.".into());
+    if peer.role != Role::Orbit || peer.id != orbit_id {
+        return Err("Only a container Orbit can be configured through Relay.".into());
     }
     if !session
-        .sprites()
+        .orbits()
         .iter()
-        .any(|s| s.host_id == peer.id && s.sprite_id == sprite_id && s.configurable)
+        .any(|s| s.host_id == peer.id && s.orbit_id == orbit_id && s.configurable)
     {
-        return Err("Update this container Sprite to manage its settings through Relay.".into());
+        return Err("Update this container Orbit to manage its settings through Relay.".into());
     }
     if let Some(draft) = &update {
         draft.validate()?;
     }
     let request = Payload::ContainerSettings {
-        sprite_id: sprite_id.into(),
+        orbit_id: orbit_id.into(),
         expires_at: chrono::Utc::now().timestamp() + DISCOVERY_TTL_SECS,
         update: update.map(Box::new),
     };
-    let reply = sprite_call(&session, &peer, sprite_id, request).await?;
+    let reply = orbit_call(&session, &peer, orbit_id, request).await?;
     let reply: SettingsReply = state_details(reply, "containerSettings")?;
-    if reply.sprite_id != sprite_id {
-        return Err("The container replied for a different Sprite.".into());
+    if reply.orbit_id != orbit_id {
+        return Err("The container replied for a different Orbit.".into());
     }
     Ok(reply.settings)
 }
 
 #[tauri::command]
-pub(crate) async fn relay_remote_sprite_settings(
+pub(crate) async fn relay_remote_orbit_settings(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
 ) -> Result<ContainerSettings, String> {
     require_main(&window)?;
-    worker_settings(&remote, &host_id, &sprite_id, None).await
+    worker_settings(&remote, &host_id, &orbit_id, None).await
 }
 
 #[tauri::command]
-pub(crate) async fn relay_remote_save_sprite_settings(
+pub(crate) async fn relay_remote_save_orbit_settings(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     settings: ContainerSettingsUpdate,
 ) -> Result<ContainerSettings, String> {
     require_main(&window)?;
-    worker_settings(&remote, &host_id, &sprite_id, Some(settings)).await
+    worker_settings(&remote, &host_id, &orbit_id, Some(settings)).await
 }
 
 #[derive(Deserialize, Serialize)]
@@ -683,7 +675,7 @@ pub(crate) async fn relay_remote_threads(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     before: Option<String>,
     limit: Option<u16>,
     routine_id: Option<String>,
@@ -699,7 +691,7 @@ pub(crate) async fn relay_remote_threads(
         },
         None => Payload::Threads { before, limit },
     };
-    let reply = remote.request(&host_id, &sprite_id, payload).await?;
+    let reply = remote.request(&host_id, &orbit_id, payload).await?;
     state_details(reply, "threads")
 }
 
@@ -718,7 +710,7 @@ pub(crate) async fn relay_remote_resources(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     kind: ResourceKind,
     before: Option<String>,
 ) -> Result<RemoteResources, String> {
@@ -727,11 +719,11 @@ pub(crate) async fn relay_remote_resources(
     let reply = remote
         .request(
             &host_id,
-            &sprite_id,
-            Payload::SpriteResources { kind, before },
+            &orbit_id,
+            Payload::OrbitResources { kind, before },
         )
         .await?;
-    state_details(reply, "spriteResources")
+    state_details(reply, "orbitResources")
 }
 
 #[derive(Deserialize)]
@@ -746,7 +738,7 @@ pub(crate) async fn relay_remote_project_diff(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     project_id: String,
 ) -> Result<ProjectDiff, String> {
     require_main(&window)?;
@@ -754,7 +746,7 @@ pub(crate) async fn relay_remote_project_diff(
     let reply = remote
         .request(
             &host_id,
-            &sprite_id,
+            &orbit_id,
             Payload::ProjectDiff {
                 project_id: project_id.clone(),
             },
@@ -766,9 +758,9 @@ pub(crate) async fn relay_remote_project_diff(
             .diff
             .checkouts
             .iter()
-            .any(|checkout| checkout.sprite_id.as_deref() != Some(&sprite_id))
+            .any(|checkout| checkout.orbit_id.as_deref() != Some(&orbit_id))
     {
-        return Err("The response belongs to a different project or Sprite.".into());
+        return Err("The response belongs to a different project or Orbit.".into());
     }
     Ok(response.diff)
 }
@@ -803,7 +795,7 @@ pub(crate) async fn relay_remote_history(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: Option<String>,
     before: Option<String>,
     limit: Option<u16>,
@@ -811,7 +803,7 @@ pub(crate) async fn relay_remote_history(
     require_main(&window)?;
     check_id(conversation_id.as_deref())?;
     check_id(before.as_deref())?;
-    let (session, peer) = remote.target(&host_id, &sprite_id).await?;
+    let (session, peer) = remote.target(&host_id, &orbit_id).await?;
     let (reply, page_size) = tokio::time::timeout(REQUEST_WAIT, async {
         let mut page_size = limit.unwrap_or(24).clamp(1, 100);
         loop {
@@ -820,7 +812,7 @@ pub(crate) async fn relay_remote_history(
                 before: before.clone(),
                 limit: Some(page_size),
             };
-            match sprite_call(&session, &peer, &sprite_id, payload).await {
+            match orbit_call(&session, &peer, &orbit_id, payload).await {
                 Ok(reply) => break Ok((reply, page_size)),
                 Err(error)
                     if matches!(
@@ -839,13 +831,13 @@ pub(crate) async fn relay_remote_history(
         }
     })
     .await
-    .map_err(|_| "The remote Sprite did not return its history in time.")??;
+    .map_err(|_| "The remote Orbit did not return its history in time.")??;
     let mut history: RemoteHistory = state_details(reply, "status")?;
     if conversation_id
         .as_ref()
         .is_some_and(|id| id != &history.conversation_id)
     {
-        return Err("The remote Sprite returned the wrong conversation.".into());
+        return Err("The remote Orbit returned the wrong conversation.".into());
     }
     history.next_before =
         (history.messages.len() == usize::from(page_size)).then(|| history.messages[0].id.clone());
@@ -854,7 +846,7 @@ pub(crate) async fn relay_remote_history(
         remote
             .0
             .widgets
-            .observe_tasks(&host_id, &sprite_id, &history);
+            .observe_tasks(&host_id, &orbit_id, &history);
     }
     Ok(history)
 }
@@ -872,23 +864,23 @@ pub(crate) async fn relay_remote_send(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: Option<String>,
     text: String,
     files: Option<Vec<AttachmentUpload>>,
-    recipient_sprite_id: Option<String>,
+    recipient_orbit_id: Option<String>,
 ) -> Result<RemoteChat, String> {
     require_main(&window)?;
     check_id(conversation_id.as_deref())?;
-    check_id(recipient_sprite_id.as_deref())?;
+    check_id(recipient_orbit_id.as_deref())?;
     let files = prepare_uploads(files.unwrap_or_default())?;
     if files.is_empty() || !text.trim().is_empty() {
         validate_text(&text, "Message", 64_000)?;
     } else if text.len() > 64_000 {
         return Err("Message must contain at most 64000 bytes.".into());
     }
-    let (session, peer) = remote.target(&host_id, &sprite_id).await?;
-    if recipient_sprite_id.is_some() && !session.is_team(&peer.id, &sprite_id) {
+    let (session, peer) = remote.target(&host_id, &orbit_id).await?;
+    if recipient_orbit_id.is_some() && !session.is_team(&peer.id, &orbit_id) {
         return Err("Choose a recipient in a Team chat.".into());
     }
     let mut attachment_transfers = Vec::with_capacity(files.len());
@@ -896,7 +888,7 @@ pub(crate) async fn relay_remote_send(
         let transfer_id = uuid::Uuid::new_v4().to_string();
         let total = bytes.len().div_ceil(CHUNK_MAX) as u16;
         for (index, chunk) in bytes.chunks(CHUNK_MAX).enumerate() {
-            session.target(&peer.id, &sprite_id).await?;
+            session.target(&peer.id, &orbit_id).await?;
             let part = Payload::FilePart {
                 transfer_id: transfer_id.clone(),
                 index: index as u16,
@@ -905,19 +897,19 @@ pub(crate) async fn relay_remote_send(
                 data: BASE64_URL_SAFE_NO_PAD.encode(chunk),
             };
             session
-                .send(&peer, route(&session, &peer, &sprite_id, part)?)
+                .send(&peer, route(&session, &peer, &orbit_id, part)?)
                 .await?;
         }
         attachment_transfers.push(transfer_id);
     }
-    let reply = sprite_call(
+    let reply = orbit_call(
         &session,
         &peer,
-        &sprite_id,
+        &orbit_id,
         Payload::Chat {
             text,
             conversation_id: conversation_id.clone(),
-            recipient_sprite_id,
+            recipient_orbit_id,
             attachments: Vec::new(),
             attachment_transfers,
         },
@@ -938,7 +930,7 @@ pub(crate) async fn relay_remote_send(
         .as_ref()
         .is_some_and(|id| id != &result.conversation_id)
     {
-        return Err("The remote Sprite accepted the message on a different conversation.".into());
+        return Err("The remote Orbit accepted the message on a different conversation.".into());
     }
     Ok(result)
 }
@@ -948,7 +940,7 @@ pub(crate) async fn relay_remote_action(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     task_id: String,
     action: TaskAction,
 ) -> Result<(), String> {
@@ -959,36 +951,36 @@ pub(crate) async fn relay_remote_action(
         TaskAction::Resume => "taskResumed",
     };
     let reply = remote
-        .request(&host_id, &sprite_id, Payload::Action { task_id, action })
+        .request(&host_id, &orbit_id, Payload::Action { task_id, action })
         .await?;
     state_details::<Value>(reply, expected)?;
     Ok(())
 }
 
-/// This route is for an explicit user action in a direct desktop Sprite chat.
+/// This route is for an explicit user action in a direct desktop Orbit chat.
 /// It never submits keystrokes to chat, the agent tool dispatcher or model.
 #[tauri::command]
 pub(crate) async fn relay_remote_terminal(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     action: solar_relay_protocol::TerminalAction,
 ) -> Result<Value, String> {
     #[cfg(feature = "desktop")]
     let permit =
-        crate::desktop_viewer::Permit::terminal(&window, Some(&host_id), &sprite_id, &action)?;
+        crate::desktop_viewer::Permit::terminal(&window, Some(&host_id), &orbit_id, &action)?;
     #[cfg(not(feature = "desktop"))]
     require_main(&window)?;
-    let (session, peer) = remote.target(&host_id, &sprite_id).await?;
-    if peer.role == Role::Sprite || session.is_team(&peer.id, &sprite_id) {
-        return Err("Open a shared desktop Sprite to use its terminal.".into());
+    let (session, peer) = remote.target(&host_id, &orbit_id).await?;
+    if peer.role == Role::Orbit || session.is_team(&peer.id, &orbit_id) {
+        return Err("Open a shared desktop Orbit to use its terminal.".into());
     }
     let request = Payload::Terminal {
         expires_at: chrono::Utc::now().timestamp() + 25,
         action,
     };
-    let reply = sprite_call(&session, &peer, &sprite_id, request).await?;
+    let reply = orbit_call(&session, &peer, &orbit_id, request).await?;
     let details = state_details(reply, "terminal")?;
     #[cfg(feature = "desktop")]
     permit.terminal_reply(&details)?;
@@ -1000,7 +992,7 @@ pub(crate) async fn relay_remote_approval(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     approval_id: String,
     allow: bool,
     reviewed_command: Option<bool>,
@@ -1010,7 +1002,7 @@ pub(crate) async fn relay_remote_approval(
     let reply = remote
         .request(
             &host_id,
-            &sprite_id,
+            &orbit_id,
             Payload::Approval {
                 approval_id,
                 allow,
@@ -1024,12 +1016,12 @@ pub(crate) async fn relay_remote_approval(
 
 #[cfg(feature = "desktop")]
 impl RelayRemote {
-    pub(crate) async fn close_terminal(&self, host: &str, sprite: &str, id: String) {
+    pub(crate) async fn close_terminal(&self, host: &str, orbit: &str, id: String) {
         let request = Payload::Terminal {
             expires_at: chrono::Utc::now().timestamp() + 25,
             action: solar_relay_protocol::TerminalAction::Close { session_id: id },
         };
-        let _ = self.request(host, sprite, request).await;
+        let _ = self.request(host, orbit, request).await;
     }
 }
 
@@ -1050,7 +1042,7 @@ pub(crate) async fn relay_remote_attachment_data(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: String,
     attachment_id: String,
 ) -> Result<RemoteAttachmentData, String> {
@@ -1060,7 +1052,7 @@ pub(crate) async fn relay_remote_attachment_data(
     let reply = remote
         .request(
             &host_id,
-            &sprite_id,
+            &orbit_id,
             Payload::AttachmentRequest {
                 conversation_id,
                 attachment_id,
@@ -1073,10 +1065,10 @@ pub(crate) async fn relay_remote_attachment_data(
 #[cfg(any(all(feature = "relay-mobile", not(feature = "desktop")), test))]
 fn attachment_data(reply: Payload) -> Result<RemoteAttachmentData, String> {
     let Payload::File { name, data, .. } = reply else {
-        return Err("The remote Sprite did not return a file.".into());
+        return Err("The remote Orbit did not return a file.".into());
     };
     if !valid_filename(&name) {
-        return Err("The remote Sprite returned an invalid file name.".into());
+        return Err("The remote Orbit returned an invalid file name.".into());
     }
     let bytes = decode_file(&data, &BASE64_URL_SAFE_NO_PAD)?;
     // Treat executable documents as downloads, never as web content. Image
@@ -1105,7 +1097,7 @@ pub(crate) async fn relay_remote_attachment(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: String,
     attachment_id: String,
 ) -> Result<(), String> {
@@ -1118,7 +1110,7 @@ pub(crate) async fn relay_remote_attachment(
     let reply = remote
         .request(
             &host_id,
-            &sprite_id,
+            &orbit_id,
             Payload::AttachmentRequest {
                 conversation_id,
                 attachment_id,
@@ -1126,10 +1118,10 @@ pub(crate) async fn relay_remote_attachment(
         )
         .await?;
     let Payload::File { name, data, .. } = reply else {
-        return Err("The remote Sprite did not return a file.".into());
+        return Err("The remote Orbit did not return a file.".into());
     };
     if !valid_filename(&name) {
-        return Err("The remote Sprite returned an invalid file name.".into());
+        return Err("The remote Orbit returned an invalid file name.".into());
     }
     let bytes = decode_file(&data, &BASE64_URL_SAFE_NO_PAD)?;
     let (selected, selection) = tokio::sync::oneshot::channel();

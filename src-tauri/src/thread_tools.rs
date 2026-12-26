@@ -31,7 +31,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "thread_rename".into(),
-            description: "Rename a secondary thread visible to the current conversation with the same participants. Use a conversationId from thread_list and a short single-line title. The pinned main thread follows the Sprite's name.".into(),
+            description: "Rename a secondary thread visible to the current conversation with the same participants. Use a conversationId from thread_list and a short single-line title. The pinned main thread follows the Orbit's name.".into(),
             input_schema: json!({"type":"object","properties":{
                 "conversationId":{"type":"string"},"title":{"type":"string","minLength":1,"maxLength":200}
             },"required":["conversationId","title"],"additionalProperties":false}),
@@ -214,9 +214,9 @@ fn read_context(
     const PAGE: usize = 12;
     const EXCERPT: usize = 2000;
     let shared = conversation
-        .sprite_ids
+        .orbit_ids
         .iter()
-        .any(|id| id != &conversation.lead_sprite_id);
+        .any(|id| id != &conversation.lead_orbit_id);
     let items = thread_items(conversation, context, shared);
     if let Some(id) = &args.message_id {
         if args.before.is_some() {
@@ -280,13 +280,13 @@ impl Engine {
         // audience must be allowed to see the thread, including delegated work.
         let visible = |c: &Conversation| {
             ctx.conversation
-                .sprite_ids
+                .orbit_ids
                 .iter()
                 .chain(&ctx.ancestry)
-                .all(|id| c.sprite_ids.contains(id))
+                .all(|id| c.orbit_ids.contains(id))
                 && c.project_id.as_ref().is_none_or(|id| {
                     projects.iter().any(|p| p.id == *id)
-                        && ctx.conversation.sprite_ids.iter().all(|member_id| {
+                        && ctx.conversation.orbit_ids.iter().all(|member_id| {
                             members
                                 .iter()
                                 .any(|m| &m.id == member_id && m.project_ids.contains(id))
@@ -329,7 +329,7 @@ impl Engine {
                     .ok_or("Thread not found or unavailable to this conversation")?;
                 let context = self
                     .store
-                    .model_context(&conversation.id, &conversation.lead_sprite_id)?;
+                    .model_context(&conversation.id, &conversation.lead_orbit_id)?;
                 read_context(&conversation, &context, &args)
             }
             "thread_rename" => {
@@ -339,9 +339,9 @@ impl Engine {
                     .store
                     .rename_thread(&args.conversation_id, &args.title, |c| {
                         visible(c)
-                            && c.sprite_ids
+                            && c.orbit_ids
                                 .iter()
-                                .all(|id| ctx.conversation.sprite_ids.contains(id))
+                                .all(|id| ctx.conversation.orbit_ids.contains(id))
                     })?;
                 self.changed();
                 Ok(ToolOutput::json(
@@ -377,8 +377,8 @@ mod tests {
             id: "group".into(),
             title: "Group".into(),
             objective: String::new(),
-            sprite_ids: vec!["a".into(), "b".into()],
-            lead_sprite_id: "a".into(),
+            orbit_ids: vec!["a".into(), "b".into()],
+            lead_orbit_id: "a".into(),
             project_id: None,
             created_at: String::new(),
             routine_id: None,

@@ -12,7 +12,7 @@ const localPackages = [
   'solar-relay',
   'solar-relay-client',
   'solar-relay-protocol',
-  'solar-sprite',
+  'solar-orbit',
   'solar-tools',
 ];
 const chartPath = 'deploy/helm/solar/Chart.yaml';

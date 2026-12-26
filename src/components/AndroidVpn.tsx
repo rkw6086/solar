@@ -2,13 +2,13 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { ExternalLink, LoaderCircle, Network, Power, X } from "lucide-react";
 import { api, native } from "../api";
 import { errorText } from "../types";
-import type { RemoteSprite } from "./remoteSprites";
+import type { RemoteOrbit } from "./remoteOrbits";
 
-type Target = Pick<RemoteSprite, "hostId" | "spriteId">;
+type Target = Pick<RemoteOrbit, "hostId" | "orbitId">;
 type Browser = { id: string; name: string; isDefault: boolean };
 type Choices = { supported: boolean; browsers: Browser[] };
 type Status = Partial<Target> & {
-  active: boolean; connecting: boolean; browserName?: string; spriteName?: string; error?: string;
+  active: boolean; connecting: boolean; browserName?: string; orbitName?: string; error?: string;
 };
 type Session = {
   status?: Status;
@@ -26,7 +26,7 @@ export function AndroidVpnProvider({ children }: { children: ReactNode }) {
   return <PhoneSession>{children}</PhoneSession>;
 }
 
-// One VPN belongs to the phone. Navigating to another Sprite must never
+// One VPN belongs to the phone. Navigating to another Orbit must never
 // redirect it or remove the local disconnect action, even if the Relay drops.
 function PhoneSession({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>();
@@ -40,7 +40,7 @@ function PhoneSession({ children }: { children: ReactNode }) {
   function receive(next: Status) {
     setStatus(next);
     if (next.error && next.error !== lastError.current) {
-      setError([next.spriteName, next.error].filter(Boolean).join(" · "));
+      setError([next.orbitName, next.error].filter(Boolean).join(" · "));
     }
     lastError.current = next.error;
   }
@@ -81,7 +81,7 @@ function PhoneSession({ children }: { children: ReactNode }) {
     try {
       const next = start
         ? await api<Status>("android_vpn_start", start)
-        : await api<Status>("android_vpn_stop", { hostId: status?.hostId, spriteId: status?.spriteId });
+        : await api<Status>("android_vpn_stop", { hostId: status?.hostId, orbitId: status?.orbitId });
       if (id !== revision.current) return;
       receive(next);
       if (start && !running(next) && !next.error) setError("Browser VPN didn’t connect. Check the host’s tunnel settings.");
@@ -105,7 +105,7 @@ function PhoneSession({ children }: { children: ReactNode }) {
   return <Vpn.Provider value={{ status, pending, error, start: (target, browser) => void change({ ...target, browser }), stop }}>
     {running(status) && <div className="mobile-vpn-strip">
       {status?.connecting || stopping ? <LoaderCircle className="spin" size={17} /> : <Network size={17} />}
-      <span role="status">{stopping ? "Disconnecting…" : status?.connecting ? "Connecting…" : "VPN on"} · {status?.browserName} via {status?.spriteName}</span>
+      <span role="status">{stopping ? "Disconnecting…" : status?.connecting ? "Connecting…" : "VPN on"} · {status?.browserName} via {status?.orbitName}</span>
       <button type="button" className="button button-quiet" disabled={stopping} onClick={stop}
         aria-label={status?.connecting ? "Cancel browser VPN connection" : "Stop browser VPN"}>{status?.connecting ? "Cancel" : "Stop"}</button>
     </div>}
@@ -117,36 +117,36 @@ function PhoneSession({ children }: { children: ReactNode }) {
   </Vpn.Provider>;
 }
 
-export function useBrowserVpn(sprite: RemoteSprite) {
+export function useBrowserVpn(orbit: RemoteOrbit) {
   const session = useContext(Vpn);
-  if (!session || sprite.container || sprite.kind === "team") return null;
+  if (!session || orbit.container || orbit.kind === "team") return null;
   const status = session.status;
-  const here = running(status) && status?.hostId === sprite.hostId && status.spriteId === sprite.spriteId;
+  const here = running(status) && status?.hostId === orbit.hostId && status.orbitId === orbit.orbitId;
   return { ...session, here };
 }
 
-export function BrowserVpnPanel({ sprite, enabled }: { sprite: RemoteSprite; enabled?: boolean }) {
-  const session = useBrowserVpn(sprite);
+export function BrowserVpnPanel({ orbit, enabled }: { orbit: RemoteOrbit; enabled?: boolean }) {
+  const session = useBrowserVpn(orbit);
   const [selected, setSelected] = useState("");
   if (!session) return null;
   const { status, pending, here, error, stop, start } = session;
-  const host = sprite.hostName || `${sprite.name}’s computer`;
+  const host = orbit.hostName || `${orbit.name}’s computer`;
   return <section className="mobile-vpn" aria-label="Browser VPN">
     {error && <p role="alert" className="inline-error">{error}</p>}
     {running(status) ? <>
-      <strong>{status?.connecting ? "Connecting" : "Connected"} · {status?.browserName} via {status?.spriteName}</strong>
-      {!here && <p>Turn off the current VPN before connecting through {sprite.name}.</p>}
+      <strong>{status?.connecting ? "Connecting" : "Connected"} · {status?.browserName} via {status?.orbitName}</strong>
+      {!here && <p>Turn off the current VPN before connecting through {orbit.name}.</p>}
       {status?.connecting && <p>Wait for “Your browser is connected” before browsing.</p>}
       <p>Close sensitive tabs before turning the VPN off. The browser will return to your phone’s normal network.</p>
       <button type="button" className="button button-secondary" onClick={stop} disabled={pending === "stopping"}>
         <Power size={16} />{pending === "stopping" ? "Disconnecting…" : status?.connecting ? "Cancel connection"
-          : here ? "Turn off VPN" : `Stop ${status?.spriteName}’s VPN`}</button>
-    </> : pending ? <p role="status">Waiting for Android and the Sprite’s computer…</p>
-      : !sprite.online ? <p>Reconnect {host} before starting the VPN.</p>
-      : enabled === undefined ? <p role="status">Checking the Sprite’s tunnel access…</p>
-      : !enabled ? <p>On {host}, open {sprite.name}’s settings and enable <strong>Browser tunnel</strong> under <strong>Relay sharing</strong> for this Relay.</p>
+          : here ? "Turn off VPN" : `Stop ${status?.orbitName}’s VPN`}</button>
+    </> : pending ? <p role="status">Waiting for Android and the Orbit’s computer…</p>
+      : !orbit.online ? <p>Reconnect {host} before starting the VPN.</p>
+      : enabled === undefined ? <p role="status">Checking the Orbit’s tunnel access…</p>
+      : !enabled ? <p>On {host}, open {orbit.name}’s settings and enable <strong>Browser tunnel</strong> under <strong>Relay sharing</strong> for this Relay.</p>
       : <BrowserPicker host={host} selected={selected} onSelect={setSelected}
-        onStart={browser => start({ hostId: sprite.hostId, spriteId: sprite.spriteId }, browser)} />}
+        onStart={browser => start({ hostId: orbit.hostId, orbitId: orbit.orbitId }, browser)} />}
   </section>;
 }
 

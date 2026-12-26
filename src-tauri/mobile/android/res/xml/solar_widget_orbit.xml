@@ -5,9 +5,9 @@
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
     android:updatePeriodMillis="0"
-    android:description="@string/solar_widget_sprite_description"
-    android:previewImage="@drawable/solar_preview_sprite"
-    android:previewLayout="@layout/solar_preview_sprite"
-    android:configure="net.solar.orbits.widgets.SpriteWidgetConfiguration"
+    android:description="@string/solar_widget_orbit_description"
+    android:previewImage="@drawable/solar_preview_orbit"
+    android:previewLayout="@layout/solar_preview_orbit"
+    android:configure="net.solar.orbits.widgets.OrbitWidgetConfiguration"
     android:widgetFeatures="reconfigurable"
-    android:initialLayout="@layout/solar_preview_sprite" />
+    android:initialLayout="@layout/solar_preview_orbit" />

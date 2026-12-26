@@ -149,9 +149,9 @@ class SolarBrowserVpn : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_sprite_alert)
+            .setSmallIcon(R.drawable.ic_orbit_alert)
             .setContentTitle(session.label)
-            .setContentText("${session.browser.name} is using this Sprite’s network")
+            .setContentText("${session.browser.name} is using this Orbit’s network")
             .setContentIntent(SolarRelayService.openApp(this))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

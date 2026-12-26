@@ -38,7 +38,7 @@ class SolarRelayService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             val alert = NotificationCompat.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_sprite_alert)
+                .setSmallIcon(R.drawable.ic_orbit_alert)
                 .setContentTitle("Solar is listening")
                 .setContentText("Waiting for notifications from your Relays")
                 .setContentIntent(openApp(this))

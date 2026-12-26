@@ -5,14 +5,14 @@ import { errorText, type Orbit, type RemoteSecretReference, type SecretKind } fr
 import { Modal } from "./Modal";
 import { readAttachmentFile } from "./chatAttachmentFiles";
 import { remoteResourceSource } from "./remoteResources";
-import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
+import { remoteOrbitKey, type RemoteOrbit } from "./remoteOrbits";
 import type { VaultSecret } from "./SecretsVault";
 import "./projectForm.css";
 import "./secretsVault.css";
 
 type Destination =
-  | { remote: false; sprites: Orbit[]; secret?: VaultSecret }
-  | { remote: true; sprites: RemoteSprite[]; selected?: RemoteSprite; secret?: RemoteSecretReference };
+  | { remote: false; orbits: Orbit[]; secret?: VaultSecret }
+  | { remote: true; orbits: RemoteOrbit[]; selected?: RemoteOrbit; secret?: RemoteSecretReference };
 
 const types: Record<SecretKind, string> = { text: "Text", file: "File", password: "Password", otp: "OTP" };
 const safeRemoteErrors = new Set([
@@ -22,11 +22,11 @@ const safeRemoteErrors = new Set([
   "Solar's secrets vault can hold up to 128 entries.",
   "Choose a file with an ordinary filename.",
   "Enter a text value of up to 64 KiB without null characters.",
-  "This Sprite is unavailable on this Relay.",
+  "This Orbit is unavailable on this Relay.",
 ]);
 
-function destinationName(sprite: RemoteSprite) {
-  return [...new Set([sprite.name, sprite.hostName, remoteResourceSource(sprite)])].filter(Boolean).join(" · ");
+function destinationName(orbit: RemoteOrbit) {
+  return [...new Set([orbit.name, orbit.hostName, remoteResourceSource(orbit)])].filter(Boolean).join(" · ");
 }
 
 export function SecretDialog({ destination, deleting, onClose, onSaved }: {
@@ -35,13 +35,13 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
   const { secret } = destination;
   const [name, setName] = useState(secret?.name ?? "");
   const [kind, setKind] = useState<SecretKind>(secret?.kind ?? "text");
-  const [grants, setGrants] = useState<string[]>(!destination.remote ? destination.secret?.spriteIds ?? [] : []);
+  const [grants, setGrants] = useState<string[]>(!destination.remote ? destination.secret?.orbitIds ?? [] : []);
   const [targetKey, setTargetKey] = useState(() => {
     if (!destination.remote) return "";
-    const selected = destination.selected ?? (destination.sprites.length === 1 ? destination.sprites[0] : undefined);
-    return selected ? remoteSpriteKey(selected) : "";
+    const selected = destination.selected ?? (destination.orbits.length === 1 ? destination.orbits[0] : undefined);
+    return selected ? remoteOrbitKey(selected) : "";
   });
-  const target = destination.remote ? destination.sprites.find(item => remoteSpriteKey(item) === targetKey) : undefined;
+  const target = destination.remote ? destination.orbits.find(item => remoteOrbitKey(item) === targetKey) : undefined;
   const unavailable = destination.remote && !target && !!targetKey;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -113,11 +113,11 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
         const revision = destination.secret?.revision;
         if (!target || (secret && !revision) || (deleting && !secret)) return;
         const change = deleting ? { action: "delete", id: secret?.id, revision } : { action: "save", ...draft, revision };
-        await api("relay_remote_change_secret", { hostId: target.hostId, spriteId: target.spriteId, change });
+        await api("relay_remote_change_secret", { hostId: target.hostId, orbitId: target.orbitId, change });
       } else if (deleting) {
         await api("delete_vault_secret", { secretId: secret?.id });
       } else {
-        await api("save_vault_secret", { draft: { ...draft, spriteIds: grants } });
+        await api("save_vault_secret", { draft: { ...draft, orbitIds: grants } });
       }
       clearInputs();
       onSaved();
@@ -132,19 +132,19 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
   }
 
   const subtitle = destination.remote
-    ? target ? destinationName(target) : "Choose the remote Sprite that will use this secret."
-    : deleting ? "The saved value and all Sprite grants will be removed. Commands using this reference will no longer receive it."
-    : "Save a value on this computer and choose which Sprites may use its reference.";
+    ? target ? destinationName(target) : "Choose the remote Orbit that will use this secret."
+    : deleting ? "The saved value and all Orbit grants will be removed. Commands using this reference will no longer receive it."
+    : "Save a value on this computer and choose which Orbits may use its reference.";
   const title = deleting ? `Delete ${name}?` : secret ? "Edit secret" : "Add a secret";
   return <Modal title={title} subtitle={subtitle} onClose={cancel} dismissible={!busy}>
     <form className="vault-form" autoComplete="off" onSubmit={event => void submit(event)}>
       {deleting && destination.remote && <p className="vault-notice">This permanently deletes the secret from the remote host. {target?.name} will lose access.</p>}
       {!deleting && <div className="form-body">
-        {destination.remote && !destination.selected && <label className="field"><span>Remote Sprite</span>
-          <select aria-label="Remote Sprite" data-dialog-initial-focus={!target || undefined} value={target ? targetKey : ""} required disabled={busy}
+        {destination.remote && !destination.selected && <label className="field"><span>Remote Orbit</span>
+          <select aria-label="Remote Orbit" data-dialog-initial-focus={!target || undefined} value={target ? targetKey : ""} required disabled={busy}
             onChange={event => { clearInputs(); setTargetKey(event.target.value); setError(""); }}>
-            <option value="" disabled>Choose a Sprite</option>
-            {destination.sprites.map(sprite => <option key={remoteSpriteKey(sprite)} value={remoteSpriteKey(sprite)}>{destinationName(sprite)}</option>)}
+            <option value="" disabled>Choose an Orbit</option>
+            {destination.orbits.map(orbit => <option key={remoteOrbitKey(orbit)} value={remoteOrbitKey(orbit)}>{destinationName(orbit)}</option>)}
           </select>
         </label>}
         <label className="field"><span>Reference name</span>
@@ -184,22 +184,22 @@ export function SecretDialog({ destination, deleting, onClose, onSaved }: {
                 {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>}
             </div>}
-          <small>{kind === "otp" ? "Use a Base32 key of at least 16 characters or a 30-second otpauth://totp/ link. The Sprite receives only the current code."
+          <small>{kind === "otp" ? "Use a Base32 key of at least 16 characters or a 30-second otpauth://totp/ link. The Orbit receives only the current code."
             : "Up to 64 KiB. Use Show on the secret card to view the saved value."}</small>
         </div>}
         {destination.remote ? <p className="vault-notice">
-          Solar encrypts this secret and stores it on {target ? `${target.name}’s host` : "the selected host"} for this Sprite alone.
-          Paired users with access to this Sprite can view its passwords and text, download files and generate one-time codes.
-        </p> : <fieldset className="vault-grants" disabled={busy}><legend>Sprites that may use this secret</legend>
-          <small>Access is off until you choose a Sprite. Every participating Sprite needs access to use the secret in a team chat.</small>
-          {grants.length === 1 && <small>If you share this Sprite, paired users can view this secret or get its current one-time code.</small>}
-          {destination.sprites.length ? destination.sprites.map(sprite => <label key={sprite.id}><input type="checkbox" checked={grants.includes(sprite.id)}
-            onChange={event => setGrants(previous => event.target.checked ? [...previous, sprite.id] : previous.filter(id => id !== sprite.id))} />{sprite.name}</label>)
-            : <small>You can grant access after creating your first Sprite.</small>}
+          Solar encrypts this secret and stores it on {target ? `${target.name}’s host` : "the selected host"} for this Orbit alone.
+          Paired users with access to this Orbit can view its passwords and text, download files and generate one-time codes.
+        </p> : <fieldset className="vault-grants" disabled={busy}><legend>Orbits that may use this secret</legend>
+          <small>Access is off until you choose an Orbit. Every participating Orbit needs access to use the secret in a team chat.</small>
+          {grants.length === 1 && <small>If you share this Orbit, paired users can view this secret or get its current one-time code.</small>}
+          {destination.orbits.length ? destination.orbits.map(orbit => <label key={orbit.id}><input type="checkbox" checked={grants.includes(orbit.id)}
+            onChange={event => setGrants(previous => event.target.checked ? [...previous, orbit.id] : previous.filter(id => id !== orbit.id))} />{orbit.name}</label>)
+            : <small>You can grant access after creating your first Orbit.</small>}
         </fieldset>}
       </div>}
       <p className="vault-notice">Changing secrets can interrupt affected tools.{!secret && " Adding the first secret may stop active tasks on the host."}</p>
-      {(unavailable || error) && <p className="form-error" role="alert">{unavailable ? "Reconnect to this Sprite to continue." : error}</p>}
+      {(unavailable || error) && <p className="form-error" role="alert">{unavailable ? "Reconnect to this Orbit to continue." : error}</p>}
       <footer className="form-footer">
         <button type="button" className="button button-secondary" disabled={busy} onClick={cancel}>Cancel</button>
         <button type="submit" className={`button ${deleting ? "button-secondary danger-text" : "button-primary"}`}

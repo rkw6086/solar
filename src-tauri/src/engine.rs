@@ -11,7 +11,7 @@ use std::{
 use tokio::sync::{Notify, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const SHELL_ACCESS_KIND: &str = "sprite_shell_access";
+pub(crate) const SHELL_ACCESS_KIND: &str = "orbit_shell_access";
 
 pub struct Engine {
     pub(crate) headless: bool,
@@ -72,13 +72,13 @@ pub struct Engine {
 
 #[derive(Clone)]
 struct ScreenShare {
-    sprite_id: String,
+    orbit_id: String,
     conversation_id: String,
 }
 
 impl ScreenShare {
-    fn matches(&self, sprite_id: Option<&str>, conversation_id: Option<&str>) -> bool {
-        sprite_id.is_none_or(|id| self.sprite_id == id)
+    fn matches(&self, orbit_id: Option<&str>, conversation_id: Option<&str>) -> bool {
+        orbit_id.is_none_or(|id| self.orbit_id == id)
             && conversation_id.is_none_or(|id| self.conversation_id == id)
     }
 }
@@ -142,10 +142,10 @@ fn team_objective(objective: &str) -> Result<&str, String> {
     Ok(objective)
 }
 
-fn validate_team_members(sprite_ids: &[String]) -> Result<(), String> {
-    let unique: HashSet<_> = sprite_ids.iter().collect();
-    if unique.len() < 2 || unique.len() != sprite_ids.len() {
-        return Err("Choose at least two different Sprites for the Team.".into());
+fn validate_team_members(orbit_ids: &[String]) -> Result<(), String> {
+    let unique: HashSet<_> = orbit_ids.iter().collect();
+    if unique.len() < 2 || unique.len() != orbit_ids.len() {
+        return Err("Choose at least two different Orbits for the Team.".into());
     }
     Ok(())
 }
@@ -172,7 +172,7 @@ impl Engine {
     }
 
     /// Open a standalone Engine whose process tools are confined to the
-    /// container Sprite's private workspace and tool state.
+    /// container Orbit's private workspace and tool state.
     pub fn open_headless(data_dir: PathBuf) -> Result<Arc<Self>, String> {
         Self::open_with_mode(data_dir, true)
     }
@@ -235,8 +235,8 @@ impl Engine {
         });
         engine.initialize_profile()?;
         engine.link_legacy_routine_threads()?;
-        for sprite in engine.store.list::<Orbit>("orbits")? {
-            engine.store.main_thread(&sprite.id)?;
+        for orbit in engine.store.list::<Orbit>("orbits")? {
+            engine.store.main_thread(&orbit.id)?;
         }
         engine.recover()?;
         engine.clean_recovered_jobs()?;
@@ -306,7 +306,7 @@ impl Engine {
                 } else if recovery.is_err() {
                     let _ = self.message(
                         &task.conversation_id,
-                        Some(task.sprite_id.clone()),
+                        Some(task.orbit_id.clone()),
                         "system",
                         notice.into(),
                     );
@@ -349,15 +349,15 @@ impl Engine {
 
     pub fn bootstrap(&self) -> Result<Bootstrap, String> {
         let orbits = self.store.list::<Orbit>("orbits")?;
-        let sprite_ids: HashSet<_> = orbits.iter().map(|sprite| sprite.id.as_str()).collect();
-        // Retired Sprites keep their private archives on disk. Group conversations
+        let orbit_ids: HashSet<_> = orbits.iter().map(|orbit| orbit.id.as_str()).collect();
+        // Retired Orbits keep their private archives on disk. Group conversations
         // remain available to their other participants.
         let mut conversations: Vec<_> = self
             .store
             .list::<Conversation>("conversations")?
             .into_iter()
             .filter(|chat| {
-                chat.sprite_ids.len() != 1 || sprite_ids.contains(chat.sprite_ids[0].as_str())
+                chat.orbit_ids.len() != 1 || orbit_ids.contains(chat.orbit_ids[0].as_str())
             })
             .collect();
         self.store.attach_thread_activity(&mut conversations)?;
@@ -377,7 +377,7 @@ impl Engine {
             {
                 task.can_resume = conversations.iter().any(|chat| {
                     chat.id == task.conversation_id
-                        && chat.permits_responder(&task.sprite_id)
+                        && chat.permits_responder(&task.orbit_id)
                         && Self::resumable_chat(chat)
                 }) && !self.store.resume_superseded(task)?;
             }
@@ -440,10 +440,7 @@ impl Engine {
                     server
                 })
                 .collect(),
-            sharing_sprite_ids: sharing
-                .iter()
-                .map(|share| share.sprite_id.clone())
-                .collect(),
+            sharing_orbit_ids: sharing.iter().map(|share| share.orbit_id.clone()).collect(),
             sharing_conversation_id: sharing.map(|share| share.conversation_id),
             desktop_expanded: self
                 .desktop_expanded
@@ -456,21 +453,21 @@ impl Engine {
         let mut writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         let saved = self.save_orbit_inner(orbit)?;
         *writes.entry(saved.id.clone()).or_default() += 1;
         Ok(saved)
     }
 
     /// Update only the avatar, preserving profile edits and private instructions.
-    pub fn set_orbit_avatar(&self, sprite_id: &str, avatar_seed: String) -> Result<Orbit, String> {
-        validate_id(sprite_id)?;
+    pub fn set_orbit_avatar(&self, orbit_id: &str, avatar_seed: String) -> Result<Orbit, String> {
+        validate_id(orbit_id)?;
         validate_id(&avatar_seed)?;
         let mut writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
-        let mut orbit = self.orbit(sprite_id)?;
+            .map_err(|_| "Orbit storage unavailable")?;
+        let mut orbit = self.orbit(orbit_id)?;
         orbit.avatar_seed = Some(avatar_seed);
         let saved = self.save_orbit_inner(orbit)?;
         *writes.entry(saved.id.clone()).or_default() += 1;
@@ -485,24 +482,24 @@ impl Engine {
         let mut writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         if token.is_cancelled() {
-            return Err("Sprite creation cancelled".into());
+            return Err("Orbit creation cancelled".into());
         }
         if self.store.get::<Orbit>("orbits", &orbit.id)?.is_some() {
-            return Err("This Sprite already exists. Open its profile to edit it.".into());
+            return Err("This Orbit already exists. Open its profile to edit it.".into());
         }
         let saved = self.save_orbit_inner(orbit)?;
         *writes.entry(saved.id.clone()).or_default() += 1;
         Ok(saved)
     }
 
-    pub(crate) fn orbit_profile_snapshot(&self, sprite_id: &str) -> Result<(Orbit, u64), String> {
+    pub(crate) fn orbit_profile_snapshot(&self, orbit_id: &str) -> Result<(Orbit, u64), String> {
         let writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
-        Ok((self.orbit(sprite_id)?, *writes.get(sprite_id).unwrap_or(&0)))
+            .map_err(|_| "Orbit storage unavailable")?;
+        Ok((self.orbit(orbit_id)?, *writes.get(orbit_id).unwrap_or(&0)))
     }
 
     /// Commit only if the profile the model expanded is still current. The
@@ -517,10 +514,10 @@ impl Engine {
         let mut writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         self.ensure_running()?;
         if token.is_cancelled() {
-            return Err("Sprite setup cancelled".into());
+            return Err("Orbit setup cancelled".into());
         }
         let current = self.orbit(&original.id)?;
         if orbit.id != original.id
@@ -528,7 +525,7 @@ impl Engine {
             || serde_json::to_value(&current).map_err(|e| e.to_string())?
                 != serde_json::to_value(original).map_err(|e| e.to_string())?
         {
-            return Err("This Sprite changed while its instructions were being updated. Reopen its settings and try again.".into());
+            return Err("This Orbit changed while its instructions were being updated. Reopen its settings and try again.".into());
         }
         let saved = self.save_orbit_inner(orbit)?;
         *writes.entry(saved.id.clone()).or_default() += 1;
@@ -547,10 +544,10 @@ impl Engine {
         validate_text(&orbit.name, "Name", 100)?;
         validate_text(&orbit.role, "Role", 300)?;
         if orbit.tasks.len() > 32_000 {
-            return Err("Sprite tasks are too long".into());
+            return Err("Orbit tasks are too long".into());
         }
         if orbit.instructions.len() > 32_000 || orbit.personality.len() > 8_000 {
-            return Err("Sprite instructions are too long".into());
+            return Err("Orbit instructions are too long".into());
         }
         if !["ask", "workspace", "trusted"].contains(&orbit.autonomy.as_str()) {
             return Err("Unknown autonomy setting".into());
@@ -610,52 +607,52 @@ impl Engine {
         }
         if !orbit.enabled {
             #[cfg(feature = "desktop")]
-            self.tunnels.revoke_sprite(&orbit.id);
+            self.tunnels.revoke_orbit(&orbit.id);
             self.clear_orbit_attention(&orbit.id);
         }
         self.changed();
         Ok(orbit)
     }
 
-    pub fn delete_orbit(&self, sprite_id: &str) -> Result<(), String> {
+    pub fn delete_orbit(&self, orbit_id: &str) -> Result<(), String> {
         let mut writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
-        self.orbit(sprite_id)?;
+            .map_err(|_| "Orbit storage unavailable")?;
+        self.orbit(orbit_id)?;
         let private_chats: Vec<String> = self
             .store
             .list::<Conversation>("conversations")?
             .into_iter()
-            .filter(|chat| chat.sprite_ids.len() == 1 && chat.sprite_ids[0] == sprite_id)
+            .filter(|chat| chat.orbit_ids.len() == 1 && chat.orbit_ids[0] == orbit_id)
             .map(|chat| chat.id)
             .collect();
         self.invalidate_workspace_sessions();
         for task in self.store.list::<Task>("tasks")? {
-            if task.sprite_id == sprite_id {
+            if task.orbit_id == orbit_id {
                 self.stop_task(&task.id)?;
             }
         }
         #[cfg(feature = "desktop")]
-        crate::relay_sharing::forget_sprite(self, sprite_id)?;
-        self.store.remove(SHELL_ACCESS_KIND, sprite_id)?;
-        self.store.remove("orbits", sprite_id)?;
+        crate::relay_sharing::forget_orbit(self, orbit_id)?;
+        self.store.remove(SHELL_ACCESS_KIND, orbit_id)?;
+        self.store.remove("orbits", orbit_id)?;
         for conversation_id in private_chats {
             self.clear_conversation_attachments(&conversation_id)?;
         }
         let mut shares = self.shared_folders()?;
         for share in &mut shares {
-            share.sprite_ids.retain(|id| id != sprite_id);
+            share.orbit_ids.retain(|id| id != orbit_id);
         }
-        shares.retain(|share| share.all_sprites || !share.sprite_ids.is_empty());
+        shares.retain(|share| share.all_orbits || !share.orbit_ids.is_empty());
         self.store.replace_shared_folders(shares)?;
-        *writes.entry(sprite_id.to_owned()).or_default() += 1;
-        self.clear_orbit_attention(sprite_id);
+        *writes.entry(orbit_id.to_owned()).or_default() += 1;
+        self.clear_orbit_attention(orbit_id);
         self.changed();
         Ok(())
     }
 
-    fn cancel_orbit_tasks(&self, sprite_id: &str) -> Result<(), String> {
+    fn cancel_orbit_tasks(&self, orbit_id: &str) -> Result<(), String> {
         self.invalidate_workspace_sessions();
         let active: Vec<_> = self
             .active
@@ -671,7 +668,7 @@ impl Engine {
                     .lock()
                     .map_err(|_| "Chat scheduling is unavailable")?;
                 self.task(&id)?.is_some_and(|task| {
-                    task.sprite_id == sprite_id && !schedule.awaiting_unaddressed_team_turn(&task)
+                    task.orbit_id == orbit_id && !schedule.awaiting_unaddressed_team_turn(&task)
                 })
             };
             if should_stop {
@@ -690,21 +687,21 @@ impl Engine {
         Ok(())
     }
 
-    pub fn orbit(&self, sprite_id: &str) -> Result<Orbit, String> {
+    pub fn orbit(&self, orbit_id: &str) -> Result<Orbit, String> {
         self.store
-            .get("orbits", sprite_id)?
-            .ok_or_else(|| "Sprite no longer exists".into())
+            .get("orbits", orbit_id)?
+            .ok_or_else(|| "Orbit no longer exists".into())
     }
 
-    pub(crate) fn sprite_lifecycle(
+    pub(crate) fn orbit_lifecycle(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<Arc<tokio::sync::RwLock<()>>, String> {
         Ok(self
             .orbit_lifecycle
             .lock()
-            .map_err(|_| "Sprite lifecycle is unavailable")?
-            .entry(sprite_id.into())
+            .map_err(|_| "Orbit lifecycle is unavailable")?
+            .entry(orbit_id.into())
             .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(())))
             .clone())
     }
@@ -718,13 +715,13 @@ impl Engine {
             .get("projects", project_id)?
             .ok_or_else(|| "Project no longer exists".into())
     }
-    pub(crate) fn workspace(&self, sprite_id: &str) -> Result<PathBuf, String> {
-        validate_id(sprite_id)?;
-        let path = self.store.orbit_dir(sprite_id)?.join("workspace");
+    pub(crate) fn workspace(&self, orbit_id: &str) -> Result<PathBuf, String> {
+        validate_id(orbit_id)?;
+        let path = self.store.orbit_dir(orbit_id)?.join("workspace");
         let meta =
-            std::fs::symlink_metadata(&path).map_err(|_| "Sprite workspace is unavailable")?;
+            std::fs::symlink_metadata(&path).map_err(|_| "Orbit workspace is unavailable")?;
         if !meta.is_dir() || meta.file_type().is_symlink() {
-            return Err("Sprite workspace must be a private real directory".into());
+            return Err("Orbit workspace must be a private real directory".into());
         }
         path.canonicalize().map_err(|e| e.to_string())
     }
@@ -816,7 +813,7 @@ impl Engine {
         let _writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         self.ensure_running()?;
         let previous = self.store.get::<Project>("projects", &project.id)?;
         let scope_changed = previous.as_ref().is_none_or(|previous| {
@@ -852,26 +849,26 @@ impl Engine {
 
     pub fn create_conversation(
         &self,
-        sprite_ids: Vec<String>,
-        lead_sprite_id: String,
+        orbit_ids: Vec<String>,
+        lead_orbit_id: String,
         title: String,
         project_id: Option<String>,
     ) -> Result<Conversation, String> {
-        self.create_conversation_with_routine(sprite_ids, lead_sprite_id, title, project_id, None)
+        self.create_conversation_with_routine(orbit_ids, lead_orbit_id, title, project_id, None)
     }
 
     pub fn create_team(
         &self,
-        sprite_ids: Vec<String>,
-        lead_sprite_id: String,
+        orbit_ids: Vec<String>,
+        lead_orbit_id: String,
         title: &str,
         objective: &str,
         project_id: Option<String>,
     ) -> Result<Conversation, String> {
-        validate_team_members(&sprite_ids)?;
+        validate_team_members(&orbit_ids)?;
         self.create_conversation_record(
-            sprite_ids,
-            lead_sprite_id,
+            orbit_ids,
+            lead_orbit_id,
             team_title(title)?.to_owned(),
             project_id,
             None,
@@ -882,19 +879,19 @@ impl Engine {
     pub fn update_team(
         &self,
         conversation_id: &str,
-        sprite_ids: Vec<String>,
-        lead_sprite_id: String,
+        orbit_ids: Vec<String>,
+        lead_orbit_id: String,
         title: &str,
         objective: Option<&str>,
     ) -> Result<Conversation, String> {
         let title = team_title(title)?;
         let objective = objective.map(team_objective).transpose()?;
-        validate_team_members(&sprite_ids)?;
-        // Match Sprite deletion's lock order and exclude new submissions during roster changes.
+        validate_team_members(&orbit_ids)?;
+        // Match Orbit deletion's lock order and exclude new submissions during roster changes.
         let _writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         let _active = self.active.lock().map_err(|_| "Task lock unavailable")?;
         let _conversation = self
             .conversation_creation
@@ -906,15 +903,15 @@ impl Engine {
             .get::<Conversation>("conversations", conversation_id)?
             .filter(Conversation::is_team)
             .ok_or("Team not found")?;
-        if sprite_ids != previous.sprite_ids || lead_sprite_id != previous.lead_sprite_id {
+        if orbit_ids != previous.orbit_ids || lead_orbit_id != previous.lead_orbit_id {
             if self.store.has_active_team_runs(conversation_id)? {
                 return Err(
-                    "Finish or stop the Team’s active work before changing its Sprites.".into(),
+                    "Finish or stop the Team’s active work before changing its Orbits.".into(),
                 );
             }
             self.validate_conversation_members(
-                &sprite_ids,
-                &lead_sprite_id,
+                &orbit_ids,
+                &lead_orbit_id,
                 previous.project_id.as_deref(),
             )?;
         }
@@ -923,8 +920,8 @@ impl Engine {
             if let Some(objective) = objective {
                 team.objective = objective.to_owned();
             }
-            team.sprite_ids = sprite_ids;
-            team.lead_sprite_id = lead_sprite_id;
+            team.orbit_ids = orbit_ids;
+            team.lead_orbit_id = lead_orbit_id;
             Ok(())
         })?;
         self.changed();
@@ -934,14 +931,14 @@ impl Engine {
     pub(crate) fn update_team_objective(
         &self,
         conversation_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
         objective: &str,
     ) -> Result<Conversation, String> {
         self.ensure_running()?;
         let objective = team_objective(objective)?;
         let team = self.store.edit_team(conversation_id, |team| {
-            if !team.sprite_ids.iter().any(|id| id == sprite_id) {
-                return Err("This Sprite is no longer on the Team.".into());
+            if !team.orbit_ids.iter().any(|id| id == orbit_id) {
+                return Err("This Orbit is no longer on the Team.".into());
             }
             team.objective = objective.to_owned();
             Ok(())
@@ -962,7 +959,7 @@ impl Engine {
             let _writes = self
                 .orbit_write
                 .lock()
-                .map_err(|_| "Sprite storage unavailable")?;
+                .map_err(|_| "Orbit storage unavailable")?;
             let active = self.active.lock().map_err(|_| "Task lock unavailable")?;
             let _conversation = self
                 .conversation_creation
@@ -986,9 +983,9 @@ impl Engine {
         Ok(())
     }
 
-    pub fn open_main_thread(&self, sprite_id: &str) -> Result<Conversation, String> {
+    pub fn open_main_thread(&self, orbit_id: &str) -> Result<Conversation, String> {
         self.ensure_running()?;
-        let (thread, changed) = self.store.main_thread(sprite_id)?;
+        let (thread, changed) = self.store.main_thread(orbit_id)?;
         if changed {
             self.changed();
         }
@@ -1008,15 +1005,15 @@ impl Engine {
 
     pub(crate) fn create_conversation_with_routine(
         &self,
-        sprite_ids: Vec<String>,
-        lead_sprite_id: String,
+        orbit_ids: Vec<String>,
+        lead_orbit_id: String,
         title: String,
         project_id: Option<String>,
         routine_id: Option<String>,
     ) -> Result<Conversation, String> {
         self.create_conversation_record(
-            sprite_ids,
-            lead_sprite_id,
+            orbit_ids,
+            lead_orbit_id,
             title,
             project_id,
             routine_id,
@@ -1026,12 +1023,12 @@ impl Engine {
 
     pub(crate) fn validate_conversation_members(
         &self,
-        sprite_ids: &[String],
-        lead_sprite_id: &str,
+        orbit_ids: &[String],
+        lead_orbit_id: &str,
         project_id: Option<&str>,
     ) -> Result<(), String> {
-        if !sprite_ids.iter().any(|id| id == lead_sprite_id) {
-            return Err("Choose at least one Sprite and a lead from the team".into());
+        if !orbit_ids.iter().any(|id| id == lead_orbit_id) {
+            return Err("Choose at least one Orbit and a lead from the team".into());
         }
         let denied = project_id
             .map(|id| {
@@ -1040,14 +1037,14 @@ impl Engine {
             })
             .transpose()?
             .unwrap_or_default();
-        for sprite_id in sprite_ids {
-            let orbit = self.orbit(sprite_id)?;
+        for orbit_id in orbit_ids {
+            let orbit = self.orbit(orbit_id)?;
             if !orbit.enabled {
                 return Err(format!("{} is disabled", orbit.name));
             }
             if let Some(project_id) = project_id
                 && (!orbit.project_ids.iter().any(|id| id == project_id)
-                    || denied.iter().any(|item| item.sprite_id == orbit.id))
+                    || denied.iter().any(|item| item.orbit_id == orbit.id))
             {
                 return Err(format!(
                     "Add this project to {}’s context before selecting it for the conversation",
@@ -1060,8 +1057,8 @@ impl Engine {
 
     fn create_conversation_record(
         &self,
-        sprite_ids: Vec<String>,
-        lead_sprite_id: String,
+        orbit_ids: Vec<String>,
+        lead_orbit_id: String,
         title: String,
         project_id: Option<String>,
         routine_id: Option<String>,
@@ -1073,18 +1070,18 @@ impl Engine {
             .lock()
             .map_err(|_| "Conversation lock unavailable")?;
         let project_id = project_id.filter(|s| !s.is_empty());
-        self.validate_conversation_members(&sprite_ids, &lead_sprite_id, project_id.as_deref())?;
-        if sprite_ids.len() == 1 && routine_id.is_none() && project_id.is_none() {
-            return self.open_main_thread(&lead_sprite_id);
+        self.validate_conversation_members(&orbit_ids, &lead_orbit_id, project_id.as_deref())?;
+        if orbit_ids.len() == 1 && routine_id.is_none() && project_id.is_none() {
+            return self.open_main_thread(&lead_orbit_id);
         }
-        if sprite_ids.len() == 1
+        if orbit_ids.len() == 1
             && routine_id.is_none()
             && let Some(existing) = self
                 .store
                 .list::<Conversation>("conversations")?
                 .into_iter()
                 .find(|c| {
-                    c.sprite_ids == sprite_ids
+                    c.orbit_ids == orbit_ids
                         && c.project_id == project_id
                         && !c.is_routine()
                         && c.delegation_ancestry.is_empty()
@@ -1101,8 +1098,8 @@ impl Engine {
                 title
             },
             objective,
-            sprite_ids,
-            lead_sprite_id,
+            orbit_ids,
+            lead_orbit_id,
             project_id,
             created_at: now(),
             main_thread: false,
@@ -1136,24 +1133,24 @@ impl Engine {
     }
 
     /// Threads with a running turn or a turn waiting on approval.
-    pub fn working_thread_ids(&self, sprite_ids: &[String]) -> Result<HashSet<String>, String> {
-        self.store.working_thread_ids(sprite_ids)
+    pub fn working_thread_ids(&self, orbit_ids: &[String]) -> Result<HashSet<String>, String> {
+        self.store.working_thread_ids(orbit_ids)
     }
 
     pub(crate) fn message(
         &self,
         conversation_id: &str,
-        sprite_id: Option<String>,
+        orbit_id: Option<String>,
         role: &str,
         content: String,
     ) -> Result<Message, String> {
-        self.message_with_attachments(conversation_id, sprite_id, role, content, Vec::new())
+        self.message_with_attachments(conversation_id, orbit_id, role, content, Vec::new())
     }
 
     pub(crate) fn message_with_attachments(
         &self,
         conversation_id: &str,
-        sprite_id: Option<String>,
+        orbit_id: Option<String>,
         role: &str,
         content: String,
         attachments: Vec<ChatAttachment>,
@@ -1161,7 +1158,7 @@ impl Engine {
         let message = Message {
             id: id(),
             conversation_id: conversation_id.into(),
-            sprite_id,
+            orbit_id,
             role: role.into(),
             content,
             created_at: now(),
@@ -1180,7 +1177,7 @@ impl Engine {
 
     pub fn memories(
         &self,
-        sprite_id: Option<&str>,
+        orbit_id: Option<&str>,
         project_id: Option<&str>,
     ) -> Result<Vec<Memory>, String> {
         Ok(self
@@ -1188,11 +1185,11 @@ impl Engine {
             .list::<Memory>("memories")?
             .into_iter()
             .filter(|m| {
-                if sprite_id.is_none() && project_id.is_none() {
+                if orbit_id.is_none() && project_id.is_none() {
                     return true;
                 }
                 m.is_system()
-                    || sprite_id.is_some_and(|id| m.sprite_ids().iter().any(|owner| owner == id))
+                    || orbit_id.is_some_and(|id| m.orbit_ids().iter().any(|owner| owner == id))
                     || project_id
                         .is_some_and(|id| m.project_ids().iter().any(|project| project == id))
             })
@@ -1206,19 +1203,19 @@ impl Engine {
         }
         validate_id(&memory.id)?;
         validate_text(&memory.content, "Memory", 16_000)?;
-        memory.sprite_ids = memory.sprite_ids();
+        memory.orbit_ids = memory.orbit_ids();
         memory.project_ids = memory.project_ids();
-        if !memory.sprite_ids.is_empty() && !memory.project_ids.is_empty() {
-            return Err("Choose Sprite sharing or project sharing for a memory".into());
+        if !memory.orbit_ids.is_empty() && !memory.project_ids.is_empty() {
+            return Err("Choose Orbit sharing or project sharing for a memory".into());
         }
-        for owner in &memory.sprite_ids {
+        for owner in &memory.orbit_ids {
             self.orbit(owner)?;
         }
         for project in &memory.project_ids {
             self.project(project)?;
         }
         // One private owner lives in that Orbit's database; shared memories live centrally.
-        memory.sprite_id = (memory.sprite_ids.len() == 1).then(|| memory.sprite_ids[0].clone());
+        memory.orbit_id = (memory.orbit_ids.len() == 1).then(|| memory.orbit_ids[0].clone());
         memory.project_id = (memory.project_ids.len() == 1).then(|| memory.project_ids[0].clone());
         if memory.created_at.is_empty() {
             memory.created_at = now();
@@ -1235,8 +1232,8 @@ impl Engine {
         Ok(())
     }
 
-    pub fn export_orbit(&self, sprite_id: &str) -> Result<String, String> {
-        let mut orbit = self.orbit(sprite_id)?;
+    pub fn export_orbit(&self, orbit_id: &str) -> Result<String, String> {
+        let mut orbit = self.orbit(orbit_id)?;
         orbit.provider_id.clear();
         orbit.project_ids.clear();
         orbit.x = None;
@@ -1250,12 +1247,12 @@ impl Engine {
 
     pub fn import_orbit(&self, profile_json: &str) -> Result<Orbit, String> {
         if profile_json.len() > 64_000 {
-            return Err("Sprite profile is too large".into());
+            return Err("Orbit profile is too large".into());
         }
         let mut export: OrbitExport =
             serde_json::from_str(profile_json).map_err(|e| e.to_string())?;
         if export.schema_version != 1 {
-            return Err("Unsupported Sprite profile version".into());
+            return Err("Unsupported Orbit profile version".into());
         }
         export.orbit.id = id();
         export.orbit.provider_id.clear();
@@ -1351,7 +1348,7 @@ impl Engine {
         }
         validate_id(&routine.id)?;
         let previous = self.store.get::<Routine>("routines", &routine.id)?;
-        self.orbit(&routine.sprite_id)?;
+        self.orbit(&routine.orbit_id)?;
         validate_text(&routine.prompt, "Routine prompt", 16_000)?;
         if !["cron", "interval", "folder", "completion"].contains(&routine.trigger.as_str()) {
             return Err("Unknown routine trigger".into());
@@ -1377,11 +1374,11 @@ impl Engine {
         if let Some(project_id) = &routine.project_id {
             self.project(project_id)?;
             if !self
-                .orbit(&routine.sprite_id)?
+                .orbit(&routine.orbit_id)?
                 .project_ids
                 .contains(project_id)
             {
-                return Err("Add this project to the Sprite’s context first".into());
+                return Err("Add this project to the Orbit’s context first".into());
             }
         }
         // These fields belong to the scheduler, not an editor or agent. Keep
@@ -1427,7 +1424,7 @@ impl Engine {
 
     pub(crate) async fn reserve_browser_handoff(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<solar_tools::BrowserReservation, String> {
         // Drain in-flight computer input and screen capture before bringing Chrome
         // forward. The reservation then protects input while approval is pending.
@@ -1437,7 +1434,7 @@ impl Engine {
         if self.screen_share_matches(None, None)? {
             return Err("Stop screen sharing before signing in with Chrome.".into());
         }
-        self.tools.reserve_browser(sprite_id).await
+        self.tools.reserve_browser(orbit_id).await
     }
 
     pub(crate) async fn private_browser_active(&self) -> bool {
@@ -1450,29 +1447,29 @@ impl Engine {
 
     pub async fn start_screen_share(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         conversation_id: &str,
     ) -> Result<(), String> {
         let _operation = self.reset_operations.read().await;
         let _sharing = self.screen_share_gate.lock().await;
         self.ensure_running()?;
-        validate_id(sprite_id)?;
+        validate_id(orbit_id)?;
         validate_id(conversation_id)?;
-        let sprite = self.orbit(sprite_id)?;
+        let orbit = self.orbit(orbit_id)?;
         let conversation = self
             .store
             .get::<Conversation>("conversations", conversation_id)?;
-        if !sprite.enabled || !conversation.is_some_and(|chat| chat.permits_responder(sprite_id)) {
-            return Err("Choose an enabled Sprite in this thread to share your screen.".into());
+        if !orbit.enabled || !conversation.is_some_and(|chat| chat.permits_responder(orbit_id)) {
+            return Err("Choose an enabled Orbit in this thread to share your screen.".into());
         }
         if self
             .resetting_orbits
             .lock()
-            .map_err(|_| "Sprite reset state unavailable")?
-            .contains(sprite_id)
+            .map_err(|_| "Orbit reset state unavailable")?
+            .contains(orbit_id)
         {
             return Err(
-                "Wait for this Sprite to finish clearing its data before sharing your screen."
+                "Wait for this Orbit to finish clearing its data before sharing your screen."
                     .into(),
             );
         }
@@ -1482,12 +1479,12 @@ impl Engine {
                     .into(),
             );
         }
-        self.tools.start_screen_share(sprite_id).await?;
+        self.tools.start_screen_share(orbit_id).await?;
         *self
             .sharing
             .lock()
             .map_err(|_| "Sharing lock unavailable")? = Some(ScreenShare {
-            sprite_id: sprite_id.into(),
+            orbit_id: orbit_id.into(),
             conversation_id: conversation_id.into(),
         });
         self.changed();
@@ -1496,15 +1493,15 @@ impl Engine {
 
     pub(crate) fn screen_share_active(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         conversation_id: &str,
     ) -> Result<bool, String> {
-        self.screen_share_matches(Some(sprite_id), Some(conversation_id))
+        self.screen_share_matches(Some(orbit_id), Some(conversation_id))
     }
 
     pub(crate) fn screen_share_matches(
         &self,
-        sprite_id: Option<&str>,
+        orbit_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> Result<bool, String> {
         Ok(self
@@ -1512,15 +1509,15 @@ impl Engine {
             .lock()
             .map_err(|_| "Sharing lock unavailable")?
             .as_ref()
-            .is_some_and(|share| share.matches(sprite_id, conversation_id)))
+            .is_some_and(|share| share.matches(orbit_id, conversation_id)))
     }
 
     pub async fn stop_screen_share(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         conversation_id: &str,
     ) -> Result<(), String> {
-        self.stop_matching_screen_share(Some(sprite_id), Some(conversation_id))
+        self.stop_matching_screen_share(Some(orbit_id), Some(conversation_id))
             .await
     }
 
@@ -1529,16 +1526,16 @@ impl Engine {
             .await
     }
 
-    pub(crate) async fn stop_sprite_screen_share(&self, sprite_id: &str) -> Result<(), String> {
-        self.stop_matching_screen_share(Some(sprite_id), None).await
+    pub(crate) async fn stop_orbit_screen_share(&self, orbit_id: &str) -> Result<(), String> {
+        self.stop_matching_screen_share(Some(orbit_id), None).await
     }
 
     async fn stop_matching_screen_share(
         &self,
-        sprite_id: Option<&str>,
+        orbit_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> Result<(), String> {
-        if !self.screen_share_matches(sprite_id, conversation_id)? {
+        if !self.screen_share_matches(orbit_id, conversation_id)? {
             return Ok(());
         }
         let _sharing = self.screen_share_gate.lock().await;
@@ -1549,7 +1546,7 @@ impl Engine {
                 .map_err(|_| "Sharing lock unavailable")?;
             if !share
                 .as_ref()
-                .is_some_and(|active| active.matches(sprite_id, conversation_id))
+                .is_some_and(|active| active.matches(orbit_id, conversation_id))
             {
                 return Ok(());
             }
@@ -1558,7 +1555,7 @@ impl Engine {
         let Some(stopped) = stopped else {
             return Ok(());
         };
-        let result = self.tools.stop_screen_share(&stopped.sprite_id).await;
+        let result = self.tools.stop_screen_share(&stopped.orbit_id).await;
         self.changed();
         result
     }
@@ -1572,7 +1569,7 @@ impl Engine {
         };
         let context = solar_tools::ToolContext {
             local_access: solar_tools::LocalAccess::UserAccount,
-            sprite_id: share.sprite_id.clone(),
+            orbit_id: share.orbit_id.clone(),
             data_directory: self.data_dir.clone(),
             workspace: self.data_dir.clone(),
             allowed_roots: Vec::new(),
@@ -1599,7 +1596,7 @@ impl Engine {
             }
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                self.tools.stop_screen_share(&share.sprite_id),
+                self.tools.stop_screen_share(&share.orbit_id),
             )
             .await;
             self.changed();
@@ -1806,15 +1803,15 @@ mod screen_share_tests {
     use super::*;
 
     #[tokio::test]
-    async fn browser_handoff_cannot_expose_sign_in_during_another_sprites_screen_share() {
+    async fn browser_handoff_cannot_expose_sign_in_during_another_orbits_screen_share() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().into()).unwrap();
         *engine.sharing.lock().unwrap() = Some(ScreenShare {
-            sprite_id: "other".into(),
+            orbit_id: "other".into(),
             conversation_id: "other-thread".into(),
         });
         assert!(matches!(
-            engine.reserve_browser_handoff("sprite").await,
+            engine.reserve_browser_handoff("orbit").await,
             Err(reason) if reason.contains("Stop screen sharing")
         ));
         assert!(engine.screen_share_active("other", "other-thread").unwrap());
@@ -1826,20 +1823,12 @@ mod screen_share_tests {
         let engine = Engine::open(directory.path().into()).unwrap();
         let share_gate = engine.screen_share_gate.lock().await;
         *engine.sharing.lock().unwrap() = Some(ScreenShare {
-            sprite_id: "sprite".into(),
+            orbit_id: "orbit".into(),
             conversation_id: "first-thread".into(),
         });
 
-        assert!(
-            engine
-                .screen_share_active("sprite", "first-thread")
-                .unwrap()
-        );
-        assert!(
-            !engine
-                .screen_share_active("sprite", "other-thread")
-                .unwrap()
-        );
+        assert!(engine.screen_share_active("orbit", "first-thread").unwrap());
+        assert!(!engine.screen_share_active("orbit", "other-thread").unwrap());
         assert!(!engine.screen_share_active("other", "first-thread").unwrap());
 
         let mut unrelated = std::pin::pin!(engine.finish_screen_share("other-thread"));
@@ -1852,21 +1841,13 @@ mod screen_share_tests {
         assert!(futures::poll!(&mut old_run).is_pending());
         // A later user gesture replaces the grant before the old run can clean up.
         *engine.sharing.lock().unwrap() = Some(ScreenShare {
-            sprite_id: "sprite".into(),
+            orbit_id: "orbit".into(),
             conversation_id: "other-thread".into(),
         });
         drop(share_gate);
         old_run.await.unwrap();
-        assert!(
-            engine
-                .screen_share_active("sprite", "other-thread")
-                .unwrap()
-        );
+        assert!(engine.screen_share_active("orbit", "other-thread").unwrap());
         engine.finish_screen_share("other-thread").await.unwrap();
-        assert!(
-            !engine
-                .screen_share_active("sprite", "other-thread")
-                .unwrap()
-        );
+        assert!(!engine.screen_share_active("orbit", "other-thread").unwrap());
     }
 }

@@ -25,13 +25,13 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         definition(
             "browser_open",
-            "Open an HTTP(S) page in a visible Chrome window on this Sprite's computer. The Sprite's separate browser closes after five minutes of inactivity.",
+            "Open an HTTP(S) page in a visible Chrome window on this Orbit's computer. The Orbit's separate browser closes after five minutes of inactivity.",
             json!({"url":{"type":"string"}}),
             &["url"],
         ),
         definition(
             "browser_search",
-            "Search the web in this Sprite's separate browser profile. Inspect the resulting page for sources.",
+            "Search the web in this Orbit's separate browser profile. Inspect the resulting page for sources.",
             json!({"query":{"type":"string"}}),
             &["query"],
         ),
@@ -55,7 +55,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         definition(
             "browser_handoff",
-            "Pause and ask the user to take over this Sprite's existing Chrome window on the Sprite's computer for a private step such as sign-in. Give a short reason without sensitive data. After handback, inspect the page before continuing.",
+            "Pause and ask the user to take over this Orbit's existing Chrome window on the Orbit's computer for a private step such as sign-in. Give a short reason without sensitive data. After handback, inspect the page before continuing.",
             json!({"reason":{"type":"string","minLength":1,"maxLength":300}}),
             &["reason"],
         ),
@@ -68,9 +68,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ]
 }
 
-const NO_PAGE: &str = "This Sprite has no open Chrome window. It closes after five idle minutes. Reopen the page with browser_open or browser_search.";
+const NO_PAGE: &str = "This Orbit has no open Chrome window. It closes after five idle minutes. Reopen the page with browser_open or browser_search.";
 const IN_USE: &str =
-    "The user has control of this Sprite's browser. Wait for handback before using it again.";
+    "The user has control of this Orbit's browser. Wait for handback before using it again.";
 
 mod failure;
 #[cfg(unix)]
@@ -155,12 +155,12 @@ impl BrowserManager {
         }
     }
 
-    async fn existing(&self, sprite: &str) -> Result<tokio::sync::OwnedMutexGuard<Slot>, String> {
+    async fn existing(&self, orbit: &str) -> Result<tokio::sync::OwnedMutexGuard<Slot>, String> {
         let slot = self
             .sessions
             .lock()
             .await
-            .get(sprite)
+            .get(orbit)
             .cloned()
             .ok_or(NO_PAGE)?;
         let mut slot = slot.lock_owned().await;
@@ -173,8 +173,8 @@ impl BrowserManager {
         Ok(slot)
     }
 
-    pub async fn reserve(&self, sprite: &str) -> Result<BrowserReservation, String> {
-        let mut slot = self.existing(sprite).await?;
+    pub async fn reserve(&self, orbit: &str) -> Result<BrowserReservation, String> {
+        let mut slot = self.existing(orbit).await?;
         if slot.reservation.upgrade().is_some() {
             return Err(IN_USE.into());
         }
@@ -199,7 +199,7 @@ impl BrowserManager {
         may_open: bool,
     ) -> Result<tokio::sync::OwnedMutexGuard<Slot>, String> {
         if !context.allow_host_execution {
-            return Err("Browser automation launches a host browser and requires this Sprite's explicit host-execution grant".into());
+            return Err("Browser automation launches a host browser and requires this Orbit's explicit host-execution grant".into());
         }
         if !context.local_access.uses_user_environment()
             || cfg!(any(target_os = "android", target_os = "ios"))
@@ -210,7 +210,7 @@ impl BrowserManager {
             .sessions
             .lock()
             .await
-            .entry(context.sprite_id.clone())
+            .entry(context.orbit_id.clone())
             .or_default()
             .clone();
         let weak = Arc::downgrade(&slot);
@@ -388,7 +388,7 @@ fn profile_directory(context: &ToolContext) -> Result<PathBuf, String> {
 fn browser_flags(without_keychain: bool) -> Vec<&'static str> {
     let mut flags = vec![
         // Create the one controlled tab ourselves after connecting. Never
-        // attach the Sprite to a restored page, extension or startup tab.
+        // attach the Orbit to a restored page, extension or startup tab.
         "--no-startup-window",
         "--disable-extensions",
         "--window-size=1280,800",
@@ -467,7 +467,7 @@ fn prepare_browser_preferences(
             if bytes.len() > 4_194_304 {
                 return Err("Solar browser preferences are too large".into());
             }
-            serde_json::from_slice::<Value>(&bytes).map_err(|_| "Solar browser preferences are invalid; repair this Sprite's browser profile before reopening it")?
+            serde_json::from_slice::<Value>(&bytes).map_err(|_| "Solar browser preferences are invalid; repair this Orbit's browser profile before reopening it")?
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
         Err(_) => return Err("Cannot inspect Solar browser preferences".into()),
@@ -476,7 +476,7 @@ fn prepare_browser_preferences(
         .as_object_mut()
         .ok_or("Solar browser preferences must be an object")?;
     // Normal HOME locates account tools/settings; generated browser output
-    // still belongs in the Sprite's working folder, not the user's Downloads.
+    // still belongs in the Orbit's working folder, not the user's Downloads.
     let workspace = workspace
         .to_str()
         .ok_or("Solar browser downloads require a UTF-8 workspace path")?;
@@ -613,7 +613,7 @@ fn configure_browser_environment(
 
 fn launch_failure(status: std::process::ExitStatus, context: &ToolContext) -> String {
     let hint = if status.success() {
-        "Close any other browser using this Sprite’s profile and try again."
+        "Close any other browser using this Orbit’s profile and try again."
     } else if cfg!(target_os = "linux") {
         if context.local_access == crate::LocalAccess::UserAccount {
             "Use a system-installed Chrome or Chromium with OS sandbox support. Ubuntu may block downloaded browser builds."
@@ -1139,8 +1139,8 @@ impl MixedContentReview {
 }
 
 impl crate::ToolBroker {
-    pub async fn reserve_browser(&self, sprite_id: &str) -> Result<BrowserReservation, String> {
-        self.browser.reserve(sprite_id).await
+    pub async fn reserve_browser(&self, orbit_id: &str) -> Result<BrowserReservation, String> {
+        self.browser.reserve(orbit_id).await
     }
 
     pub async fn browser_in_use(&self) -> bool {
@@ -1150,10 +1150,10 @@ impl crate::ToolBroker {
     /// Bind a pending decision to this window without keeping Chrome or a lock alive.
     pub async fn browser_review_expiration(
         &self,
-        sprite: &str,
+        orbit: &str,
         review: &MixedContentReview,
     ) -> Result<crate::CancellationToken, String> {
-        let slot = self.browser.existing(sprite).await?;
+        let slot = self.browser.existing(orbit).await?;
         let session = slot.session.as_ref().ok_or(NO_PAGE)?;
         if session.pending.as_ref() != Some(review) {
             return Err(failure("document_changed"));
@@ -1163,11 +1163,11 @@ impl crate::ToolBroker {
 
     pub async fn resolve_browser_review(
         &self,
-        sprite: &str,
+        orbit: &str,
         review: MixedContentReview,
         allow: bool,
     ) -> Result<ToolOutput, String> {
-        let mut slot = self.browser.existing(sprite).await?;
+        let mut slot = self.browser.existing(orbit).await?;
         let session = slot.session.as_mut().ok_or(NO_PAGE)?;
         if session.pending.as_ref() != Some(&review) {
             return Err(failure("document_changed"));
@@ -1197,7 +1197,7 @@ impl crate::ToolBroker {
 
 fn browser_executable(_context: &ToolContext) -> Result<PathBuf, String> {
     // Protected macOS windows never execute arbitrary programs via the host's
-    // override or a path inside the Sprite's writable workspace.
+    // override or a path inside the Orbit's writable workspace.
     #[cfg(target_os = "macos")]
     if protected(_context) {
         return find_browser(
@@ -1256,7 +1256,7 @@ fn find_browser(
     configured: Option<PathBuf>,
     mut candidates: impl Iterator<Item = PathBuf>,
 ) -> Result<PathBuf, String> {
-    // The process starts in a writable Sprite workspace. Never resolve a
+    // The process starts in a writable Orbit workspace. Never resolve a
     // browser relative to it, even when an override was explicitly set.
     let usable = |path: &PathBuf| {
         if !path.is_absolute() || !path.is_file() {
@@ -1393,7 +1393,7 @@ mod tests {
     fn context(root: &Path, id: &str) -> ToolContext {
         ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: id.into(),
+            orbit_id: id.into(),
             data_directory: root.into(),
             workspace: root.join("workspace"),
             allowed_roots: Vec::new(),
@@ -1412,7 +1412,7 @@ mod tests {
             return;
         };
         let root = tempfile::tempdir().unwrap();
-        let mut orbit = context(&root.path().join("sprite"), "first");
+        let mut orbit = context(&root.path().join("orbit"), "first");
         orbit.local_access = crate::LocalAccess::GuardedAccount;
         orbit.allow_host_execution = true;
         std::fs::create_dir_all(&orbit.workspace).unwrap();
@@ -1523,7 +1523,7 @@ mod tests {
             return;
         };
         let root = tempfile::tempdir().unwrap();
-        let mut orbit = context(&root.path().join("sprite"), "first");
+        let mut orbit = context(&root.path().join("orbit"), "first");
         orbit.local_access = crate::LocalAccess::UserAccount;
         orbit.allow_host_execution = true;
         std::fs::create_dir_all(&orbit.workspace).unwrap();
@@ -1678,7 +1678,7 @@ mod tests {
 mod credential_tests {
     use super::*;
     #[test]
-    fn browser_downloads_and_saved_pages_default_to_the_sprite_workspace() {
+    fn browser_downloads_and_saved_pages_default_to_the_orbit_workspace() {
         let root = tempfile::tempdir().unwrap();
         let profile = managed_subdirectory(root.path(), "Default").unwrap();
         std::fs::write(

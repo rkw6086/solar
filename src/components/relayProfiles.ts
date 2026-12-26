@@ -7,7 +7,7 @@ export interface RelayProfile {
   url: string;
   name?: string;
   paired: boolean;
-  role?: "owner" | "client" | "sprite";
+  role?: "owner" | "client" | "orbit";
   state: string;
 }
 

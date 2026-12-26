@@ -1,4 +1,4 @@
-//! User-controlled browser networking. Never exposed as a Sprite tool.
+//! User-controlled browser networking. Never exposed as an Orbit tool.
 //! Grants and revocation are independent of terminal access.
 #[cfg(feature = "desktop")]
 mod policy;
@@ -38,10 +38,10 @@ pub(crate) struct Peer {
     pub relay: String,
     pub host: String,
     pub device: String,
-    pub sprite: String,
+    pub orbit: String,
 }
 
-pub(crate) const UNAVAILABLE: &str = "Couldn’t connect to this Sprite’s network. Check access on the host and update both apps and the Relay. The Relay must support WebSockets.";
+pub(crate) const UNAVAILABLE: &str = "Couldn’t connect to this Orbit’s network. Check access on the host and update both apps and the Relay. The Relay must support WebSockets.";
 pub(crate) const MISSING_ROUTE: &str = "The Relay couldn’t find its browser connection endpoint (404). Update Solar Relay and check WebSocket forwarding for /v1/browser-stream.";
 
 pub(crate) fn stream_error(error: anyhow::Error) -> &'static str {
@@ -57,14 +57,14 @@ pub(crate) fn stream_error(error: anyhow::Error) -> &'static str {
 pub(crate) async fn open_android_proxy(
     remote: &RelayRemote,
     host: &str,
-    sprite: &str,
+    orbit: &str,
     cancel: CancellationToken,
     app: tauri::AppHandle,
     session_id: Uuid,
 ) -> Result<(u16, oneshot::Receiver<()>), String> {
     let cleanup = cancel.clone().drop_guard();
     let connect = async {
-        let (peer, socket, keys) = remote.connect_tunnel(host, sprite, session_id).await?;
+        let (peer, socket, keys) = remote.connect_tunnel(host, orbit, session_id).await?;
         remote
             .register_android_tunnel(&peer, cancel.clone())
             .await?;
@@ -115,7 +115,7 @@ pub(crate) struct TunnelStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     host_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     browser: Option<String>,
     personal: bool,
@@ -162,18 +162,18 @@ impl Tunnels {
             c.cancel.cancel();
         }
     }
-    pub(crate) fn revoke_sprite(&self, sprite: &str) {
+    pub(crate) fn revoke_orbit(&self, orbit: &str) {
         for (peer, cancel) in self.state().hosting.values() {
-            if peer.sprite == sprite {
+            if peer.orbit == orbit {
                 cancel.cancel();
             }
         }
     }
 
-    pub(crate) fn revoke(&self, relay: &str, sprite: &str) {
+    pub(crate) fn revoke(&self, relay: &str, orbit: &str) {
         let sessions = self.state();
         for (peer, token) in sessions.hosting.values() {
-            if peer.relay == relay && peer.sprite == sprite {
+            if peer.relay == relay && peer.orbit == orbit {
                 token.cancel();
             }
         }
@@ -224,11 +224,11 @@ impl Engine {
         if self.headless || expires <= now || expires > now + 45 || session.get_version_num() != 4 {
             return Err(UNAVAILABLE.into());
         }
-        // A Sprite disable writes the database before taking this lock to
+        // An Orbit disable writes the database before taking this lock to
         // revoke active streams. Do not register against a stale enabled bit.
         let mut sessions = self.tunnels.state();
         let policy = read_locked(self, &peer.relay, legacy)?
-            .tunnel(&peer.sprite, &peer.host)
+            .tunnel(&peer.orbit, &peer.host)
             .ok_or(UNAVAILABLE)?
             .clone()
             .validated()?;
@@ -316,12 +316,12 @@ pub(crate) async fn tunnel_browsers(
 const CHOICES: &str = "tunnel_profile_choices";
 
 #[cfg(feature = "desktop")]
-fn profile_scope(host: &str, sprite: &str) -> Result<String, String> {
+fn profile_scope(host: &str, orbit: &str) -> Result<String, String> {
     // The desktop host ID already includes the Relay. Never use a remote
     // identifier or a profile name as a directory component.
     crate::validation::validate_id(host)?;
-    crate::validation::validate_id(sprite)?;
-    Ok(format!("{:x}", Sha256::digest(format!("{host}\0{sprite}"))))
+    crate::validation::validate_id(orbit)?;
+    Ok(format!("{:x}", Sha256::digest(format!("{host}\0{orbit}"))))
 }
 
 #[cfg(feature = "desktop")]
@@ -341,11 +341,11 @@ pub(crate) async fn tunnel_profiles(
     window: WebviewWindow,
     engine: State<'_, Arc<Engine>>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     browser_id: String,
 ) -> Result<serde_json::Value, String> {
     require_desktop(&window, &engine)?;
-    let scope = profile_scope(&host_id, &sprite_id)?;
+    let scope = profile_scope(&host_id, &orbit_id)?;
     let desktop = engine.inner().clone();
     tokio::task::spawn_blocking(move || {
         let mut browser = supported_browser(&browser_id)?;
@@ -415,14 +415,14 @@ pub(crate) async fn tunnel_open(
     engine: State<'_, Arc<Engine>>,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     browser_id: String,
     profile_id: String,
     new_name: Option<String>,
     personal_confirmed: Option<bool>,
 ) -> Result<TunnelStatus, String> {
     require_desktop(&window, &engine)?;
-    let profile = profile_scope(&host_id, &sprite_id)?;
+    let profile = profile_scope(&host_id, &orbit_id)?;
     let selected = profile.clone();
     let data = engine.data_dir.clone();
     let browser = tokio::task::spawn_blocking(move || {
@@ -459,7 +459,7 @@ pub(crate) async fn tunnel_open(
             status: TunnelStatus {
                 active: true,
                 host_id: Some(host_id.clone()),
-                sprite_id: Some(sprite_id.clone()),
+                orbit_id: Some(orbit_id.clone()),
                 browser: Some(browser.name.clone()),
                 personal,
                 error: None,
@@ -471,7 +471,7 @@ pub(crate) async fn tunnel_open(
     let remote = remote.inner().clone();
     let worker = tokio::spawn(async move {
         let open = async {
-            let (peer, socket, keys) = remote.connect_tunnel(&host_id, &sprite_id, id).await?;
+            let (peer, socket, keys) = remote.connect_tunnel(&host_id, &orbit_id, id).await?;
             {
                 let mut sessions = desktop.tunnels.state();
                 let current = sessions
@@ -626,9 +626,8 @@ mod tests {
     }
 
     #[test]
-    fn browser_choices_are_scoped_to_a_host_sprite_and_browser() {
-        let key =
-            |host, sprite, browser| choice_key(&profile_scope(host, sprite).unwrap(), browser);
+    fn browser_choices_are_scoped_to_a_host_orbit_and_browser() {
+        let key = |host, orbit, browser| choice_key(&profile_scope(host, orbit).unwrap(), browser);
         let choice = key("desk-1", "abc", "zen");
         assert_eq!(choice, key("desk-1", "abc", "zen"));
         assert_ne!(choice, key("desk-1", "abc", "chrome"));

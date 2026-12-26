@@ -54,32 +54,32 @@ async function run() {
         if (command === "relay_pair") paired=true;
         return paired ? {state:"connected",paired:true,url:"https://fixture.invalid",deviceId:"mobile",role:"client"} : {state:"unpaired"};
       }
-      if (command === "relay_remote_sprites") return [
-        {spriteId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",relayName:"lab.example",online},
-        {spriteId:"zephyr",hostId:"office",name:"Zephyr",role:"Analyst",color:"#00aa99",hostName:"Office",relayName:"lab.example",online},
-        {spriteId:"survey",hostId:"office",name:"Planning",role:"Team",color:"#114488",hostName:"Office",relayName:"lab.example",kind:"team",online},
-        {spriteId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",relayName:"team.example",online:true},
-        {spriteId:"survey",hostId:"work",name:"Survey",role:"Team",color:"#114488",hostName:"Work",relayName:"team.example",kind:"team",objective:"Review the survey results.",online:true}];
+      if (command === "relay_remote_orbits") return [
+        {orbitId:"same/id",hostId:"office",name:"Nova",role:"Researcher",color:"#00aa99",hostName:"Office",relayName:"lab.example",online},
+        {orbitId:"zephyr",hostId:"office",name:"Zephyr",role:"Analyst",color:"#00aa99",hostName:"Office",relayName:"lab.example",online},
+        {orbitId:"survey",hostId:"office",name:"Planning",role:"Team",color:"#114488",hostName:"Office",relayName:"lab.example",kind:"team",online},
+        {orbitId:"same/id",hostId:"studio",name:"Indigo",role:"Writer",color:"#114488",hostName:"Studio",relayName:"team.example",online:true},
+        {orbitId:"survey",hostId:"work",name:"Survey",role:"Team",color:"#114488",hostName:"Work",relayName:"team.example",kind:"team",objective:"Review the survey results.",online:true}];
       if (command === "relay_remote_resources") {
-        if (args.hostId !== "office" || args.spriteId !== "same/id") throw new Error("Wrong mobile resource route");
-        if (args.kind === "routines") return {items:[{id:"report",spriteId:"same/id",title:"Overnight report",prompt:"Publish the **report**.",trigger:"cron",cron:"0 9 * * 1-5",enabled:true,intervalMinutes:0}]};
-        if (args.kind === "memories") return {items:[{id:"memory",spriteIds:["same/id","zephyr"],content:"Research preferences\n\nUse the **project brief**.",createdAt:at},
-          {id:"private",spriteIds:["same/id","unshared"],content:"Private note content",createdAt:at}]};
-        if (args.kind === "skills") return {items:[{id:"skill",title:"Summarize updates",description:"Weekly reporting",instructions:"Summarize **new findings**.",scope:"sprite",spriteIds:["same/id"],projectIds:[],updatedAt:at}]};
+        if (args.hostId !== "office" || args.orbitId !== "same/id") throw new Error("Wrong mobile resource route");
+        if (args.kind === "routines") return {items:[{id:"report",orbitId:"same/id",title:"Overnight report",prompt:"Publish the **report**.",trigger:"cron",cron:"0 9 * * 1-5",enabled:true,intervalMinutes:0}]};
+        if (args.kind === "memories") return {items:[{id:"memory",orbitIds:["same/id","zephyr"],content:"Research preferences\n\nUse the **project brief**.",createdAt:at},
+          {id:"private",orbitIds:["same/id","unshared"],content:"Private note content",createdAt:at}]};
+        if (args.kind === "skills") return {items:[{id:"skill",title:"Summarize updates",description:"Weekly reporting",instructions:"Summarize **new findings**.",scope:"orbit",orbitIds:["same/id"],projectIds:[],updatedAt:at}]};
         if (args.kind === "secrets") return {items:[
-          {id:"publish",name:"PUBLISH_TOKEN",kind:"text",spriteId:"same/id",value:"test-secret-value"},
-          {id:"signing",name:"SIGNING_FILE",kind:"file",spriteId:"same/id",fileName:"private-file.fixture",dataBase64:"dGVzdC1maWxl"},
-          {id:"private",name:"OTHER_TOKEN",kind:"text",spriteId:"zephyr"}]};
+          {id:"publish",name:"PUBLISH_TOKEN",kind:"text",orbitId:"same/id",value:"test-secret-value"},
+          {id:"signing",name:"SIGNING_FILE",kind:"file",orbitId:"same/id",fileName:"private-file.fixture",dataBase64:"dGVzdC1maWxl"},
+          {id:"private",name:"OTHER_TOKEN",kind:"text",orbitId:"zephyr"}]};
         if (args.kind === "projects") return {items:[
-          {id:"field-notes",name:"Field notes",source:"git",spriteId:"same/id",diff:{additions:1,deletions:1,fileCount:1,truncated:false},directory:"/private/field-notes"},
-          {id:"zephyr-project",name:"Another Sprite’s project",source:"folder",spriteId:"zephyr"}]};
+          {id:"field-notes",name:"Field notes",source:"git",orbitId:"same/id",diff:{additions:1,deletions:1,fileCount:1,truncated:false},directory:"/private/field-notes"},
+          {id:"zephyr-project",name:"Another Orbit’s project",source:"folder",orbitId:"zephyr"}]};
       }
       if (command === "relay_remote_project_diff") {
-        if (args.hostId !== "office" || args.spriteId !== "same/id" || args.projectId !== "field-notes") throw new Error("Wrong mobile project diff route");
-        return {isGit:true,checkouts:[{spriteId:"same/id",files:[{path:"notes.md",patch:projectPatch,truncated:false}],truncated:false}]};
+        if (args.hostId !== "office" || args.orbitId !== "same/id" || args.projectId !== "field-notes") throw new Error("Wrong mobile project diff route");
+        return {isGit:true,checkouts:[{orbitId:"same/id",files:[{path:"notes.md",patch:projectPatch,truncated:false}],truncated:false}]};
       }
       if (command === "relay_remote_threads") {
-        const thread = {spriteIds:["same/id"],leadSpriteId:"same/id",createdAt:at};
+        const thread = {orbitIds:["same/id"],leadOrbitId:"same/id",createdAt:at};
         if (args.routineId === "report") return {conversations:[{...thread,id:"night",title:"Latest report run",routineId:"report",routineRun:true}]};
         const activeConversations = threadWorking ? [{...thread,id:"active-task",title:"Older task thread",parentConversationId:"main-thread"}] : [];
         return args.before === "day" ? {conversations:[{...thread,id:"night",title:"Nightly report",routineRun:true}],activeConversations}
@@ -100,14 +100,14 @@ async function run() {
         return {...reply, cursor:action.cursor ?? 0};
       }
       if (command === "relay_remote_history") { const id = args.conversationId || "main-thread";
-        return {conversationId:id,messages:[{id:"m",spriteId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
+        return {conversationId:id,messages:[{id:"m",orbitId:"same/id",conversationId:id,role:"assistant",content:id==="night"?"Routine history":"Hi from Office",createdAt:at,
           attachments:[{id:"txt",name:"note.txt",kind:"text",size:20,mimeType:"text/plain"}]}],providerConnected:true,
-          tasks: approvals ? [{id:"task",spriteId:"same/id",conversationId:id,status:"running",createdAt:at}] : [],
+          tasks: approvals ? [{id:"task",orbitId:"same/id",conversationId:id,status:"running",createdAt:at}] : [],
           terminalEnabled: id === "main-thread",
-          checklistItems: id === "main-thread" ? [{id:"step", spriteId:"same/id", title:"Review comments", priority:"normal", status:"pending",
+          checklistItems: id === "main-thread" ? [{id:"step", orbitId:"same/id", title:"Review comments", priority:"normal", status:"pending",
             goal:{id:"draft", title:"Publish the draft", priority:"normal", status:"active", current:true, completed:1, total:2,
               conversationId:id, objective:"Publish after review", successCriteria:"", summary:"", createdAt:at, updatedAt:at}}] : [],
-          approvals: approvals ? [{id:"approval",taskId:"task",spriteId:"same/id",tool:"shell_run",arguments:{command:"pwd"}}] : []};
+          approvals: approvals ? [{id:"approval",taskId:"task",orbitId:"same/id",tool:"shell_run",arguments:{command:"pwd"}}] : []};
       }
       if (command === "relay_remote_send") return {submission:{delivery:"started",taskId:"sent"}};
       if (command === "relay_remote_approval") { approvals=false;return; }
@@ -131,19 +131,19 @@ async function run() {
   const switches=[...document.querySelectorAll<HTMLInputElement>('input[role=switch]')];
   expect(switches.length===2 && switches.every(input=>!input.checked), "Unexpected chat preferences");
   click(switches[0]); click(switches[1]);
-  click(button("Back to Sprite inbox")); await wait(()=>find(".mobile-sprite"),"Paired directory failed");
+  click(button("Back to Orbit inbox")); await wait(()=>find(".mobile-orbit"),"Paired directory failed");
   const categories = () => [...document.querySelectorAll(".mobile-chat-list[aria-label]")].map(section =>
     [section.getAttribute("aria-label"), ...[...section.querySelectorAll("strong")].map(row => row.textContent)].join("/")).join(",");
   expect(categories()==="Direct messages/Indigo/Nova/Zephyr,Teams/Planning/Survey","Chats should be separated by type across all Relays");
   expect(inboxRow("Nova")?.textContent?.includes("lab.example · Office") && inboxRow("Indigo")?.textContent?.includes("team.example · Studio"),
-    "Removing host headings lost the source for a Sprite with the same ID on another host");
+    "Removing host headings lost the source for an Orbit with the same ID on another host");
   expect(inboxRow("Planning")?.querySelector(".mobile-team-avatar") && inboxRow("Nova")?.querySelector(".planet-art"),
-    "Team rows should be visually distinct from Sprite chats");
+    "Team rows should be visually distinct from Orbit chats");
   const filter=document.querySelector<HTMLInputElement>(".mobile-search input")!;
   setInput(filter,"LAB.EXAMPLE");
   expect(categories()==="Direct messages/Nova/Zephyr,Teams/Planning","Relay search should keep both categories");
   setInput(filter,"survey");
-  expect(categories()==="Teams/Survey","A Team-only search showed an empty Sprite section");
+  expect(categories()==="Teams/Survey","A Team-only search showed an empty Orbit section");
   setInput(filter,"unknown");
   expect(!categories() && words().includes("No matching chats"),"Missing empty chat search state");
   setInput(filter,"");
@@ -158,9 +158,9 @@ async function run() {
   click(banner);
   await wait(()=>words().includes("Review comments"), "Mobile banner did not open the current task list");
   expect(!button("Pause goal") && !button("Make current"),"Mobile offered host-only actions");
-  history.back(); await wait(()=>!find(".thread-tasks-popover") && button("Back to Sprite inbox"),"System Back did not close goals");
+  history.back(); await wait(()=>!find(".thread-tasks-popover") && button("Back to Orbit inbox"),"System Back did not close goals");
   click(button("Terminal"));
-  expect(button("Sprite workspace")?.getAttribute("aria-pressed") === "true" && words().includes("remote host")
+  expect(button("Orbit workspace")?.getAttribute("aria-pressed") === "true" && words().includes("remote host")
     && !terminal.length, "Opening the chooser started a terminal or omitted its remote destination");
   click(button("My home"));
   click(button("Open terminal"));
@@ -201,13 +201,13 @@ async function run() {
   await wait(()=>!find(".terminal-panel") && terminal.at(-1)?.kind === "close", "Closing a connected terminal left the session running");
   click(button("Download note.txt")); await wait(()=>find(".mobile-file pre")?.textContent===code,"Plain file was not previewed verbatim");
   expect(!find(".mobile-file pre b"),"File preview rendered untrusted markup");
-  history.back(); await wait(()=>!find(".mobile-file") && button("Back to Sprite inbox"),"System Back left the chat instead of closing its attachment");
+  history.back(); await wait(()=>!find(".mobile-file") && button("Back to Orbit inbox"),"System Back left the chat instead of closing its attachment");
   const threadsButton=await wait(()=>button("Browse threads"),"The remote chat did not expose the shared Threads control");
   threadsButton.focus(); click(threadsButton);
   const dialog=()=>find('[role="dialog"][aria-modal="true"]');
   const opened=await wait(dialog,"The shared thread picker did not open");
   expect(opened.contains(document.activeElement),"The thread picker did not receive focus");
-  expect(document.getElementById(opened.getAttribute("aria-labelledby") ?? "")?.textContent==="Nova’s threads","The thread picker did not have the Sprite’s accessible name");
+  expect(document.getElementById(opened.getAttribute("aria-labelledby") ?? "")?.textContent==="Nova’s threads","The thread picker did not have the Orbit’s accessible name");
   const chatHash=location.hash;
   flushSync(()=>document.activeElement?.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})));
   await wait(()=>!dialog() && document.activeElement===threadsButton && location.hash===chatHash,"Escape did not close the picker and restore chat focus");
@@ -229,9 +229,9 @@ async function run() {
   },"The next Relay page was unavailable"));
   const night=await wait(()=>threadChoice("Nightly report"),"The next Relay page did not show its thread");
   expect(night.textContent.includes("Routine run"),"The remote routine lost its thread type");
-  expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.before==="day" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Pagination lost the Relay cursor or Sprite scope");
+  expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.before==="day" && call.args.hostId==="office" && call.args.orbitId==="same/id"),"Pagination lost the Relay cursor or Orbit scope");
   threadWorking=false;
-  emit("solar://relay-remote-updated", {hostId:"office",spriteId:"same/id"});
+  emit("solar://relay-remote-updated", {hostId:"office",orbitId:"same/id"});
   await wait(()=>!threadChoice("Older task thread") && threadChoice("Nightly report") && picker.querySelector(".thread-choice")===main,
     "Completing a working thread did not restore the main thread to the top while retaining loaded history");
   const search=picker.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -248,44 +248,44 @@ async function run() {
   flushSync(()=>{fileInput.files=transfer.files;fileInput.dispatchEvent(new Event("change",{bubbles:true}));});
   const enter=new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});flushSync(()=>input.dispatchEvent(enter));
   const sent=await wait(()=>calls.find(call=>call.command==="relay_remote_send"),"Saved Enter preference didn't send");
-  expect(enter.defaultPrevented && sent.args.hostId==="office" && sent.args.spriteId==="same/id" && sent.args.conversationId==="night" && (sent.args.files as {name:string}[])[0]?.name==="upload.txt","Wrong chat target, attachment, or Enter behavior");
+  expect(enter.defaultPrevented && sent.args.hostId==="office" && sent.args.orbitId==="same/id" && sent.args.conversationId==="night" && (sent.args.files as {name:string}[])[0]?.name==="upload.txt","Wrong chat target, attachment, or Enter behavior");
   history.back(); await wait(()=>words().includes("Hi from Office"),"System Back did not return to main chat");
   history.forward(); await wait(()=>words().includes("Routine history"),"System Forward did not reopen the thread");
   click(button("Browse threads"));
   click(await wait(()=>threadChoice("Nova"),"The pinned main thread could not be selected"));
   await wait(()=>!dialog() && location.hash===chatHash && words().includes("Hi from Office"),"Selecting the pinned main thread did not return to the main chat");
-  const detailsButton=await wait(()=>button("View shared Sprite details"),"Shared Sprite details were not accessible in the chat header");
+  const detailsButton=await wait(()=>button("View shared Orbit details"),"Shared Orbit details were not accessible in the chat header");
   const detailsDraft=document.querySelector("textarea")!;
   setInput(detailsDraft,"Keep this draft");
   detailsButton.focus(); click(detailsButton);
-  await wait(()=>find(".remote-routine-card .remote-sprite-badge")?.textContent==="Remote","Remote routine did not load with its source label");
+  await wait(()=>find(".remote-routine-card .remote-orbit-badge")?.textContent==="Remote","Remote routine did not load with its source label");
   click(button("Run history for Overnight report"));
   await wait(()=>threadChoice("Latest report run"),"Mobile routine history did not load");
-  expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.routineId==="report" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Routine history lost its Sprite, host, or routine scope");
+  expect(calls.some(call=>call.command==="relay_remote_threads" && call.args.routineId==="report" && call.args.hostId==="office" && call.args.orbitId==="same/id"),"Routine history lost its Orbit, host, or routine scope");
   history.back();
-  await wait(()=>!threadChoice("Latest report run") && button("Memories"),"Back from run history did not return to Sprite details");
+  await wait(()=>!threadChoice("Latest report run") && button("Memories"),"Back from run history did not return to Orbit details");
   click(button("Memories"));
-  const note=await wait(()=>find(".mobile-resource-card summary"),"A memory shared by two Sprites was unavailable");
-  expect(words().includes("Nova, Zephyr") && !words().includes("Private note content"),"Mobile resource audience was lost or exposed a private Sprite");
+  const note=await wait(()=>find(".mobile-resource-card summary"),"A memory shared by two Orbits was unavailable");
+  expect(words().includes("Nova, Zephyr") && !words().includes("Private note content"),"Mobile resource audience was lost or exposed a private Orbit");
   click(note);
   await wait(()=>find(".mobile-resource-card .routine-markdown strong")?.textContent==="project brief","Mobile did not format the remote memory");
   click(button("Skills"));
   await wait(()=>find(".mobile-resource-card summary")?.textContent==="Summarize updates","Mobile did not load the shared skill");
   click(button("Secrets"));
   await wait(()=>words().includes("SOLAR_SECRET_PUBLISH_TOKEN") && words().includes("SOLAR_SECRET_SIGNING_FILE"),"Mobile did not show granted secret references");
-  expect(calls.some(call=>call.command==="relay_remote_resources" && call.args.kind==="secrets" && call.args.hostId==="office" && call.args.spriteId==="same/id"),"Secrets did not use the selected Sprite and host");
-  expect(document.querySelectorAll(".remote-secret-card .remote-sprite-badge").length===2 &&
+  expect(calls.some(call=>call.command==="relay_remote_resources" && call.args.kind==="secrets" && call.args.hostId==="office" && call.args.orbitId==="same/id"),"Secrets did not use the selected Orbit and host");
+  expect(document.querySelectorAll(".remote-secret-card .remote-orbit-badge").length===2 &&
     !["test-secret-value","private-file.fixture","dGVzdC1maWxl","OTHER_TOKEN"].some(text=>words().includes(text)),"Mobile revealed secret contents or an ungranted reference");
   expect(!button("Add secret") && !find(".remote-secret-card button"),"An older host without secret management offered write controls");
   click(button("Projects"));
   const projectCard=await wait(()=>find(".remote-project-card"),"Assigned remote project was unavailable");
-  expect(projectCard.textContent?.includes("Field notes") && projectCard.querySelector(".remote-sprite-badge")?.textContent==="Remote" &&
-    !words().includes("Another Sprite’s project") && !words().includes("/private/field-notes"),"Mobile revealed another Sprite's project or its host path");
+  expect(projectCard.textContent?.includes("Field notes") && projectCard.querySelector(".remote-orbit-badge")?.textContent==="Remote" &&
+    !words().includes("Another Orbit’s project") && !words().includes("/private/field-notes"),"Mobile revealed another Orbit's project or its host path");
   expect(!calls.some(call=>call.command==="relay_remote_project_diff"),"Mobile loaded a patch before review was requested");
   const reviewButton=await wait(()=>button("Review changes in Field notes"),"Remote project lacks an accessible review action");
   reviewButton.focus(); click(reviewButton);
   const diffFile=await wait(()=>find(".mobile-project-review .tool-file-diff summary"),"Mobile project review did not load the patch");
-  expect(calls.some(call=>call.command==="relay_remote_project_diff" && call.args.hostId==="office" && call.args.spriteId==="same/id" && call.args.projectId==="field-notes"),"Project diff lost its Relay, Sprite, or project identity");
+  expect(calls.some(call=>call.command==="relay_remote_project_diff" && call.args.hostId==="office" && call.args.orbitId==="same/id" && call.args.projectId==="field-notes"),"Project diff lost its Relay, Orbit, or project identity");
   click(diffFile);
   const patch=await wait(()=>find('.mobile-project-review pre[aria-label="Changes in notes.md"]'),"Mobile patch did not open the selected file");
   expect(patch.textContent?.includes("+<b data-untrusted>") && !patch.querySelector("[data-untrusted]"),"Mobile patch rendered active markup");
@@ -294,20 +294,20 @@ async function run() {
   history.back();
   await wait(()=>!find(".mobile-project-review") && document.activeElement===reviewButton,"Back from a project diff did not return focus to its project");
   history.back();
-  await wait(()=>!dialog() && document.activeElement===detailsButton,"Closing Sprite details did not restore chat focus");
-  expect(location.hash===chatHash && detailsDraft.value==="Keep this draft","Browsing Sprite details lost the active chat or draft");
-  click(button("View shared Sprite details"));
+  await wait(()=>!dialog() && document.activeElement===detailsButton,"Closing Orbit details did not restore chat focus");
+  expect(location.hash===chatHash && detailsDraft.value==="Keep this draft","Browsing Orbit details lost the active chat or draft");
+  click(button("View shared Orbit details"));
   click(await wait(()=>button("Run history for Overnight report"),"The routine did not reload"));
   click(await wait(()=>threadChoice("Latest report run"),"The run history did not reopen"));
   await wait(()=>!dialog() && words().includes("Routine history"),"Selecting a routine run did not open its chat");
   history.back();
-  await wait(()=>!dialog() && location.hash===chatHash && words().includes("Hi from Office"),"Back from the run did not return to the Sprite’s main chat");
+  await wait(()=>!dialog() && location.hash===chatHash && words().includes("Hi from Office"),"Back from the run did not return to the Orbit’s main chat");
   online=false;emit("solar://relay-remote-updated",{hostId:"office"});
-  await wait(()=>document.querySelector<HTMLTextAreaElement>("textarea")?.disabled && words().includes("offline"),"Offline Sprite allowed sending");
-  click(button("Back to Sprite inbox")); await wait(()=>button("Open mobile settings"),"Back to inbox failed");
+  await wait(()=>document.querySelector<HTMLTextAreaElement>("textarea")?.disabled && words().includes("offline"),"Offline Orbit allowed sending");
+  click(button("Back to Orbit inbox")); await wait(()=>button("Open mobile settings"),"Back to inbox failed");
   click(button("Open mobile settings")); await wait(()=>document.querySelector<HTMLInputElement>('input[role=switch]')?.checked,"Preferences were not saved");
   click(document.querySelectorAll<HTMLInputElement>('input[role=switch]')[1]);
-  click(button("Back to Sprite inbox")); online=true;click(await wait(()=>inboxRow("Nova"),"Back to inbox failed"));
+  click(button("Back to Orbit inbox")); online=true;click(await wait(()=>inboxRow("Nova"),"Back to inbox failed"));
   await wait(()=>words().includes("Hi from Office"),"Chat did not reopen");
   const multiline=document.querySelector("textarea")!;setInput(multiline,"draft");
   const newline=new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});flushSync(()=>multiline.dispatchEvent(newline));
@@ -320,12 +320,12 @@ async function run() {
   multiline.focus();
   multiline.setSelectionRange(2, 2);
   viewport.style.width = "720px";
-  await wait(() => visible(find(".mobile-inbox")), "Unfolding did not bring back the Sprite inbox");
+  await wait(() => visible(find(".mobile-inbox")), "Unfolding did not bring back the Orbit inbox");
   const roster = find(".mobile-inbox")!.getBoundingClientRect();
   const conversation = find(".mobile-conversation")!.getBoundingClientRect();
   expect(roster.width > 0 && roster.right <= conversation.left + 1 && conversation.right <= viewport.getBoundingClientRect().right,
     "The inbox and chat must fit side by side on the inner screen");
-  expect(find('.mobile-sprite[aria-current="true"]')?.textContent?.includes("Nova"), "The active Sprite was not marked in the unfolded inbox");
+  expect(find('.mobile-orbit[aria-current="true"]')?.textContent?.includes("Nova"), "The active Orbit was not marked in the unfolded inbox");
   const sidebar = find(".mobile-inbox .mobile-body")!;
   expect(sidebar.scrollWidth <= sidebar.clientWidth && !!inboxRow("Survey"),"Unfolded chat lists do not fit the sidebar");
   expect(document.activeElement === multiline && multiline.value === "draft" && multiline.selectionStart === 2,
@@ -335,19 +335,19 @@ async function run() {
   expect(document.activeElement === multiline && multiline.value === "draft" && multiline.selectionStart === 2,
     "Refolding lost the chat draft or caret");
   expect(composer.getBoundingClientRect().right <= viewport.getBoundingClientRect().right, "Composer overflowed the cover screen after refolding");
-  click(button("Back to Sprite inbox"));await wait(()=>button("Open mobile settings"),"Back from main chat failed");
+  click(button("Back to Orbit inbox"));await wait(()=>button("Open mobile settings"),"Back from main chat failed");
   await wait(()=>calls.some(call=>call.command==="get_remote_attention"),"Mobile did not listen for attention");
-  const notice={id:"relay:office:approval:review",taskId:"t",spriteId:"same/id",conversationId:"night",kind:"approval",
-    title:"Review the overnight run",createdAt:new Date(Date.parse(at)+1000).toISOString(),remote:{hostId:"office",spriteId:"same/id"}};
+  const notice={id:"relay:office:approval:review",taskId:"t",orbitId:"same/id",conversationId:"night",kind:"approval",
+    title:"Review the overnight run",createdAt:new Date(Date.parse(at)+1000).toISOString(),remote:{hostId:"office",orbitId:"same/id"}};
   const update={...notice,id:"relay:office:task:latest",conversationId:"day",kind:"message",title:"Daily review ready"};
   emit("solar://relay-attention",[notice,update,{...update,id:"relay:studio:task:latest",remote:{...notice.remote,hostId:"studio"}}]);
   const notifications=()=>[...document.querySelectorAll<HTMLButtonElement>(".mobile-attention button")];
   const nova=await wait(()=>notifications().find(row=>row.querySelector("strong")?.textContent==="Nova"),"A pending approval did not show in the inbox");
   expect(notifications().length===2 && notifications().some(row=>row.textContent.includes("Indigo")),
-    "Attention should group threads from one Sprite but preserve another host with the same Sprite ID");
+    "Attention should group threads from one Orbit but preserve another host with the same Orbit ID");
   click(nova);
-  await wait(()=>location.hash===chatHash && words().includes("Hi from Office"),"Attention did not open the Sprite’s main chat");
-  expect(calls.some(call=>call.command==="dismiss_remote_attention" && call.args.id===notice.id),"Opening the Sprite did not dismiss its notice");
+  await wait(()=>location.hash===chatHash && words().includes("Hi from Office"),"Attention did not open the Orbit’s main chat");
+  expect(calls.some(call=>call.command==="dismiss_remote_attention" && call.args.id===notice.id),"Opening the Orbit did not dismiss its notice");
   emit("solar://relay-attention",[]);
   click(button("Browse threads"));
   await wait(()=>threadChoice("Daily review")?.querySelector(".thread-unread-dot"),"Opening the main chat cleared another thread’s unread dot");
@@ -355,12 +355,12 @@ async function run() {
   await wait(()=>threadChoice("Nightly report")?.querySelector(".thread-unread-dot"),"The approval's thread lost its unread dot");
   history.back();
   await wait(()=>!dialog(),"Back did not close the thread picker");
-  click(button("Back to Sprite inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
+  click(button("Back to Orbit inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
   click(inboxRow("Survey"));
   await wait(() => visible(find(".remote-chat")) && words().includes("Review the survey results."), "The shared Team did not show its objective");
   expect(find(".remote-chat .chat-heading")?.textContent?.includes("team.example"), "The shared Team did not identify its Relay");
-  await wait(() => calls.some(call => call.command === "relay_remote_history" && call.args.hostId === "work" && call.args.spriteId === "survey"), "The shared Team opened against the wrong Relay host");
-  widgetTarget = {page:"chat",hostId:"office",spriteId:"same/id",threadId:"night"};
+  await wait(() => calls.some(call => call.command === "relay_remote_history" && call.args.hostId === "work" && call.args.orbitId === "survey"), "The shared Team opened against the wrong Relay host");
+  widgetTarget = {page:"chat",hostId:"office",orbitId:"same/id",threadId:"night"};
   window.dispatchEvent(new Event("solar-widget-open"));
   await wait(()=>location.hash.endsWith("office/same%2Fid/night") && words().includes("Routine history"),
     "An attention widget failed to open the specific host and thread");
@@ -368,11 +368,11 @@ async function run() {
   window.dispatchEvent(new Event("solar-widget-open"));
   await wait(()=>location.hash==="#relay-mobile" && visible(find(".mobile-inbox")), "The Sun failed to reopen the inbox");
   flushSync(()=>root.render(null));
-  widgetTarget = {page:"chat",hostId:"studio",spriteId:"same/id"};
+  widgetTarget = {page:"chat",hostId:"studio",orbitId:"same/id"};
   flushSync(()=>root.render(<Surface/>));
   await wait(()=>location.hash==="#relay-mobile/chat/studio/same%2Fid" &&
-    calls.some(call=>call.command==="relay_remote_history" && call.args.hostId==="studio" && call.args.spriteId==="same/id"),
-    "A cold widget launch lost the host of a Sprite with the same local ID");
+    calls.some(call=>call.command==="relay_remote_history" && call.args.hostId==="studio" && call.args.orbitId==="same/id"),
+    "A cold widget launch lost the host of an Orbit with the same local ID");
   root.unmount();
 }
 void run().then(()=>document.body.dataset.testResult="passed",err=>document.body.dataset.testResult=err.stack ?? String(err));

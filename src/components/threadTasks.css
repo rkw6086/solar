@@ -39,7 +39,7 @@
 }
 .thread-tasks-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .thread-tasks-heading h3 { margin: 0; font-size: 14px; }
-.thread-tasks-heading .remote-sprite-badge { margin-inline-end: auto; }
+.thread-tasks-heading .remote-orbit-badge { margin-inline-end: auto; }
 .thread-tasks-popover p { font-size: 12px; margin: 10px 0; }
 .thread-goal-views { display: flex; flex: none; gap: 3px; padding: 3px; border-radius: 7px; background: #11181c; margin-block: 8px; }
 .thread-goal-views button { flex: 1; border-radius: 5px; font-size: 12px; min-height: 30px; color: #b2bfc6; background: transparent; }
@@ -99,7 +99,7 @@
 .chat-compact .chat-tasks-button { gap: 4px; padding-inline: 6px; }
 .mobile-companion .chat-tasks-button { min-width: 44px; min-height: 44px; }
 .mobile-companion .chat-tasks-button span { display: none; }
-.mobile-companion .thread-tasks-heading .remote-sprite-badge { display: inline-block; }
+.mobile-companion .thread-tasks-heading .remote-orbit-badge { display: inline-block; }
 .mobile-companion .thread-task-toggle, .mobile-companion .thread-task-title { min-height: 44px; min-width: 44px; }
 .mobile-companion .thread-task-details { font-size: .9rem; }
 .mobile-companion .thread-goal-banner, .mobile-companion .thread-goal-views button,

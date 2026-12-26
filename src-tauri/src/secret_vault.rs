@@ -1,4 +1,4 @@
-//! Host-local vault. Paired clients manage only Sprite-scoped entries. Tools resolve
+//! Host-local vault. Paired clients manage only Orbit-scoped entries. Tools resolve
 //! names after access checks and never serialize the resolved values.
 
 use crate::engine::Engine;
@@ -32,7 +32,7 @@ const MAX_ENTRIES: usize = 128;
 const MAX_BINDINGS: usize = 8;
 const STORAGE_ERROR: &str = "Solar could not access its local secrets vault.";
 const INVALID_RECORD: &str = "A saved entry in Solar's secrets vault is invalid.";
-const UNAVAILABLE: &str = "That vault reference is unavailable for this Sprite.";
+const UNAVAILABLE: &str = "That vault reference is unavailable for this Orbit.";
 const CHANGED: &str =
     "This secret changed or is no longer available. Refresh Secrets and try again.";
 
@@ -44,7 +44,7 @@ pub(crate) struct VaultEntry {
     pub(crate) kind: VaultKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file_name: Option<String>,
-    pub(crate) sprite_ids: Vec<String>,
+    pub(crate) orbit_ids: Vec<String>,
 }
 
 impl VaultEntry {
@@ -52,7 +52,7 @@ impl VaultEntry {
         !participants.is_empty()
             && participants
                 .iter()
-                .all(|id| self.sprite_ids.iter().any(|granted| granted == id))
+                .all(|id| self.orbit_ids.iter().any(|granted| granted == id))
     }
 }
 
@@ -63,7 +63,7 @@ pub(crate) struct VaultDraft {
     name: String,
     kind: VaultKind,
     file_name: Option<String>,
-    sprite_ids: Vec<String>,
+    orbit_ids: Vec<String>,
     value: Option<Zeroizing<String>>,
     data_base64: Option<Zeroizing<String>>,
 }
@@ -107,13 +107,13 @@ fn revision(nonce: &[u8; 24]) -> String {
 
 #[derive(Clone, Copy)]
 struct RemoteEdit<'a> {
-    sprite_id: &'a str,
+    orbit_id: &'a str,
     revision: &'a str,
 }
 
 impl RemoteEdit<'_> {
     fn check(self, entry: &VaultEntry, nonce: &[u8; 24]) -> Result<(), String> {
-        if entry.sprite_ids.as_slice() != [self.sprite_id] || revision(nonce) != self.revision {
+        if entry.orbit_ids.as_slice() != [self.orbit_id] || revision(nonce) != self.revision {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -216,14 +216,14 @@ impl SecretVault {
 
     pub(crate) fn relay_references(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<Vec<(VaultEntry, Option<String>)>, String> {
         Ok(self
             .metadata()?
             .into_iter()
-            .filter(|(entry, _)| entry.sprite_ids.iter().any(|id| id == sprite_id))
+            .filter(|(entry, _)| entry.orbit_ids.iter().any(|id| id == orbit_id))
             .map(|(entry, nonce)| {
-                let revision = (entry.sprite_ids.len() == 1).then(|| revision(&nonce));
+                let revision = (entry.orbit_ids.len() == 1).then(|| revision(&nonce));
                 (entry, revision)
             })
             .collect())
@@ -360,13 +360,13 @@ impl SecretVault {
         before_write: impl FnOnce(&[String], bool) -> Result<T, String>,
     ) -> Result<(VaultEntry, Vec<String>), String> {
         let name = normalize_name(&draft.name)?;
-        draft.sprite_ids.sort();
-        draft.sprite_ids.dedup();
-        if draft.sprite_ids.len() > MAX_ENTRIES {
-            return Err("Choose up to 128 Sprites for a vault entry.".into());
+        draft.orbit_ids.sort();
+        draft.orbit_ids.dedup();
+        if draft.orbit_ids.len() > MAX_ENTRIES {
+            return Err("Choose up to 128 Orbits for a vault entry.".into());
         }
         draft
-            .sprite_ids
+            .orbit_ids
             .iter()
             .try_for_each(|id| crate::engine::validate_id(id))?;
         let original = self.metadata()?;
@@ -380,7 +380,7 @@ impl SecretVault {
         if let Some(edit) = edit {
             let (entry, nonce) = prior.ok_or(CHANGED)?;
             edit.check(entry, nonce)?;
-            if entry.kind != draft.kind || draft.sprite_ids != entry.sprite_ids {
+            if entry.kind != draft.kind || draft.orbit_ids != entry.orbit_ids {
                 return Err(CHANGED.into());
             }
         }
@@ -399,7 +399,7 @@ impl SecretVault {
             name,
             kind: draft.kind,
             file_name,
-            sprite_ids: draft.sprite_ids,
+            orbit_ids: draft.orbit_ids,
         };
         if replacement.is_none() {
             if prior.is_none_or(|(old, _)| old.kind != entry.kind) {
@@ -411,8 +411,8 @@ impl SecretVault {
         }
         let affected = prior
             .into_iter()
-            .flat_map(|(old, _)| &old.sprite_ids)
-            .chain(&entry.sprite_ids)
+            .flat_map(|(old, _)| &old.orbit_ids)
+            .chain(&entry.orbit_ids)
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -491,7 +491,7 @@ impl SecretVault {
         if let Some(edit) = edit {
             edit.check(&entry, &nonce)?;
         }
-        let _guard = before_write(&entry.sprite_ids)?;
+        let _guard = before_write(&entry.orbit_ids)?;
         let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
         let removed = database
             .execute(
@@ -502,7 +502,7 @@ impl SecretVault {
         if removed == 0 {
             return Err(CHANGED.into());
         }
-        Ok(entry.sprite_ids)
+        Ok(entry.orbit_ids)
     }
 
     pub(crate) fn redactor(&self) -> Result<VaultRedactor, String> {
@@ -889,13 +889,13 @@ fn invalidate_vault_access(
         let tasks: Vec<_> = engine
             .active
             .lock()
-            .map_err(|_| "Could not stop active Sprite tasks before updating the vault.")?
+            .map_err(|_| "Could not stop active Orbit tasks before updating the vault.")?
             .keys()
             .cloned()
             .collect();
         for task_id in tasks {
             engine.stop_task(&task_id).map_err(|_| {
-                "Could not stop active Sprite tasks before updating the vault.".to_owned()
+                "Could not stop active Orbit tasks before updating the vault.".to_owned()
             })?;
         }
         return Ok(());
@@ -903,9 +903,9 @@ fn invalidate_vault_access(
     if affected.is_empty() {
         engine.invalidate_workspace_sessions();
     }
-    for sprite_id in affected {
-        engine.cancel_project_access_tasks(sprite_id).map_err(|_| {
-            "Could not stop affected Sprite tasks before updating the vault.".to_owned()
+    for orbit_id in affected {
+        engine.cancel_project_access_tasks(orbit_id).map_err(|_| {
+            "Could not stop affected Orbit tasks before updating the vault.".to_owned()
         })?;
     }
     Ok(())
@@ -979,9 +979,9 @@ impl Engine {
         edit: Option<RemoteEdit<'_>>,
         grant: Option<&VaultGrant>,
     ) -> Result<VaultEntry, String> {
-        for sprite_id in &draft.sprite_ids {
-            crate::engine::validate_id(sprite_id)?;
-            self.orbit(sprite_id)?;
+        for orbit_id in &draft.orbit_ids {
+            crate::engine::validate_id(orbit_id)?;
+            self.orbit(orbit_id)?;
         }
         let (entry, _) = self.vault.save_checked(draft, edit, |affected, first| {
             self.vault_write_gate(affected, first, grant)
@@ -1012,7 +1012,7 @@ impl Engine {
             // The reset and mutation locks may have queued this request.
             // Check before invalidating sessions, then drop before waiting.
             drop(grant.acquire(engine)?);
-            let sprite_id = &grant.sprite_id;
+            let orbit_id = &grant.orbit_id;
             match &mut change {
                 SecretChange::Save {
                     id,
@@ -1026,30 +1026,26 @@ impl Engine {
                     if id.is_some() != revision.is_some() {
                         return Err(CHANGED.into());
                     }
-                    let edit = revision.as_deref().map(|revision| RemoteEdit {
-                        sprite_id,
-                        revision,
-                    });
+                    let edit = revision
+                        .as_deref()
+                        .map(|revision| RemoteEdit { orbit_id, revision });
                     let draft = VaultDraft {
                         id: id.take(),
                         name: std::mem::take(name),
                         kind: *kind,
                         file_name: file_name.take(),
-                        sprite_ids: vec![sprite_id.clone()],
+                        orbit_ids: vec![orbit_id.clone()],
                         value: value.take().map(Zeroizing::new),
                         data_base64: data_base64.take().map(Zeroizing::new),
                     };
                     engine.store_secret(draft, edit, Some(&grant))?;
                 }
                 SecretChange::Delete { id, revision } => {
-                    crate::engine::validate_id(sprite_id)?;
-                    engine.orbit(sprite_id)?;
+                    crate::engine::validate_id(orbit_id)?;
+                    engine.orbit(orbit_id)?;
                     engine.remove_secret(
                         id,
-                        Some(RemoteEdit {
-                            sprite_id,
-                            revision,
-                        }),
+                        Some(RemoteEdit { orbit_id, revision }),
                         Some(&grant),
                     )?;
                 }
@@ -1061,18 +1057,15 @@ impl Engine {
 
     pub(crate) fn relay_secret_content(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         id: &str,
         revision: &str,
         kind: VaultKind,
     ) -> Result<SecretContent, String> {
         self.ensure_running()?;
-        crate::engine::validate_id(sprite_id)?;
-        self.orbit(sprite_id)?;
-        let edit = Some(RemoteEdit {
-            sprite_id,
-            revision,
-        });
+        crate::engine::validate_id(orbit_id)?;
+        self.orbit(orbit_id)?;
+        let edit = Some(RemoteEdit { orbit_id, revision });
         match kind {
             VaultKind::Text => Ok(SecretContent::Text {
                 value: self.vault.read_text(id, kind, edit)?,
@@ -1093,20 +1086,15 @@ impl Engine {
 
     pub(crate) fn relay_secret_code(
         self: &Arc<Self>,
-        sprite_id: &str,
+        orbit_id: &str,
         id: &str,
         revision: &str,
     ) -> Result<Zeroizing<String>, String> {
         self.ensure_running()?;
-        crate::engine::validate_id(sprite_id)?;
-        self.orbit(sprite_id)?;
-        self.vault.otp_code(
-            id,
-            Some(RemoteEdit {
-                sprite_id,
-                revision,
-            }),
-        )
+        crate::engine::validate_id(orbit_id)?;
+        self.orbit(orbit_id)?;
+        self.vault
+            .otp_code(id, Some(RemoteEdit { orbit_id, revision }))
     }
 }
 
@@ -1178,13 +1166,13 @@ pub(crate) async fn vault_secret_code(
 mod tests {
     use super::*;
 
-    fn text_secret(name: &str, value: &str, sprites: &[&str]) -> VaultDraft {
+    fn text_secret(name: &str, value: &str, orbits: &[&str]) -> VaultDraft {
         VaultDraft {
             id: None,
             name: name.into(),
             kind: VaultKind::Text,
             file_name: None,
-            sprite_ids: sprites.iter().map(|id| (*id).into()).collect(),
+            orbit_ids: orbits.iter().map(|id| (*id).into()).collect(),
             value: Some(Zeroizing::new(value.into())),
             data_base64: None,
         }
@@ -1201,7 +1189,7 @@ mod tests {
                 name: "DEPLOY_KEY".into(),
                 kind: VaultKind::File,
                 file_name: Some("private-file-name.key".into()),
-                sprite_ids: vec!["alpha".into(), "beta".into()],
+                orbit_ids: vec!["alpha".into(), "beta".into()],
                 value: None,
                 data_base64: Some(Zeroizing::new(
                     general_purpose::STANDARD.encode(b"synthetic fixture"),
@@ -1218,7 +1206,7 @@ mod tests {
             .unwrap();
 
         let expected = serde_json::json!([{
-            "id": shared.id, "name": "DEPLOY_KEY", "kind": "file", "spriteId": "alpha",
+            "id": shared.id, "name": "DEPLOY_KEY", "kind": "file", "orbitId": "alpha",
         }]);
         assert_eq!(
             engine.relay_secrets_page("alpha", None).unwrap()["items"],
@@ -1259,9 +1247,9 @@ mod tests {
         }
     }
 
-    fn direct(sprite_id: &str) -> VaultGrant {
+    fn direct(orbit_id: &str) -> VaultGrant {
         VaultGrant {
-            sprite_id: sprite_id.to_owned(),
+            orbit_id: orbit_id.to_owned(),
             expires_at: chrono::Utc::now().timestamp() + 30,
             relay: None,
         }
@@ -1274,7 +1262,7 @@ mod tests {
     ) -> tokio::task::JoinHandle<Result<solar_relay_protocol::Payload, String>> {
         use solar_relay_protocol::{Payload, SecretAction};
         let request = Payload::Secret {
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             expires_at,
             action: SecretAction::Change(Box::new(change(
                 "TOKEN",
@@ -1325,7 +1313,7 @@ mod tests {
         let engine = Engine::open(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
         let share = |enabled| {
-            crate::relay_sharing::set_sprite_sharing(&engine, "work", false, "assistant", enabled)
+            crate::relay_sharing::set_orbit_sharing(&engine, "work", false, "assistant", enabled)
                 .unwrap()
         };
         share(true);
@@ -1490,7 +1478,7 @@ mod tests {
                 file_name: None,
                 data_base64: None,
                 value: None,
-                sprite_ids: vec!["assistant".into(), "second".into()],
+                orbit_ids: vec!["assistant".into(), "second".into()],
             })
             .unwrap();
         assert!(reference().get("revision").is_none());
@@ -1530,7 +1518,7 @@ mod tests {
             CHANGED
         );
         assert_eq!(
-            engine.vault.list().unwrap()[0].sprite_ids,
+            engine.vault.list().unwrap()[0].orbit_ids,
             ["assistant", "second"]
         );
     }
@@ -1651,7 +1639,7 @@ mod tests {
         );
 
         let mut tampered = changed;
-        tampered.sprite_ids = vec!["gamma".into()];
+        tampered.orbit_ids = vec!["gamma".into()];
         vault
             .database
             .lock()
@@ -1677,7 +1665,7 @@ mod tests {
                 name: "TLS_KEY".into(),
                 kind: VaultKind::File,
                 file_name: Some("test.key".into()),
-                sprite_ids: vec!["alpha".into()],
+                orbit_ids: vec!["alpha".into()],
                 value: None,
                 data_base64: Some(Zeroizing::new(general_purpose::STANDARD.encode(bytes))),
             })

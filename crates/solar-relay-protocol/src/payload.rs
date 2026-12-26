@@ -41,7 +41,7 @@ pub enum SecretKind {
     Otp,
 }
 
-/// A client cannot specify grants. The authenticated route selects exactly one Sprite.
+/// A client cannot specify grants. The authenticated route selects exactly one Orbit.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "action",
@@ -242,10 +242,10 @@ impl ContainerSettingsUpdate {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
             })
         {
-            return Err("Choose a valid Sprite color and avatar.");
+            return Err("Choose a valid Orbit color and avatar.");
         }
         if !matches!(s.autonomy.as_str(), "ask" | "workspace" | "trusted") {
-            return Err("Choose a supported Sprite permission level.");
+            return Err("Choose a supported Orbit permission level.");
         }
         if !matches!(s.provider_kind.as_str(), "openai" | "litellm")
             || s.model.len() > 512
@@ -281,7 +281,7 @@ impl ContainerSettingsUpdate {
 /// Display information published only inside a host's encrypted discovery response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HostedSprite {
+pub struct HostedOrbit {
     pub id: String,
     pub name: String,
     pub role: String,
@@ -296,15 +296,15 @@ pub struct HostedTeam {
     pub id: String,
     pub name: String,
     pub objective: String,
-    pub sprite_ids: Vec<String>,
-    pub lead_sprite_id: String,
+    pub orbit_ids: Vec<String>,
+    pub lead_orbit_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelayAttention {
     pub id: String,
-    pub sprite: HostedSprite,
+    pub orbit: HostedOrbit,
     pub conversation_id: String,
     pub kind: String,
     pub title: String,
@@ -394,9 +394,9 @@ pub enum Payload {
         request_id: String,
         host_name: String,
         version: String,
-        sprites: Vec<HostedSprite>,
+        orbits: Vec<HostedOrbit>,
     },
-    /// Independent discovery keeps existing Sprite clients compatible with new hosts.
+    /// Independent discovery keeps existing Orbit clients compatible with new hosts.
     DiscoverTeams {
         expires_at: i64,
     },
@@ -409,12 +409,12 @@ pub enum Payload {
     HostSnapshot {
         host_name: String,
         version: String,
-        sprites: Vec<HostedSprite>,
+        orbits: Vec<HostedOrbit>,
         expires_at: i64,
     },
-    /// A host can ask connected clients to refresh the affected Sprites' views.
+    /// A host can ask connected clients to refresh the affected Orbits' views.
     HostActivity {
-        sprite_ids: Vec<String>,
+        orbit_ids: Vec<String>,
     },
     HostAttention {
         items: Vec<RelayAttention>,
@@ -423,9 +423,9 @@ pub enum Payload {
         /// Host observation time, represented as Unix milliseconds.
         sampled_at: i64,
     },
-    /// Address one of the multiple Sprites on a paired desktop host.
-    ForSprite {
-        sprite_id: String,
+    /// Address one of the multiple Orbits on a paired desktop host.
+    ForOrbit {
+        orbit_id: String,
         payload: Box<Payload>,
     },
     ForTeam {
@@ -441,7 +441,7 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        recipient_sprite_id: Option<String>,
+        recipient_orbit_id: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -476,32 +476,32 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u16>,
     },
-    SpriteResources {
+    OrbitResources {
         kind: ResourceKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
     Secret {
-        sprite_id: String,
+        orbit_id: String,
         expires_at: i64,
         action: SecretAction,
     },
     SecretResult {
         request_id: String,
-        sprite_id: String,
+        orbit_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<SecretCode>,
     },
     SecretValue {
         request_id: String,
-        sprite_id: String,
+        orbit_id: String,
         id: String,
         revision: String,
         content: SecretContent,
     },
-    /// Direct worker operation. It must never be routable inside ForSprite or ForTeam.
+    /// Direct worker operation. It must never be routable inside ForOrbit or ForTeam.
     ContainerSettings {
-        sprite_id: String,
+        orbit_id: String,
         expires_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         update: Option<Box<ContainerSettingsUpdate>>,
@@ -577,8 +577,8 @@ impl Payload {
         }
     }
 
-    /// A desktop host dispatches only ordinary Sprite requests inside `ForSprite`.
-    pub fn is_sprite_request(&self) -> bool {
+    /// A desktop host dispatches only ordinary Orbit requests inside `ForOrbit`.
+    pub fn is_orbit_request(&self) -> bool {
         matches!(
             self,
             Self::Ping
@@ -586,7 +586,7 @@ impl Payload {
                 | Self::Status { .. }
                 | Self::Threads { .. }
                 | Self::RoutineThreads { .. }
-                | Self::SpriteResources { .. }
+                | Self::OrbitResources { .. }
                 | Self::Secret { .. }
                 | Self::OpenTunnel { .. }
                 | Self::Terminal { .. }
@@ -598,22 +598,22 @@ impl Payload {
         )
     }
 
-    pub fn for_sprite(sprite_id: String, payload: Self) -> Result<Self, Error> {
-        if !valid_sprite_target(&sprite_id) || !payload.is_sprite_request() {
+    pub fn for_orbit(orbit_id: String, payload: Self) -> Result<Self, Error> {
+        if !valid_orbit_target(&orbit_id) || !payload.is_orbit_request() {
             return Err(Error::InvalidPayload);
         }
-        Ok(Self::ForSprite {
-            sprite_id,
+        Ok(Self::ForOrbit {
+            orbit_id,
             payload: Box::new(payload),
         })
     }
 
     pub fn for_team(team_id: String, payload: Self) -> Result<Self, Error> {
-        if !valid_sprite_target(&team_id)
-            || !payload.is_sprite_request()
+        if !valid_orbit_target(&team_id)
+            || !payload.is_orbit_request()
             || matches!(
                 payload,
-                Self::SpriteResources { .. }
+                Self::OrbitResources { .. }
                     | Self::Secret { .. }
                     | Self::RoutineThreads { .. }
                     | Self::OpenTunnel { .. }
@@ -630,20 +630,20 @@ impl Payload {
     }
 
     /// Validate routing after decoding an authenticated envelope from a peer.
-    pub fn sprite_request(&self) -> Result<Option<(&str, &Self)>, Error> {
+    pub fn orbit_request(&self) -> Result<Option<(&str, &Self)>, Error> {
         match self {
-            Self::ForSprite { sprite_id, payload } => {
-                if !valid_sprite_target(sprite_id) || !payload.is_sprite_request() {
+            Self::ForOrbit { orbit_id, payload } => {
+                if !valid_orbit_target(orbit_id) || !payload.is_orbit_request() {
                     return Err(Error::InvalidPayload);
                 }
-                Ok(Some((sprite_id, payload)))
+                Ok(Some((orbit_id, payload)))
             }
             _ => Ok(None),
         }
     }
 }
 
-fn valid_sprite_target(id: &str) -> bool {
+fn valid_orbit_target(id: &str) -> bool {
     !id.is_empty()
         && id == id.trim()
         && id.len() <= 128
@@ -674,7 +674,7 @@ fn legacy_approvals_never_imply_a_reviewed_command() {
     };
     for routed in [
         request.clone(),
-        Payload::for_sprite("alpha".into(), request.clone()).unwrap(),
+        Payload::for_orbit("alpha".into(), request.clone()).unwrap(),
         Payload::for_team("team".into(), request).unwrap(),
     ] {
         let wire = serde_json::to_string(&routed).unwrap();
@@ -696,7 +696,7 @@ fn terminal_input_uses_direct_encrypted_dispatch_only_and_debug_is_redacted() {
     };
     assert!(!format!("{request:?}").contains("private-"));
     assert!(Payload::for_team("team".into(), request.clone()).is_err());
-    assert!(Payload::for_sprite("alpha".into(), request).is_ok());
+    assert!(Payload::for_orbit("alpha".into(), request).is_ok());
     assert!(
         serde_json::from_value::<TerminalAction>(serde_json::json!({
             "kind":"open", "directory":"/other", "cols":80, "rows":24
@@ -711,7 +711,7 @@ fn retired_browser_control_is_rejected_without_affecting_the_network_tunnel() {
     let control = json!({"type":"browser", "expiresAt":123, "action":{"kind":"open"}});
     for retired in [
         control.clone(),
-        json!({"type":"forSprite", "spriteId":"alpha", "payload":control}),
+        json!({"type":"forOrbit", "orbitId":"alpha", "payload":control}),
         json!({"type":"forTeam", "teamId":"team", "payload":control}),
         json!({"type":"browserResult", "requestId":"envelope", "reply":{"jpeg":"frame"}}),
     ] {
@@ -723,7 +723,7 @@ fn retired_browser_control_is_rejected_without_affecting_the_network_tunnel() {
         session_id: "session".into(),
     };
     assert!(Payload::for_team("team".into(), tunnel.clone()).is_err());
-    let routed = Payload::for_sprite("alpha".into(), tunnel).unwrap();
+    let routed = Payload::for_orbit("alpha".into(), tunnel).unwrap();
     assert_eq!(
         routed,
         serde_json::from_slice(&serde_json::to_vec(&routed).unwrap()).unwrap()

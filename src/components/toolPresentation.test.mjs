@@ -17,7 +17,7 @@ test("timeout recovery distinguishes stopped commands from unconfirmed remote ac
   ]) {
     const view = presentTool(message(name, {}, error, "failed"));
     assert.match(view.failure, expected);
-    assert.doesNotMatch(view.failure, /Sprite can retry/);
+    assert.doesNotMatch(view.failure, /Orbit can retry/);
   }
 });
 
@@ -36,7 +36,7 @@ test("browser startup failures give safe next steps without echoing profile path
     ["The Solar browser exited during startup. Check Chrome’s sandbox inside Bubblewrap.", /web_fetch/],
     ["The Solar browser exited during startup", /local browser automation/],
     ["The Solar browser did not open its local automation endpoint", /local browser automation/],
-    ["Close any other browser using this Sprite’s profile", /Close the other browser/],
+    ["Close any other browser using this Orbit’s profile", /Close the other browser/],
   ]) {
     const card = presentTool(message("browser_open", {}, messageText + " /private/profile", "failed"));
     assert.match(card.failure, hint);
@@ -84,16 +84,16 @@ test("task errors suggest a specific recovery without printing input or opaque e
   for (const [name, error, advice] of [
     ["task_checklist", "Task not found in this checklist. Read the current list to get its id.", /current checklist.*ID/],
     ["task_delegate", "Task not found in this checklist. Read the list to find its id.", /current checklist.*ID/],
-    ["task_checklist", "Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use a returned id.", /give it a title and leave the ID blank/],
-    ["task_checklist", "Checklist step 2 failed. Task not found in this Sprite’s checklist for this thread. Call task_checklist with {} and use a returned id. To create a task, send a title and omit id.", /task in step 2.*current checklist.*ID blank/],
-    ["task_checklist", "Step 2 needs a title to create a task, or an id from this Sprite’s checklist to update one.", /step 2.*title.*ID/],
+    ["task_checklist", "Task not found in this Orbit’s checklist for this thread. Call task_checklist with {} and use a returned id.", /give it a title and leave the ID blank/],
+    ["task_checklist", "Checklist step 2 failed. Task not found in this Orbit’s checklist for this thread. Call task_checklist with {} and use a returned id. To create a task, send a title and omit id.", /task in step 2.*current checklist.*ID blank/],
+    ["task_checklist", "Step 2 needs a title to create a task, or an id from this Orbit’s checklist to update one.", /step 2.*title.*ID/],
     ["task_checklist", "Step 5 needs a status of pending, in_progress, completed, or blocked.", /Pending.*Blocked for step 5/],
     ["task_checklist", "Step 3 needs a priority of high or normal.", /Normal or High priority for step 3/],
     ["task_checklist", "Title for step 4 must contain between 1 and 300 bytes", /step 4 a short, nonempty title/],
     ["task_checklist", 'Invalid task checklist: invalid type: string "private input"', /title.*ID/],
     ["task_delegate", 'Invalid checklist delegation: unknown field "private input"', /task ID/],
     ["task_checklist", "Choose a supported task status and priority.", /Pending.*Normal/],
-    ["task_delegate", "This task is already assigned to another Sprite.", /Another Sprite owns this task/],
+    ["task_delegate", "This task is already assigned to another Orbit.", /Another Orbit owns this task/],
     ["task_delegate", "This delegation would create a cycle or exceed the depth limit.", /work.*current thread/],
     ["task_delegate", "This task is already complete.", /unfinished task/],
     ["task_checklist", "SQL: not found in /private input", /reopen Tasks/i],
@@ -124,11 +124,11 @@ test("delegation cards reflect the linked task status even when the tool returne
     }
   }
   for (const payload of [
-    { status: "blocked", result: "That Sprite is busy. private input" },
-    { status: "failed", error: "That Sprite is busy. private input" },
+    { status: "blocked", result: "That Orbit is busy. private input" },
+    { status: "failed", error: "That Orbit is busy. private input" },
   ]) {
     const card = presentTool(message("task_delegate", {}, JSON.stringify(payload)));
-    assert.match(card.failure, /Sprite was busy/);
+    assert.match(card.failure, /Orbit was busy/);
     assert.doesNotMatch(JSON.stringify(card), /private input/);
   }
   const denied = presentTool(message("task_delegate", {}, '{"status":"completed"}', "denied"));
@@ -217,7 +217,7 @@ test("file and generic tools use concise labels, not raw payloads", () => {
   assert.equal(unknown.summary, "custom analysis");
   assert.equal(unknown.output, undefined);
   assert.equal(presentTool(message("web_fetch", {}, "Network connection refused", "failed")).failure, "The service couldn’t be reached. Check the connection and try again.");
-  assert.equal(presentTool(message("mcp__svc__call", {}, '{"private":"secret"}', "failed")).failure, "This tool couldn’t finish. The Sprite can try another approach.");
+  assert.equal(presentTool(message("mcp__svc__call", {}, '{"private":"secret"}', "failed")).failure, "This tool couldn’t finish. The Orbit can try another approach.");
 });
 
 test("approvals retain exact shell command and useful context without JSON", () => {
@@ -238,7 +238,7 @@ test("risky command reviews show the full proposal and let the user deny an inco
   assert.equal(review.directory, args.workingDirectory);
   assert.equal(review.commandReview.reason, args.reason);
   for (const workingDirectory of [undefined, "."]) {
-    assert.equal(presentApproval("risky_command", { ...args, workingDirectory }).directory, "Sprite working folder");
+    assert.equal(presentApproval("risky_command", { ...args, workingDirectory }).directory, "Orbit working folder");
   }
   for (const invalid of [{ command: "" }, { reason: "" }, { shell: 42 }, { timeoutSeconds: -1 },
     { command: "echo hi\u202egit" }, { command: "\x1b]hidden\x07" }, { secrets: ["invisible reference"] }, { extra: true }]) {
@@ -276,11 +276,11 @@ test("risky command history uses ordinary shell output and vault protections", (
 
 test("memory saves show the stored audience, including updates that preserve it", () => {
   const audiences = [
-    [{ spriteIds: [], projectIds: [] }, "Solar system · All Sprites"],
-    [{ spriteIds: ["private-sprite"], projectIds: [] }, "Private Sprite memory"],
-    [{ spriteIds: ["private-a", "private-b"], projectIds: [] }, "Shared with 2 Sprites"],
-    [{ spriteId: "private-sprite", spriteIds: ["private-sprite"] }, "Private Sprite memory"],
-    [{ spriteId: "private-a", spriteIds: ["private-a", "private-b"] }, "Shared with 2 Sprites"],
+    [{ orbitIds: [], projectIds: [] }, "Solar system · All Orbits"],
+    [{ orbitIds: ["private-orbit"], projectIds: [] }, "Private Orbit memory"],
+    [{ orbitIds: ["private-a", "private-b"], projectIds: [] }, "Shared with 2 Orbits"],
+    [{ orbitId: "private-orbit", orbitIds: ["private-orbit"] }, "Private Orbit memory"],
+    [{ orbitId: "private-a", orbitIds: ["private-a", "private-b"] }, "Shared with 2 Orbits"],
     [{ projectId: "private-project" }, "Shared with one project"],
     [{ projectIds: ["private-a", "private-b"] }, "Shared with 2 projects"],
   ];
@@ -292,13 +292,13 @@ test("memory saves show the stored audience, including updates that preserve it"
     assert(!JSON.stringify(card).includes("private-"));
     assert(!JSON.stringify(card).includes("private contents"));
   }
-  assert.equal(presentTool(message("memory_save", { action: "create" }, '{"id":"a","spriteIds":["b"]}')).title, "Create a memory");
+  assert.equal(presentTool(message("memory_save", { action: "create" }, '{"id":"a","orbitIds":["b"]}')).title, "Create a memory");
   const legacy = presentTool(message("memory_save", {}, '{"saved":true}'));
   assert.equal(legacy.title, "Save a memory");
   assert.equal(legacy.summary, "Saved memories");
-  const pending = presentApproval("memory_save", { id: "old", scope: "sprite", content: "hidden" });
+  const pending = presentApproval("memory_save", { id: "old", scope: "orbit", content: "hidden" });
   assert.equal(pending.title, "Update a memory");
-  assert.equal(pending.summary, "Requested audience · Sprite memory");
+  assert.equal(pending.summary, "Requested audience · Orbit memory");
 });
 
 test("memory searches summarize the query and match count without revealing results", () => {
@@ -313,16 +313,16 @@ test("memory searches summarize the query and match count without revealing resu
   assert.equal(presentTool(message("memory_search", {}, '{"count":null}')).outcome, "Complete");
 });
 
-test("memory failures distinguish missing memories, Sprites, projects and filesystem errors", () => {
+test("memory failures distinguish missing memories, Orbits, projects and filesystem errors", () => {
   for (const [error, expected] of [
     ["Memory not found or unavailable to this task", /leave the memory ID blank to create one/],
     ["Memory not found or unavailable to this task. Use memory_search and pass a returned id as memoryId to update it.", /search for an accessible memory/i],
-    ["Sprite no longer exists", /choose an existing Sprite/],
-    ["Orbit not found", /choose an existing Sprite/],
-    ["Memory scope must be system, orbit, or project", /Solar system, Sprites, or projects/],
+    ["Orbit no longer exists", /choose an existing Orbit/],
+    ["Orbit not found", /choose an existing Orbit/],
+    ["Memory scope must be system, orbit, or project", /Solar system, Orbits, or projects/],
     ["Project no longer exists", /choose a project/i],
     ["No such file or directory: /private-path", /opening local memory/],
-    ["Delegated tasks may only save private notes for the current Sprite", /^Delegated tasks may only save/],
+    ["Delegated tasks may only save private notes for the current Orbit", /^Delegated tasks may only save/],
   ]) {
     const card = presentTool(message("memory_save", { content: "secret" }, error, "failed"));
     assert.match(card.failure, expected);
@@ -376,7 +376,7 @@ test("routine lists report counts without exposing stored prompts or identifiers
   }
   assert.equal(presentTool(message("routine_list", {}, "[]")).summary, "0 routines · 0 enabled");
   assert.equal(presentTool(message("routine_list", {}, '[{"enabled":true}]')).summary, "1 routine · 1 enabled");
-  assert.equal(presentTool(message("routine_list", {}, "", "running")).summary, "View this Sprite’s saved routines");
+  assert.equal(presentTool(message("routine_list", {}, "", "running")).summary, "View this Orbit’s saved routines");
 });
 
 test("routine run and delete cards use friendly action labels", () => {
@@ -475,7 +475,7 @@ test("protected shell cards show references and status without showing output, d
   assert.deepEqual(card.diffs, []);
   assert.equal(card.diffsPartial, false);
   assert.ok(!JSON.stringify(card).includes("synthetic-private-output"));
-  assert.match(presentTool(message("shell_run", args, "That vault reference is unavailable for this Sprite.", "failed")).failure, /Sprite grants/);
+  assert.match(presentTool(message("shell_run", args, "That vault reference is unavailable for this Orbit.", "failed")).failure, /Orbit grants/);
 });
 
 test("browser failures use a fixed reason and never repeat raw renderer details", () => {

@@ -56,7 +56,7 @@ impl BrowserSession {
 
     pub(super) fn watch_idle(&self, slot: Weak<Mutex<Slot>>) {
         // Weak handles prevent a task from keeping a closed window alive or
-        // affecting another browser that subsequently reused this Sprite slot.
+        // affecting another browser that subsequently reused this Orbit slot.
         let closed = self.closed.clone();
         tokio::spawn(async move {
             loop {
@@ -85,7 +85,7 @@ impl BrowserSession {
     }
 
     pub(super) async fn close_if_idle(&mut self) -> bool {
-        // Drain trusted input even while the Sprite is paused for a handoff.
+        // Drain trusted input even while the Orbit is paused for a handoff.
         // Browser-level discovery also observes new sign-in popups. A stuck
         // renderer or dialog must not prevent closing a now idle window.
         if self.has_live_window().await && self.last_activity.elapsed() < IDLE {

@@ -129,7 +129,7 @@ export function AttentionWidget() {
       });
     };
     // A replacement alert can cancel the exit animation. Route a tap
-    // immediately so a busy Sprite cannot swallow the user's click.
+    // immediately so a busy Orbit cannot swallow the user's click.
     if (command === "open_attention" || state?.reducedMotion) send();
     else transition.current = setTimeout(send, 180);
   }
@@ -150,8 +150,8 @@ export function AttentionWidget() {
       <div className="attention-load-error" role="status">{failure}</div>
     ) : null;
   }
-  const orbit = displayed.remote || data.orbits.find((item) => item.id === displayed.spriteId);
-  const name = orbit?.name ?? "Your Sprite";
+  const orbit = displayed.remote || data.orbits.find((item) => item.id === displayed.orbitId);
+  const name = orbit?.name ?? "Your Orbit";
   const color = orbit?.color ?? "#e8aa62";
   const remaining = Math.max(0, state.items.length - 1);
   const style = {
@@ -164,7 +164,7 @@ export function AttentionWidget() {
     <div className="attention-stage" style={style}>
       <section
         ref={capsule}
-        key={displayed.id.startsWith("preview:") ? displayed.id : JSON.stringify([displayed.remote?.hostId, displayed.spriteId])}
+        key={displayed.id.startsWith("preview:") ? displayed.id : JSON.stringify([displayed.remote?.hostId, displayed.orbitId])}
         className={`attention-capsule ${state.geometry.mode === "notch" ? "has-notch" : "at-edge"} ${leaving ? "is-leaving" : ""} ${state.reducedMotion ? "reduce-motion" : ""}`}
         aria-label={`${name} needs your attention`}
         aria-live="polite"
@@ -189,7 +189,7 @@ export function AttentionWidget() {
             disabled={pending}
           >
             <span className="attention-planet">
-              <Planet identity={orbit?.avatarSeed || displayed.spriteId} color={color} name={name} size={68} />
+              <Planet identity={orbit?.avatarSeed || displayed.orbitId} color={color} name={name} size={68} />
               <span className="attention-spark attention-spark-one" aria-hidden="true" />
               <span className="attention-spark attention-spark-two" aria-hidden="true" />
             </span>

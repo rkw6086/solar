@@ -45,7 +45,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         for row in rows {
             let thread: Conversation = serde_json::from_str(&row).map_err(|e| e.to_string())?;
-            owners.extend(thread.sprite_ids);
+            owners.extend(thread.orbit_ids);
             let tasks: Vec<String> = task_query
                 .query_map([&thread.id], |row| row.get(0))
                 .and_then(|rows| rows.collect())
@@ -63,7 +63,7 @@ impl Store {
                         "Stop or finish the Team’s active work before deleting the chat.".into(),
                     );
                 }
-                owners.insert(task.sprite_id);
+                owners.insert(task.orbit_id);
                 task_ids.push(task.id);
             }
             threads.push((thread.id, task_ids));
@@ -72,15 +72,15 @@ impl Store {
 
         // Former members can still own private context for a deleted Team's threads.
         if let Some(profile) = &state.profile {
-            for sprite in &owners {
-                if profile.locations().contains_key(sprite) {
-                    private_connection(profile, &mut state.orbit_dbs, sprite)?;
+            for orbit in &owners {
+                if profile.locations().contains_key(orbit) {
+                    private_connection(profile, &mut state.orbit_dbs, orbit)?;
                 }
             }
         }
         let owners: Vec<String> = owners.into_iter().collect();
         let mut private = Vec::new();
-        for (sprite, db) in &mut state.orbit_dbs {
+        for (orbit, db) in &mut state.orbit_dbs {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
@@ -88,7 +88,7 @@ impl Store {
                 remove_transcript(
                     &tx,
                     id,
-                    std::slice::from_ref(sprite),
+                    std::slice::from_ref(orbit),
                     tasks.iter().map(String::as_str),
                 )?;
             }
@@ -173,31 +173,31 @@ impl Store {
         // Group transcript data lives in the main DB. Each participant can also
         // own a private model context and journal. Check all of them before deleting.
         if let Some(profile) = &state.profile {
-            for sprite in &chat.sprite_ids {
-                if profile.locations().contains_key(sprite) {
-                    private_connection(profile, &mut state.orbit_dbs, sprite)?;
+            for orbit in &chat.orbit_ids {
+                if profile.locations().contains_key(orbit) {
+                    private_connection(profile, &mut state.orbit_dbs, orbit)?;
                 }
             }
         }
         let mut private = Vec::new();
-        for (sprite, db) in &mut state.orbit_dbs {
-            if chat.sprite_ids.contains(sprite) {
+        for (orbit, db) in &mut state.orbit_dbs {
+            if chat.orbit_ids.contains(orbit) {
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|e| e.to_string())?;
                 if has_remaining_activity(&tx, id, cutoff)? {
                     return Ok(false);
                 }
-                private.push((sprite, tx));
+                private.push((orbit, tx));
             }
         }
         let task_ids = || tasks.iter().map(|(task, _)| task.as_str());
-        for (sprite, tx) in &private {
-            remove_transcript(tx, id, std::slice::from_ref(*sprite), task_ids())?;
+        for (orbit, tx) in &private {
+            remove_transcript(tx, id, std::slice::from_ref(*orbit), task_ids())?;
         }
         // Commit the thread record last: cleanup can be retried after an I/O
         // failure without leaving unreachable attachments or private records.
-        remove_transcript(&main, id, &chat.sprite_ids, task_ids())?;
+        remove_transcript(&main, id, &chat.orbit_ids, task_ids())?;
         remove_thread_documents(&main, id)?;
         clear_files()?;
         for (_, tx) in private {
@@ -262,13 +262,13 @@ fn remove_transcript<'a>(
         "DELETE FROM thread_checklists WHERE conversation_id=?1",
         "DELETE FROM task_goals WHERE conversation_id=?1",
         "DELETE FROM documents WHERE kind='task_jobs' AND json_extract(data,'$.conversationId')=?1",
-        "UPDATE thread_checklists SET thread_id=NULL,assigned_sprite_id=NULL WHERE thread_id=?1",
+        "UPDATE thread_checklists SET thread_id=NULL,assigned_orbit_id=NULL WHERE thread_id=?1",
     ] {
         db.execute(statement, [id]).map_err(|e| e.to_string())?;
     }
-    for sprite in members {
+    for orbit in members {
         db.execute("DELETE FROM documents WHERE kind IN ('history','history_origin','last_user') AND id=?1",
-            [format!("{id}_{sprite}")]).map_err(|e| e.to_string())?;
+            [format!("{id}_{orbit}")]).map_err(|e| e.to_string())?;
     }
     for task in tasks {
         db.execute("DELETE FROM documents WHERE kind='runs' AND id=?1", [task])
@@ -320,7 +320,7 @@ mod tests {
                 "conversations",
                 id,
                 &json!({
-                    "id":id,"title":id,"spriteIds":members,"leadSpriteId":"assistant",
+                    "id":id,"title":id,"orbitIds":members,"leadOrbitId":"assistant",
                     "projectId":null,"createdAt":hours_ago(96),"routineRun":routine,
                     "routineId":routine.then_some("daily")
                 }),
@@ -334,7 +334,7 @@ mod tests {
             .save_user_input(&Message {
                 id: format!("input-{id}"),
                 conversation_id: id.into(),
-                sprite_id: None,
+                orbit_id: None,
                 role: "user".into(),
                 content: "Check the project.".into(),
                 created_at: hours_ago(hours),
@@ -355,7 +355,7 @@ mod tests {
                 &Task {
                     id: task_id.clone(),
                     conversation_id: id.into(),
-                    sprite_id: "assistant".into(),
+                    orbit_id: "assistant".into(),
                     status: status.into(),
                     summary: "".into(),
                     error: None,
@@ -433,7 +433,7 @@ mod tests {
         engine
             .request_attention(crate::model::AttentionItem {
                 id: "team-done".into(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 task_id: "task-delegated".into(),
                 conversation_id: "team".into(),
                 kind: "message".into(),
@@ -510,7 +510,7 @@ mod tests {
         test_support::add_assistant(&engine);
         seed_chat(&engine, "dm", false, false);
         engine.store.0.lock().unwrap().connection(Some("assistant")).unwrap().execute(
-            "INSERT INTO thread_checklists(id,conversation_id,sprite_id,title,status,created_at,created_day,completed_day)
+            "INSERT INTO thread_checklists(id,conversation_id,orbit_id,title,status,created_at,created_day,completed_day)
              VALUES('due','dm','assistant','Open item','pending','2025-05-05T22:00:00Z','2025-05-05',NULL),
                    ('done','dm','assistant','Earlier item','completed','2025-05-05T21:00:00Z','2025-05-05','2025-05-05')",
             [],
@@ -599,7 +599,7 @@ mod tests {
             .save_routine(Routine {
                 id: "daily".into(),
                 title: "Daily".into(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 prompt: "Summarize the project".into(),
                 trigger: "cron".into(),
                 cron: "0 12 * * *".into(),
@@ -663,7 +663,7 @@ mod tests {
                     "task_goal_focus",
                     id,
                     &json!({
-                        "id":format!("goal-{id}-assistant"),"sprite":"assistant","origin":id
+                        "id":format!("goal-{id}-assistant"),"orbit":"assistant","origin":id
                     }),
                 )
                 .unwrap();
@@ -679,36 +679,33 @@ mod tests {
             } else {
                 &["assistant"]
             };
-            for sprite in members {
-                let db = state.connection(Some(sprite)).unwrap();
-                db.execute("INSERT INTO model_contexts(conversation_id,sprite_id,messages,summary,summary_version) VALUES(?1,?2,'[]','remember','1')",
-                    params![id,sprite]).unwrap();
-                db.execute("INSERT INTO thread_checklists(id,conversation_id,sprite_id,title,status,created_at,created_day)
+            for orbit in members {
+                let db = state.connection(Some(orbit)).unwrap();
+                db.execute("INSERT INTO model_contexts(conversation_id,orbit_id,messages,summary,summary_version) VALUES(?1,?2,'[]','remember','1')",
+                    params![id,orbit]).unwrap();
+                db.execute("INSERT INTO thread_checklists(id,conversation_id,orbit_id,title,status,created_at,created_day)
                     VALUES(?1,?2,?3,'Check project','completed',?4,'2026-01-01')",
-                    params![format!("check-{id}-{sprite}"), id,sprite,hours_ago(96)]).unwrap();
-                db.execute("INSERT INTO task_goals(id,conversation_id,sprite_id,title,objective,success_criteria,priority,summary,created_at,updated_at)
+                    params![format!("check-{id}-{orbit}"), id,orbit,hours_ago(96)]).unwrap();
+                db.execute("INSERT INTO task_goals(id,conversation_id,orbit_id,title,objective,success_criteria,priority,summary,created_at,updated_at)
                     VALUES(?1,?2,?3,'Goal','','','normal','',?4,?4)",
-                    params![format!("goal-{id}-{sprite}"), id,sprite,hours_ago(96)]).unwrap();
+                    params![format!("goal-{id}-{orbit}"), id,orbit,hours_ago(96)]).unwrap();
                 db.execute(
                     "INSERT INTO task_goal_items(item_id,goal_id) VALUES(?1,?2)",
-                    params![
-                        format!("check-{id}-{sprite}"),
-                        format!("goal-{id}-{sprite}")
-                    ],
+                    params![format!("check-{id}-{orbit}"), format!("goal-{id}-{orbit}")],
                 )
                 .unwrap();
                 db.execute("INSERT INTO documents(kind,id,data,updated_at) VALUES('last_user',?1,'null',?2)",
-                    params![format!("{id}_{sprite}"),hours_ago(96)]).unwrap();
+                    params![format!("{id}_{orbit}"),hours_ago(96)]).unwrap();
             }
         }
         engine.store.0.lock().unwrap().connection(Some("assistant")).unwrap().execute(
-            "UPDATE thread_checklists SET thread_id='private-old',assigned_sprite_id='assistant' WHERE conversation_id='dm'", [],
+            "UPDATE thread_checklists SET thread_id='private-old',assigned_orbit_id='assistant' WHERE conversation_id='dm'", [],
         ).unwrap();
         engine
             .request_attention(AttentionItem {
                 id: "old-notice".into(),
                 task_id: "task-private-old".into(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 conversation_id: "private-old".into(),
                 kind: "message".into(),
                 title: "Done".into(),
@@ -785,7 +782,7 @@ mod tests {
         }
         let private = &state.orbit_dbs["assistant"];
         let link: (Option<String>, Option<String>) = private.query_row(
-            "SELECT thread_id,assigned_sprite_id FROM thread_checklists WHERE conversation_id='dm'",
+            "SELECT thread_id,assigned_orbit_id FROM thread_checklists WHERE conversation_id='dm'",
             [], |r| Ok((r.get(0)?, r.get(1)?))
         ).unwrap();
         assert_eq!(link, (None, None));

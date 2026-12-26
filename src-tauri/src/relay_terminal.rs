@@ -22,12 +22,12 @@ pub(crate) fn require_desktop(
 pub(crate) async fn local_terminal(
     window: WebviewWindow,
     engine: State<'_, Arc<Engine>>,
-    sprite_id: String,
+    orbit_id: String,
     action: TerminalAction,
 ) -> Result<Value, String> {
-    let permit = crate::desktop_viewer::Permit::terminal(&window, None, &sprite_id, &action)?;
+    let permit = crate::desktop_viewer::Permit::terminal(&window, None, &orbit_id, &action)?;
     let reply = engine
-        .terminal_action(&sprite_id, Access::Local, action)
+        .terminal_action(&orbit_id, Access::Local, action)
         .await?;
     permit.terminal_reply(&reply)?;
     Ok(reply)
@@ -56,7 +56,7 @@ mod platform {
         pub(crate) fn revoke(&self, _: &str, _: &str) {}
         pub(crate) fn retain_peers(&self, _: &str, _: &[String]) {}
         pub(crate) fn clear(&self) {}
-        pub(crate) fn close_sprite(&self, _: &str) {}
+        pub(crate) fn close_orbit(&self, _: &str) {}
     }
     impl Engine {
         pub(crate) async fn terminal_action(
@@ -92,7 +92,7 @@ mod platform {
 
     #[derive(PartialEq, Eq)]
     struct Owner {
-        sprite: String,
+        orbit: String,
         paired: Option<Pairing>,
     }
 
@@ -139,21 +139,21 @@ mod platform {
     pub(crate) struct Terminals(Mutex<HashMap<String, Session>>);
 
     impl Terminals {
-        pub(crate) fn close_sprite(&self, sprite: &str) {
+        pub(crate) fn close_orbit(&self, orbit: &str) {
             self.0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|_, s| s.owner.sprite != sprite);
+                .retain(|_, s| s.owner.orbit != orbit);
         }
         pub(crate) fn clear(&self) {
             self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
-        pub(crate) fn revoke(&self, relay: &str, sprite: &str) {
+        pub(crate) fn revoke(&self, relay: &str, orbit: &str) {
             self.0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|_, s| {
-                    s.owner.sprite != sprite
+                    s.owner.orbit != orbit
                         || s.owner.paired.as_ref().is_none_or(|p| p.relay != relay)
                 });
         }
@@ -185,27 +185,27 @@ mod platform {
     impl Engine {
         fn terminal_context(
             &self,
-            sprite: &str,
+            orbit: &str,
             directory: TerminalDirectory,
             remote: bool,
         ) -> Result<ToolContext, String> {
             let workspace = match directory {
-                TerminalDirectory::Workspace => self.workspace(sprite)?,
+                TerminalDirectory::Workspace => self.workspace(orbit)?,
                 TerminalDirectory::Home => std::env::home_dir()
                     .filter(|path| path.is_absolute() && path.is_dir())
                     .ok_or("Your account home folder is unavailable.")?,
             };
-            let denied = self.terminal_roots(sprite, remote)?;
+            let denied = self.terminal_roots(orbit, remote)?;
             Ok(ToolContext {
                 local_access: if denied.is_empty() {
                     LocalAccess::UserAccount
                 } else {
                     LocalAccess::GuardedAccount
                 },
-                sprite_id: sprite.to_owned(),
+                orbit_id: orbit.to_owned(),
                 allowed_roots: vec![workspace.clone()],
                 workspace,
-                data_directory: self.store.orbit_dir(sprite)?,
+                data_directory: self.store.orbit_dir(orbit)?,
                 mounts: Vec::new(),
                 denied_roots: denied,
                 allow_host_execution: true,
@@ -217,7 +217,7 @@ mod platform {
 
         pub(crate) async fn terminal_action(
             self: &Arc<Self>,
-            sprite: &str,
+            orbit: &str,
             access: Access<'_>,
             action: TerminalAction,
         ) -> Result<Value, String> {
@@ -249,7 +249,7 @@ mod platform {
                         );
                     }
                     if !crate::relay_sharing::read_locked(self, relay, legacy)?
-                        .permits_terminal(sprite, host)
+                        .permits_terminal(orbit, host)
                     {
                         return Err(DENIED.into());
                     }
@@ -262,7 +262,7 @@ mod platform {
                 Access::Local => None,
             };
             let owner = Owner {
-                sprite: sprite.into(),
+                orbit: orbit.into(),
                 paired,
             };
             let mut sessions = self.terminals.0.lock().map_err(|_| CLOSED)?;
@@ -273,14 +273,14 @@ mod platform {
                     directory,
                 } => {
                     size(cols, rows)?;
-                    if !self.orbit(sprite)?.enabled {
+                    if !self.orbit(orbit)?.enabled {
                         return Err(DENIED.into());
                     }
                     sessions.retain(|_, s| s.live() && s.owner != owner);
                     if sessions.len() >= 8 {
                         return Err("Close another terminal before opening a new one.".into());
                     }
-                    let ctx = self.terminal_context(sprite, directory, owner.paired.is_some())?;
+                    let ctx = self.terminal_context(orbit, directory, owner.paired.is_some())?;
                     let process = Terminal::start(&ctx, cols, rows)?;
                     let now = Instant::now();
                     let id = Uuid::new_v4().to_string();

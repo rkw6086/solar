@@ -28,15 +28,15 @@
 .orbit-settings-avatar { margin-top: 7px; padding: 5px 8px; font-size: 11px; }
 .orbit-avatar-status { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
 
-.sprite-relay-sharing ul { width: 100%; list-style: none; padding: 0; margin: 0; }
-.sprite-relay-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
-.sprite-relay-row > div:first-child { flex: 1; }
-.sprite-device-access {
+.orbit-relay-sharing ul { width: 100%; list-style: none; padding: 0; margin: 0; }
+.orbit-relay-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.orbit-relay-row > div:first-child { flex: 1; }
+.orbit-device-access {
   display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
   padding: 10px 12px; border-radius: 8px; background: #161d21; font-size: 13px;
 }
-.sprite-device-consent { flex: 1 0 100%; }
-.sprite-device-consent .button-row { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
+.orbit-device-consent { flex: 1 0 100%; }
+.orbit-device-consent .button-row { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
 .tunnel-hosts { min-width: 0; margin: 0; padding: 0; border: none; }
 .tunnel-hosts legend { font-weight: 550; }
 .tunnel-hosts label { display: inline-flex; gap: 6px; align-items: center; margin: 9px 15px 9px 0; cursor: pointer; }
@@ -47,10 +47,10 @@
 }
 .tunnel-hosts small, .tunnel-hosts p { line-height: 1.5; margin-bottom: 7px; overflow-wrap: anywhere; }
 .tunnel-hosts .tunnel-consent { color: #f7cf9d; }
-.sprite-relay-row > div { min-width: 0; overflow-wrap: anywhere; }
-.sprite-relay-row small { display: block; color: var(--muted); margin-top: 3px; }
-.sprite-relay-row button { flex-shrink: 0; }
-.form-body > .sprite-relay-sharing:first-child { margin-top: 0; padding-top: 0; border: 0; }
+.orbit-relay-row > div { min-width: 0; overflow-wrap: anywhere; }
+.orbit-relay-row small { display: block; color: var(--muted); margin-top: 3px; }
+.orbit-relay-row button { flex-shrink: 0; }
+.form-body > .orbit-relay-sharing:first-child { margin-top: 0; padding-top: 0; border: 0; }
 
 .shell-access { gap: 14px; }
 .shell-access-row {

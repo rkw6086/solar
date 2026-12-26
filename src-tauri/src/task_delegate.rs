@@ -14,17 +14,17 @@ use std::{sync::Arc, time::Duration};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Args {
     item_id: Option<String>,
-    sprite_id: Option<String>,
+    orbit_id: Option<String>,
     brief: Option<String>,
 }
 
 pub(super) fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "task_delegate".into(),
-        description: "Delegate one ready checklist item to a linked thread using its saved itemId. A new delegation defaults to yourself, or choose a Team member with spriteId. Solar includes the item's saved instructions and progress. During follow-through, independent tasks can run in parallel. For a queued or running result, continue other independent work without polling. Repeating an item reports the original run and never launches a duplicate. Verify results before marking an item completed.".into(),
+        description: "Delegate one ready checklist item to a linked thread using its saved itemId. A new delegation defaults to yourself, or choose a Team member with orbitId. Solar includes the item's saved instructions and progress. During follow-through, independent tasks can run in parallel. For a queued or running result, continue other independent work without polling. Repeating an item reports the original run and never launches a duplicate. Verify results before marking an item completed.".into(),
         input_schema: json!({"type":"object","properties":{
-            "itemId":{"type":"string","minLength":1,"description":"The saved id of an item on this Sprite's checklist in the current thread."},
-            "spriteId":{"type":["string","null"],"description":"Optional teammate for a new delegation."},
+            "itemId":{"type":"string","minLength":1,"description":"The saved id of an item on this Orbit's checklist in the current thread."},
+            "orbitId":{"type":["string","null"],"description":"Optional teammate for a new delegation."},
             "brief":{"type":["string","null"],"maxLength":16000,"description":"Optional guidance in addition to the saved task details. At most 16000 UTF-8 bytes."}
         },"required":["itemId"],"additionalProperties":false}),
     }
@@ -80,7 +80,7 @@ fn delegation_receipt(task: &Task, existing: bool, answer: Option<&str>) -> Tool
         }
     };
     let mut receipt = json!({
-        "conversationId":task.conversation_id,"taskId":task.id,"spriteId":task.sprite_id,
+        "conversationId":task.conversation_id,"taskId":task.id,"orbitId":task.orbit_id,
         "status":task.status,"existing":existing,"next":next
     });
     if let Some(text) = answer.filter(|_| task.status == "completed") {
@@ -117,7 +117,7 @@ impl Engine {
         else {
             return Err("Supply a saved itemId from task_checklist to delegate a task.".into());
         };
-        let owner = &ctx.task.sprite_id;
+        let owner = &ctx.task.orbit_id;
         let items = self.delegation_items(&ctx.task, item_id)?;
         let item = items
             .iter()
@@ -133,7 +133,7 @@ impl Engine {
             &ctx.conversation.id
         };
         let requested_target = args
-            .sprite_id
+            .orbit_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -145,8 +145,8 @@ impl Engine {
         let target = requested_target
             .or(saved_target.as_deref())
             .unwrap_or(owner);
-        if !ctx.conversation.sprite_ids.iter().any(|id| id == target) {
-            return Err("Choose yourself or a Sprite already in this conversation.".into());
+        if !ctx.conversation.orbit_ids.iter().any(|id| id == target) {
+            return Err("Choose yourself or an Orbit already in this conversation.".into());
         }
         if ctx.ancestry.len() >= 3
             || (target != owner && ctx.ancestry.iter().any(|id| id == target))
@@ -163,7 +163,7 @@ impl Engine {
                 .is_some_and(|p| !actor.project_ids.contains(p))
         {
             return Err(
-                "Choose an enabled Sprite with access to the parent thread’s project.".into(),
+                "Choose an enabled Orbit with access to the parent thread’s project.".into(),
             );
         }
         let brief = args
@@ -204,7 +204,7 @@ impl Engine {
             }
             self.can_spawn_subagent(ctx)?
         };
-        let source = scope.last().ok_or("Delegating Sprite is unavailable")?;
+        let source = scope.last().ok_or("Delegating Orbit is unavailable")?;
         let mut content = delegation_brief(&source.name, item, brief);
         self.vault.redactor()?.scrub(&mut content);
         let (child_id, title) = self
@@ -218,8 +218,8 @@ impl Engine {
             id: child_id.clone(),
             title,
             objective: String::new(),
-            sprite_ids: ctx.conversation.sprite_ids.clone(),
-            lead_sprite_id: target.into(),
+            orbit_ids: ctx.conversation.orbit_ids.clone(),
+            lead_orbit_id: target.into(),
             project_id: ctx.conversation.project_id.clone(),
             created_at: created_at.clone(),
             main_thread: false,
@@ -232,7 +232,7 @@ impl Engine {
         let message = Message {
             id: format!("brief-{child_id}"),
             conversation_id: child_id.clone(),
-            sprite_id: Some(owner.clone()),
+            orbit_id: Some(owner.clone()),
             role: "system".into(),
             content,
             created_at: created_at.clone(),
@@ -243,7 +243,7 @@ impl Engine {
         let mut task = Task {
             id: format!("item-{child_id}"),
             conversation_id: child_id.clone(),
-            sprite_id: target.into(),
+            orbit_id: target.into(),
             status: "queued".into(),
             summary: format!("Delegated to {}", actor.name),
             error: None,
@@ -256,7 +256,7 @@ impl Engine {
         let token = ctx.token.child_token();
         {
             let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
-            self.ensure_sprite_accepts_work(target).inspect_err(|_| {
+            self.ensure_orbit_accepts_work(target).inspect_err(|_| {
                 let _ = self
                     .store
                     .recover_unclaimed_checklist_threads(Some((owner, &child_id)));
@@ -368,20 +368,20 @@ impl Engine {
             .block_checklist_thread(&parent, owner, &item, &child.id)?
         {
             let guidance = match task.error.as_deref() {
-                Some("Choose a model for this Sprite in its settings") => {
-                    "Choose a model in the delegated Sprite’s settings. Open the linked thread and send a follow-up to continue."
+                Some("Choose a model for this Orbit in its settings") => {
+                    "Choose a model in the delegated Orbit’s settings. Open the linked thread and send a follow-up to continue."
                 }
                 Some("Connect a model provider in Settings first") => {
                     "Connect a model provider in Settings. Open the linked thread and send a follow-up to continue."
                 }
-                Some(error) if error.starts_with("That Sprite is busy.") => {
-                    "The delegated Sprite was busy. When it is available, open the linked thread and send a follow-up."
+                Some(error) if error.starts_with("That Orbit is busy.") => {
+                    "The delegated Orbit was busy. When it is available, open the linked thread and send a follow-up."
                 }
                 _ => "Open its linked thread to review which actions finished before continuing.",
             };
             self.message(
                 &parent,
-                Some(task.sprite_id.clone()),
+                Some(task.orbit_id.clone()),
                 "system",
                 format!(
                     "Checklist task “{}” {}. {guidance}",
@@ -442,7 +442,7 @@ mod tests {
         let mut task = Task {
             id: "item-child".into(),
             conversation_id: "child".into(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             status: "interrupted".into(),
             summary: "Stopped".into(),
             error: Some("Solar stopped before this task finished.".into()),

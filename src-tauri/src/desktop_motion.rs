@@ -9,7 +9,7 @@ pub(crate) const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const TRANSITION_DURATION: Duration = Duration::from_millis(320);
 
 /// Focus belongs to the whole companion group, not to one popup. In particular,
-/// moving from one Sprite/chat to another must not look like a click-away.
+/// moving from one Orbit/chat to another must not look like a click-away.
 #[derive(Default)]
 pub(crate) struct CompanionDismissal {
     focused: HashSet<String>,
@@ -174,8 +174,8 @@ impl MotionState {
         if !expanded {
             return false;
         }
-        let selecting_sprite = self.hovering.iter().any(|label| Self::pauses_orbits(label));
-        if chat_open || selecting_sprite || reduced_motion {
+        let selecting_orbit = self.hovering.iter().any(|label| Self::pauses_orbits(label));
+        if chat_open || selecting_orbit || reduced_motion {
             return false;
         }
         self.elapsed += delta;
@@ -233,7 +233,7 @@ mod tests {
         assert!(state.pressed(1, Some(1)));
         let returning = state.begin(None, true).unwrap();
         // The native blur and another pointer sample during the fold cannot
-        // start a second transition that hides the returning Sprite.
+        // start a second transition that hides the returning Orbit.
         state.focus("chat-a", false);
         assert!(state.begin(state.pending(), false).is_none());
         assert!(state.finish(returning));
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_loss_with_a_chat_keeps_sprites_expanded() {
+    fn focus_loss_with_a_chat_keeps_orbits_expanded() {
         let mut state = CompanionDismissal::default();
         state.focus("chat-a", true);
         state.focus("chat-a", false);
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn restored_sprite_blur_does_not_gather_or_block_the_next_pointer_click() {
+    fn restored_orbit_blur_does_not_gather_or_block_the_next_pointer_click() {
         let mut state = CompanionDismissal::default();
         state.focus("chat-a", true);
         state.focus("chat-a", false);
@@ -268,7 +268,7 @@ mod tests {
         assert!(state.finish(returning));
         state.remove("chat-a");
 
-        // macOS may briefly focus the restored Sprite, then transfer to the
+        // macOS may briefly focus the restored Orbit, then transfer to the
         // application clicked behind it. That late blur has no chat to close.
         state.focus("orbit-a", true);
         state.focus("orbit-a", false);
@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn unfocused_native_window_still_pauses_when_pointer_is_over_sprite() {
+    fn unfocused_native_window_still_pauses_when_pointer_is_over_orbit() {
         let now = Instant::now();
         let mut state = MotionState::new(now);
         state.reset(vec!["a".into()], now);

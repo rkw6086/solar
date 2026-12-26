@@ -25,17 +25,17 @@ function setField(element: HTMLInputElement | HTMLTextAreaElement, value: string
 }
 
 async function check() {
-  const sprite = (id: string, name: string): Orbit => ({ id, name, role: "Research", color: "#7da9ce", model: "model", providerId: "test",
+  const orbit = (id: string, name: string): Orbit => ({ id, name, role: "Research", color: "#7da9ce", model: "model", providerId: "test",
     personality: "", instructions: "", enabled: true, autonomy: "ask", toolGrants: [], projectIds: [] });
-  const orbits = [sprite("nova", "Nova"), sprite("halo", "Halo")];
+  const orbits = [orbit("nova", "Nova"), orbit("halo", "Halo")];
   const relays = [
     { id: "https://work.example.test", url: "https://work.example.test", name: "Work Relay", paired: true, state: "connected" },
     { id: "https://home.example.test", url: "https://home.example.test", name: "Home Relay", paired: true, state: "connected" },
   ];
   const shared = new Set<string>();
   const changes: Record<string, unknown>[] = [];
-  const sharedSprites = new Set<string>();
-  const spriteChanges: Record<string, unknown>[] = [];
+  const sharedOrbits = new Set<string>();
+  const orbitChanges: Record<string, unknown>[] = [];
   const tunnelChanges: Record<string, unknown>[] = [];
   const terminalChanges: Record<string, unknown>[] = [];
   const deletions: string[] = [];
@@ -52,9 +52,9 @@ async function check() {
           settings: { ...emptyBootstrap.settings, onboardingComplete: true, desktopEnabled: false, reducedMotion: true } };
         case "get_update_state": return { status: "idle", channel: "development", currentVersion: "1.0.9" };
         case "get_current_goal": return null;
-        case "relay_remote_sprites": case "get_remote_attention": case "get_messages": case "get_thread_tasks": return [];
+        case "relay_remote_orbits": case "get_remote_attention": case "get_messages": case "get_thread_tasks": return [];
         case "relay_connections": return relays;
-        case "relay_sprite_sharing": return sharedSprites.has(JSON.stringify([args.spriteId, args.relayId]));
+        case "relay_orbit_sharing": return sharedOrbits.has(JSON.stringify([args.orbitId, args.relayId]));
         case "tunnel_status": return { active: false };
         case "relay_tunnel_access": return { supported: true, enabled: false, allHosts: false, allowedHosts: [] };
         case "relay_set_tunnel_access": {
@@ -66,11 +66,11 @@ async function check() {
           terminalChanges.push(args);
           return args.enabled;
         }
-        case "relay_set_sprite_sharing": {
-          spriteChanges.push(args);
-          const key = JSON.stringify([args.spriteId, args.relayId]);
-          if (args.shared) sharedSprites.add(key); else sharedSprites.delete(key);
-          return sharedSprites.has(key);
+        case "relay_set_orbit_sharing": {
+          orbitChanges.push(args);
+          const key = JSON.stringify([args.orbitId, args.relayId]);
+          if (args.shared) sharedOrbits.add(key); else sharedOrbits.delete(key);
+          return sharedOrbits.has(key);
         }
         case "create_team": case "update_team":
           conversation = { ...conversation, ...args, id: "team-one", createdAt: "2026-12-11T12:00:00Z" } as unknown as Conversation;
@@ -82,13 +82,13 @@ async function check() {
           return;
         case "relay_team_sharing": {
           const id = String(args.relayId);
-          return { shared: shared.has(id), unsharedSpriteIds: id === relays[0].id && !shared.has(id) ? ["halo"] : [] };
+          return { shared: shared.has(id), unsharedOrbitIds: id === relays[0].id && !shared.has(id) ? ["halo"] : [] };
         }
         case "relay_set_team_sharing": {
           changes.push(args);
           const id = String(args.relayId);
           if (args.shared) shared.add(id); else shared.delete(id);
-          return { shared: shared.has(id), unsharedSpriteIds: [] };
+          return { shared: shared.has(id), unsharedOrbitIds: [] };
         }
         default: return null;
       }
@@ -112,20 +112,20 @@ async function check() {
   await until(() => document.querySelector(".team-objective summary")?.textContent?.includes("Verify the release."), "The updated objective was missing from the team chat");
   click(button("Team Relay sharing"));
   click(await until(() => button("Share with Work Relay"), "Relay sharing did not show the available Relays"));
-  await until(() => document.querySelector(".team-share-permissions")?.textContent === "Halo", "Consent did not identify the private Sprite");
-  expect(changes.length === 0, "The team or Sprite was shared before consent");
+  await until(() => document.querySelector(".team-share-permissions")?.textContent === "Halo", "Consent did not identify the private Orbit");
+  expect(changes.length === 0, "The team or Orbit was shared before consent");
   click(button("Go back"));
   expect(changes.length === 0, "Going back shared the team");
   click(button("Share with Work Relay"));
-  click(await until(() => button("Share Sprites and team"), "Share confirmation did not reopen"));
+  click(await until(() => button("Share Orbits and team"), "Share confirmation did not reopen"));
   await until(() => button("Stop sharing with Work Relay"), "The selected Relay did not show the team as shared");
   const [change] = changes;
   expect(change.conversationId === "team-one" && change.relayId === relays[0].id && change.shared === true
-    && JSON.stringify(change.approveSpriteIds) === '["halo"]', "Approval was not limited to Halo and Work Relay");
+    && JSON.stringify(change.approveOrbitIds) === '["halo"]', "Approval was not limited to Halo and Work Relay");
   expect(button("Share with Home Relay"), "Sharing with Work Relay changed Home Relay");
   click(button("Stop sharing with Work Relay"));
   await until(() => button("Share with Work Relay"), "The UI could not unshare the team");
-  expect(changes[1]?.shared === false && JSON.stringify(changes[1].approveSpriteIds) === "[]", "Unsharing requested Sprite permission changes");
+  expect(changes[1]?.shared === false && JSON.stringify(changes[1].approveOrbitIds) === "[]", "Unsharing requested Orbit permission changes");
   click(button("Close dialog"));
   click(button("Team settings"));
   click(button("Delete team chat"));
@@ -140,9 +140,9 @@ async function check() {
   teamBusy = false;
   click(button("Delete chat"));
   await until(() => !button("Open team Launch planning") && !document.querySelector(".modal"), "Deletion did not remove the Team and close settings");
-  expect(deletions.join() === "team-one" && button("Chat with Nova") && button("Chat with Halo"), "Deleting the Team affected its Sprites");
+  expect(deletions.join() === "team-one" && button("Chat with Nova") && button("Chat with Halo"), "Deleting the Team affected its Orbits");
 
-  click(button("Your Sprites"));
+  click(button("Your Orbits"));
   const novaActions = await until(() => document.querySelector<HTMLElement>('[aria-label="Actions for Nova"]'), "Nova’s card menu was missing");
   click(novaActions);
   click([...novaActions.parentElement!.querySelectorAll("button")].find(item => item.textContent?.trim() === "Relay sharing"));
@@ -156,7 +156,7 @@ async function check() {
     "Sharing Nova changed Home Relay");
   expect(!tunnelChanges.length && !button("Enable browser tunnel on Home Relay"), "Tunnel offered on an unshared Relay");
   click(await until(() => button("Enable browser tunnel on Work Relay"), "Missing tunnel opt-in"));
-  expect(!button("Enable browser on Work Relay"), "Sprite offered remote browser control");
+  expect(!button("Enable browser on Work Relay"), "Orbit offered remote browser control");
   const tunnel = () => document.querySelector<HTMLElement>('[aria-label="Browser tunnel for Work Relay"]')!;
   const hosts = () => tunnel().querySelector<HTMLTextAreaElement>("textarea")!;
   const scope = () => tunnel().querySelectorAll<HTMLInputElement>("input[type=radio]");
@@ -188,26 +188,26 @@ async function check() {
   expect(tunnelChanges.length === 3 && tunnelChanges[1]?.allHosts
     && JSON.stringify(tunnelChanges[1]?.allowedHosts) === JSON.stringify(tunnelChanges[0]?.allowedHosts)
     && tunnelChanges.every((item, index) =>
-    item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index !== 2))
-    && !terminalChanges.length, "Tunnel controls changed another grant, Sprite or Relay");
+    item.orbitId === "nova" && item.relayId === relays[0].id && item.enabled === (index !== 2))
+    && !terminalChanges.length, "Tunnel controls changed another grant, Orbit or Relay");
   expect(!button("Enable terminal on Home Relay"), "Terminal available on an unshared Relay");
-  click(await until(() => button("Enable terminal on Work Relay"), "Missing terminal opt-in on shared Sprite"));
+  click(await until(() => button("Enable terminal on Work Relay"), "Missing terminal opt-in on shared Orbit"));
   expect(!terminalChanges.length && document.body.textContent?.includes("run shell commands as your user"),
     "Terminal was enabled before showing what access allows");
-  click([...document.querySelectorAll<HTMLButtonElement>(".sprite-device-consent button")].find(item => item.textContent === "Cancel"));
+  click([...document.querySelectorAll<HTMLButtonElement>(".orbit-device-consent button")].find(item => item.textContent === "Cancel"));
   expect(!terminalChanges.length && !button("Allow terminal access"), "Cancel granted terminal access");
   click(button("Enable terminal on Work Relay"));
   click(button("Allow terminal access"));
   click(await until(() => button("Disable terminal on Work Relay"), "Terminal opt-in was not saved"));
   await until(() => button("Enable terminal on Work Relay"), "Could not revoke terminal access");
   expect(terminalChanges.length === 2 && terminalChanges.every((item, index) =>
-    item.spriteId === "nova" && item.relayId === relays[0].id && item.enabled === (index === 0)),
-    "Terminal access escaped its Sprite or Relay");
+    item.orbitId === "nova" && item.relayId === relays[0].id && item.enabled === (index === 0)),
+    "Terminal access escaped its Orbit or Relay");
   click(stopSharing);
   await until(() => button("Share with Work Relay")?.closest("li")?.querySelector('[role="status"]')?.textContent === "Private",
     "Stopping sharing did not make Nova private on Work Relay");
-  expect(spriteChanges.length === 2 && spriteChanges.every((item, index) => item.spriteId === "nova" && item.relayId === relays[0].id && item.shared === (index === 0)),
-    "Sprite sharing changed a different Sprite or Relay");
+  expect(orbitChanges.length === 2 && orbitChanges.every((item, index) => item.orbitId === "nova" && item.relayId === relays[0].id && item.shared === (index === 0)),
+    "Orbit sharing changed a different Orbit or Relay");
   root.unmount();
 }
 void check().then(() => { document.body.dataset.testResult = "passed"; }, error => { document.body.dataset.testResult = error.stack ?? String(error); });

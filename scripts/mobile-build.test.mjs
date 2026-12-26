@@ -67,7 +67,7 @@ test("Android delivery adds opt-in notification components exactly once", () => 
   assert.match(configured, /android\.permission\.POST_NOTIFICATIONS/);
   assert.match(configured, /android\.permission\.FOREGROUND_SERVICE_REMOTE_MESSAGING/);
   assert.match(configured, /android:foregroundServiceType="remoteMessaging"[\s\S]+android:stopWithTask="true"/);
-  assert.match(configured, /android:authorities="\$\{applicationId\}\.sprite-sounds"/);
+  assert.match(configured, /android:authorities="\$\{applicationId\}\.orbit-sounds"/);
   assert.match(configured, /<activity \/>/);
   assert.throws(() => androidDeliveryManifest("<manifest/>"), /generated Android application/);
 });
@@ -93,11 +93,11 @@ test("the per-browser VPN is opt-in, bound by Android and available in the signe
   assert.throws(() => verify(merged, 1), /VPN service constructor/);
 });
 
-test("the Sun and Sprite register separately and only the Sprite picker is exported", () => {
+test("the Sun and Orbit register separately and only the Orbit picker is exported", () => {
   const manifest = androidDeliveryManifest("<manifest><application></application></manifest>");
   const receivers = manifest.match(/<receiver\b[\s\S]*?<\/receiver>/g);
   assert.equal(receivers.length, 2);
-  for (const type of ["Sun", "Sprite"]) {
+  for (const type of ["Sun", "Orbit"]) {
     const receiver = receivers.find(block => block.includes(`android:name=".widgets.${type}WidgetProvider"`));
     const resource = "solar_widget_" + type.toLowerCase();
     assert.ok(receiver.includes(`android:label="@string/${resource}"`));
@@ -110,7 +110,7 @@ test("the Sun and Sprite register separately and only the Sprite picker is expor
     assert.ok(restored.includes(receiver));
   }
   const [picker] = manifest.match(/<activity\b[\s\S]*?<\/activity>/g);
-  assert.ok(picker.includes('android:name=".widgets.SpriteWidgetConfiguration"'));
+  assert.ok(picker.includes('android:name=".widgets.OrbitWidgetConfiguration"'));
   assert.ok(picker.includes('android:label="@string/solar_widget_configure"'));
   assert.ok(picker.includes('android:exported="true"'));
   assert.ok(picker.includes('android:theme="@style/SolarWidgetTheme"'));
@@ -120,8 +120,8 @@ test("the Sun and Sprite register separately and only the Sprite picker is expor
 test("Android packaging requires both providers, their XML resources and the configuration activity", () => {
   const manifest = androidDeliveryManifest("<manifest><application></application></manifest>")
     .replaceAll('android:name=".widgets.', 'android:name="net.solar.orbits.widgets.');
-  const resources = "xml/solar_widget_sun\nxml/solar_widget_sprite";
-  const classes = ["SunWidgetProvider", "SpriteWidgetProvider", "SpriteWidgetConfiguration"];
+  const resources = "xml/solar_widget_sun\nxml/solar_widget_orbit";
+  const classes = ["SunWidgetProvider", "OrbitWidgetProvider", "OrbitWidgetConfiguration"];
   function verify(xml, table, missingClass) {
     verifyAndroidWidgets("apkanalyzer", "signed.apk", xml, table, (_, args) =>
       args[3] === `net.solar.orbits.widgets.${missingClass}` ? { status: 1 } :

@@ -12,18 +12,18 @@ pub(crate) struct OrbitCliSetup {
     command: String,
 }
 
-fn prepare(engine: &Engine, sprite_id: &str) -> Result<(OrbitCliSetup, PathBuf), String> {
+fn prepare(engine: &Engine, orbit_id: &str) -> Result<(OrbitCliSetup, PathBuf), String> {
     engine.ensure_running()?;
-    engine.orbit(sprite_id)?;
-    let root = engine.store.orbit_dir(sprite_id)?;
-    let workspace = engine.workspace(sprite_id)?;
+    engine.orbit(orbit_id)?;
+    let root = engine.store.orbit_dir(orbit_id)?;
+    let workspace = engine.workspace(orbit_id)?;
     secure_directory(&workspace)?;
     // Workspace links are conveniences in account mode; a stale shortcut must
     // not prevent the user from opening their normal shell.
-    let mounts = engine.sync_workspace(sprite_id).unwrap_or_default();
+    let mounts = engine.sync_workspace(orbit_id).unwrap_or_default();
     let context = solar_tools::ToolContext {
         local_access: solar_tools::LocalAccess::UserAccount,
-        sprite_id: sprite_id.into(),
+        orbit_id: orbit_id.into(),
         data_directory: root.clone(),
         workspace: workspace.clone(),
         allowed_roots: vec![],
@@ -49,8 +49,8 @@ fn prepare(engine: &Engine, sprite_id: &str) -> Result<(OrbitCliSetup, PathBuf),
     ))
 }
 
-pub(crate) fn describe(engine: &Engine, sprite_id: &str) -> Result<OrbitCliSetup, String> {
-    prepare(engine, sprite_id).map(|(setup, _)| setup)
+pub(crate) fn describe(engine: &Engine, orbit_id: &str) -> Result<OrbitCliSetup, String> {
+    prepare(engine, orbit_id).map(|(setup, _)| setup)
 }
 
 fn write_launcher(path: &std::path::Path, command: &str) -> Result<(), String> {
@@ -75,8 +75,8 @@ fn write_launcher(path: &std::path::Path, command: &str) -> Result<(), String> {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) async fn open(engine: &Engine, sprite_id: &str) -> Result<(), String> {
-    let (setup, launcher) = prepare(engine, sprite_id)?;
+pub(crate) async fn open(engine: &Engine, orbit_id: &str) -> Result<(), String> {
+    let (setup, launcher) = prepare(engine, orbit_id)?;
     write_launcher(&launcher, &setup.command)?;
     #[cfg(target_os = "macos")]
     let mut command = {
@@ -144,7 +144,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setup_uses_account_home_and_the_sprites_working_folder() {
+    fn setup_uses_account_home_and_the_orbits_working_folder() {
         let directory = tempfile::tempdir().unwrap();
         let engine = Engine::open(directory.path().into()).unwrap();
         assert!(describe(&engine, "missing").is_err());

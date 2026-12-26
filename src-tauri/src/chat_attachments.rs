@@ -195,13 +195,13 @@ impl Engine {
             .store
             .get("conversations", conversation_id)?
             .ok_or("Conversation not found")?;
-        if conversation.sprite_ids.iter().any(|orbit| {
+        if conversation.orbit_ids.iter().any(|orbit| {
             self.resetting_orbits
                 .lock()
                 .map(|items| items.contains(orbit))
                 .unwrap_or(true)
         }) {
-            return Err("This Sprite is clearing its data. Try again in a moment.".into());
+            return Err("This Orbit is clearing its data. Try again in a moment.".into());
         }
         Ok(conversation)
     }
@@ -542,7 +542,7 @@ pub(crate) fn require_chat_window(
     let conversation = engine.attachment_conversation(conversation_id)?;
     if window.label() == "main"
         || conversation
-            .sprite_ids
+            .orbit_ids
             .iter()
             .any(|orbit| window.label() == format!("chat-{orbit}"))
     {
@@ -891,7 +891,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sprite_reset_removes_private_attachments_and_keeps_shared_files() {
+    async fn orbit_reset_removes_private_attachments_and_keeps_shared_files() {
         let (directory, engine, chat) = engine_chat();
         let mut other = engine.orbit("assistant").unwrap();
         other.id = "other".into();
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn older_text_messages_deserialize_without_attachments() {
         let message: Message = serde_json::from_value(serde_json::json!({
-            "id":"before", "conversationId":"chat", "spriteId":null,
+            "id":"before", "conversationId":"chat", "orbitId":null,
             "role":"user", "content":"An older message", "createdAt":"2026-11-30T00:00:00Z"
         }))
         .unwrap();

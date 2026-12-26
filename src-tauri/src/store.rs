@@ -79,7 +79,7 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
              AND (json_extract(data,'$.routineRun')=1 OR json_type(data,'$.routineId')='text');
          CREATE INDEX IF NOT EXISTS thread_children ON documents(json_extract(data,'$.parentConversationId'))
              WHERE kind='conversations';
-         CREATE INDEX IF NOT EXISTS conversations_by_lead ON documents(json_extract(data,'$.leadSpriteId')) WHERE kind='conversations';
+         CREATE INDEX IF NOT EXISTS conversations_by_lead ON documents(json_extract(data,'$.leadOrbitId')) WHERE kind='conversations';
          CREATE TABLE IF NOT EXISTS messages (
              id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, data TEXT NOT NULL,
              created_at TEXT NOT NULL);
@@ -87,17 +87,17 @@ fn open_connection(path: &Path, private: bool) -> Result<Connection, String> {
          CREATE INDEX IF NOT EXISTS assistant_activity ON messages(conversation_id,created_at DESC)
              WHERE json_valid(data) AND json_extract(data,'$.role')='assistant' AND length(trim(json_extract(data,'$.content')))>0;
          CREATE TABLE IF NOT EXISTS thread_checklists (
-             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, sprite_id TEXT NOT NULL,
+             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, orbit_id TEXT NOT NULL,
              title TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'normal',
              carryover INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_day TEXT NOT NULL,
-             completed_day TEXT, thread_id TEXT UNIQUE, assigned_sprite_id TEXT);
-         CREATE INDEX IF NOT EXISTS checklist_by_thread ON thread_checklists(conversation_id,sprite_id);
+             completed_day TEXT, thread_id TEXT UNIQUE, assigned_orbit_id TEXT);
+         CREATE INDEX IF NOT EXISTS checklist_by_thread ON thread_checklists(conversation_id,orbit_id);
          CREATE TABLE IF NOT EXISTS task_goals (
-             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, sprite_id TEXT NOT NULL,
+             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, orbit_id TEXT NOT NULL,
              title TEXT NOT NULL, objective TEXT NOT NULL, success_criteria TEXT NOT NULL,
              priority TEXT NOT NULL, summary TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
              created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS goals_by_thread ON task_goals(conversation_id,sprite_id);
+         CREATE INDEX IF NOT EXISTS goals_by_thread ON task_goals(conversation_id,orbit_id);
          CREATE TABLE IF NOT EXISTS task_goal_items (
              item_id TEXT PRIMARY KEY REFERENCES thread_checklists(id) ON DELETE CASCADE,
              goal_id TEXT NOT NULL REFERENCES task_goals(id) ON DELETE CASCADE);
@@ -201,7 +201,7 @@ fn private_connection<'a>(
     }
     databases
         .get_mut(owner)
-        .ok_or_else(|| "Sprite database is unavailable".into())
+        .ok_or_else(|| "Orbit database is unavailable".into())
 }
 
 impl StoreState {
@@ -212,11 +212,11 @@ impl StoreState {
         let profile = self
             .profile
             .as_ref()
-            .ok_or("Sprite storage requires a Solar profile")?;
+            .ok_or("Orbit storage requires a Solar profile")?;
         private_connection(profile, &mut self.orbit_dbs, owner)
     }
 
-    fn sprite_ids(&self) -> Vec<String> {
+    fn orbit_ids(&self) -> Vec<String> {
         self.profile
             .as_ref()
             .map(|p| p.locations().keys().cloned().collect())
@@ -229,13 +229,13 @@ impl StoreState {
         };
         let owner = match kind {
             "memories" => data
-                .get("spriteId")
+                .get("orbitId")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             "runs" => {
                 let task = query_document(&self.main, "tasks", id)?
                     .ok_or("Private run has no task owner")?;
-                serde_json::from_str::<Value>(&task.data).map_err(|e| e.to_string())?["spriteId"]
+                serde_json::from_str::<Value>(&task.data).map_err(|e| e.to_string())?["orbitId"]
                     .as_str()
                     .map(str::to_owned)
             }
@@ -243,29 +243,29 @@ impl StoreState {
                 let candidates: Vec<_> = profile
                     .locations()
                     .keys()
-                    .filter(|sprite_id| id.ends_with(&format!("_{sprite_id}")))
+                    .filter(|orbit_id| id.ends_with(&format!("_{orbit_id}")))
                     .cloned()
                     .collect();
                 if candidates.len() == 1 {
                     candidates.into_iter().next()
                 } else {
                     let mut matches = Vec::new();
-                    for sprite_id in candidates {
-                        let conversation_id = id.strip_suffix(&format!("_{sprite_id}")).unwrap();
+                    for orbit_id in candidates {
+                        let conversation_id = id.strip_suffix(&format!("_{orbit_id}")).unwrap();
                         if let Some(conversation) =
                             query_document(&self.main, "conversations", conversation_id)?
                         {
                             let value: Value = serde_json::from_str(&conversation.data)
                                 .map_err(|e| e.to_string())?;
-                            if value["spriteIds"].as_array().is_some_and(|ids| {
-                                ids.iter().any(|id| id.as_str() == Some(&sprite_id))
+                            if value["orbitIds"].as_array().is_some_and(|ids| {
+                                ids.iter().any(|id| id.as_str() == Some(&orbit_id))
                             }) {
-                                matches.push(sprite_id);
+                                matches.push(orbit_id);
                             }
                         }
                     }
                     if matches.len() > 1 {
-                        return Err("Ambiguous Sprite history key".into());
+                        return Err("Ambiguous Orbit history key".into());
                     }
                     matches.into_iter().next()
                 }
@@ -274,10 +274,10 @@ impl StoreState {
         };
         if let Some(owner) = &owner {
             if !profile.locations().contains_key(owner) {
-                return Err("Private record references an unknown Sprite".into());
+                return Err("Private record references an unknown Orbit".into());
             }
         } else if kind != "memories" {
-            return Err("Cannot determine the Sprite for this private record".into());
+            return Err("Cannot determine the Orbit for this private record".into());
         }
         Ok(owner)
     }
@@ -291,15 +291,15 @@ impl StoreState {
             return Ok(None);
         };
         let value: Value = serde_json::from_str(&conversation.data).map_err(|e| e.to_string())?;
-        let Some(orbits) = value["spriteIds"].as_array() else {
-            return Err("Conversation has invalid Sprite membership".into());
+        let Some(orbits) = value["orbitIds"].as_array() else {
+            return Err("Conversation has invalid Orbit membership".into());
         };
         if orbits.len() != 1 {
             return Ok(None);
         }
         let owner = orbits[0]
             .as_str()
-            .ok_or("Conversation has invalid Sprite membership")?;
+            .ok_or("Conversation has invalid Orbit membership")?;
         if !self
             .profile
             .as_ref()
@@ -307,7 +307,7 @@ impl StoreState {
             .locations()
             .contains_key(owner)
         {
-            return Err("Conversation references an unknown Sprite".into());
+            return Err("Conversation references an unknown Orbit".into());
         }
         Ok(Some(owner.into()))
     }
@@ -342,7 +342,7 @@ impl StoreState {
         for row in self.documents("memories")? {
             let mut memory: crate::model::Memory =
                 serde_json::from_str(&row.data).map_err(|e| e.to_string())?;
-            let mut orbits = memory.sprite_ids();
+            let mut orbits = memory.orbit_ids();
             let mut projects = memory.project_ids();
             let audience = if kind == "orbits" {
                 &mut orbits
@@ -356,14 +356,14 @@ impl StoreState {
             if orbits.is_empty() && projects.is_empty() {
                 // Losing the final attachment must never turn a private fact public.
                 remove_document(&mut self.main, "memories", &memory.id)?;
-                for owner in self.sprite_ids() {
+                for owner in self.orbit_ids() {
                     remove_document(self.connection(Some(&owner))?, "memories", &memory.id)?;
                 }
                 continue;
             }
-            memory.sprite_id = (orbits.len() == 1).then(|| orbits[0].clone());
+            memory.orbit_id = (orbits.len() == 1).then(|| orbits[0].clone());
             memory.project_id = (projects.len() == 1).then(|| projects[0].clone());
-            memory.sprite_ids = orbits;
+            memory.orbit_ids = orbits;
             memory.project_ids = projects;
             let data = serde_json::to_value(&memory).map_err(|e| e.to_string())?;
             let owner = self.owner("memories", &memory.id, &data)?;
@@ -375,7 +375,7 @@ impl StoreState {
             if owner.is_some() {
                 remove_document(&mut self.main, "memories", &memory.id)?;
             }
-            for old_owner in self.sprite_ids() {
+            for old_owner in self.orbit_ids() {
                 if owner.as_deref() != Some(&old_owner) {
                     remove_document(self.connection(Some(&old_owner))?, "memories", &memory.id)?;
                 }
@@ -387,7 +387,7 @@ impl StoreState {
     fn document(&mut self, kind: &str, id: &str) -> Result<Option<Document>, String> {
         let mut result = query_document(&self.main, kind, id)?;
         if private_kind(kind) {
-            for owner in self.sprite_ids() {
+            for owner in self.orbit_ids() {
                 if let Some(document) = query_document(self.connection(Some(&owner))?, kind, id)?
                     && result
                         .as_ref()
@@ -403,7 +403,7 @@ impl StoreState {
     fn documents(&mut self, kind: &str) -> Result<Vec<Document>, String> {
         let mut result = query_documents(&self.main, kind)?;
         if private_kind(kind) {
-            for owner in self.sprite_ids() {
+            for owner in self.orbit_ids() {
                 result.extend(query_documents(self.connection(Some(&owner))?, kind)?);
             }
         }
@@ -447,21 +447,21 @@ impl Store {
             .unwrap_or_default();
         state.profile = Some(ProfileConfig::open(root, locations)?);
         state.sync_configuration()?;
-        for owner in state.sprite_ids() {
+        for owner in state.orbit_ids() {
             context::retire_finished_journals(&mut state, &owner)?;
         }
         context::import_pending_inputs(&mut state)?;
         Ok(Self(Mutex::new(state)))
     }
 
-    pub fn orbit_dir(&self, sprite_id: &str) -> Result<PathBuf, String> {
+    pub fn orbit_dir(&self, orbit_id: &str) -> Result<PathBuf, String> {
         self.0
             .lock()
             .map_err(|_| "Database lock unavailable")?
             .profile
             .as_ref()
-            .ok_or("Sprite storage requires a Solar profile")?
-            .orbit_dir(sprite_id)
+            .ok_or("Orbit storage requires a Solar profile")?
+            .orbit_dir(orbit_id)
     }
 
     /// One approved home request becomes one configuration update, not a
@@ -524,7 +524,7 @@ impl Store {
         for (kind, id, data) in &documents {
             let owner = state.owner(kind, id, data)?;
             if target.as_ref().is_some_and(|previous| previous != &owner) {
-                return Err("A transaction cannot span multiple Sprite databases".into());
+                return Err("A transaction cannot span multiple Orbit databases".into());
             }
             target = Some(owner);
         }
@@ -554,7 +554,7 @@ impl Store {
             if owner.is_some() {
                 remove_document(&mut state.main, kind, id)?;
             }
-            for old_owner in state.sprite_ids() {
+            for old_owner in state.orbit_ids() {
                 if owner.as_deref() != Some(&old_owner) {
                     remove_document(state.connection(Some(&old_owner))?, kind, id)?;
                 }
@@ -616,9 +616,9 @@ impl Store {
 
     pub(crate) fn working_thread_ids(
         &self,
-        sprite_ids: &[String],
+        orbit_ids: &[String],
     ) -> Result<HashSet<String>, String> {
-        let sprite_ids = serde_json::to_string(sprite_ids).map_err(|error| error.to_string())?;
+        let orbit_ids = serde_json::to_string(orbit_ids).map_err(|error| error.to_string())?;
         let state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let mut statement = state
             .main
@@ -626,19 +626,19 @@ impl Store {
                 "SELECT DISTINCT json_extract(data,'$.conversationId') FROM documents
              WHERE kind='tasks' AND json_extract(data,'$.status') IN ('running','waiting')
              AND json_type(data,'$.conversationId')='text'
-             AND json_extract(data,'$.spriteId') IN (SELECT value FROM json_each(?1))",
+             AND json_extract(data,'$.orbitId') IN (SELECT value FROM json_each(?1))",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map([sprite_ids], |row| row.get::<_, String>(0))
+            .query_map([orbit_ids], |row| row.get::<_, String>(0))
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<_, _>>()
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn recent_sprite_thread_tasks(
+    pub(crate) fn recent_orbit_thread_tasks(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         conversation_id: &str,
         limit: usize,
     ) -> Result<Vec<Task>, String> {
@@ -647,15 +647,14 @@ impl Store {
             .main
             .prepare(
                 "SELECT data FROM documents WHERE kind='tasks'
-             AND json_extract(data,'$.spriteId')=?1 AND json_extract(data,'$.conversationId')=?2
+             AND json_extract(data,'$.orbitId')=?1 AND json_extract(data,'$.conversationId')=?2
              ORDER BY updated_at DESC,id LIMIT ?3",
             )
             .map_err(|e| e.to_string())?;
         let rows = statement
-            .query_map(
-                rusqlite::params![sprite_id, conversation_id, limit],
-                |row| row.get::<_, String>(0),
-            )
+            .query_map(rusqlite::params![orbit_id, conversation_id, limit], |row| {
+                row.get::<_, String>(0)
+            })
             .map_err(|e| e.to_string())?;
         rows.map(|row| {
             serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
@@ -670,13 +669,13 @@ impl Store {
             state.profile.as_mut().unwrap().remove(kind, id)?;
             state.sync_configuration()?;
             if kind == "orbits" {
-                context::clear_sprite(&mut state, id)?;
+                context::clear_orbit(&mut state, id)?;
             }
             return Ok(());
         }
         remove_document(&mut state.main, kind, id)?;
         if private_kind(kind) {
-            for owner in state.sprite_ids() {
+            for owner in state.orbit_ids() {
                 remove_document(state.connection(Some(&owner))?, kind, id)?;
             }
         }
@@ -847,24 +846,24 @@ impl Store {
 
     pub(crate) fn visit_routine_receipts(
         &self,
-        sprite_ids: &HashSet<&str>,
+        orbit_ids: &HashSet<&str>,
         mut visit: impl FnMut(String, String, Value),
     ) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let owners = state.sprite_ids();
+        let owners = state.orbit_ids();
         for owner in std::iter::once(None).chain(
             owners
                 .iter()
-                .filter(|id| sprite_ids.contains(id.as_str()))
+                .filter(|id| orbit_ids.contains(id.as_str()))
                 .map(|id| Some(id.as_str())),
         ) {
             let mut statement = state.connection(owner)?.prepare(
-                "SELECT json_extract(data,'$.spriteId'), json_extract(data,'$.toolActivity.name'),
+                "SELECT json_extract(data,'$.orbitId'), json_extract(data,'$.toolActivity.name'),
                         json_extract(data,'$.toolActivity.output') FROM messages
                  WHERE json_extract(data,'$.role')='tool'
                    AND json_extract(data,'$.toolActivity.name') IN ('routine_run','routine_create','routine_update')
                    AND json_extract(data,'$.toolActivity.status')='completed'
-                   AND json_type(data,'$.spriteId')='text'
+                   AND json_type(data,'$.orbitId')='text'
                    AND json_type(data,'$.toolActivity.output')='text'
                    AND length(json_extract(data,'$.toolActivity.output'))<=65536"
             ).map_err(|e| e.to_string())?;
@@ -878,11 +877,11 @@ impl Store {
                 })
                 .map_err(|e| e.to_string())?;
             for row in rows {
-                let (sprite_id, tool, output) = row.map_err(|e| e.to_string())?;
-                if sprite_ids.contains(sprite_id.as_str())
+                let (orbit_id, tool, output) = row.map_err(|e| e.to_string())?;
+                if orbit_ids.contains(orbit_id.as_str())
                     && let Ok(value) = serde_json::from_str(&output)
                 {
-                    visit(sprite_id, tool, value);
+                    visit(orbit_id, tool, value);
                 }
             }
         }
@@ -906,7 +905,7 @@ impl Store {
     pub fn matching_memories(
         &self,
         query: &str,
-        sprite_id: Option<&str>,
+        orbit_id: Option<&str>,
         project_id: Option<&str>,
     ) -> Result<Vec<String>, String> {
         let query = memory_vectors::keyword_query(query);
@@ -923,7 +922,7 @@ impl Store {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let mut ids = search(&state.main, &query)?;
         if state.profile.is_some()
-            && let Some(owner) = sprite_id
+            && let Some(owner) = orbit_id
         {
             ids.extend(search(state.connection(Some(owner))?, &query)?);
         }
@@ -934,7 +933,7 @@ impl Store {
                 .ok()
                 .flatten()
                 .and_then(|row| serde_json::from_str::<crate::model::Memory>(&row.data).ok())
-                .is_some_and(|memory| memory.visible_to(sprite_id.unwrap_or(""), &projects))
+                .is_some_and(|memory| memory.visible_to(orbit_id.unwrap_or(""), &projects))
         });
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
@@ -944,25 +943,25 @@ impl Store {
 
     /// Clear one Orbit's learned/chat data without changing its profile or files.
     /// The caller must stop its active work and hold its execution lock first.
-    pub(crate) fn reset_orbit_data(&self, sprite_id: &str) -> Result<(), String> {
+    pub(crate) fn reset_orbit_data(&self, orbit_id: &str) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let profile = state
             .profile
             .as_ref()
-            .ok_or("Sprite reset requires a Solar profile")?;
-        if !profile.locations().contains_key(sprite_id) {
-            return Err("Sprite not found".into());
+            .ok_or("Orbit reset requires a Solar profile")?;
+        if !profile.locations().contains_key(orbit_id) {
+            return Err("Orbit not found".into());
         }
         let private_chats: Vec<String> = query_documents(&state.main, "conversations")?
             .into_iter()
             .filter_map(|row| {
                 let value: Value = serde_json::from_str(&row.data).ok()?;
-                let members = value["spriteIds"].as_array()?;
-                (members.len() == 1 && members[0].as_str() == Some(sprite_id)).then_some(row.id)
+                let members = value["orbitIds"].as_array()?;
+                (members.len() == 1 && members[0].as_str() == Some(orbit_id)).then_some(row.id)
             })
             .collect();
         // Orbit-private tables contain no other Orbit's or shared project data.
-        let private = state.connection(Some(sprite_id))?;
+        let private = state.connection(Some(orbit_id))?;
         let tx = private.transaction().map_err(|error| error.to_string())?;
         context::clear_private(&tx)?;
         tx.execute("DELETE FROM documents WHERE kind='memories'", [])
@@ -978,7 +977,7 @@ impl Store {
             .main
             .transaction()
             .map_err(|error| error.to_string())?;
-        context::clear_group_inputs(&tx, sprite_id)?;
+        context::clear_group_inputs(&tx, orbit_id)?;
         for conversation_id in private_chats {
             tx.execute(
                 "DELETE FROM documents WHERE kind IN ('conversations','task_goal_focus') AND id=?1",
@@ -992,8 +991,8 @@ impl Store {
             .map_err(|error| error.to_string())?;
         }
         tx.execute(
-            "DELETE FROM documents WHERE kind='tasks' AND json_extract(data,'$.spriteId')=?1",
-            [sprite_id],
+            "DELETE FROM documents WHERE kind='tasks' AND json_extract(data,'$.orbitId')=?1",
+            [orbit_id],
         )
         .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())
@@ -1016,8 +1015,8 @@ mod tests {
             name: "Shared".into(),
             directory: root.path().to_string_lossy().into_owned(),
             mount_path: "shared/test".into(),
-            all_sprites: true,
-            sprite_ids: vec![],
+            all_orbits: true,
+            orbit_ids: vec![],
             writable: false,
         };
         assert!(store.replace_shared_folders(vec![folder]).is_err());
@@ -1065,10 +1064,10 @@ mod tests {
         let path = dir.path().join("solar.sqlite");
         let store = Store::open(&path).unwrap();
         let mut memory = Memory {
-            sprite_ids: Vec::new(),
+            orbit_ids: Vec::new(),
             project_ids: Vec::new(),
             id: "one".into(),
-            sprite_id: Some("a".into()),
+            orbit_id: Some("a".into()),
             project_id: None,
             content: "solar energy".into(),
             created_at: now(),
@@ -1134,17 +1133,17 @@ mod tests {
         store.put("orbits", "a", &orbit("a", "Nova")).unwrap();
         store.put("orbits", "b", &orbit("b", "Lyra")).unwrap();
         let memory = Memory {
-            sprite_ids: Vec::new(),
+            orbit_ids: Vec::new(),
             project_ids: Vec::new(),
             id: "one".into(),
-            sprite_id: Some("a".into()),
+            orbit_id: Some("a".into()),
             project_id: None,
             content: "private lunar geology".into(),
             created_at: now(),
         };
         store.put("memories", "one", &memory).unwrap();
         store
-            .put("tasks", "run-a", &serde_json::json!({"spriteId":"a"}))
+            .put("tasks", "run-a", &serde_json::json!({"orbitId":"a"}))
             .unwrap();
         store
             .put_batch(vec![
@@ -1217,14 +1216,14 @@ mod tests {
             .put(
                 "conversations",
                 "private",
-                &serde_json::json!({"spriteIds":["a"]}),
+                &serde_json::json!({"orbitIds":["a"]}),
             )
             .unwrap();
         store
             .put(
                 "conversations",
                 "shared",
-                &serde_json::json!({"spriteIds":["a","b"]}),
+                &serde_json::json!({"orbitIds":["a","b"]}),
             )
             .unwrap();
         for conversation_id in ["private", "shared"] {
@@ -1232,7 +1231,7 @@ mod tests {
                 .save_message(&Message {
                     id: conversation_id.into(),
                     conversation_id: conversation_id.into(),
-                    sprite_id: None,
+                    orbit_id: None,
                     role: "user".into(),
                     content: "hello".into(),
                     created_at: now(),
@@ -1295,7 +1294,7 @@ mod tests {
             .put(
                 "conversations",
                 "chat",
-                &serde_json::json!({"spriteIds":["a_qa"]}),
+                &serde_json::json!({"orbitIds":["a_qa"]}),
             )
             .unwrap();
         store
@@ -1346,9 +1345,9 @@ mod tests {
         }
         let memory = |id: &str, orbits: Vec<String>, projects: Vec<String>| Memory {
             id: id.into(),
-            sprite_id: (orbits.len() == 1).then(|| orbits[0].clone()),
+            orbit_id: (orbits.len() == 1).then(|| orbits[0].clone()),
             project_id: (projects.len() == 1).then(|| projects[0].clone()),
-            sprite_ids: orbits,
+            orbit_ids: orbits,
             project_ids: projects,
             content: "Kept private".into(),
             created_at: now(),
@@ -1369,7 +1368,7 @@ mod tests {
                 .is_none()
         );
         let shared = store.get::<Memory>("memories", "shared").unwrap().unwrap();
-        assert_eq!(shared.sprite_ids(), vec!["b"]);
+        assert_eq!(shared.orbit_ids(), vec!["b"]);
         assert!(!shared.is_system());
         let main = Store::open(&root.path().join("solar.sqlite")).unwrap();
         assert!(main.get::<Memory>("memories", "shared").unwrap().is_none());

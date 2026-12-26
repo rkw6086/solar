@@ -1,4 +1,4 @@
-use super::{RemoteSprite, companion::LocalHost};
+use super::{RemoteOrbit, companion::LocalHost};
 use crate::{model::AttentionItem, relay_connections::ConnectedRelay, validation::validate_id};
 use futures::{StreamExt, stream};
 use serde::Serialize;
@@ -8,7 +8,7 @@ use solar_relay_client::{
     journal::{Journal, Receipt},
 };
 use solar_relay_protocol::{
-    DISCOVERY_TTL_SECS, Envelope, HostedSprite, Payload, PublicDevice, RelayAttention, Role, Roster,
+    DISCOVERY_TTL_SECS, Envelope, HostedOrbit, Payload, PublicDevice, RelayAttention, Role, Roster,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -29,7 +29,7 @@ const PROBE_INTERVAL: Duration = Duration::from_secs(20);
 const OFFLINE_PROBE_INTERVAL: Duration = Duration::from_secs(120);
 const ACTIVE_FOR: Duration = Duration::from_secs(50);
 const MAX_PENDING: usize = 128;
-const MAX_SPRITES_PER_HOST: usize = 128;
+const MAX_ORBITS_PER_HOST: usize = 128;
 const ROSTER_INTERVAL: Duration = Duration::from_secs(8);
 const ACTIVE_POLL: Duration = Duration::from_millis(300);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -83,8 +83,8 @@ impl Drop for PendingRequest<'_> {
 }
 
 struct Inventory {
-    sprites: Vec<RemoteSprite>,
-    teams: Vec<RemoteSprite>,
+    orbits: Vec<RemoteOrbit>,
+    teams: Vec<RemoteOrbit>,
     teams_checked_at: Option<Instant>,
     checked_at: Instant,
     sampled_at: i64,
@@ -174,7 +174,7 @@ impl Session {
         )
     }
 
-    pub(super) fn sprites(&self) -> Vec<RemoteSprite> {
+    pub(super) fn orbits(&self) -> Vec<RemoteOrbit> {
         if !self.connection.is_current() {
             return Vec::new();
         }
@@ -185,9 +185,9 @@ impl Session {
         let mut result = Vec::new();
         for host in inventory.values() {
             let online = reachable && host.checked_at.elapsed() < ACTIVE_FOR;
-            result.extend(host.sprites.iter().cloned().map(|mut sprite| {
-                sprite.online = online;
-                sprite
+            result.extend(host.orbits.iter().cloned().map(|mut orbit| {
+                orbit.online = online;
+                orbit
             }));
             if host
                 .teams_checked_at
@@ -203,12 +203,12 @@ impl Session {
             left.name
                 .cmp(&right.name)
                 .then_with(|| left.host_id.cmp(&right.host_id))
-                .then_with(|| left.sprite_id.cmp(&right.sprite_id))
+                .then_with(|| left.orbit_id.cmp(&right.orbit_id))
         });
         result
     }
 
-    /// A host that replied with no Sprites must drop its cached widgets. A
+    /// A host that replied with no Orbits must drop its cached widgets. A
     /// paired host we haven't heard from yet can still show an offline face.
     #[cfg(target_os = "android")]
     pub(super) fn widget_availability(&self) -> (Vec<String>, Option<Instant>) {
@@ -225,7 +225,7 @@ impl Session {
             .collect();
         let expiry = inventory
             .values()
-            .filter(|entry| !entry.sprites.is_empty() && entry.checked_at.elapsed() < ACTIVE_FOR)
+            .filter(|entry| !entry.orbits.is_empty() && entry.checked_at.elapsed() < ACTIVE_FOR)
             .map(|entry| entry.checked_at + ACTIVE_FOR)
             .min();
         (pending, expiry)
@@ -243,7 +243,7 @@ impl Session {
         self.inventory.lock().is_ok_and(|inventory| {
             inventory
                 .get(host_id)
-                .is_some_and(|host| host.teams.iter().any(|team| team.sprite_id == id))
+                .is_some_and(|host| host.teams.iter().any(|team| team.orbit_id == id))
         })
     }
 
@@ -314,7 +314,7 @@ impl Session {
     pub(super) async fn target(
         &self,
         host_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<PublicDevice, String> {
         self.require_current()?;
         if !self.reachable.load(Ordering::Acquire) {
@@ -328,21 +328,19 @@ impl Session {
         let inventory = self
             .inventory
             .lock()
-            .map_err(|_| "The remote Sprite list is unavailable.")?;
+            .map_err(|_| "The remote Orbit list is unavailable.")?;
         let shared = inventory.get(host_id).filter(|host| {
-            host.sprites
-                .iter()
-                .any(|sprite| sprite.sprite_id == sprite_id)
+            host.orbits.iter().any(|orbit| orbit.orbit_id == orbit_id)
                 || (host
                     .teams_checked_at
                     .is_some_and(|time| time.elapsed() < ACTIVE_FOR)
-                    && host.teams.iter().any(|team| team.sprite_id == sprite_id))
+                    && host.teams.iter().any(|team| team.orbit_id == orbit_id))
         });
         let Some(shared) = shared else {
-            return Err("This Sprite is unavailable or is no longer shared by its host.".into());
+            return Err("This Orbit is unavailable or is no longer shared by its host.".into());
         };
         if shared.checked_at.elapsed() >= ACTIVE_FOR {
-            return Err("The Sprite’s host is offline.".into());
+            return Err("The Orbit’s host is offline.".into());
         }
         Ok(peer.clone())
     }
@@ -386,7 +384,7 @@ impl Session {
 
     fn require_current(&self) -> Result<(), String> {
         if !self.connection.is_current() {
-            return Err("The Solar Relay connection changed. Reopen the remote Sprite.".into());
+            return Err("The Solar Relay connection changed. Reopen the remote Orbit.".into());
         }
         Ok(())
     }
@@ -438,8 +436,8 @@ impl Session {
             if !self.supports_wait.load(Ordering::Acquire) {
                 self.wake.notify_one();
             }
-            receiver.await.map_err(|_| "The Relay request ended before the Sprite replied.".to_owned())
-        }).await.map_err(|_| "The remote Sprite did not respond. Refresh its history before retrying a message or action.")??;
+            receiver.await.map_err(|_| "The Relay request ended before the Orbit replied.".to_owned())
+        }).await.map_err(|_| "The remote Orbit did not respond. Refresh its history before retrying a message or action.")??;
         self.require_current()?;
         Ok(reply)
     }
@@ -702,21 +700,21 @@ impl Session {
         match payload {
             Payload::Discover { .. }
             | Payload::DiscoverTeams { .. }
-            | Payload::ForSprite { .. }
+            | Payload::ForOrbit { .. }
             | Payload::ForTeam { .. }
-                if sender.role != Role::Sprite =>
+                if sender.role != Role::Orbit =>
             {
                 let relay = &self.connection.relay;
                 let durable = match &payload {
                     Payload::Discover { .. } | Payload::DiscoverTeams { .. } => false,
-                    Payload::ForSprite { payload, .. } | Payload::ForTeam { payload, .. } => {
+                    Payload::ForOrbit { payload, .. } | Payload::ForTeam { payload, .. } => {
                         !matches!(
                             payload.as_ref(),
                             Payload::Ping
                                 | Payload::Status { .. }
                                 | Payload::Threads { .. }
                                 | Payload::RoutineThreads { .. }
-                                | Payload::SpriteResources { .. }
+                                | Payload::OrbitResources { .. }
                                 | Payload::Secret { action: solar_relay_protocol::SecretAction::Code { .. } | solar_relay_protocol::SecretAction::Reveal { .. }, .. }
                                 | Payload::ProjectDiff { .. }
                                 | Payload::OpenTunnel { .. }
@@ -733,7 +731,7 @@ impl Session {
                     Some(Receipt::Complete) => return Ok(None),
                     Some(Receipt::Uncertain) => Some(request_error(
                         &envelope.id,
-                        "The host could not confirm the previous request. Refresh the Sprite before retrying.",
+                        "The host could not confirm the previous request. Refresh the Orbit before retrying.",
                     )),
                     None | Some(Receipt::New) => match host
                         .handle(relay, sender, &envelope.id, payload, journal)
@@ -768,7 +766,7 @@ impl Session {
                     return Ok(reply);
                 }
             }
-            snapshot @ Payload::HostSnapshot { expires_at, .. } if sender.role != Role::Sprite => {
+            snapshot @ Payload::HostSnapshot { expires_at, .. } if sender.role != Role::Orbit => {
                 let now = chrono::Utc::now().timestamp();
                 if expires_at > now
                     && expires_at <= now + DISCOVERY_TTL_SECS + 10
@@ -785,8 +783,8 @@ impl Session {
                     self.settle_initial_peer(notify, &sender.id);
                 }
             }
-            Payload::HostActivity { sprite_ids } if sender.role != Role::Sprite => {
-                if sprite_ids.is_empty() {
+            Payload::HostActivity { orbit_ids } if sender.role != Role::Orbit => {
+                if orbit_ids.is_empty() {
                     if let Ok(mut probes) = self.probes.lock() {
                         probes.remove(&sender.id);
                     }
@@ -796,13 +794,13 @@ impl Session {
                 if let Ok(inventory) = self.inventory.lock()
                     && let Some(host) = inventory.get(&sender.id)
                 {
-                    for sprite in host.sprites.iter().chain(&host.teams).filter(|sprite| {
-                        sprite_ids
+                    for orbit in host.orbits.iter().chain(&host.teams).filter(|orbit| {
+                        orbit_ids
                             .iter()
-                            .take(MAX_SPRITES_PER_HOST)
-                            .any(|id| id == &sprite.sprite_id)
+                            .take(MAX_ORBITS_PER_HOST)
+                            .any(|id| id == &orbit.orbit_id)
                     }) {
-                        notify(&sender.id, Some(&sprite.sprite_id));
+                        notify(&sender.id, Some(&orbit.orbit_id));
                     }
                 }
             }
@@ -818,7 +816,7 @@ impl Session {
                 version,
                 details,
                 ..
-            } if sender.role == Role::Sprite && details["kind"] == "activity" => {
+            } if sender.role == Role::Orbit && details["kind"] == "activity" => {
                 self.notify_worker_attention(sender, name.clone(), &details);
                 // Current workers include a public profile in each encrypted
                 // activity event. Refresh paired clients immediately after edits.
@@ -826,7 +824,7 @@ impl Session {
                 let sampled = details["sampledAt"].as_i64().unwrap_or_default() / 1000;
                 if sampled > now - DISCOVERY_TTL_SECS
                     && sampled <= now + 10
-                    && details["spriteId"] == sender.id
+                    && details["orbitId"] == sender.id
                     && self
                         .record_inventory(
                             notify,
@@ -860,7 +858,7 @@ impl Session {
     ) -> anyhow::Result<()> {
         self.require_current().map_err(anyhow::Error::msg)?;
         let recipients = peers(roster, &self.connection.relay.identity.public().id)
-            .filter(|peer| peer.role != Role::Sprite)
+            .filter(|peer| peer.role != Role::Orbit)
             .collect::<Vec<_>>();
         if recipients.is_empty() {
             return Ok(());
@@ -936,9 +934,9 @@ impl Session {
                     (prefix, item.kind.as_str()),
                     ("task", "failed" | "message") | ("approval", "approval")
                 ) || validate_id(id).is_err()
-                    || validate_id(&item.sprite.id).is_err()
+                    || validate_id(&item.orbit.id).is_err()
                     || validate_id(&item.conversation_id).is_err()
-                    || (sender.role == Role::Sprite && sender.id != item.sprite.id)
+                    || (sender.role == Role::Orbit && sender.id != item.orbit.id)
                     || (item.kind == "approval"
                         && active.as_ref().is_some_and(|ids| {
                             ids.binary_search_by(|known| known.as_str().cmp(id))
@@ -953,7 +951,7 @@ impl Session {
                 if created < now - ATTENTION_TTL_MS || created > now + ATTENTION_CLOCK_SKEW_MS {
                     return None;
                 }
-                item.title = display_text(&item.title, 160, "Your Sprite needs attention");
+                item.title = display_text(&item.title, 160, "Your Orbit needs attention");
                 Some(item)
             })
             .collect::<Vec<_>>();
@@ -966,7 +964,7 @@ impl Session {
         if self.attention_notify.get().is_none() {
             return;
         }
-        let sprite = HostedSprite {
+        let orbit = HostedOrbit {
             id: sender.id.clone(),
             name,
             role: member_string(details, "role")
@@ -985,10 +983,10 @@ impl Session {
             .flatten()
             .take(64)
             .filter_map(|item| serde_json::from_value::<AttentionItem>(item.clone()).ok())
-            .filter(|item| item.sprite_id == sender.id)
+            .filter(|item| item.orbit_id == sender.id)
             .map(|item| RelayAttention {
                 id: item.id,
-                sprite: sprite.clone(),
+                orbit: orbit.clone(),
                 conversation_id: item.conversation_id,
                 kind: item.kind,
                 title: item.title,
@@ -1070,7 +1068,7 @@ impl Session {
         }
         let update = host.updates().ok().flatten().or_else(|| {
             reconnected.then(|| Payload::HostActivity {
-                sprite_ids: Vec::new(),
+                orbit_ids: Vec::new(),
             })
         });
         let Some(update) = update else {
@@ -1078,7 +1076,7 @@ impl Session {
             return;
         };
         let recipients = peers(roster, &self.connection.relay.identity.public().id)
-            .filter(|peer| peer.role != Role::Sprite)
+            .filter(|peer| peer.role != Role::Orbit)
             .cloned()
             .collect::<Vec<_>>();
         let session = self.clone();
@@ -1129,7 +1127,7 @@ impl Session {
             let snapshot = Arc::new(snapshot.clone());
             let desktops = peers
                 .iter()
-                .filter(|peer| peer.role != Role::Sprite)
+                .filter(|peer| peer.role != Role::Orbit)
                 .cloned()
                 .collect::<Vec<_>>();
             let total = desktops.len();
@@ -1178,7 +1176,7 @@ impl Session {
                             Err(_) => false,
                         };
                         session.settle_initial_peer(&notify, &peer.id);
-                        if responded && peer.role != Role::Sprite {
+                        if responded && peer.role != Role::Orbit {
                             session.read_teams(&notify, &peer).await;
                         }
                         responded
@@ -1228,7 +1226,7 @@ impl Session {
                     if session
                         .record_inventory(&notify, &peer, reply, now, false)
                         .await
-                        && peer.role != Role::Sprite
+                        && peer.role != Role::Orbit
                     {
                         session.read_teams(&notify, &peer).await;
                     }
@@ -1248,7 +1246,7 @@ impl Session {
         if !self.inventory.lock().is_ok_and(|inventory| {
             inventory
                 .get(&peer.id)
-                .is_some_and(|host| host.sprites.len() >= 2)
+                .is_some_and(|host| host.orbits.len() >= 2)
         }) {
             return;
         }
@@ -1281,30 +1279,27 @@ impl Session {
         let mut seen = HashSet::new();
         let teams: Vec<_> = teams
             .into_iter()
-            .take(MAX_SPRITES_PER_HOST)
+            .take(MAX_ORBITS_PER_HOST)
             .filter(|team| {
-                team.sprite_ids.len() >= 2
-                    && team.sprite_ids.len() <= MAX_SPRITES_PER_HOST
+                team.orbit_ids.len() >= 2
+                    && team.orbit_ids.len() <= MAX_ORBITS_PER_HOST
                     && seen.insert(team.id.clone())
-                    && team.sprite_ids.contains(&team.lead_sprite_id)
-                    && !host
-                        .sprites
-                        .iter()
-                        .any(|sprite| sprite.sprite_id == team.id)
+                    && team.orbit_ids.contains(&team.lead_orbit_id)
+                    && !host.orbits.iter().any(|orbit| orbit.orbit_id == team.id)
                     && team
-                        .sprite_ids
+                        .orbit_ids
                         .iter()
-                        .all(|id| host.sprites.iter().any(|sprite| &sprite.sprite_id == id))
+                        .all(|id| host.orbits.iter().any(|orbit| &orbit.orbit_id == id))
             })
             .filter_map(|team| {
                 let lead = host
-                    .sprites
+                    .orbits
                     .iter()
-                    .find(|sprite| sprite.sprite_id == team.lead_sprite_id)?;
-                let mut entry = display_sprite(
+                    .find(|orbit| orbit.orbit_id == team.lead_orbit_id)?;
+                let mut entry = display_orbit(
                     &peer.id,
                     Some(&host_name),
-                    HostedSprite {
+                    HostedOrbit {
                         id: team.id.clone(),
                         name: team.name,
                         role: "Team".into(),
@@ -1320,7 +1315,7 @@ impl Session {
                         .take(6000)
                         .collect(),
                 );
-                entry.sprite_ids = team.sprite_ids;
+                entry.orbit_ids = team.orbit_ids;
                 Some(entry)
             })
             .collect();
@@ -1341,18 +1336,18 @@ impl Session {
         force_notify: bool,
     ) -> bool {
         let snapshot = matches!(&reply, Payload::HostSnapshot { .. });
-        let sprites: Vec<RemoteSprite> = match reply {
+        let orbits: Vec<RemoteOrbit> = match reply {
             Payload::HostInventory {
-                host_name, sprites, ..
+                host_name, orbits, ..
             }
             | Payload::HostSnapshot {
-                host_name, sprites, ..
-            } if peer.role != Role::Sprite => {
+                host_name, orbits, ..
+            } if peer.role != Role::Orbit => {
                 let host_name = display_text(&host_name, 80, "Solar desktop");
-                sprites
+                orbits
                     .into_iter()
-                    .take(MAX_SPRITES_PER_HOST)
-                    .filter_map(|sprite| display_sprite(&peer.id, Some(&host_name), sprite))
+                    .take(MAX_ORBITS_PER_HOST)
+                    .filter_map(|orbit| display_orbit(&peer.id, Some(&host_name), orbit))
                     .collect()
             }
             Payload::State {
@@ -1361,10 +1356,10 @@ impl Session {
                 details,
                 ..
             } => {
-                let Some(sprite) = display_worker(peer, name, version, &details) else {
+                let Some(orbit) = display_worker(peer, name, version, &details) else {
                     return false;
                 };
-                vec![sprite]
+                vec![orbit]
             }
             _ => return false,
         };
@@ -1391,7 +1386,7 @@ impl Session {
             return !snapshot;
         }
         let changed = inventory.get(&peer.id).is_none_or(|previous| {
-            previous.sprites != sprites || previous.checked_at.elapsed() >= ACTIVE_FOR
+            previous.orbits != orbits || previous.checked_at.elapsed() >= ACTIVE_FOR
         });
         let (mut teams, teams_checked_at) = inventory.remove(&peer.id).map_or_else(
             || (Vec::new(), None),
@@ -1399,15 +1394,15 @@ impl Session {
         );
         let previous_team_count = teams.len();
         teams.retain(|team| {
-            team.sprite_ids
+            team.orbit_ids
                 .iter()
-                .all(|id| sprites.iter().any(|sprite| &sprite.sprite_id == id))
+                .all(|id| orbits.iter().any(|orbit| &orbit.orbit_id == id))
         });
         let changed = changed || teams.len() != previous_team_count;
         inventory.insert(
             peer.id.clone(),
             Inventory {
-                sprites,
+                orbits,
                 teams,
                 teams_checked_at,
                 checked_at: Instant::now(),
@@ -1422,7 +1417,7 @@ impl Session {
 }
 
 fn discovery_request(peer: &PublicDevice, now: i64) -> Payload {
-    if peer.role == Role::Sprite {
+    if peer.role == Role::Orbit {
         Payload::Status {
             conversation_id: None,
             before: None,
@@ -1472,17 +1467,17 @@ fn display_worker(
     name: String,
     version: String,
     details: &Value,
-) -> Option<RemoteSprite> {
-    if peer.role != Role::Sprite
+) -> Option<RemoteOrbit> {
+    if peer.role != Role::Orbit
         || !matches!(member_string(details, "kind"), Some("status" | "activity"))
     {
         return None;
     }
-    let id = member_string(details, "spriteId")?;
-    let mut sprite = display_sprite(
+    let id = member_string(details, "orbitId")?;
+    let mut orbit = display_orbit(
         &peer.id,
         None,
-        HostedSprite {
+        HostedOrbit {
             id: id.to_owned(),
             name,
             role: member_string(details, "role")
@@ -1496,39 +1491,39 @@ fn display_worker(
                 .to_owned(),
         },
     )?;
-    sprite.container = true;
-    sprite.configurable = peer.id == id && details["configurable"] == true;
-    sprite.version = Some(display_text(&version, 80, "unknown"));
-    Some(sprite)
+    orbit.container = true;
+    orbit.configurable = peer.id == id && details["configurable"] == true;
+    orbit.version = Some(display_text(&version, 80, "unknown"));
+    Some(orbit)
 }
 
-pub(super) fn display_sprite(
+pub(super) fn display_orbit(
     host_id: &str,
     host_name: Option<&str>,
-    sprite: HostedSprite,
-) -> Option<RemoteSprite> {
-    crate::validation::validate_id(&sprite.id).ok()?;
-    let color = if sprite.color.len() == 7
-        && sprite.color.starts_with('#')
-        && sprite.color.as_bytes()[1..]
+    orbit: HostedOrbit,
+) -> Option<RemoteOrbit> {
+    crate::validation::validate_id(&orbit.id).ok()?;
+    let color = if orbit.color.len() == 7
+        && orbit.color.starts_with('#')
+        && orbit.color.as_bytes()[1..]
             .iter()
             .all(u8::is_ascii_hexdigit)
     {
-        sprite.color
+        orbit.color
     } else {
         "#86a5d7".to_owned()
     };
-    Some(RemoteSprite {
+    Some(RemoteOrbit {
         host_id: host_id.to_owned(),
-        sprite_id: sprite.id.clone(),
-        name: display_text(&sprite.name, 80, "Remote Sprite"),
+        orbit_id: orbit.id.clone(),
+        name: display_text(&orbit.name, 80, "Remote Orbit"),
         relay_id: String::new(),
         relay_name: String::new(),
         kind: None,
         objective: None,
-        sprite_ids: Vec::new(),
-        role: display_text(&sprite.role, 80, "Assistant"),
-        avatar_seed: Some(display_text(&sprite.avatar_seed, 120, &sprite.id)),
+        orbit_ids: Vec::new(),
+        role: display_text(&orbit.role, 80, "Assistant"),
+        avatar_seed: Some(display_text(&orbit.avatar_seed, 120, &orbit.id)),
         color,
         host_name: host_name.map(str::to_owned),
         container: false,
@@ -1545,9 +1540,9 @@ mod worker_tests {
 
     #[test]
     fn container_controls_require_worker_identity_and_a_matching_capability() {
-        let worker = Identity::generate(Role::Sprite);
+        let worker = Identity::generate(Role::Orbit);
         let client = Identity::generate(Role::Client);
-        let mut state = serde_json::json!({"spriteId":worker.public().id,"kind":"status"});
+        let mut state = serde_json::json!({"orbitId":worker.public().id,"kind":"status"});
         let metadata = |peer: &PublicDevice, details: &Value| {
             display_worker(peer, "Nova".into(), "1.0.9".into(), details)
         };
@@ -1560,7 +1555,7 @@ mod worker_tests {
         let after_save = metadata(worker.public(), &state).unwrap();
         assert!(after_save.container && after_save.configurable);
         assert_eq!(after_save.version.as_deref(), Some("1.0.9"));
-        state["spriteId"] = "different".into();
+        state["orbitId"] = "different".into();
         assert!(!metadata(worker.public(), &state).unwrap().configurable);
     }
 }

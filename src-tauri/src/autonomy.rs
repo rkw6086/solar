@@ -1,4 +1,4 @@
-//! An execution request can own steps in several of one Sprite's goals. Only the host
+//! An execution request can own steps in several of one Orbit's goals. Only the host
 //! chooses the next item. A historical plan is never itself permission to act.
 use super::RunContext;
 use crate::{
@@ -15,13 +15,13 @@ use std::collections::BTreeMap;
 const JOBS: &str = "task_jobs";
 
 // Keyed by run ID. A resume moves the job to the new run but keeps the same
-// scope ID on the per-Sprite checklist. No prompt text goes into the global DB.
+// scope ID on the per-Orbit checklist. No prompt text goes into the global DB.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Job {
     task_id: String,
     conversation_id: String,
-    sprite_id: String,
+    orbit_id: String,
     // Keep the original single-goal wire format for interrupted runs.
     #[serde(flatten)]
     current: Grant,
@@ -53,7 +53,7 @@ impl Job {
         Self {
             task_id: task.id.clone(),
             conversation_id: task.conversation_id.clone(),
-            sprite_id: task.sprite_id.clone(),
+            orbit_id: task.orbit_id.clone(),
             current: Grant::new(None),
             queued: vec![],
         }
@@ -71,7 +71,7 @@ impl Job {
 
     fn owner(&self, item: &Item) -> Option<&Grant> {
         self.grants().find(|grant| {
-            item.sprite_id == self.sprite_id
+            item.orbit_id == self.orbit_id
                 && item.job_id.as_deref() == Some(&grant.id)
                 && item.goal_id() == grant.goal_id.as_deref()
         })
@@ -179,7 +179,7 @@ impl Engine {
         Ok(self.store.get::<Job>(JOBS, &task.id)?.filter(|j| {
             j.task_id == task.id
                 && j.conversation_id == task.conversation_id
-                && j.sprite_id == task.sprite_id
+                && j.orbit_id == task.orbit_id
         }))
     }
 
@@ -205,7 +205,7 @@ impl Engine {
             // A live job from before goals may still reference legacy item IDs.
             let (mut items, _) = self.store.edit_checklist(
                 &task.conversation_id,
-                &task.sprite_id,
+                &task.orbit_id,
                 &[],
                 &crate::checklist::local_day(),
             )?;
@@ -214,7 +214,7 @@ impl Engine {
         }
         let current = job.as_ref().and_then(|j| j.current.goal_id.as_deref());
         Ok(self
-            .prepare_checklist(&task.conversation_id, &task.sprite_id, &json!({}), current)?
+            .prepare_checklist(&task.conversation_id, &task.orbit_id, &json!({}), current)?
             .items)
     }
 
@@ -225,7 +225,7 @@ impl Engine {
             return Ok(self
                 .prepare_checklist(
                     &task.conversation_id,
-                    &task.sprite_id,
+                    &task.orbit_id,
                     &json!({}),
                     job.current.goal_id.as_deref(),
                 )?
@@ -234,7 +234,7 @@ impl Engine {
         let mut items = self
             .prepare_checklist(
                 &task.conversation_id,
-                &task.sprite_id,
+                &task.orbit_id,
                 &json!({"listGoals": true}),
                 None,
             )?
@@ -254,7 +254,7 @@ impl Engine {
     pub(super) fn ensure_goal_available(&self, task: &Task, goal_id: &str) -> Result<(), String> {
         for job in self.store.list::<Job>(JOBS)? {
             if job.task_id != task.id
-                && job.sprite_id == task.sprite_id
+                && job.orbit_id == task.orbit_id
                 && job.grants().any(|g| g.goal_id.as_deref() == Some(goal_id))
                 && self
                     .task(&job.task_id)?
@@ -332,7 +332,7 @@ impl Engine {
         let saved = self.saved_job(task)?;
         let previous_goal = saved.as_ref().and_then(|j| j.current.goal_id.as_deref());
         let mut request =
-            self.prepare_checklist(&task.conversation_id, &task.sprite_id, args, previous_goal)?;
+            self.prepare_checklist(&task.conversation_id, &task.orbit_id, args, previous_goal)?;
         let next_goal = request.goal.as_ref().map(|g| g.id.as_str());
         // A user can approve an entire saved plan without the model having
         // to rewrite every step. Require a specific goal, never just UI focus.
@@ -351,7 +351,7 @@ impl Engine {
                 self.store.put(JOBS, &task.id, &job)?;
                 self.changed();
             }
-            return self.save_checklist(&task.conversation_id, &task.sprite_id, request, None);
+            return self.save_checklist(&task.conversation_id, &task.orbit_id, request, None);
         }
         if let Some(id) = next_goal {
             self.ensure_goal_available(task, id)?;
@@ -394,7 +394,7 @@ impl Engine {
         }
         let output = self.save_checklist(
             &task.conversation_id,
-            &task.sprite_id,
+            &task.orbit_id,
             request,
             enabled.then_some(job.current.id.as_str()),
         )?;
@@ -537,9 +537,9 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Task controls unavailable")?;
             if let Some(id) = goal_id {
-                let (sprite, goal) = self.selected_goal(conversation, id)?;
+                let (orbit, goal) = self.selected_goal(conversation, id)?;
                 self.store
-                    .set_goal_paused(&goal.conversation_id, &sprite, id, paused)?;
+                    .set_goal_paused(&goal.conversation_id, &orbit, id, paused)?;
             }
             for mut job in self.store.list::<Job>(JOBS)? {
                 if goal_id.is_none() && job.conversation_id != conversation {
@@ -627,7 +627,7 @@ impl Engine {
             .map_err(|_| "Task controls unavailable")?;
         if let Some(mut job) = self.store.get::<Job>(JOBS, previous)?
             && job.authorized()
-            && job.sprite_id == task.sprite_id
+            && job.orbit_id == task.orbit_id
             && job.conversation_id == task.conversation_id
         {
             for grant in std::iter::once(&mut job.current)
@@ -640,7 +640,7 @@ impl Engine {
                 self.ensure_goal_available(task, goal_id)?;
                 let request = self.prepare_checklist(
                     &task.conversation_id,
-                    &task.sprite_id,
+                    &task.orbit_id,
                     &json!({}),
                     Some(goal_id),
                 )?;
@@ -656,7 +656,7 @@ impl Engine {
             {
                 job.select(next.goal_id());
                 if let Some(goal) = &next.goal {
-                    self.focus_goal(&task.conversation_id, &task.sprite_id, goal)?;
+                    self.focus_goal(&task.conversation_id, &task.orbit_id, goal)?;
                 }
             } else if job.grants().any(|g| g.paused) {
                 return Err("This goal is paused. Resume the goal in Tasks first.".into());
@@ -751,7 +751,7 @@ impl Engine {
                                 item.goal
                                     .as_ref()
                                     .map_or(&ctx.task.conversation_id, |g| &g.conversation_id),
-                                &ctx.task.sprite_id,
+                                &ctx.task.orbit_id,
                                 &item.id,
                                 &child.conversation_id,
                             )?;
@@ -782,13 +782,13 @@ impl Engine {
                             item.goal
                                 .as_ref()
                                 .map_or(&ctx.task.conversation_id, |g| &g.conversation_id),
-                            &ctx.task.sprite_id,
+                            &ctx.task.orbit_id,
                             &json!({"steps":[{"id":item.id,"status":"blocked"}]}),
                             Some(&latest.current.id),
                         )?;
                         self.message(
                             &ctx.task.conversation_id,
-                            Some(ctx.task.sprite_id.clone()),
+                            Some(ctx.task.orbit_id.clone()),
                             "system",
                             format!("{} — {note}", item.title),
                         )?;
@@ -798,7 +798,7 @@ impl Engine {
                     if let Some(goal) = &item.goal
                         && job.current.goal_id.as_ref() != Some(&goal.id)
                     {
-                        self.focus_goal(&ctx.task.conversation_id, &ctx.task.sprite_id, goal)?;
+                        self.focus_goal(&ctx.task.conversation_id, &ctx.task.orbit_id, goal)?;
                         self.changed();
                     }
                     self.store.put(JOBS, &ctx.task.id, &latest)?;

@@ -43,10 +43,10 @@ import net.solar.orbits.widgets.SolarWidgets
 import org.json.JSONArray
 
 private const val NOTIFICATIONS = "notifications"
-private const val MAX_SPRITE_CHANNELS = 64
+private const val MAX_ORBIT_CHANNELS = 64
 private const val CHIME_BYTES = 70_604 // 800 ms mono PCM + RIFF header
-private const val SPRITE_CHANNEL = "solar.sprite."
-private const val DEFAULT_CHANNEL = "solar.spriteAlerts"
+private const val ORBIT_CHANNEL = "solar.orbit."
+private const val DEFAULT_CHANNEL = "solar.orbitAlerts"
 private const val OPEN_NOTICE = "net.solar.orbits.notification.OPEN."
 private val digest = Regex("[0-9a-f]{64}")
 
@@ -59,7 +59,7 @@ internal class DeliveryArgs {
 internal class NoticeArgs {
     lateinit var id: String
     lateinit var voice: String
-    lateinit var spriteName: String
+    lateinit var orbitName: String
     lateinit var title: String
     lateinit var chime: String
 }
@@ -147,7 +147,7 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
                 val id = args.getString("sessionId")
                 val browser = VpnBrowser.installed(context).first { it.id == args.getString("browser") }
                 check(VpnService.prepare(activity) == null)
-                SolarBrowserVpn.start(context, browser, id, args.getInt("port"), args.getString("spriteName")) { ready ->
+                SolarBrowserVpn.start(context, browser, id, args.getInt("port"), args.getString("orbitName")) { ready ->
                     if (ready && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
                         runCatching { activity.startActivity(browser.launch()) }.isSuccess) {
                         invoke.resolve(JSObject())
@@ -314,26 +314,26 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         try {
-            val channel = SPRITE_CHANNEL + notice.voice
+            val channel = ORBIT_CHANNEL + notice.voice
             val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
             val hasRoom = legacy || notifications.getNotificationChannel(channel) != null ||
-                notifications.notificationChannels.count { it.id.startsWith(SPRITE_CHANNEL) } < MAX_SPRITE_CHANNELS
+                notifications.notificationChannels.count { it.id.startsWith(ORBIT_CHANNEL) } < MAX_ORBIT_CHANNELS
             val chime = if (hasRoom) storeChime(notice) else null
             val channelId = if (chime != null) channel else DEFAULT_CHANNEL
             val sound = chime ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             if (!legacy) {
-                val label = if (chime == null) "Sprite alerts" else notice.spriteName
+                val label = if (chime == null) "Orbit alerts" else notice.orbitName
                 notifications.createNotificationChannel(
                     NotificationChannel(channelId, label, NotificationManager.IMPORTANCE_DEFAULT).apply {
-                        description = "Messages and approvals from Solar Sprites"
+                        description = "Messages and approvals from Solar Orbits"
                         setSound(sound, AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
                     }
                 )
             }
             val alert = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.drawable.ic_sprite_alert)
-                .setContentTitle(notice.spriteName)
+                .setSmallIcon(R.drawable.ic_orbit_alert)
+                .setContentTitle(notice.orbitName)
                 .setContentText(notice.title)
                 .setContentIntent(openNotice(notice.id))
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -344,18 +344,18 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
             notifications.notify(notice.id, 0, alert.build())
             invoke.resolve()
         } catch (_: RuntimeException) {
-            Log.w("SolarDelivery", "Android declined to show a Sprite notification")
-            invoke.reject("Android couldn’t show the Sprite notification.")
+            Log.w("SolarDelivery", "Android declined to show an Orbit notification")
+            invoke.reject("Android couldn’t show the Orbit notification.")
         }
     }
 
     private fun storeChime(notice: NoticeArgs): Uri? {
         return try {
-            val directory = File(context.filesDir, "sprite-chimes")
+            val directory = File(context.filesDir, "orbit-chimes")
             val file = File(directory, "${notice.voice}.wav")
             if (file.length() != CHIME_BYTES.toLong()) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O &&
-                    directory.list()?.size?.let { it >= MAX_SPRITE_CHANNELS } == true) {
+                    directory.list()?.size?.let { it >= MAX_ORBIT_CHANNELS } == true) {
                     return null
                 }
                 if (notice.chime.length > 94_144) return null
@@ -366,7 +366,7 @@ class SolarDeliveryPlugin(private val activity: Activity) : Plugin(activity) {
                 directory.mkdirs()
                 file.writeBytes(wav)
             }
-            FileProvider.getUriForFile(context, "${context.packageName}.sprite-sounds", file)
+            FileProvider.getUriForFile(context, "${context.packageName}.orbit-sounds", file)
         } catch (_: IOException) {
             null
         } catch (_: IllegalArgumentException) {

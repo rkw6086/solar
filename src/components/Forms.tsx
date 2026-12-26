@@ -20,7 +20,7 @@ import type {
 } from "../types";
 import { Modal } from "./Modal";
 const CronEditor = lazy(() => import("./CronEditor").then(module => ({ default: module.CronEditor })));
-import { memorySpriteIds, memoryProjectIds, memoryScope } from "./memoryScope";
+import { memoryOrbitIds, memoryProjectIds, memoryScope } from "./memoryScope";
 import { Planet } from "./Planet";
 import { ModelPicker } from "./ModelPicker";
 import { OrbitProgress } from "./OrbitProgress";
@@ -114,7 +114,7 @@ export function OrbitForm({
   const [orbit, setOrbit] = useState<Orbit>(() => existing ? {
     ...existing, tasks: existing.tasks ?? "",
   } : {
-    id: id(), name: "", role: "Personal Sprite", personality: "",
+    id: id(), name: "", role: "Personal Orbit", personality: "",
     tasks: "", instructions: "", color: colors[data.orbits.length % colors.length],
     model: "", providerId: "", autonomy: "ask", toolGrants: ["*"],
     projectIds: [], enabled: true,
@@ -145,7 +145,7 @@ export function OrbitForm({
     event.preventDefault();
     if (busy) return;
     if (needsGeneration && (!orbit.providerId || !orbit.model)) {
-      setError("Choose a model for your Sprite.");
+      setError("Choose a model for your Orbit.");
       return;
     }
     setBusy(true);
@@ -167,12 +167,12 @@ export function OrbitForm({
     }
   }
   return (
-    <><Modal title={existing ? `${existing.name}’s profile` : "Create your Sprite"}
+    <><Modal title={existing ? `${existing.name}’s profile` : "Create your Orbit"}
       subtitle={existing ? "Shape their personality, tasks, and model." : "Tell us who they are and what you’d like their help with."}
       onClose={close} wide dismissible={!busy}>
       <form onSubmit={(event) => void submit(event)} className="simple-orbit-form" inert={busy}>
         <div className="simple-orbit-heading">
-          <Planet identity={orbit.avatarSeed || orbit.id} name={orbit.name || "Your Sprite"} color={orbit.color} size={64} />
+          <Planet identity={orbit.avatarSeed || orbit.id} name={orbit.name || "Your Orbit"} color={orbit.color} size={64} />
           <div><strong>{orbit.name || "Your next teammate"}</strong><p>{existing ? "All tools available" : "Solar builds their instructions automatically."}</p>
             <button type="button" className="orbit-suggest-button orbit-avatar-regenerate" disabled={busy}
               onClick={() => update("avatarSeed", generateOrbitAvatarSeed(orbit.avatarSeed || orbit.id, orbit.color))}>
@@ -201,7 +201,7 @@ export function OrbitForm({
           <ModelPicker providers={data.providers} providerId={orbit.providerId} model={orbit.model}
             required={needsGeneration} disabled={busy} onChange={(selection) => setOrbit((current) => ({ ...current, ...selection }))} />
           {needsGeneration && !data.providers.some((provider) => provider.models.length) && (
-            <p className="simple-orbit-note">Add a connection and discover its models in Connections before {existing ? "updating" : "creating"} a Sprite.</p>
+            <p className="simple-orbit-note">Add a connection and discover its models in Connections before {existing ? "updating" : "creating"} an Orbit.</p>
           )}
           {existing ? <>
             <label className="field"><span>Role</span><input required maxLength={300} disabled={busy}
@@ -210,23 +210,23 @@ export function OrbitForm({
               <select value={orbit.autonomy} disabled={busy} onChange={(event) => update("autonomy", event.target.value as Orbit["autonomy"])}>
                 <option value="ask">Ask before every tool action</option>
                 <option value="workspace">Ask before shell, browser, and connected tools</option>
-                <option value="trusted">Trust this Sprite with routine actions</option>
+                <option value="trusted">Trust this Orbit with routine actions</option>
               </select>
               {orbit.autonomy === "trusted" && <small className="orbit-field-hint">Ordinary shell commands run automatically. Commands flagged as risky always need your approval.</small>}
             </label>
             {data.projects.length > 0 && <fieldset className="project-checks"><legend>Allowed projects</legend>
               <p className="project-folder-note">Removing a checked project blocks access. Manage automatic access and blocks in Projects.</p>
               {data.projects.map(project => {
-                const blockedAlias = existing.projectIds.includes(project.id) && data.projectDenials?.some(entry => entry.projectId === project.id && entry.spriteId === orbit.id);
+                const blockedAlias = existing.projectIds.includes(project.id) && data.projectDenials?.some(entry => entry.projectId === project.id && entry.orbitId === orbit.id);
                 return <label className="check-row" key={project.id}><input type="checkbox" disabled={busy || blockedAlias}
                   checked={!blockedAlias && orbit.projectIds.includes(project.id)} onChange={(event) => update("projectIds", event.target.checked
                     ? [...orbit.projectIds, project.id] : orbit.projectIds.filter((value) => value !== project.id))} /><span>{project.name}{blockedAlias && " (blocked in Projects)"}</span></label>;
               })}
             </fieldset>}
-          </> : <p className="simple-orbit-note">Your selected model will turn these details into working instructions. Your Sprite starts with all tools available and asks before acting. You can change its settings any time.</p>}
+          </> : <p className="simple-orbit-note">Your selected model will turn these details into working instructions. Your Orbit starts with all tools available and asks before acting. You can change its settings any time.</p>}
           {busy && !needsGeneration && <p className="simple-orbit-progress" role="status"><LoaderCircle size={16} className="spin" />Saving settings…</p>}
         </div>
-        <FormFooter busy={busy} error={error} onClose={close} label={existing ? "Save Sprite" : "Create Sprite"} />
+        <FormFooter busy={busy} error={error} onClose={close} label={existing ? "Save Orbit" : "Create Orbit"} />
       </form>
     </Modal>{busy && needsGeneration && <OrbitProgress identity={orbit.avatarSeed || orbit.id} name={orbit.name.trim()} color={orbit.color} creating={!existing} />}</>
   );
@@ -265,7 +265,7 @@ export function ProviderForm({
   return (
     <Modal
       title={existing ? "Edit connection" : "Connect a model"}
-      subtitle="Choose where your Sprites think. Their work stays organized here."
+      subtitle="Choose where your Orbits think. Their work stays organized here."
       onClose={onClose}
     >
       <form
@@ -522,7 +522,7 @@ export function ProjectForm({
   return (
     <Modal
       title={existing ? "Edit project" : "Add a project"}
-      subtitle="Choose where your Sprite will work and give it any useful background."
+      subtitle="Choose where your Orbit will work and give it any useful background."
       onClose={close}
       dismissible={!busy && !choosing}
     >
@@ -537,7 +537,7 @@ export function ProjectForm({
             <span>Git repository URL</span>
             <input required value={project.gitUrl ?? ""} autoComplete="off" spellCheck={false} disabled={busy || choosing}
               onChange={event => setProject({ ...project, gitUrl: event.target.value })} placeholder="https://github.com/owner/repository.git" />
-            <small>Use an HTTPS or SSH clone URL without embedded passwords or tokens. Each Sprite checks out its own copy in its workspace when it uses the project.</small>
+            <small>Use an HTTPS or SSH clone URL without embedded passwords or tokens. Each Orbit checks out its own copy in its workspace when it uses the project.</small>
           </label> : <>
           <label className="field">
             <span>Project folder</span>
@@ -591,34 +591,34 @@ export function ProjectForm({
 export function MemoryForm({ data, existing, onClose, onSaved }: {
   data: Bootstrap; existing?: Memory; onClose: () => void; onSaved: () => void;
 }) {
-  const [scope, setScope] = useState<"system" | "sprite" | "project">(existing ? memoryScope(existing) : "system");
-  const [spriteIds, setSpriteIds] = useState(existing ? memorySpriteIds(existing) : []);
+  const [scope, setScope] = useState<"system" | "orbit" | "project">(existing ? memoryScope(existing) : "system");
+  const [orbitIds, setOrbitIds] = useState(existing ? memoryOrbitIds(existing) : []);
   const [projectIds, setProjectIds] = useState(existing ? memoryProjectIds(existing) : []);
   const [content, setContent] = useState(existing?.content ?? "");
   const status = useSubmit(onSaved);
-  const choices = scope === "sprite" ? data.orbits : data.projects;
-  const selected = scope === "sprite" ? spriteIds : projectIds;
+  const choices = scope === "orbit" ? data.orbits : data.projects;
+  const selected = scope === "orbit" ? orbitIds : projectIds;
   function toggle(value: string) {
     const next = selected.includes(value) ? selected.filter(item => item !== value) : [...selected, value];
-    if (scope === "sprite") setSpriteIds(next); else setProjectIds(next);
+    if (scope === "orbit") setOrbitIds(next); else setProjectIds(next);
   }
   return <Modal title={existing ? "Edit memory" : "Something worth remembering"}
-    subtitle="Share a fact with the whole Solar System, selected Sprites, or selected projects."
+    subtitle="Share a fact with the whole Solar System, selected Orbits, or selected projects."
     onClose={onClose} dismissible={!status.busy}>
     <form onSubmit={event => { event.preventDefault(); void status.submit(async () => {
-      if (scope !== "system" && !selected.length) throw new Error(`Choose at least one ${scope === "sprite" ? "Sprite" : "project"}.`);
+      if (scope !== "system" && !selected.length) throw new Error(`Choose at least one ${scope === "orbit" ? "Orbit" : "project"}.`);
       return api("save_memory", { memory: { id: existing?.id ?? id(), content,
         createdAt: existing?.createdAt ?? new Date().toISOString(),
-        spriteIds: scope === "sprite" ? spriteIds : [], projectIds: scope === "project" ? projectIds : [],
-        spriteId: null, projectId: null } });
+        orbitIds: scope === "orbit" ? orbitIds : [], projectIds: scope === "project" ? projectIds : [],
+        orbitId: null, projectId: null } });
     }); }}>
       <div className="form-body">
         <label className="field"><span>Share with</span><select aria-label="Share with" value={scope} onChange={event => setScope(event.target.value as typeof scope)}>
-          <option value="system">Entire Solar System</option><option value="sprite">Selected Sprites</option><option value="project">Selected projects</option>
-        </select><small>{scope === "system" ? "Every Sprite can see and update this memory." : scope === "sprite" ? "Choose one or more Sprites that should share this memory." : "Sprites can use this memory when they have access to one of these projects."}</small></label>
-        {scope !== "system" && <fieldset className="memory-share-options"><legend>{scope === "sprite" ? "Sprites" : "Projects"}</legend>
+          <option value="system">Entire Solar System</option><option value="orbit">Selected Orbits</option><option value="project">Selected projects</option>
+        </select><small>{scope === "system" ? "Every Orbit can see and update this memory." : scope === "orbit" ? "Choose one or more Orbits that should share this memory." : "Orbits can use this memory when they have access to one of these projects."}</small></label>
+        {scope !== "system" && <fieldset className="memory-share-options"><legend>{scope === "orbit" ? "Orbits" : "Projects"}</legend>
           {choices.map(choice => <label className="check-row" key={choice.id}><input type="checkbox" checked={selected.includes(choice.id)} onChange={() => toggle(choice.id)} /><span>{choice.name}</span></label>)}
-          {!choices.length && <p className="subtle-label">Add {scope === "sprite" ? "a Sprite" : "a project"} first, or share with the entire Solar System.</p>}
+          {!choices.length && <p className="subtle-label">Add {scope === "orbit" ? "an Orbit" : "a project"} first, or share with the entire Solar System.</p>}
         </fieldset>}
         <label className="field"><span>Memory</span><textarea required maxLength={16000} rows={6} value={content} onChange={event => setContent(event.target.value)} placeholder="Preferences, decisions, context, or a useful fact." /></label>
       </div><FormFooter {...status} label="Save memory" onClose={onClose} />
@@ -631,8 +631,8 @@ export function RoutineForm({ existing, onClose, onSaved }: {
 }) {
   const [routine, setRoutine] = useState<Routine | undefined>(existing);
   const status = useSubmit(onSaved);
-  if (!routine) return <Modal title="Ask a Sprite" onClose={onClose}><div className="form-body">Describe the routine in chat and your Sprite will set it up.</div></Modal>;
-  return <Modal title="Routine schedule" subtitle="Ask the Sprite in chat to change what this routine does." onClose={onClose} dismissible={!status.busy}>
+  if (!routine) return <Modal title="Ask an Orbit" onClose={onClose}><div className="form-body">Describe the routine in chat and your Orbit will set it up.</div></Modal>;
+  return <Modal title="Routine schedule" subtitle="Ask the Orbit in chat to change what this routine does." onClose={onClose} dismissible={!status.busy}>
     <form onSubmit={event => { event.preventDefault(); void status.submit(() => api("save_routine", { routine })); }}>
       <div className="form-body"><h3>{routine.title || routine.prompt.split("\n")[0]}</h3>
         <label className="field"><span>When should it run?</span><select value={routine.trigger} onChange={event => setRoutine({ ...routine, trigger: event.target.value as Routine["trigger"], cron: routine.cron || "0 9 * * 1-5" })}>

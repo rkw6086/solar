@@ -81,7 +81,7 @@ fn content_hash(content: &str) -> String {
 impl Store {
     pub(crate) fn has_saved_memories(&self) -> Result<bool, String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let private = state.sprite_ids();
+        let private = state.orbit_ids();
         for owner in std::iter::once(None).chain(private.iter().map(|id| Some(id.as_str()))) {
             let exists = state
                 .connection(owner)?
@@ -105,7 +105,7 @@ impl Store {
     ) -> Result<Vec<Memory>, String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let mut pending = Vec::new();
-        let private = state.sprite_ids();
+        let private = state.orbit_ids();
         let profile = state.profile.is_some();
         for owner in std::iter::once(None).chain(private.iter().map(|id| Some(id.as_str()))) {
             let remaining = limit - pending.len();
@@ -118,7 +118,7 @@ impl Store {
                     "SELECT d.data FROM documents d
                      LEFT JOIN memory_embeddings e ON e.id=d.id AND e.model=?1
                      WHERE d.kind='memories' AND e.id IS NULL
-                       AND (?3=0 OR json_extract(d.data,'$.spriteId') IS ?4)
+                       AND (?3=0 OR json_extract(d.data,'$.orbitId') IS ?4)
                      ORDER BY d.id LIMIT ?2",
                 )
                 .map_err(|error| error.to_string())?;
@@ -147,7 +147,7 @@ impl Store {
         let bytes = vector_bytes(embedding)?;
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
         let owner = memory
-            .sprite_id
+            .orbit_id
             .as_deref()
             .filter(|_| state.profile.is_some());
         if let Some(owner) = owner
@@ -167,7 +167,7 @@ impl Store {
         };
         let current: Memory =
             serde_json::from_str(&current.data).map_err(|_| "Invalid stored memory")?;
-        if current.content != memory.content || current.sprite_id != memory.sprite_id {
+        if current.content != memory.content || current.orbit_id != memory.orbit_id {
             return Ok(false);
         }
         tx.execute(
@@ -254,7 +254,7 @@ impl Store {
         let mut groups: BTreeMap<Option<&str>, Vec<&Memory>> = BTreeMap::new();
         for memory in eligible {
             let owner = memory
-                .sprite_id
+                .orbit_id
                 .as_deref()
                 .filter(|_| state.profile.is_some());
             groups.entry(owner).or_default().push(memory);
@@ -303,8 +303,8 @@ mod tests {
         Memory {
             id: id.into(),
             content: content.into(),
-            sprite_id: owner.map(str::to_owned),
-            sprite_ids: owner.into_iter().map(str::to_owned).collect(),
+            orbit_id: owner.map(str::to_owned),
+            orbit_ids: owner.into_iter().map(str::to_owned).collect(),
             project_id: None,
             project_ids: Vec::new(),
             created_at: now(),
@@ -322,7 +322,7 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE documents(kind TEXT,id TEXT,data TEXT,updated_at TEXT,PRIMARY KEY(kind,id));
                  CREATE VIRTUAL TABLE memory_search USING fts5(id UNINDEXED, content);
-                 PRAGMA user_version=2;",
+                 PRAGMA user_version=3;",
             )
             .unwrap();
             db.execute(
@@ -447,8 +447,8 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert!(hits.contains(&private.id) && hits.contains(&public.id));
         let old_copy = private.clone();
-        private.sprite_id = None;
-        private.sprite_ids.clear();
+        private.orbit_id = None;
+        private.orbit_ids.clear();
         store.put("memories", &private.id, &private).unwrap();
         assert!(
             !store
@@ -458,7 +458,7 @@ mod tests {
         let pending = store.pending_memory_embeddings(MODEL, 8).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, private.id);
-        assert_eq!(pending[0].sprite_id, None);
+        assert_eq!(pending[0].orbit_id, None);
 
         store.reset_orbit_data("aurora").unwrap();
         let db = Connection::open(store.orbit_dir("aurora").unwrap().join("orbit.sqlite")).unwrap();

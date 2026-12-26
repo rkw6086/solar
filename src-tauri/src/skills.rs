@@ -14,7 +14,7 @@ const UNAVAILABLE: &str =
 #[serde(rename_all = "lowercase")]
 enum SkillScope {
     System,
-    Sprite,
+    Orbit,
     Project,
 }
 
@@ -26,15 +26,15 @@ pub(crate) struct Skill {
     description: String,
     instructions: String,
     scope: SkillScope,
-    sprite_ids: Vec<String>,
+    orbit_ids: Vec<String>,
     project_ids: Vec<String>,
     updated_at: String,
 }
 
 impl Skill {
-    pub(crate) fn relay_sprite_audience(&self) -> Option<&[String]> {
-        (self.scope == SkillScope::Sprite && self.project_ids.is_empty())
-            .then_some(self.sprite_ids.as_slice())
+    pub(crate) fn relay_orbit_audience(&self) -> Option<&[String]> {
+        (self.scope == SkillScope::Orbit && self.project_ids.is_empty())
+            .then_some(self.orbit_ids.as_slice())
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -45,7 +45,7 @@ impl Skill {
         !participants.is_empty()
             && match self.scope {
                 SkillScope::System => true,
-                SkillScope::Sprite => participants.iter().all(|id| self.sprite_ids.contains(id)),
+                SkillScope::Orbit => participants.iter().all(|id| self.orbit_ids.contains(id)),
                 SkillScope::Project => self.project_ids.iter().any(|id| projects.contains(id)),
             }
     }
@@ -118,7 +118,7 @@ impl Engine {
         // Keep task-specific skills first when a long library is summarized.
         let scope_order = |scope| match scope {
             SkillScope::Project => 0,
-            SkillScope::Sprite => 1,
+            SkillScope::Orbit => 1,
             SkillScope::System => 2,
         };
         skills.sort_by_key(|skill| scope_order(skill.scope));
@@ -200,7 +200,7 @@ pub(crate) struct SkillDraft {
     instructions: String,
     scope: SkillScope,
     #[serde(default)]
-    sprite_ids: Vec<String>,
+    orbit_ids: Vec<String>,
     #[serde(default)]
     project_ids: Vec<String>,
 }
@@ -216,26 +216,26 @@ impl Engine {
         validate_text(&draft.title, "Skill title", 160)?;
         validate_text(&draft.description, "Skill description", 500)?;
         validate_text(&draft.instructions, "Skill instructions", 16_000)?;
-        draft.sprite_ids.sort_unstable();
-        draft.sprite_ids.dedup();
+        draft.orbit_ids.sort_unstable();
+        draft.orbit_ids.dedup();
         draft.project_ids.sort_unstable();
         draft.project_ids.dedup();
         match draft.scope {
-            SkillScope::System if draft.sprite_ids.is_empty() && draft.project_ids.is_empty() => {}
-            SkillScope::Sprite if !draft.sprite_ids.is_empty() && draft.project_ids.is_empty() => {
-                for id in &draft.sprite_ids {
+            SkillScope::System if draft.orbit_ids.is_empty() && draft.project_ids.is_empty() => {}
+            SkillScope::Orbit if !draft.orbit_ids.is_empty() && draft.project_ids.is_empty() => {
+                for id in &draft.orbit_ids {
                     validate_id(id)?;
                     self.orbit(id)?;
                 }
             }
-            SkillScope::Project if !draft.project_ids.is_empty() && draft.sprite_ids.is_empty() => {
+            SkillScope::Project if !draft.project_ids.is_empty() && draft.orbit_ids.is_empty() => {
                 for id in &draft.project_ids {
                     validate_id(id)?;
                     self.project(id)?;
                 }
             }
             _ => return Err(
-                "Choose Solar System, one or more Sprites, or one or more projects for this skill."
+                "Choose Solar System, one or more Orbits, or one or more projects for this skill."
                     .into(),
             ),
         }
@@ -261,7 +261,7 @@ impl Engine {
             description: draft.description,
             instructions: draft.instructions,
             scope: draft.scope,
-            sprite_ids: draft.sprite_ids,
+            orbit_ids: draft.orbit_ids,
             project_ids: draft.project_ids,
             updated_at: crate::model::now(),
         };
@@ -338,7 +338,7 @@ mod tests {
             description: "A short overview of the technique".into(),
             instructions: "## Procedure\n\nPrivate instructions stored in the library.".into(),
             scope,
-            sprite_ids: Vec::new(),
+            orbit_ids: Vec::new(),
             project_ids: Vec::new(),
         }
     }
@@ -372,11 +372,11 @@ mod tests {
         engine
             .save_skill(draft("Report formatting", SkillScope::System))
             .unwrap();
-        let mut sprite = draft("Review checklist", SkillScope::Sprite);
-        sprite.sprite_ids = vec!["reviewer".into()];
-        let private = engine.save_skill(sprite).unwrap();
-        let mut team = draft("Shared checklist", SkillScope::Sprite);
-        team.sprite_ids = vec!["reviewer".into(), "assistant".into()];
+        let mut orbit = draft("Review checklist", SkillScope::Orbit);
+        orbit.orbit_ids = vec!["reviewer".into()];
+        let private = engine.save_skill(orbit).unwrap();
+        let mut team = draft("Shared checklist", SkillScope::Orbit);
+        team.orbit_ids = vec!["reviewer".into(), "assistant".into()];
         let shared = engine.save_skill(team).unwrap();
         let mut project = draft("Deployment", SkillScope::Project);
         project.project_ids = vec!["alpha".into(), "beta".into()];
@@ -425,15 +425,15 @@ mod tests {
         assert_eq!(original.title, "A technique");
         assert!(!original.updated_at.is_empty());
 
-        let mut edit = draft("New technique", SkillScope::Sprite);
+        let mut edit = draft("New technique", SkillScope::Orbit);
         edit.id = Some(original.id.clone());
         assert!(engine.save_skill(edit).is_err());
-        let mut edit = draft("New technique", SkillScope::Sprite);
+        let mut edit = draft("New technique", SkillScope::Orbit);
         edit.id = Some(original.id.clone());
-        edit.sprite_ids = vec!["assistant".into(), "assistant".into()];
+        edit.orbit_ids = vec!["assistant".into(), "assistant".into()];
         let edited = engine.save_skill(edit).unwrap();
         assert_eq!(edited.id, original.id);
-        assert_eq!(edited.sprite_ids, ["assistant"]);
+        assert_eq!(edited.orbit_ids, ["assistant"]);
 
         drop(engine);
         let engine = Engine::open(root.path().to_owned()).unwrap();
@@ -456,9 +456,9 @@ mod tests {
                 .contains("New technique")
         );
         engine.delete_skill(&edited.id).unwrap();
-        let mut stale = draft("Stale edit", SkillScope::Sprite);
+        let mut stale = draft("Stale edit", SkillScope::Orbit);
         stale.id = Some(edited.id);
-        stale.sprite_ids = vec!["assistant".into()];
+        stale.orbit_ids = vec!["assistant".into()];
         assert!(engine.save_skill(stale).is_err());
         assert!(
             engine

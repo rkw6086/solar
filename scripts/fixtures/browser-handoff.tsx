@@ -13,14 +13,14 @@ async function until(check: () => unknown, why: string) {
 }
 
 async function check() {
-  const sprite = { id: "halo", name: "Halo", color: "#e3b473", role: "Researcher" };
-  const remote = { ...sprite, spriteId: sprite.id, hostId: "office", hostName: "Work Mac", online: true };
-  const chat = { id: "main", title: "Main", spriteIds: [sprite.id], leadSpriteId: sprite.id, createdAt: "2026-01-01" };
-  const task = { id: "run", spriteId: sprite.id, conversationId: chat.id, status: "waiting" };
-  const approval = { id: "request", spriteId: sprite.id, taskId: task.id, tool: "browser_handoff",
+  const orbit = { id: "halo", name: "Halo", color: "#e3b473", role: "Researcher" };
+  const remote = { ...orbit, orbitId: orbit.id, hostId: "office", hostName: "Work Mac", online: true };
+  const chat = { id: "main", title: "Main", orbitIds: [orbit.id], leadOrbitId: orbit.id, createdAt: "2026-01-01" };
+  const task = { id: "run", orbitId: orbit.id, conversationId: chat.id, status: "waiting" };
+  const approval = { id: "request", orbitId: orbit.id, taskId: task.id, tool: "browser_handoff",
     arguments: { reason: "Please sign in to see this report." } };
   const history = { conversationId: chat.id, messages: [], tasks: [task], approvals: [approval] };
-  const data = { ...emptyBootstrap, ...history, orbits: [sprite], conversations: [chat] } as Bootstrap;
+  const data = { ...emptyBootstrap, ...history, orbits: [orbit], conversations: [chat] } as Bootstrap;
   const resolutions: { command: string; args: Record<string, unknown> }[] = [];
   const unexpected: string[] = [];
   let serial = 0;
@@ -45,7 +45,7 @@ async function check() {
     const paired = mode === "remote" || mode === "mobile";
     const allow = mode === "local" || mode === "remote";
     flushSync(() => root.render(paired
-      ? <RemoteChat key={mode} sprite={remote} hostSprites={[remote]} onBack={() => {}}
+      ? <RemoteChat key={mode} orbit={remote} hostOrbits={[remote]} onBack={() => {}}
         mobile={mode === "mobile" ? { relayOnline: true, backToInbox: true, enterToSend: true, onThread() {} } : undefined} />
       : <Chat key={mode} conversation={chat} data={data} compact={mode === "compact"} onOpenThread={() => {}} onExpand={() => {}} />));
     await until(() => document.querySelector(".approval-card"), "Missing approval in " + mode);
@@ -59,7 +59,7 @@ async function check() {
     await until(() => resolutions.length === 1, "Missing approval response in " + mode);
     const { command, args } = resolutions.pop()!;
     expect(args.allow === allow && (paired
-      ? command === "relay_remote_approval" && args.approvalId === approval.id && args.hostId === remote.hostId && args.spriteId === sprite.id
+      ? command === "relay_remote_approval" && args.approvalId === approval.id && args.hostId === remote.hostId && args.orbitId === orbit.id
       : command === "resolve_approval" && args.id === approval.id), "Incorrect approval route in " + mode);
   }
   root.unmount();

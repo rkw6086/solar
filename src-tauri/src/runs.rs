@@ -62,7 +62,7 @@ fn task_event(task: &Task, level: &str, event: &str, message: &str, details: Val
     let mut context = details.as_object().cloned().unwrap_or_default();
     context.insert("task_id".into(), json!(task.id));
     context.insert("conversation_id".into(), json!(task.conversation_id));
-    context.insert("sprite_id".into(), json!(task.sprite_id));
+    context.insert("orbit_id".into(), json!(task.orbit_id));
     context.insert("provider_run_id".into(), json!(task.id));
     crate::remote_logging::event(level, event, message, Value::Object(context));
 }
@@ -285,7 +285,7 @@ impl ToolActivityRecord {
             message: Message {
                 id: id(),
                 conversation_id: ctx.conversation.id.clone(),
-                sprite_id: Some(ctx.task.sprite_id.clone()),
+                orbit_id: Some(ctx.task.orbit_id.clone()),
                 role: "tool".into(),
                 content: call.name.clone(),
                 created_at: now(),
@@ -383,12 +383,12 @@ impl ToolActivityRecord {
                 }
             }
             Ok(output) if matches!(activity.name.as_str(), "memory_search" | "memory_save") => {
-                // The local card needs scope or a match count. The Sprite receives
+                // The local card needs scope or a match count. The Orbit receives
                 // the complete record separately, including its content and ID.
                 if let Ok(value) = serde_json::from_str::<Value>(&output.content) {
                     activity.output = match activity.name.as_str() {
                         "memory_search" => json!({"count":value.as_array().map(Vec::len)}),
-                        _ => json!({"id":value["id"],"spriteIds":value["spriteIds"],"projectIds":value["projectIds"]}),
+                        _ => json!({"id":value["id"],"orbitIds":value["orbitIds"],"projectIds":value["projectIds"]}),
                     }.to_string();
                 }
             }
@@ -538,12 +538,12 @@ impl ToolFailures {
         }
         if self.checklist_repairs == self.consecutive {
             if !self.offered_repair_turn {
-                // The fourth rejection is now in model history. Let the Sprite
+                // The fourth rejection is now in model history. Let the Orbit
                 // read the saved list and correct it or report the blocker.
                 self.offered_repair_turn = true;
                 return Ok(());
             }
-            return Err("The Sprite repeatedly tried to save invalid checklist changes. Open Tasks to see what was saved, then ask the Sprite to read its checklist before updating it.".into());
+            return Err("The Orbit repeatedly tried to save invalid checklist changes. Open Tasks to see what was saved, then ask the Orbit to read its checklist before updating it.".into());
         }
         Err(
             "Several tool attempts failed. Open their activity cards to review what happened."
@@ -563,12 +563,9 @@ fn memory_failure_kind(error: &str) -> &'static str {
     } else if error.starts_with("Memory scope")
         || error.starts_with("Use project_list")
         || error.starts_with("Every project attached")
-        || error.starts_with("Shared Sprite memories")
+        || error.starts_with("Shared Orbit memories")
         || error.starts_with("Delegated tasks")
-        || matches!(
-            error,
-            "Sprite no longer exists" | "Project no longer exists"
-        )
+        || matches!(error, "Orbit no longer exists" | "Project no longer exists")
     {
         "invalid_or_unavailable_audience"
     } else if [
@@ -730,14 +727,14 @@ impl Engine {
         conversation_id: &str,
         content: String,
         attachment_ids: Vec<String>,
-        recipient_sprite_id: Option<String>,
+        recipient_orbit_id: Option<String>,
     ) -> Result<ChatSubmission, String> {
         let (task, delivery) = self.submit(
             conversation_id,
             content,
             attachment_ids,
             true,
-            recipient_sprite_id.as_deref(),
+            recipient_orbit_id.as_deref(),
             None,
         )?;
         Ok(ChatSubmission {
@@ -752,7 +749,7 @@ impl Engine {
         conversation_id: &str,
         content: String,
         attachment_ids: Vec<String>,
-        recipient_sprite_id: Option<String>,
+        recipient_orbit_id: Option<String>,
         authorize: &dyn Fn(&Conversation) -> Result<(), String>,
     ) -> Result<ChatSubmission, String> {
         let (task, delivery) = self.submit(
@@ -760,7 +757,7 @@ impl Engine {
             content,
             attachment_ids,
             true,
-            recipient_sprite_id.as_deref(),
+            recipient_orbit_id.as_deref(),
             Some(authorize),
         )?;
         Ok(ChatSubmission {
@@ -792,7 +789,7 @@ impl Engine {
         content: String,
         attachment_ids: Vec<String>,
         interactive: bool,
-        recipient_sprite_id: Option<&str>,
+        recipient_orbit_id: Option<&str>,
         authorize: Option<&dyn Fn(&Conversation) -> Result<(), String>>,
     ) -> Result<(Task, ChatDelivery), String> {
         // Resolve scheduling before saving the user message/task, so a missing
@@ -824,10 +821,10 @@ impl Engine {
             authorize(&conversation)?;
         }
         let team = conversation.is_team();
-        if let Some(sprite_id) = recipient_sprite_id {
-            validate_id(sprite_id)?;
-            if !team || !conversation.sprite_ids.iter().any(|id| id == sprite_id) {
-                return Err("Choose a Sprite from this Team.".into());
+        if let Some(orbit_id) = recipient_orbit_id {
+            validate_id(orbit_id)?;
+            if !team || !conversation.orbit_ids.iter().any(|id| id == orbit_id) {
+                return Err("Choose an Orbit from this Team.".into());
             }
         }
         let attachment_guard = self
@@ -839,7 +836,7 @@ impl Engine {
             id: id(),
             conversation_id: conversation.id.clone(),
             role: "user".into(),
-            sprite_id: None,
+            orbit_id: None,
             created_at: now(),
             content,
             attachments,
@@ -852,9 +849,9 @@ impl Engine {
             .lock()
             .map_err(|_| "Chat scheduling is unavailable")?;
         let steer_to = if team {
-            recipient_sprite_id
+            recipient_orbit_id
         } else {
-            Some(conversation.lead_sprite_id.as_str())
+            Some(conversation.lead_orbit_id.as_str())
         };
         if steering
             && let Some(recipient) = schedule.recipient(conversation_id, steer_to)
@@ -874,7 +871,7 @@ impl Engine {
             return Ok((task, ChatDelivery::Steered));
         }
         let (orbit, busy) = if team {
-            let responders = self.team_responders(&conversation, recipient_sprite_id)?;
+            let responders = self.team_responders(&conversation, recipient_orbit_id)?;
             let ready = if schedule.team_busy(conversation_id) {
                 None
             } else {
@@ -883,10 +880,10 @@ impl Engine {
             let busy = ready.is_none();
             (ready.unwrap_or(&responders[0]).clone(), busy)
         } else {
-            let orbit = self.orbit(&conversation.lead_sprite_id)?;
-            self.ensure_sprite_accepts_work(&orbit.id)?;
+            let orbit = self.orbit(&conversation.lead_orbit_id)?;
+            self.ensure_orbit_accepts_work(&orbit.id)?;
             if !orbit.enabled {
-                return Err("This Sprite is disabled".into());
+                return Err("This Orbit is disabled".into());
             }
             let busy = schedule.thread_busy(conversation_id);
             (orbit, busy)
@@ -894,10 +891,10 @@ impl Engine {
         let task = Task {
             id: id(),
             conversation_id: conversation.id.clone(),
-            sprite_id: orbit.id.clone(),
+            orbit_id: orbit.id.clone(),
             status: "queued".into(),
-            summary: if team && busy && recipient_sprite_id.is_none() {
-                "Waiting for a Team Sprite".into()
+            summary: if team && busy && recipient_orbit_id.is_none() {
+                "Waiting for a Team Orbit".into()
             } else {
                 format!("{} is preparing to help", orbit.name)
             },
@@ -922,7 +919,7 @@ impl Engine {
         let token = CancellationToken::new();
         active.insert(task.id.clone(), token.clone());
         if team {
-            schedule.enqueue_team(&task, recipient_sprite_id.is_some(), !busy);
+            schedule.enqueue_team(&task, recipient_orbit_id.is_some(), !busy);
         } else {
             schedule.enqueue(&task, !busy);
         }
@@ -949,7 +946,7 @@ impl Engine {
         interactive: bool,
     ) {
         let ancestry = if conversation.delegation_ancestry.is_empty() {
-            vec![task.sprite_id.clone()]
+            vec![task.orbit_id.clone()]
         } else {
             conversation.delegation_ancestry.clone()
         };
@@ -976,18 +973,18 @@ impl Engine {
                 && let Ok(Some(task)) = engine.task(&task_id)
                 && task.summary != "Needs input"
             {
-                engine.trigger_completion_routines(&task.sprite_id);
+                engine.trigger_completion_routines(&task.orbit_id);
             }
             engine.changed();
         });
         self.changed();
     }
 
-    pub(crate) fn sprite_has_model(&self, sprite: &Orbit) -> bool {
-        sprite.enabled
-            && !sprite.model.trim().is_empty()
+    pub(crate) fn orbit_has_model(&self, orbit: &Orbit) -> bool {
+        orbit.enabled
+            && !orbit.model.trim().is_empty()
             && self
-                .provider(&sprite.provider_id)
+                .provider(&orbit.provider_id)
                 .is_ok_and(|profile| match profile.kind {
                     ProviderKind::OpenAi | ProviderKind::LiteLlm => true,
                     ProviderKind::Claude
@@ -1006,7 +1003,7 @@ impl Engine {
         conversation: &Conversation,
         directed: Option<&str>,
     ) -> Result<Vec<Orbit>, String> {
-        let lead = &conversation.lead_sprite_id;
+        let lead = &conversation.lead_orbit_id;
         let project = conversation
             .project_id
             .as_deref()
@@ -1019,10 +1016,10 @@ impl Engine {
         };
         let mut responders = Vec::new();
         for id in conversation
-            .sprite_ids
+            .orbit_ids
             .iter()
             .filter(|id| *id == lead)
-            .chain(conversation.sprite_ids.iter().filter(|id| *id != lead))
+            .chain(conversation.orbit_ids.iter().filter(|id| *id != lead))
         {
             if directed.is_some_and(|target| target != id) {
                 continue;
@@ -1032,22 +1029,22 @@ impl Engine {
             };
             if project.as_ref().is_some_and(|project| {
                 !orbit.project_ids.contains(&project.id)
-                    || denials.iter().any(|denial| denial.sprite_id == orbit.id)
+                    || denials.iter().any(|denial| denial.orbit_id == orbit.id)
             }) {
                 if directed.is_some() {
-                    return Err("This Sprite cannot access the Team’s project.".into());
+                    return Err("This Orbit cannot access the Team’s project.".into());
                 }
                 continue;
             }
-            if self.sprite_has_model(&orbit) {
+            if self.orbit_has_model(&orbit) {
                 responders.push(orbit);
             }
         }
         if responders.is_empty() {
             return Err(if directed.is_some() {
-                "This Sprite needs an enabled model before it can respond."
+                "This Orbit needs an enabled model before it can respond."
             } else {
-                "Connect a model for an enabled Sprite in this Team."
+                "Connect a model for an enabled Orbit in this Team."
             }
             .into());
         }
@@ -1062,24 +1059,24 @@ impl Engine {
         let resetting = self
             .resetting_orbits
             .lock()
-            .map_err(|_| "Sprite reset state unavailable")?;
-        // Prefer a Sprite that is idle across the roster. Activity in a different
+            .map_err(|_| "Orbit reset state unavailable")?;
+        // Prefer an Orbit that is idle across the roster. Activity in a different
         // thread is a preference, not a reason to hold a ready Team turn.
         Ok(responders
             .iter()
-            .filter(|sprite| !resetting.contains(&sprite.id))
-            .min_by_key(|sprite| schedule.sprite_working(&sprite.id)))
+            .filter(|orbit| !resetting.contains(&orbit.id))
+            .min_by_key(|orbit| schedule.orbit_working(&orbit.id)))
     }
 
-    fn ensure_sprite_accepts_work(&self, sprite_id: &str) -> Result<(), String> {
+    fn ensure_orbit_accepts_work(&self, orbit_id: &str) -> Result<(), String> {
         if self
             .resetting_orbits
             .lock()
-            .map_err(|_| "Sprite reset state unavailable")?
-            .contains(sprite_id)
+            .map_err(|_| "Orbit reset state unavailable")?
+            .contains(orbit_id)
         {
             return Err(
-                "This Sprite is clearing its conversations and memory. Try again in a moment."
+                "This Orbit is clearing its conversations and memory. Try again in a moment."
                     .into(),
             );
         }
@@ -1098,7 +1095,7 @@ impl Engine {
             .availability();
         loop {
             {
-                // Resolve the recorded owner before a concurrent Sprite reset can snapshot its tasks.
+                // Resolve the recorded owner before a concurrent Orbit reset can snapshot its tasks.
                 let _active = self.active.lock().map_err(|_| "Task lock unavailable")?;
                 let mut schedule = self
                     .chat_schedule
@@ -1111,18 +1108,18 @@ impl Engine {
                     return Ok(());
                 }
                 if let Some(pinned) = schedule.next_team_turn(&ctx.task) {
-                    let directed = pinned.then_some(ctx.task.sprite_id.as_str());
+                    let directed = pinned.then_some(ctx.task.orbit_id.as_str());
                     let responders = self.team_responders(&ctx.conversation, directed)?;
-                    if let Some(sprite) = self.available_team_responder(&schedule, &responders)? {
+                    if let Some(orbit) = self.available_team_responder(&schedule, &responders)? {
                         let mut task = ctx.task.clone();
-                        task.sprite_id.clone_from(&sprite.id);
-                        task.summary = format!("{} is preparing to help", sprite.name);
+                        task.orbit_id.clone_from(&orbit.id);
+                        task.summary = format!("{} is preparing to help", orbit.name);
                         self.store.put("tasks", &task.id, &task)?;
                         let _ = self.events.send(AppEvent::Task(task.clone()));
                         schedule.enqueue(&task, true);
                         cleanup.task = task.clone();
-                        ctx.origin.clone_from(&task.sprite_id);
-                        ctx.ancestry = vec![task.sprite_id.clone()];
+                        ctx.origin.clone_from(&task.orbit_id);
+                        ctx.ancestry = vec![task.orbit_id.clone()];
                         ctx.task = task;
                         return Ok(());
                     }
@@ -1150,12 +1147,12 @@ impl Engine {
 
     pub fn relay_thread_tasks(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         conversation_id: &str,
     ) -> Result<Vec<Task>, String> {
         let mut tasks = self
             .store
-            .recent_sprite_thread_tasks(sprite_id, conversation_id, 100)?;
+            .recent_orbit_thread_tasks(orbit_id, conversation_id, 100)?;
         for task in &mut tasks {
             task.can_resume = false;
         }
@@ -1163,7 +1160,7 @@ impl Engine {
             .store
             .get::<Conversation>("conversations", conversation_id)?;
         if !conversation
-            .is_some_and(|chat| chat.permits_responder(sprite_id) && Self::resumable_chat(&chat))
+            .is_some_and(|chat| chat.permits_responder(orbit_id) && Self::resumable_chat(&chat))
         {
             return Ok(tasks);
         }
@@ -1211,7 +1208,7 @@ impl Engine {
             .store
             .get::<Conversation>("conversations", &task.conversation_id)?;
         task.can_resume = chat.is_some_and(|chat| {
-            chat.permits_responder(&task.sprite_id) && Self::resumable_chat(&chat)
+            chat.permits_responder(&task.orbit_id) && Self::resumable_chat(&chat)
         });
         Ok(task.can_resume.then_some(task))
     }
@@ -1232,19 +1229,19 @@ impl Engine {
             .ok_or("Conversation not found")?;
         if !Self::resumable_chat(&conversation)
             || previous.user_message_id.is_none()
-            || !conversation.permits_responder(&previous.sprite_id)
+            || !conversation.permits_responder(&previous.orbit_id)
         {
             return Err("This run cannot be resumed from chat.".into());
         }
-        let sprite = self.orbit(&previous.sprite_id)?;
-        if !sprite.enabled
+        let orbit = self.orbit(&previous.orbit_id)?;
+        if !orbit.enabled
             || self
                 .resetting_orbits
                 .lock()
-                .map_err(|_| "Sprite reset state unavailable")?
-                .contains(&sprite.id)
+                .map_err(|_| "Orbit reset state unavailable")?
+                .contains(&orbit.id)
         {
-            return Err("This Sprite is disabled or resetting.".into());
+            return Err("This Orbit is disabled or resetting.".into());
         }
         if self.store.resume_superseded(&previous)? {
             return Err("This conversation already has newer work.".into());
@@ -1265,7 +1262,7 @@ impl Engine {
         let message = Message {
             id: id(),
             conversation_id: conversation.id.clone(),
-            sprite_id: Some(sprite.id.clone()),
+            orbit_id: Some(orbit.id.clone()),
             role: "system".into(),
             content: "Resuming the stopped run.".into(),
             created_at: now(),
@@ -1276,7 +1273,7 @@ impl Engine {
         let task = Task {
             id: task_id,
             conversation_id: conversation.id.clone(),
-            sprite_id: sprite.id,
+            orbit_id: orbit.id,
             status: "queued".into(),
             summary: "Resuming run".into(),
             error: None,
@@ -1292,7 +1289,7 @@ impl Engine {
             .map_err(|_| "Chat scheduling is unavailable")?;
         let team = conversation.is_team();
         let ready = if team {
-            let responders = self.team_responders(&conversation, Some(&task.sprite_id))?;
+            let responders = self.team_responders(&conversation, Some(&task.orbit_id))?;
             !schedule.team_busy(&conversation.id)
                 && self
                     .available_team_responder(&schedule, &responders)?
@@ -1325,7 +1322,7 @@ impl Engine {
             &task,
             "info",
             "task_resume_queued",
-            "Resume queued for stopped Sprite run",
+            "Resume queued for stopped Orbit run",
             json!({"resumed_from_task_id": task.resumed_from_task_id, "automatic": automatic}),
         );
         self.spawn_chat_task(runtime, task.clone(), conversation, token, true);
@@ -1335,11 +1332,11 @@ impl Engine {
 
     fn requests_for_resume(&self, mut previous: Task) -> Result<Vec<Message>, String> {
         let conversation = previous.conversation_id.clone();
-        let sprite = previous.sprite_id.clone();
+        let orbit = previous.orbit_id.clone();
         let mut attempts = BTreeSet::new();
         loop {
             if previous.conversation_id != conversation
-                || previous.sprite_id != sprite
+                || previous.orbit_id != orbit
                 || !attempts.insert(previous.id.clone())
             {
                 return Err("The interrupted run history is invalid.".into());
@@ -1378,7 +1375,7 @@ impl Engine {
         let message = Message {
             id: id(),
             conversation_id: task.conversation_id.clone(),
-            sprite_id: Some(task.sprite_id.clone()),
+            orbit_id: Some(task.orbit_id.clone()),
             role: "system".into(),
             content,
             created_at: now(),
@@ -1450,7 +1447,7 @@ impl Engine {
             "User answered a tool approval",
             json!({
                 "task_id": approval.task_id,
-                "sprite_id": approval.sprite_id,
+                "orbit_id": approval.orbit_id,
                 "approval_id": approval.id,
                 "tool_name": approval.tool,
                 "allowed": allow,
@@ -1479,11 +1476,11 @@ impl Engine {
     fn input_context(
         &self,
         conversation: &Conversation,
-        sprite_id: &str,
+        orbit_id: &str,
         through: &str,
     ) -> Result<(ModelContext, usize), String> {
-        let mut context = self.store.model_context(&conversation.id, sprite_id)?;
-        let orbit = self.orbit(sprite_id)?;
+        let mut context = self.store.model_context(&conversation.id, orbit_id)?;
+        let orbit = self.orbit(orbit_id)?;
         if context.provider_id.as_ref() != Some(&orbit.provider_id)
             || context.model.as_ref() != Some(&orbit.model)
         {
@@ -1543,19 +1540,19 @@ impl Engine {
                         open = ready.wait_for(|ready| *ready) => { open.map_err(|_| "Chat queue closed")?; },
                     }
                 }
-                let lifecycle = self.sprite_lifecycle(&ctx.task.sprite_id)?;
+                let lifecycle = self.orbit_lifecycle(&ctx.task.orbit_id)?;
                 let _guard = tokio::select! {
                     biased;
                     _ = ctx.token.cancelled() => return Err("Cancelled".into()),
                     guard = lifecycle.read_owned() => guard,
                 };
                 self.chat_schedule.lock().map_err(|_| "Chat scheduling is unavailable")?.activate(&ctx.task,
-                    ctx.user_message_id.is_some() && ctx.conversation.permits_responder(&ctx.task.sprite_id));
-                self.ensure_sprite_accepts_work(&ctx.task.sprite_id)?;
+                    ctx.user_message_id.is_some() && ctx.conversation.permits_responder(&ctx.task.orbit_id));
+                self.ensure_orbit_accepts_work(&ctx.task.orbit_id)?;
                 ctx.task.status = "running".into();
                 if let Some(user_id) = &ctx.user_message_id {
                     let (saved, pending_prompt) =
-                        self.input_context(&ctx.conversation, &ctx.task.sprite_id, user_id)?;
+                        self.input_context(&ctx.conversation, &ctx.task.orbit_id, user_id)?;
                     ctx.pending_prompt = Some(pending_prompt);
                     ctx.history = saved.messages;
                     if let Some(previous) = &ctx.task.resumed_from_task_id {
@@ -1584,7 +1581,7 @@ impl Engine {
                 self.update_task(&ctx.task)?;
                 task_event(&ctx.task, "info", "task_started", "Task started", json!({
                     "delegation_depth": ctx.ancestry.len().saturating_sub(1),
-                    "origin_sprite_id": ctx.origin,
+                    "origin_orbit_id": ctx.origin,
                 }));
                 let result = self.clone().drive_run(&mut ctx).await;
                 // Inline Team helpers use the parent's turn and don't end its screen share.
@@ -1619,7 +1616,7 @@ impl Engine {
                     &ctx.task,
                     "info",
                     "task_recovery_deferred",
-                    "Sprite run will be recovered at startup",
+                    "Orbit run will be recovered at startup",
                     json!({}),
                 );
                 return result;
@@ -1677,7 +1674,7 @@ impl Engine {
                 } else {
                     self.message(
                         &task.conversation_id,
-                        Some(task.sprite_id.clone()),
+                        Some(task.orbit_id.clone()),
                         "system",
                         error.clone(),
                     )?;
@@ -1701,7 +1698,7 @@ impl Engine {
         if task.status == "failed" || (task.status == "completed" && notify_completion) {
             let _ = self.request_attention(AttentionItem {
                 id: format!("task:{}", task.id),
-                sprite_id: task.sprite_id.clone(),
+                orbit_id: task.orbit_id.clone(),
                 task_id: task.id.clone(),
                 conversation_id: task.conversation_id.clone(),
                 kind: if task.status == "failed" {
@@ -1719,13 +1716,13 @@ impl Engine {
     }
 
     async fn drive_run(self: Arc<Self>, ctx: &mut RunContext) -> Result<String, String> {
-        let orbit = self.orbit(&ctx.task.sprite_id)?;
+        let orbit = self.orbit(&ctx.task.orbit_id)?;
         ctx.model_origin = Some(HistoryOrigin {
             provider_id: orbit.provider_id.clone(),
             model: orbit.model.clone(),
         });
         if orbit.model.trim().is_empty() {
-            return Err("Choose a model for this Sprite in its settings".into());
+            return Err("Choose a model for this Orbit in its settings".into());
         }
         let turn_limit = self.settings()?.model_turn_limit(ctx.ancestry.len() > 1);
         ctx.pending_prompt
@@ -1762,7 +1759,7 @@ impl Engine {
         let mut before_model = true;
         loop {
             self.scope_orbits(ctx)?;
-            let orbit = self.orbit(&ctx.task.sprite_id)?;
+            let orbit = self.orbit(&ctx.task.orbit_id)?;
             if ctx.token.is_cancelled() {
                 run.interrupt("Cancelled")?;
                 self.checkpoint(ctx, run)?;
@@ -1788,7 +1785,7 @@ impl Engine {
                         if ctx.token.is_cancelled() {
                             return Err("Cancelled".into());
                         }
-                        let orbit = self.orbit(&ctx.task.sprite_id)?;
+                        let orbit = self.orbit(&ctx.task.orbit_id)?;
                         ctx.task.summary = format!("{} is thinking", orbit.name);
                         ctx.task.status = "running".into();
                         self.update_task(&ctx.task)?;
@@ -2021,7 +2018,7 @@ impl Engine {
                                 biased;
                                 _ = ctx.token.cancelled() => return Err("Cancelled".into()),
                                 _ = redirect => None,
-                                result = self.reserve_browser_handoff(&ctx.task.sprite_id) => Some(result),
+                                result = self.reserve_browser_handoff(&ctx.task.orbit_id) => Some(result),
                             }
                         } else {
                             None
@@ -2051,7 +2048,7 @@ impl Engine {
                         let handoff_error = reservation.and_then(|result| match result {
                             Err(error) => Some(error),
                             Ok(handoff) => handoff.is_expired().then(|| {
-                                "The Sprite’s Chrome window closed before handoff finished. Stop here and tell the user. Reopen it only when requested.".to_owned()
+                                "The Orbit’s Chrome window closed before handoff finished. Stop here and tell the user. Reopen it only when requested.".to_owned()
                             }),
                         });
                         if ctx.token.is_cancelled() {
@@ -2068,13 +2065,13 @@ impl Engine {
                                 || call.name == "files_write"
                                 || call.name.starts_with("mcp__"))
                         {
-                            let workspace = self.workspace(&ctx.task.sprite_id)?;
+                            let workspace = self.workspace(&ctx.task.orbit_id)?;
                             let participants = self.scope_orbits(ctx)?;
                             let mut roots = self
                                 .accessible_projects(ctx)?
                                 .into_iter()
                                 .filter_map(|project| {
-                                    self.project_directory_for_sprite(&project, &ctx.task.sprite_id)
+                                    self.project_directory_for_orbit(&project, &ctx.task.orbit_id)
                                         .ok()
                                 })
                                 .collect::<Vec<_>>();
@@ -2084,8 +2081,8 @@ impl Engine {
                                     .filter(|folder| {
                                         folder.writable
                                             && participants.iter().all(|orbit| {
-                                                folder.all_sprites
-                                                    || folder.sprite_ids.contains(&orbit.id)
+                                                folder.all_orbits
+                                                    || folder.orbit_ids.contains(&orbit.id)
                                             })
                                     })
                                     .filter_map(|folder| {
@@ -2205,7 +2202,7 @@ impl Engine {
                                 .retain(|file| observation.is_uncontested(file.path()));
                             if call.name == "files_write" {
                                 let target = self
-                                    .workspace(&ctx.task.sprite_id)
+                                    .workspace(&ctx.task.orbit_id)
                                     .ok()
                                     .zip(call.arguments["path"].as_str())
                                     .and_then(|(workspace, path)| {
@@ -2220,7 +2217,7 @@ impl Engine {
                                 && !changes.files.is_empty()
                                 && self
                                     .project_diff_observations
-                                    .record(&ctx.task.sprite_id, changes.files, &self.store)
+                                    .record(&ctx.task.orbit_id, changes.files, &self.store)
                                     .is_err()
                             {
                                 task_event(
@@ -2341,7 +2338,7 @@ impl Engine {
                                 ToolResultStatus::Success,
                             ),
                             Err(error) => {
-                                // Recovery data is local to this Sprite and goes only into
+                                // Recovery data is local to this Orbit and goes only into
                                 // its model result. Keep the card and remote log content-free.
                                 let error = if redirected && allowed {
                                     format!(
@@ -2424,7 +2421,7 @@ impl Engine {
     }
 
     /// Take eligible messages in admission order. Only the current conversational
-    /// lead can reach this inbox, including when a different Sprite is delegated.
+    /// lead can reach this inbox, including when a different Orbit is delegated.
     fn apply_steering(
         &self,
         ctx: &mut RunContext,
@@ -2500,7 +2497,7 @@ impl Engine {
         if journal.history_key.is_some() {
             let latest = self
                 .store
-                .model_context(&task.conversation_id, &task.sprite_id)?;
+                .model_context(&task.conversation_id, &task.orbit_id)?;
             let index = |id: Option<&str>| -> Result<Option<i64>, String> {
                 Ok(id
                     .map(|id| self.store.input_order(&task.conversation_id, id))
@@ -2531,7 +2528,7 @@ impl Engine {
             history_key: ctx
                 .user_message_id
                 .as_ref()
-                .map(|_| format!("{}_{}", ctx.conversation.id, ctx.task.sprite_id)),
+                .map(|_| format!("{}_{}", ctx.conversation.id, ctx.task.orbit_id)),
             user_message_id: ctx.user_message_id.clone(),
             model_origin: ctx.model_origin.clone(),
         }
@@ -2598,7 +2595,7 @@ impl Engine {
         let mut message = Message {
             id: id(),
             conversation_id: ctx.conversation.id.clone(),
-            sprite_id: Some(ctx.task.sprite_id.clone()),
+            orbit_id: Some(ctx.task.orbit_id.clone()),
             role: "assistant".into(),
             content: String::new(),
             created_at: now(),
@@ -2654,7 +2651,7 @@ impl Engine {
                 AgentEvent::RuntimeNotice { message } => {
                     self.message(
                         &ctx.conversation.id,
-                        Some(ctx.task.sprite_id.clone()),
+                        Some(ctx.task.orbit_id.clone()),
                         "system",
                         message,
                     )
@@ -2697,7 +2694,7 @@ impl Engine {
             .filter(|tool| !self.headless || headless_tool_available(&tool.name))
             .map(|t| ToolDefinition {
                 description: if self.headless && t.name == "shell_run" {
-                    "Run a command in the container Sprite's workspace with its private CLI configuration. Commands can use installed tools and the container network. Tool approvals, cancellation, and timeout settings apply.".into()
+                    "Run a command in the container Orbit's workspace with its private CLI configuration. Commands can use installed tools and the container network. Tool approvals, cancellation, and timeout settings apply.".into()
                 } else {
                     t.description
                 },
@@ -2721,18 +2718,18 @@ impl Engine {
             ),
             (
                 "vault_list",
-                "List names of secrets granted to all Sprites in this task. Use names in shell_run.secrets and refer to the SOLAR_SECRET_<NAME> environment variable. File variables contain an ephemeral path. OTP variables hold a current one-time code. Request one immediately before use. Never ask for the setup key. Never ask for, print, store, or send the secret value in chat.",
+                "List names of secrets granted to all Orbits in this task. Use names in shell_run.secrets and refer to the SOLAR_SECRET_<NAME> environment variable. File variables contain an ephemeral path. OTP variables hold a current one-time code. Request one immediately before use. Never ask for the setup key. Never ask for, print, store, or send the secret value in chat.",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
             ),
             (
                 "orbit_list",
-                "List the available Sprite teammates and their specialties.",
+                "List the available Orbit teammates and their specialties.",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
             ),
             (
                 "orbit_delegate",
-                "Ask another Sprite to complete a focused task. Its work and answer appear in this conversation. Delegation inherits this task's permissions.",
-                json!({"type":"object","properties":{"spriteId":{"type":"string","description":"Sprite ID returned by orbit_list"},"task":{"type":"string"}},"required":["spriteId","task"],"additionalProperties":false}),
+                "Ask another Orbit to complete a focused task. Its work and answer appear in this conversation. Delegation inherits this task's permissions.",
+                json!({"type":"object","properties":{"orbitId":{"type":"string","description":"Orbit ID returned by orbit_list"},"task":{"type":"string"}},"required":["orbitId","task"],"additionalProperties":false}),
             ),
             (
                 "memory_search",
@@ -2768,14 +2765,14 @@ impl Engine {
     }
 
     fn accessible_projects(&self, ctx: &RunContext) -> Result<Vec<Project>, String> {
-        self.projects_for_sprites(&self.scope_orbits(ctx)?)
+        self.projects_for_orbits(&self.scope_orbits(ctx)?)
     }
 
     fn skill_audience(&self, ctx: &RunContext) -> Result<(Vec<String>, Vec<String>), String> {
         let participants = ctx
             .ancestry
             .iter()
-            .chain(&ctx.conversation.sprite_ids)
+            .chain(&ctx.conversation.orbit_ids)
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -2784,17 +2781,17 @@ impl Engine {
         if projects.is_empty() {
             return Ok((participants, Vec::new()));
         }
-        let sprites = self.store.list::<Orbit>("orbits")?;
+        let orbits = self.store.list::<Orbit>("orbits")?;
         let denied = self.current_project_denials(&projects)?;
         let project_ids = projects
             .into_iter()
             .filter(|project| {
                 participants.iter().all(|id| {
-                    sprites.iter().any(|orbit| {
+                    orbits.iter().any(|orbit| {
                         orbit.id == *id && orbit.enabled && orbit.project_ids.contains(&project.id)
                     }) && !denied
                         .iter()
-                        .any(|item| item.project_id == project.id && item.sprite_id == *id)
+                        .any(|item| item.project_id == project.id && item.orbit_id == *id)
                 })
             })
             .map(|project| project.id)
@@ -2833,7 +2830,7 @@ impl Engine {
                 | "computer_key"
         ) && !self.protected_tool_roots(ctx)?.is_empty()
         {
-            return Err("Desktop control cannot be scoped around this Sprite's protected project or vault data".into());
+            return Err("Desktop control cannot be scoped around this Orbit's protected project or vault data".into());
         }
         if call.name == "shell_run"
             || call.name == "web_fetch"
@@ -2844,7 +2841,7 @@ impl Engine {
             if !blocked_repositories.is_empty()
                 && argument_references_blocked_repo(&call.arguments, &blocked_repositories)
             {
-                return Err("This Git repository is blocked for a Sprite in the task".into());
+                return Err("This Git repository is blocked for an Orbit in the task".into());
             }
         }
         Ok(())
@@ -2871,7 +2868,7 @@ impl Engine {
                 }
                 if let Some(project) = &ctx.conversation.project_id
                     && (!orbit.project_ids.contains(project)
-                        || denied.iter().any(|item| item.sprite_id == orbit.id))
+                        || denied.iter().any(|item| item.orbit_id == orbit.id))
                 {
                     return Err(format!(
                         "{} no longer includes this project in its context",
@@ -2950,7 +2947,7 @@ impl Engine {
             .filter(|f| {
                 participants
                     .iter()
-                    .all(|p| f.all_sprites || f.sprite_ids.contains(&p.id))
+                    .all(|p| f.all_orbits || f.orbit_ids.contains(&p.id))
             })
             .map(|f| {
                 format!(
@@ -3021,7 +3018,7 @@ impl Engine {
         }
         if !self.headless {
             preamble.push_str(
-                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Interactive tools open visible Chrome on the Sprite’s host, in the Sprite’s own profile. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait for the user to finish in Chrome on the host. A desktop network tunnel uses a separate browser and cannot complete a handoff. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing. Report only the browser failure actually observed. Never infer a policy block from an unknown failure. If the user declines mixed content, stop. Never bypass browser protections.",
+                "\nPrefer Solar's built-in web_fetch for static pages and browser_search or browser_open for interactive browsing. Interactive tools open visible Chrome on the Orbit’s host, in the Orbit’s own profile. Use browser_inspect to check the page before browser_click or browser_type. Use a browser MCP server only when requested or when a required capability is unavailable in Solar. If the open page requires a person (sign-in, verification, or CAPTCHA), call browser_handoff alone with a brief reason, then wait for the user to finish in Chrome on the host. A desktop network tunnel uses a separate browser and cannot complete a handoff. Never request, type or capture credentials or verification codes, solve CAPTCHAs, or use computer control to bypass a handoff. Respect a refusal. After the user returns control, inspect the page before continuing. Report only the browser failure actually observed. Never infer a policy block from an unknown failure. If the user declines mixed content, stop. Never bypass browser protections.",
             );
             let (participants, projects) = self.skill_audience(ctx)?;
             let index = self.skill_index(&participants, &projects)?;
@@ -3068,14 +3065,14 @@ impl Engine {
         // Delegation cannot inherit personal files. Any root run (including a
         // routine) must still obtain a fresh file-list approval from the user.
         if ctx.ancestry.len() != 1 {
-            return Err("Ask the user from a direct Sprite chat to import home files".into());
+            return Err("Ask the user from a direct Orbit chat to import home files".into());
         }
         let home = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute())
             .ok_or("The user's home directory is unavailable")?;
-        let workspace = self.workspace(&ctx.task.sprite_id)?;
-        let storage = self.store.orbit_dir(&ctx.task.sprite_id)?;
+        let workspace = self.workspace(&ctx.task.orbit_id)?;
+        let storage = self.store.orbit_dir(&ctx.task.orbit_id)?;
         let args = args.clone();
         let denied = self.protected_tool_roots(ctx)?;
         tokio::task::spawn_blocking(move || {
@@ -3093,7 +3090,7 @@ impl Engine {
         expires: Option<CancellationToken>,
     ) -> Result<bool, String> {
         let participants = self.scope_orbits(ctx)?;
-        let orbit = self.orbit(&ctx.task.sprite_id)?;
+        let orbit = self.orbit(&ctx.task.orbit_id)?;
         if call.name == "project_add" {
             return Ok(true);
         }
@@ -3112,7 +3109,7 @@ impl Engine {
         let redirect = self.steering_signal(&ctx.task)?;
         tokio::pin!(redirect);
         // Do not render an approval underneath an in-flight synthetic click.
-        // Other Sprites cannot use computer control to approve it on the user's behalf.
+        // Other Orbits cannot use computer control to approve it on the user's behalf.
         let computer_gate = tokio::select! {
             _ = ctx.token.cancelled() => return Ok(false),
             _ = &mut redirect => return Ok(false),
@@ -3126,7 +3123,7 @@ impl Engine {
         let approval = Approval {
             id: id(),
             task_id: ctx.task.id.clone(),
-            sprite_id: orbit.id,
+            orbit_id: orbit.id,
             tool: call.name.clone(),
             arguments,
         };
@@ -3140,7 +3137,7 @@ impl Engine {
         let _ = self.events.send(AppEvent::Approval(approval.clone()));
         let _ = self.request_attention(AttentionItem {
             id: format!("approval:{}", approval.id),
-            sprite_id: approval.sprite_id.clone(),
+            orbit_id: approval.orbit_id.clone(),
             task_id: ctx.task.id.clone(),
             conversation_id: ctx.task.conversation_id.clone(),
             kind: "approval".into(),
@@ -3231,7 +3228,7 @@ impl Engine {
                             return Err("Cancelled".into());
                         }
                         match self.register_home_links(
-                            &ctx.task.sprite_id,
+                            &ctx.task.orbit_id,
                             &ctx.task.id,
                             receipt.mounts(),
                         ) {
@@ -3278,7 +3275,7 @@ impl Engine {
                 };
                 let expires = self
                     .tools
-                    .browser_review_expiration(&ctx.task.sprite_id, &review)
+                    .browser_review_expiration(&ctx.task.orbit_id, &review)
                     .await?;
                 let decision = self.authorize(ctx, &consent, None, Some(expires)).await;
                 let _gate = self.vault.tool_gate.read().await;
@@ -3287,7 +3284,7 @@ impl Engine {
                     matches!(decision, Ok(true)) && scope.is_ok() && !ctx.token.is_cancelled();
                 let result = self
                     .tools
-                    .resolve_browser_review(&ctx.task.sprite_id, review, allow)
+                    .resolve_browser_review(&ctx.task.orbit_id, review, allow)
                     .await;
                 decision?;
                 scope?;
@@ -3400,7 +3397,7 @@ impl Engine {
                 );
             }
             // Handoff reservations and network tunnels start under the same
-            // gate, including those for another Sprite on this desktop.
+            // gate, including those for another Orbit on this desktop.
             if self.private_browser_active().await {
                 return Err(
                     "Desktop tools are paused during a Chrome handoff or browser tunnel.".into(),
@@ -3446,7 +3443,7 @@ impl Engine {
                 self.execute_routine_tool(ctx, name, &call.arguments)
             }
             "project_list" => {
-                let workspace = self.workspace(&ctx.task.sprite_id)?;
+                let workspace = self.workspace(&ctx.task.orbit_id)?;
                 let projects: Vec<_> = self.accessible_projects(ctx)?.into_iter().map(|p| {
                     let directory = workspace.join(crate::sharing::project_mount(&p));
                     json!({"id":p.id,"name":p.name,"description":p.description,"directory":directory.to_string_lossy(),"gitUrl":p.git_url,"ready":directory.is_dir()})
@@ -3457,12 +3454,12 @@ impl Engine {
                 let directory = optional_tool_string(&call.arguments, "directory")?;
                 let git_url = optional_tool_string(&call.arguments, "gitUrl")?;
                 let engine = self.clone();
-                let sprite_id = ctx.task.sprite_id.clone();
+                let orbit_id = ctx.task.orbit_id.clone();
                 let participants = ctx.ancestry.clone();
                 let token = ctx.token.clone();
                 tokio::task::spawn_blocking(move || {
-                    let project = engine.add_project_for_agent(&participants, &sprite_id, directory, git_url, &token)?;
-                    let path = engine.workspace(&sprite_id)?.join(crate::sharing::project_mount(&project));
+                    let project = engine.add_project_for_agent(&participants, &orbit_id, directory, git_url, &token)?;
+                    let path = engine.workspace(&orbit_id)?.join(crate::sharing::project_mount(&project));
                     Ok(ToolOutput::json(json!({"id":project.id,"name":project.name,"directory":path,"gitUrl":project.git_url})))
                 }).await.map_err(|_| "Project registration was interrupted")?
             }
@@ -3492,7 +3489,7 @@ impl Engine {
                     .list::<Orbit>("orbits")?
                     .into_iter()
                     .filter(|o| o.enabled)
-                    .map(|o| json!({"id":o.id,"spriteId":o.id,"name":o.name,"role":o.role}))
+                    .map(|o| json!({"id":o.id,"orbitId":o.id,"name":o.name,"role":o.role}))
                     .collect();
                 output(serde_json::to_string(&roster).map_err(|e| e.to_string())?)
             }
@@ -3503,28 +3500,28 @@ impl Engine {
                             .into(),
                     );
                 }
-                let target = argument(&call.arguments, "spriteId")?;
+                let target = argument(&call.arguments, "orbitId")?;
                 let prompt = argument(&call.arguments, "task")?;
                 validate_text(prompt, "Delegated task", 16_000)?;
-                if !ctx.conversation.sprite_ids.iter().any(|id| id == target) {
-                    return Err("Add that Sprite to this Team before delegating to it".into());
+                if !ctx.conversation.orbit_ids.iter().any(|id| id == target) {
+                    return Err("Add that Orbit to this Team before delegating to it".into());
                 }
                 if ctx.ancestry.len() >= 3 || ctx.ancestry.iter().any(|id| id == target) {
                     return Err("Delegation would create a cycle or exceed the depth limit".into());
                 }
                 let child = self.orbit(target)?;
                 if !child.enabled {
-                    return Err("That Sprite is disabled".into());
+                    return Err("That Orbit is disabled".into());
                 }
                 if let Some(project) = &ctx.conversation.project_id
                     && !child.project_ids.contains(project)
                 {
-                    return Err("That Sprite does not include this project in its context".into());
+                    return Err("That Orbit does not include this project in its context".into());
                 }
                 let task = Task {
                     id: id(),
                     conversation_id: ctx.conversation.id.clone(),
-                    sprite_id: target.into(),
+                    orbit_id: target.into(),
                     status: "queued".into(),
                     summary: format!("Delegated to {}", child.name),
                     error: None,
@@ -3537,14 +3534,14 @@ impl Engine {
                 let token = ctx.token.child_token();
                 {
                     let mut active = self.active.lock().map_err(|_| "Task lock unavailable")?;
-                    self.ensure_sprite_accepts_work(target)?;
+                    self.ensure_orbit_accepts_work(target)?;
                     if token.is_cancelled() {
                         return Err("Cancelled".into());
                     }
                     self.store.put("tasks", &task.id, &task)?;
                     if let Err(error) = self.message(
                         &ctx.conversation.id,
-                        Some(ctx.task.sprite_id.clone()),
+                        Some(ctx.task.orbit_id.clone()),
                         "system",
                         format!("Asked {} to help: {}", child.name, prompt),
                     ) {
@@ -3598,7 +3595,7 @@ impl Engine {
                 }
             }
             _ => {
-                let orbit = self.orbit(&ctx.task.sprite_id)?;
+                let orbit = self.orbit(&ctx.task.orbit_id)?;
                 let workspace = self.workspace(&orbit.id)?;
                 std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
                 let accessible = self.accessible_projects(ctx)?;
@@ -3632,7 +3629,7 @@ impl Engine {
                         {
                             return participants
                                 .iter()
-                                .all(|p| folder.all_sprites || folder.sprite_ids.contains(&p.id));
+                                .all(|p| folder.all_orbits || folder.orbit_ids.contains(&p.id));
                         }
                         true
                     })
@@ -3670,7 +3667,7 @@ impl Engine {
                         solar_tools::LocalAccess::UserAccount
                     },
                     data_directory: self.store.orbit_dir(&orbit.id)?,
-                    sprite_id: orbit.id,
+                    orbit_id: orbit.id,
                     workspace,
                     allowed_roots: roots,
                     mounts: if self.headless { Vec::new() } else { mounts },
@@ -3924,7 +3921,7 @@ mod tests {
             task: Task {
                 id: "activity-test".into(),
                 conversation_id: conversation.id.clone(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 status: "running".into(),
                 summary: String::new(),
                 error: None,
@@ -4228,7 +4225,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_desktop_sprites_receive_browser_handoff_instructions_and_tools() {
+    async fn only_desktop_orbits_receive_browser_handoff_instructions_and_tools() {
         for headless in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let engine = if headless {
@@ -4267,9 +4264,9 @@ mod tests {
             )
             .unwrap();
         assert!(engine.protected_tool_roots(&ctx).unwrap().is_empty());
-        let mut sprite = engine.orbit("assistant").unwrap();
-        sprite.project_ids.clear();
-        engine.save_orbit(sprite).unwrap();
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.project_ids.clear();
+        engine.save_orbit(orbit).unwrap();
         assert!(!engine.protected_tool_roots(&ctx).unwrap().is_empty());
         let tools = engine.available_tools(&ctx).await.unwrap();
         assert!(tools.iter().any(|tool| tool.name == "web_fetch"));
@@ -4280,11 +4277,11 @@ mod tests {
         assert!(tools.iter().any(|tool| tool.name == "browser_open"));
         assert!(prompt.contains("browser_handoff"));
         assert!(prompt.contains("visible Chrome"));
-        assert!(prompt.contains("Sprite’s own profile"));
+        assert!(prompt.contains("Orbit’s own profile"));
     }
 
     #[tokio::test]
-    async fn trusted_sprites_must_wait_for_browser_handoff_and_allow_cancellation() {
+    async fn trusted_orbits_must_wait_for_browser_handoff_and_allow_cancellation() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
@@ -4445,7 +4442,7 @@ mod tests {
         let approval = Approval {
             id: "human-only".into(),
             task_id: context.task.id.clone(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             tool: "pull_from_user_home".into(),
             arguments: json!({}),
         };
@@ -4584,7 +4581,7 @@ mod tests {
             )
             .is_err()
         );
-        ctx.conversation.sprite_ids.push("second".into());
+        ctx.conversation.orbit_ids.push("second".into());
         assert!(
             invoke(&ctx, "thread_list", json!({})).unwrap()["threads"]
                 .as_array()
@@ -4629,7 +4626,7 @@ mod tests {
             invoke(&ctx, "thread_rename", rename_group.clone()).unwrap()["title"],
             "Team review"
         );
-        ctx.conversation.sprite_ids.pop();
+        ctx.conversation.orbit_ids.pop();
         assert!(invoke(&ctx, "thread_rename", rename_group).is_err());
     }
 
@@ -4659,7 +4656,7 @@ mod tests {
                 title: String::new(),
                 cron: String::new(),
                 id: "other-routine".into(),
-                sprite_id: "other".into(),
+                orbit_id: "other".into(),
                 prompt: "Private task".into(),
                 trigger: "interval".into(),
                 interval_minutes: 60,
@@ -4765,7 +4762,7 @@ mod tests {
                 title: String::new(),
                 cron: String::new(),
                 id: "paused".into(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 prompt: "Check in".into(),
                 trigger: "interval".into(),
                 interval_minutes: 60,
@@ -4902,12 +4899,12 @@ mod tests {
             }
             .unwrap();
             crate::test_support::add_assistant(&engine);
-            let mut sprite = engine.orbit("assistant").unwrap();
-            sprite.instructions = "Always apply recommended defaults.".into();
-            sprite.autonomy = "ask".into();
-            let sprite = engine.save_orbit(sprite).unwrap();
+            let mut orbit = engine.orbit("assistant").unwrap();
+            orbit.instructions = "Always apply recommended defaults.".into();
+            orbit.autonomy = "ask".into();
+            let orbit = engine.save_orbit(orbit).unwrap();
             let mut ctx = activity_test_context(&engine);
-            let system = engine.system_prompt(&sprite, &ctx).unwrap();
+            let system = engine.system_prompt(&orbit, &ctx).unwrap();
             assert!(system.contains("Profile guidance: Always apply recommended defaults."));
             assert!(system.contains("reverse only the specified change"));
             assert!(system.contains("Do not reapply a rejected change"));
@@ -5283,7 +5280,7 @@ mod tests {
     }
 
     #[test]
-    fn checklist_repair_only_samples_items_owned_by_the_current_sprite_and_thread() {
+    fn checklist_repair_only_samples_items_owned_by_the_current_orbit_and_thread() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
         crate::test_support::add_assistant(&engine);
@@ -5312,7 +5309,7 @@ mod tests {
             .execute_checklist(
                 &ctx.conversation.id,
                 "peer",
-                &json!({"steps":[{"title":"Another Sprite's task"}]}),
+                &json!({"steps":[{"title":"Another Orbit's task"}]}),
             )
             .unwrap();
         assert!(
@@ -5330,7 +5327,7 @@ mod tests {
         assert!(hint.contains("Owned item 0") && hint.contains("Owned item 7"));
         assert!(
             !hint.contains("Owned item 8")
-                && !hint.contains("Another Sprite")
+                && !hint.contains("Another Orbit")
                 && !hint.contains("Different thread")
         );
     }
@@ -5389,7 +5386,7 @@ mod tests {
         let mut call = ToolCall {
             id: "save".into(),
             name: "memory_save".into(),
-            arguments: json!({"memoryId":"  ","content":"private note","spriteIds":["private recipient"]}),
+            arguments: json!({"memoryId":"  ","content":"private note","orbitIds":["private recipient"]}),
         };
         assert_eq!(activity_arguments(&call), json!({"action":"create"}));
         call.arguments = json!({"id":"private record id","content":"updated private note"});
@@ -5455,7 +5452,7 @@ mod tests {
             task: Task {
                 id: "test".into(),
                 conversation_id: conversation.id.clone(),
-                sprite_id: "child".into(),
+                orbit_id: "child".into(),
                 status: "running".into(),
                 summary: String::new(),
                 error: None,
@@ -5644,7 +5641,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn team_dispatch_uses_the_first_free_sprite_and_preserves_directed_turns() {
+    async fn team_dispatch_uses_the_first_free_orbit_and_preserves_directed_turns() {
         let root = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let engine = Engine::open(root.path().into()).unwrap();
@@ -5662,13 +5659,13 @@ mod tests {
                 api_key: Some("fixture-key".into()),
             })
             .unwrap();
-        let mut sprite = engine.orbit("assistant").unwrap();
-        sprite.provider_id = "team-fixture".into();
-        sprite.model = "fixture-model".into();
-        engine.save_orbit(sprite.clone()).unwrap();
-        sprite.id = "reviewer".into();
-        sprite.name = "Review".into();
-        engine.save_orbit(sprite).unwrap();
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.provider_id = "team-fixture".into();
+        orbit.model = "fixture-model".into();
+        engine.save_orbit(orbit.clone()).unwrap();
+        orbit.id = "reviewer".into();
+        orbit.name = "Review".into();
+        engine.save_orbit(orbit).unwrap();
         let team = engine
             .create_team(
                 vec!["assistant".into(), "reviewer".into()],
@@ -5718,7 +5715,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         let response = engine.task(&first.task_id).unwrap().unwrap();
-        assert_eq!(response.sprite_id, "reviewer");
+        assert_eq!(response.orbit_id, "reviewer");
         assert_eq!(response.status, "running");
         assert_eq!(
             engine.task(&directed.task_id).unwrap().unwrap().status,
@@ -5746,7 +5743,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let directed_response = engine.task(&directed.task_id).unwrap().unwrap();
-        assert_eq!(directed_response.sprite_id, "assistant");
+        assert_eq!(directed_response.orbit_id, "assistant");
         assert_eq!(directed_response.status, "running");
         assert_eq!(
             engine.task(&lead_work.task_id).unwrap().unwrap().status,
@@ -5777,10 +5774,10 @@ mod tests {
                 api_key: Some("fixture-key".into()),
             })
             .unwrap();
-        let mut sprite = engine.orbit("assistant").unwrap();
-        sprite.provider_id = "thread-fixture".into();
-        sprite.model = "fixture-model".into();
-        engine.save_orbit(sprite).unwrap();
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.provider_id = "thread-fixture".into();
+        orbit.model = "fixture-model".into();
+        engine.save_orbit(orbit).unwrap();
         let main = engine.open_main_thread("assistant").unwrap();
         let child = Conversation {
             id: "test-child".into(),
@@ -5858,7 +5855,7 @@ mod tests {
         let task = Task {
             id: "cancelled-queued".into(),
             conversation_id: chat.id.clone(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             status: "cancelled".into(),
             summary: String::new(),
             error: None,
@@ -5920,7 +5917,7 @@ mod tests {
             let task = Task {
                 id: id.into(),
                 conversation_id: chat.id.clone(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 status: status.into(),
                 summary: String::new(),
                 error: None,
@@ -6034,7 +6031,7 @@ mod tests {
             let task = Task {
                 id: "interrupted-fixture".into(),
                 conversation_id: chat.id.clone(),
-                sprite_id: "assistant".into(),
+                orbit_id: "assistant".into(),
                 status: "running".into(),
                 summary: "Working".into(),
                 error: None,
@@ -6116,10 +6113,10 @@ mod tests {
                 api_key: Some("fixture-key".into()),
             })
             .unwrap();
-        let mut sprite = engine.orbit("assistant").unwrap();
-        sprite.provider_id = "resume-fixture".into();
-        sprite.model = "fixture-model".into();
-        engine.save_orbit(sprite).unwrap();
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.provider_id = "resume-fixture".into();
+        orbit.model = "fixture-model".into();
+        engine.save_orbit(orbit).unwrap();
         let mut settings = engine.settings().unwrap();
         settings.auto_resume_cancelled = true;
         engine.save_settings(settings).unwrap();
@@ -6193,7 +6190,7 @@ mod tests {
         let task = Task {
             id: "restore-task".into(),
             conversation_id: conversation.id.clone(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             status: "running".into(),
             summary: "Test".into(),
             error: None,
@@ -6303,7 +6300,7 @@ mod tests {
         let task = Task {
             id: "rig-v1-run".into(),
             conversation_id: conversation.id.clone(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             status: "running".into(),
             summary: "Inspecting records".into(),
             error: None,

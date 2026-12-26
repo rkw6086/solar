@@ -3,14 +3,14 @@ import type { CSSProperties } from "react";
 import { Plus, Sparkles } from "lucide-react";
 import type { Orbit } from "../types";
 import { Planet } from "./Planet";
-import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
+import { remoteOrbitKey, type RemoteOrbit } from "./remoteOrbits";
 import { orbitPosition, orbitTracks } from "./solarSystemMotion";
 import "./solarSystem.css";
 
 interface SolarSystemProps {
   orbits: Orbit[];
-  remoteSprites: RemoteSprite[];
-  onSelectRemote: (sprite: RemoteSprite) => void;
+  remoteOrbits: RemoteOrbit[];
+  onSelectRemote: (orbit: RemoteOrbit) => void;
   onSelectOrbit: (orbit: Orbit) => void;
   onCreateOrbit: () => void;
   reducedMotion?: boolean;
@@ -19,7 +19,7 @@ interface SolarSystemProps {
 
 export function SolarSystem({
   orbits,
-  remoteSprites,
+  remoteOrbits,
   onSelectRemote,
   onSelectOrbit,
   onCreateOrbit,
@@ -32,9 +32,9 @@ export function SolarSystem({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const tracks = useMemo(() => orbitTracks([
-    ...orbits.map(sprite => ({ id: sprite.id, sprite, remote: false as const })),
-    ...remoteSprites.map(sprite => ({ id: remoteSpriteKey(sprite), sprite, remote: true as const })),
-  ]), [orbits, remoteSprites]);
+    ...orbits.map(orbit => ({ id: orbit.id, orbit, remote: false as const })),
+    ...remoteOrbits.map(orbit => ({ id: remoteOrbitKey(orbit), orbit, remote: true as const })),
+  ]), [orbits, remoteOrbits]);
 
   useEffect(() => {
     const element = stage.current;
@@ -107,10 +107,10 @@ export function SolarSystem({
     <section className={`solar-system ${empty ? "solar-system-empty" : ""} ${compact ? "solar-system-compact" : ""}`} aria-labelledby="solar-system-title">
       <header className="solar-system-heading">
         <span className="solar-system-eyebrow"><Sparkles size={13} /> YOUR SOLAR SYSTEM</span>
-        <h1 id="solar-system-title">{empty ? "It starts with one Sprite." : "A little universe of your own."}</h1>
+        <h1 id="solar-system-title">{empty ? "It starts with one Orbit." : "A little universe of your own."}</h1>
         <p>{empty
-          ? "Give your first Sprite a name, a specialty, and a personality. Build your team from there."
-          : "Your Sprites, moving together around Solar. Choose one to start a conversation."}</p>
+          ? "Give your first Orbit a name, a specialty, and a personality. Build your team from there."
+          : "Your Orbits, moving together around Solar. Choose one to start a conversation."}</p>
       </header>
 
       <div
@@ -121,7 +121,7 @@ export function SolarSystem({
         onBlurCapture={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
         }}
-        aria-label={empty ? "Solar is ready for your first Sprite" : "Your Sprites around Solar"}
+        aria-label={empty ? "Solar is ready for your first Orbit" : "Your Orbits around Solar"}
       >
         <div className="solar-system-dust" aria-hidden="true" />
         <div className="solar-system-halo" aria-hidden="true" />
@@ -130,7 +130,7 @@ export function SolarSystem({
             key={orbit.id}
             className="solar-system-track"
             aria-hidden="true"
-            style={{ width: `${x * 200}%`, height: `${y * 200}%`, "--track-color": orbit.sprite.color } as CSSProperties}
+            style={{ width: `${x * 200}%`, height: `${y * 200}%`, "--track-color": orbit.orbit.color } as CSSProperties}
           />
         ))}
         <div className="solar-system-star">
@@ -138,9 +138,9 @@ export function SolarSystem({
           <span>Solar</span>
         </div>
         {tracks.map(({ orbit }) => {
-          const { name, color, avatarSeed, role } = orbit.sprite;
+          const { name, color, avatarSeed, role } = orbit.orbit;
           const source = orbit.remote
-            ? ` · ${orbit.sprite.relayName || orbit.sprite.hostName || "Remote"}${orbit.sprite.online ? "" : " · Offline"}`
+            ? ` · ${orbit.orbit.relayName || orbit.orbit.hostName || "Remote"}${orbit.orbit.online ? "" : " · Offline"}`
             : "";
           return (
             <button
@@ -151,13 +151,13 @@ export function SolarSystem({
                 if (element) planets.current.set(orbit.id, element);
                 else planets.current.delete(orbit.id);
               }}
-              onClick={() => orbit.remote ? onSelectRemote(orbit.sprite) : onSelectOrbit(orbit.sprite)}
+              onClick={() => orbit.remote ? onSelectRemote(orbit.orbit) : onSelectOrbit(orbit.orbit)}
               onPointerEnter={() => setHovered(true)}
               onPointerLeave={() => setHovered(false)}
-              aria-label={`Chat with ${name}, ${role || "Sprite"}${source}`}
-              title={`${name} · ${role || "Sprite"}${source}`}
+              aria-label={`Chat with ${name}, ${role || "Orbit"}${source}`}
+              title={`${name} · ${role || "Orbit"}${source}`}
             >
-              <Planet color={color} name={name} identity={avatarSeed || (orbit.remote ? orbit.sprite.spriteId : orbit.id)} size={planetSize} />
+              <Planet color={color} name={name} identity={avatarSeed || (orbit.remote ? orbit.orbit.orbitId : orbit.id)} size={planetSize} />
               <span className="solar-system-orbit-name">{name}{source}</span>
             </button>
           );
@@ -166,9 +166,9 @@ export function SolarSystem({
 
       <footer className="solar-system-footer">
         <button type="button" className="button button-primary" onClick={onCreateOrbit}>
-          <Plus size={16} />{empty ? "Create your first Sprite" : "Create a Sprite"}
+          <Plus size={16} />{empty ? "Create your first Orbit" : "Create an Orbit"}
         </button>
-        <span>{empty ? "You choose who joins your team." : "Moving together · each Sprite on its own path"}</span>
+        <span>{empty ? "You choose who joins your team." : "Moving together · each Orbit on its own path"}</span>
       </footer>
     </section>
   );

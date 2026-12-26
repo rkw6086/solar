@@ -22,7 +22,7 @@ chmod +x Solar_VERSION_x86_64.AppImage
 ./Solar_VERSION_x86_64.AppImage
 ```
 
-Linux packages are built against Ubuntu 22.04's system libraries; newer distributions with compatible libraries are the intended targets. Desktop Sprite tools use the account’s normal permissions. Native screen/computer tools and notification audio are not implemented on Linux yet. Desktop widget behavior still needs testing on each window manager, especially Wayland.
+Linux packages are built against Ubuntu 22.04's system libraries; newer distributions with compatible libraries are the intended targets. Desktop Orbit tools use the account’s normal permissions. Native screen/computer tools and notification audio are not implemented on Linux yet. Desktop widget behavior still needs testing on each window manager, especially Wayland.
 
 Verify downloaded packages using `sha256sum --ignore-missing -c SHA256SUMS` on Linux, or compare `Get-FileHash .\Solar_VERSION_x64-setup.exe -Algorithm SHA256` with its entry in `SHA256SUMS` in PowerShell. The release checksum file covers all platforms.
 

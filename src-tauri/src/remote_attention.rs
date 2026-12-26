@@ -1,4 +1,4 @@
-use crate::{model::AttentionItem, relay_remote::RemoteSprite, validation::validate_id};
+use crate::{model::AttentionItem, relay_remote::RemoteOrbit, validation::validate_id};
 use serde::Serialize;
 use solar_relay_protocol::RelayAttention;
 use std::{collections::VecDeque, sync::Mutex};
@@ -14,7 +14,7 @@ pub(crate) struct PresentedAttention {
     #[serde(flatten)]
     pub(crate) item: AttentionItem,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) remote: Option<RemoteSprite>,
+    pub(crate) remote: Option<RemoteOrbit>,
 }
 
 impl From<AttentionItem> for PresentedAttention {
@@ -26,15 +26,15 @@ impl From<AttentionItem> for PresentedAttention {
 impl PresentedAttention {
     fn sender(&self) -> (Option<&str>, &str) {
         (
-            self.remote.as_ref().map(|sprite| sprite.host_id.as_str()),
-            &self.item.sprite_id,
+            self.remote.as_ref().map(|orbit| orbit.host_id.as_str()),
+            &self.item.orbit_id,
         )
     }
 
     fn is_in_chat(&self, host: &str, conversation: &str) -> bool {
         self.remote
             .as_ref()
-            .is_some_and(|sprite| sprite.host_id == host)
+            .is_some_and(|orbit| orbit.host_id == host)
             && self.item.conversation_id == conversation
     }
 }
@@ -82,10 +82,10 @@ impl Inbox {
             if validate_id(source_id).is_err() || validate_id(&notice.conversation_id).is_err() {
                 continue;
             }
-            let Some(mut sprite) = RemoteSprite::from_attention(host_id, notice.sprite) else {
+            let Some(mut orbit) = RemoteOrbit::from_attention(host_id, notice.orbit) else {
                 continue;
             };
-            sprite.set_relay(relay_id);
+            orbit.set_relay(relay_id);
             let id = format!("relay:{host_id}:{}", notice.id);
             if self.seen.contains(&id) {
                 continue;
@@ -97,7 +97,7 @@ impl Inbox {
             let notice = PresentedAttention {
                 item: AttentionItem {
                     id,
-                    sprite_id: sprite.sprite_id.clone(),
+                    orbit_id: orbit.orbit_id.clone(),
                     task_id: String::new(),
                     conversation_id: notice.conversation_id,
                     kind: kind.to_owned(),
@@ -109,7 +109,7 @@ impl Inbox {
                         .collect(),
                     created_at: notice.created_at.chars().take(40).collect(),
                 },
-                remote: Some(sprite),
+                remote: Some(orbit),
             };
             if kind != "approval"
                 && let Some(slot) = self.items.iter_mut().find(|old| {
@@ -271,8 +271,8 @@ impl RemoteAttention {
         let changed = self.0.lock().is_ok_and(|mut inbox| {
             let before = inbox.items.len();
             inbox.items.retain(|notice| {
-                notice.remote.as_ref().is_some_and(|sprite| {
-                    sprite.relay_id != relay_id || hosts.contains(&sprite.host_id)
+                notice.remote.as_ref().is_some_and(|orbit| {
+                    orbit.relay_id != relay_id || hosts.contains(&orbit.host_id)
                 })
             });
             before != inbox.items.len()
@@ -353,17 +353,17 @@ pub(crate) fn set_active_remote_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solar_relay_protocol::HostedSprite;
+    use solar_relay_protocol::HostedOrbit;
 
     fn notice(id: &str, kind: &str) -> RelayAttention {
         RelayAttention {
             id: id.into(),
-            sprite: HostedSprite {
-                id: "sprite".into(),
-                name: "Example Sprite".into(),
+            orbit: HostedOrbit {
+                id: "orbit".into(),
+                name: "Example Orbit".into(),
                 role: "Research".into(),
                 color: "#ab9874".into(),
-                avatar_seed: "sprite".into(),
+                avatar_seed: "orbit".into(),
             },
             conversation_id: "thread".into(),
             kind: kind.into(),

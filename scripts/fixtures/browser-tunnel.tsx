@@ -29,7 +29,7 @@ function setField(field: HTMLInputElement | HTMLSelectElement, value: string) {
 }
 
 async function check() {
-  const sprite = { spriteId: "nova", hostId: "work", name: "Nova", hostName: "Work Mac", role: "Research",
+  const orbit = { orbitId: "nova", hostId: "work", name: "Nova", hostName: "Work Mac", role: "Research",
     color: "#d967a3", online: true };
   const oneClick = "Open browser through Work Mac";
   const stop = "Stop browser tunnel";
@@ -46,7 +46,7 @@ async function check() {
   const opened: Record<string, unknown>[] = [];
   const saved = new Map<string, string>();
   const named = new Map<string, string>();
-  const scope = (args: Record<string, unknown>) => [args.hostId, args.spriteId, args.browserId].join("/");
+  const scope = (args: Record<string, unknown>) => [args.hostId, args.orbitId, args.browserId].join("/");
   let removed = false, leaked = false;
   let serial = 0;
   Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, __TAURI_INTERNALS__: {
@@ -85,7 +85,7 @@ async function check() {
           if (args.profileId === "new") named.set(scope(args), String(args.newName));
           saved.set(scope(args), args.profileId === "new" ? "work-new" : String(args.profileId));
           return status = { active: true, browser: args.browserId === "zen" ? "Zen" : "Chrome",
-            personal: args.profileId === "existing-local", spriteId: sprite.spriteId, hostId: sprite.hostId };
+            personal: args.profileId === "existing-local", orbitId: orbit.orbitId, hostId: orbit.hostId };
         case "tunnel_status": return status;
         case "tunnel_stop": stops++; return status = { active: false };
         default: return null;
@@ -99,10 +99,10 @@ async function check() {
   async function show(mode: "desktop" | "offline" | "mobile" | "team" | "container" | "away" = "desktop") {
     const before = history;
     flushSync(() => root.render(<BrowserTunnelProvider>
-      <div className="topbar"><div className="topbar-actions"><BrowserTunnelStatus sprites={[sprite]} /></div></div>
+      <div className="topbar"><div className="topbar-actions"><BrowserTunnelStatus orbits={[orbit]} /></div></div>
       {mode !== "away" && <div style={{ width: 440 }}><RemoteChat key={++key}
-        sprite={{ ...sprite, online: mode !== "offline", kind: mode === "team" ? "team" : undefined, container: mode === "container" }}
-        hostSprites={[sprite]} onBack={() => {}} onOpenDiffs={() => {}}
+        orbit={{ ...orbit, online: mode !== "offline", kind: mode === "team" ? "team" : undefined, container: mode === "container" }}
+        hostOrbits={[orbit]} onBack={() => {}} onOpenDiffs={() => {}}
         mobile={mode === "mobile" ? { relayOnline: true, backToInbox: true, enterToSend: true, onThread() {} } : undefined} /></div>}
     </BrowserTunnelProvider>));
     if (mode !== "offline" && mode !== "away") {
@@ -129,8 +129,8 @@ async function check() {
   finishSetup!();
   await until(() => button(stop), "One-click launch did not connect");
   expect(!document.querySelector(".tunnel-alert"), "Connected browser still shows first-launch help");
-  expect(opened.length === 1 && opened[0]?.browserId === "zen" && opened[0]?.profileId === "default" && opened[0]?.spriteId === sprite.spriteId
-    && opened[0]?.hostId === sprite.hostId && button(oneClick)?.disabled, "Launch lost scope or allowed duplicate sessions");
+  expect(opened.length === 1 && opened[0]?.browserId === "zen" && opened[0]?.profileId === "default" && opened[0]?.orbitId === orbit.orbitId
+    && opened[0]?.hostId === orbit.hostId && button(oneClick)?.disabled, "Launch lost scope or allowed duplicate sessions");
   await show("away");
   expect(document.querySelector(".tunnel-status")?.textContent?.includes("Zen via Work Mac"), "No active session away from chat");
   click(stop);
@@ -190,20 +190,20 @@ async function check() {
   await until(() => button(stop), "Saved Solar profile did not launch directly");
   expect(opened.at(-1)?.profileId === "work-new", "Default launch forgot the named profile");
   await close();
-  sprite.spriteId = "luna";
+  orbit.orbitId = "luna";
   await show();
   click(oneClick);
-  await until(() => button(stop), "Another Sprite could not connect");
-  expect(opened.at(-1)?.profileId === "default", "Another Sprite inherited the selected profile");
+  await until(() => button(stop), "Another Orbit could not connect");
+  expect(opened.at(-1)?.profileId === "default", "Another Orbit inherited the selected profile");
   await close();
-  sprite.spriteId = "nova";
-  sprite.hostId = "second";
+  orbit.orbitId = "nova";
+  orbit.hostId = "second";
   await show();
   click(oneClick);
   await until(() => button(stop), "Another host could not connect");
   expect(opened.at(-1)?.profileId === "default", "Another host inherited the selected profile");
   await close();
-  sprite.hostId = "work";
+  orbit.hostId = "work";
   await show();
   click(choose);
   await until(() => profile()?.value === "work-new", "Picker forgot this browser’s last selection");

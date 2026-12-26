@@ -24,9 +24,9 @@ relay:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 512Mi}
 
-sprite:
+orbit:
   enabled: false
-  image: solar-sprite:local
+  image: solar-orbit:local
   imagePullPolicy: IfNotPresent
   # An empty value uses relay.publicUrl.
   relayUrl: ""

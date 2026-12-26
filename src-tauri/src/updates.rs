@@ -326,7 +326,7 @@ impl UpdateService {
             .is_empty()
         {
             return Err(
-                "Let your Sprites finish their tasks, or stop them before installing the update."
+                "Let your Orbits finish their tasks, or stop them before installing the update."
                     .into(),
             );
         }

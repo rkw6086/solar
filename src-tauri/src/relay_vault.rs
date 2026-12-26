@@ -4,12 +4,12 @@ use crate::engine::Engine;
 use solar_relay_protocol::{Payload, SecretAction, SecretCode};
 use std::sync::{Arc, MutexGuard};
 
-const UNAVAILABLE: &str = "This vault request expired or belongs to another Sprite.";
+const UNAVAILABLE: &str = "This vault request expired or belongs to another Orbit.";
 
 /// Route information comes from the authenticated host connection. Only a
-/// standalone Sprite may receive a direct request without a desktop route.
+/// standalone Orbit may receive a direct request without a desktop route.
 pub(crate) struct VaultGrant {
-    pub(crate) sprite_id: String,
+    pub(crate) orbit_id: String,
     pub(crate) expires_at: i64,
     pub(crate) relay: Option<(String, bool)>,
 }
@@ -28,7 +28,7 @@ impl VaultGrant {
                     .lock()
                     .map_err(|_| UNAVAILABLE)?;
                 let scope = crate::relay_sharing::read_locked(engine, audience, *legacy)?;
-                if !scope.permits_sprite(&self.sprite_id) {
+                if !scope.permits_orbit(&self.orbit_id) {
                     return Err(UNAVAILABLE.into());
                 }
                 Some(sharing)
@@ -54,7 +54,7 @@ impl Engine {
         relay: Option<(String, bool)>,
     ) -> Result<Payload, String> {
         let Payload::Secret {
-            sprite_id,
+            orbit_id,
             expires_at,
             action,
         } = request
@@ -62,11 +62,11 @@ impl Engine {
             return Err("Invalid vault request.".into());
         };
         let now = chrono::Utc::now().timestamp();
-        if target != sprite_id || expires_at <= now || expires_at > now + 40 {
+        if target != orbit_id || expires_at <= now || expires_at > now + 40 {
             return Err(UNAVAILABLE.into());
         }
         let grant = VaultGrant {
-            sprite_id: sprite_id.clone(),
+            orbit_id: orbit_id.clone(),
             expires_at,
             relay,
         };
@@ -77,10 +77,10 @@ impl Engine {
             }
             SecretAction::Reveal { id, revision, kind } => {
                 let _sharing = grant.acquire(self)?;
-                let content = self.relay_secret_content(&sprite_id, &id, &revision, kind)?;
+                let content = self.relay_secret_content(&orbit_id, &id, &revision, kind)?;
                 return Ok(Payload::SecretValue {
                     request_id: request_id.into(),
-                    sprite_id,
+                    orbit_id,
                     id,
                     revision,
                     content,
@@ -88,7 +88,7 @@ impl Engine {
             }
             SecretAction::Code { id, revision } => {
                 let _sharing = grant.acquire(self)?;
-                let value = self.relay_secret_code(&sprite_id, &id, &revision)?;
+                let value = self.relay_secret_code(&orbit_id, &id, &revision)?;
                 // Use the start of the operation so a rollover can only shorten the lifetime.
                 Some(SecretCode {
                     value: value.to_string(),
@@ -98,7 +98,7 @@ impl Engine {
         };
         Ok(Payload::SecretResult {
             request_id: request_id.into(),
-            sprite_id,
+            orbit_id,
             code,
         })
     }

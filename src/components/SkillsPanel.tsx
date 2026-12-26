@@ -9,18 +9,18 @@ import { Modal } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { modelOptions } from "./modelSearch";
 import { RemoteResourceControls, RemoteResourceMarkdown, RemoteResourceSource, remoteResourceSource, useRemoteResources } from "./remoteResources";
-import type { RemoteSprite } from "./remoteSprites";
+import type { RemoteOrbit } from "./remoteOrbits";
 import "./skills.css";
 
 const scopes: Record<SkillScope, string> = {
   system: "Entire Solar System",
-  sprite: "Selected Sprites",
+  orbit: "Selected Orbits",
   project: "Selected projects",
 };
 
-const noRemoteSprites: RemoteSprite[] = [];
+const noRemoteOrbits: RemoteOrbit[] = [];
 
-export function SkillsPanel({ data, remoteSprites = noRemoteSprites }: { data: Bootstrap; remoteSprites?: RemoteSprite[] }) {
+export function SkillsPanel({ data, remoteOrbits = noRemoteOrbits }: { data: Bootstrap; remoteOrbits?: RemoteOrbit[] }) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -30,7 +30,7 @@ export function SkillsPanel({ data, remoteSprites = noRemoteSprites }: { data: B
   const [editing, edit] = useState<Skill | "new" | null>(null);
   const [deleting, remove] = useState<Skill | null>(null);
   const [expanded, expand] = useState<string | null>(null);
-  const feed = useRemoteResources("skills", remoteSprites);
+  const feed = useRemoteResources("skills", remoteOrbits);
 
   useEffect(() => {
     let active = true;
@@ -45,22 +45,22 @@ export function SkillsPanel({ data, remoteSprites = noRemoteSprites }: { data: B
 
   function audience(skill: Skill) {
     if (skill.scope === "system") return "Solar System";
-    const names = skill.scope === "sprite"
-      ? data.orbits.filter(sprite => skill.spriteIds.includes(sprite.id)).map(sprite => sprite.name)
+    const names = skill.scope === "orbit"
+      ? data.orbits.filter(orbit => skill.orbitIds.includes(orbit.id)).map(orbit => orbit.name)
       : data.projects.filter(project => skill.projectIds.includes(project.id)).map(project => project.name);
-    return names.join(", ") || `No available ${skill.scope === "sprite" ? "Sprites" : "projects"}`;
+    return names.join(", ") || `No available ${skill.scope === "orbit" ? "Orbits" : "projects"}`;
   }
 
   const term = query.trim().toLowerCase();
   const matches = (skill: Skill, source: string) => (!scope || skill.scope === scope) &&
     (!term || [skill.title, skill.description, skill.instructions, source].some(value => value.toLowerCase().includes(term)));
-  const visible: { key: string; skill: Skill; sprites?: RemoteSprite[] }[] = [
+  const visible: { key: string; skill: Skill; orbits?: RemoteOrbit[] }[] = [
     ...skills.filter(skill => matches(skill, audience(skill))).map(skill => ({ key: `local:${skill.id}`, skill })),
-    ...feed.items.filter(({ item, sprites }) => matches(item, [...sprites.map(sprite => sprite.name), remoteResourceSource(sprites[0])].join(" ")))
-      .map(({ key, item, sprites }) => ({ key, skill: item, sprites })),
+    ...feed.items.filter(({ item, orbits }) => matches(item, [...orbits.map(orbit => orbit.name), remoteResourceSource(orbits[0])].join(" ")))
+      .map(({ key, item, orbits }) => ({ key, skill: item, orbits })),
   ];
   const hasSkills = skills.length > 0 || feed.items.length > 0;
-  const showsRemote = !scope || scope === "sprite";
+  const showsRemote = !scope || scope === "orbit";
 
   return <section aria-label="Skills library" className="skills-library">
     <div className="filter-bar skill-filters">
@@ -77,10 +77,10 @@ export function SkillsPanel({ data, remoteSprites = noRemoteSprites }: { data: B
       <BookOpen size={22} /><div><h3>{hasSkills ? "No matching skills" : "Build your skills library"}</h3>
         <p>{hasSkills ? "Try a different search or scope." : "Save the steps for a recurring task, a preferred technique, or a project convention."}</p></div>
     </div>}
-    <div className="skills-grid">{visible.map(({ key, skill, sprites }) => <article className="surface-card skill-card" key={key}>
+    <div className="skills-grid">{visible.map(({ key, skill, orbits }) => <article className="surface-card skill-card" key={key}>
       <div className="skill-card-header">
-        <div><h3>{skill.title}</h3>{sprites ? <RemoteResourceSource sprites={sprites} /> : <span className="skill-audience">{audience(skill)}</span>}</div>
-        {!sprites && <div className="resource-actions">
+        <div><h3>{skill.title}</h3>{orbits ? <RemoteResourceSource orbits={orbits} /> : <span className="skill-audience">{audience(skill)}</span>}</div>
+        {!orbits && <div className="resource-actions">
           <button className="icon-button" type="button" aria-label={`Edit ${skill.title}`} onClick={() => edit(skill)}><Settings2 size={16} /></button>
           <button className="icon-button" type="button" aria-label={`Delete ${skill.title}`} onClick={() => remove(skill)}><Trash2 size={16} /></button>
         </div>}
@@ -90,7 +90,7 @@ export function SkillsPanel({ data, remoteSprites = noRemoteSprites }: { data: B
         const open = event.currentTarget.open;
         expand(current => open ? key : current === key ? null : current);
       }}><summary>Instructions</summary>
-        {expanded === key && <div className="routine-markdown">{sprites ? <RemoteResourceMarkdown text={skill.instructions} /> :
+        {expanded === key && <div className="routine-markdown">{orbits ? <RemoteResourceMarkdown text={skill.instructions} /> :
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{skill.instructions}</ReactMarkdown>}</div>}
       </details>
     </article>)}</div>
@@ -119,21 +119,21 @@ function SkillEditor({ data, existing, onClose, onSaved }: {
     description: existing?.description ?? "",
     instructions: existing?.instructions ?? "",
     scope: existing?.scope ?? "system",
-    spriteIds: data.orbits.filter(sprite => existing?.spriteIds.includes(sprite.id)).map(sprite => sprite.id),
+    orbitIds: data.orbits.filter(orbit => existing?.orbitIds.includes(orbit.id)).map(orbit => orbit.id),
     projectIds: data.projects.filter(project => existing?.projectIds.includes(project.id)).map(project => project.id),
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const ai = useSkillEditor(data, draft);
   const instructionsId = useId();
-  const key = draft.scope === "sprite" ? "spriteIds" : "projectIds";
-  const choices = draft.scope === "sprite" ? data.orbits : data.projects;
+  const key = draft.scope === "orbit" ? "orbitIds" : "projectIds";
+  const choices = draft.scope === "orbit" ? data.orbits : data.projects;
   const selected = draft[key];
 
   async function save() {
     if (busy || ai.running) return;
     if (draft.scope !== "system" && !selected.length) {
-      setError(`Choose at least one ${draft.scope === "sprite" ? "Sprite" : "project"}.`);
+      setError(`Choose at least one ${draft.scope === "orbit" ? "Orbit" : "project"}.`);
       return;
     }
     setBusy(true);
@@ -141,7 +141,7 @@ function SkillEditor({ data, existing, onClose, onSaved }: {
     try {
       onSaved(await api<Skill>("save_skill", { skill: {
         ...draft,
-        spriteIds: draft.scope === "sprite" ? draft.spriteIds : [],
+        orbitIds: draft.scope === "orbit" ? draft.orbitIds : [],
         projectIds: draft.scope === "project" ? draft.projectIds : [],
       } }));
     } catch (failure) { setError(errorText(failure)); }
@@ -157,10 +157,10 @@ function SkillEditor({ data, existing, onClose, onSaved }: {
           {Object.entries(scopes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
         {draft.scope !== "system" && <fieldset className="memory-share-options">
-          <legend>{draft.scope === "sprite" ? "Sprites" : "Projects"}</legend>
+          <legend>{draft.scope === "orbit" ? "Orbits" : "Projects"}</legend>
           {choices.map(choice => <label className="check-row" key={choice.id}><input type="checkbox" checked={selected.includes(choice.id)}
             onChange={event => setDraft({ ...draft, [key]: event.target.checked ? [...selected, choice.id] : selected.filter(id => id !== choice.id) })} />{choice.name}</label>)}
-          {!choices.length && <p className="subtle-label">Add a {draft.scope === "sprite" ? "Sprite" : "project"} to use this scope.</p>}
+          {!choices.length && <p className="subtle-label">Add a {draft.scope === "orbit" ? "Orbit" : "project"} to use this scope.</p>}
         </fieldset>}
         <div className="field">
           <div className="skill-editor-toolbar">
@@ -200,8 +200,8 @@ function useSkillEditor(data: Bootstrap, draft: SkillDraft) {
   const providers = useMemo(() => native ? (data.providers ?? []).filter(provider => isProviderConfigured(provider)
     && (provider.kind !== "claude" || data.settings?.experimentalClaude)) : [], [data.providers, data.settings?.experimentalClaude]);
   const defaultModel = useMemo(() => {
-    const sprite = data.orbits.find(sprite => sprite.enabled && sprite.model && providers.some(provider => provider.id === sprite.providerId));
-    return sprite ? { providerId: sprite.providerId, model: sprite.model } : modelOptions(providers)[0];
+    const orbit = data.orbits.find(orbit => orbit.enabled && orbit.model && providers.some(provider => provider.id === orbit.providerId));
+    return orbit ? { providerId: orbit.providerId, model: orbit.model } : modelOptions(providers)[0];
   }, [data.orbits, providers]);
   const [selection, setModel] = useState<{ providerId: string; model: string }>();
   const model = selection ?? defaultModel ?? { providerId: "", model: "" };

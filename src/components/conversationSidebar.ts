@@ -24,20 +24,20 @@ export function threadName(value: string): string {
   return name;
 }
 
-export function isDirectThread(thread: Conversation, spriteId: string, projectId?: string): boolean {
+export function isDirectThread(thread: Conversation, orbitId: string, projectId?: string): boolean {
   return !thread.parentConversationId && !isRoutineRun(thread) && (thread.projectId || undefined) === (projectId || undefined)
-    && thread.spriteIds.length > 0 && thread.spriteIds.every(id => id === spriteId);
+    && thread.orbitIds.length > 0 && thread.orbitIds.every(id => id === orbitId);
 }
 
 export function isTeamConversation(thread: Conversation): boolean {
-  return !thread.mainThread && !thread.parentConversationId && !isRoutineRun(thread) && new Set(thread.spriteIds).size > 1;
+  return !thread.mainThread && !thread.parentConversationId && !isRoutineRun(thread) && new Set(thread.orbitIds).size > 1;
 }
 
-export type ThreadScope = { spriteId: string } | { routineId: string };
+export type ThreadScope = { orbitId: string } | { routineId: string };
 
 export function associatedThreads(conversations: Conversation[], scope: ThreadScope): Conversation[] {
-  return conversations.filter(thread => "spriteId" in scope
-    ? thread.spriteIds.includes(scope.spriteId)
+  return conversations.filter(thread => "orbitId" in scope
+    ? thread.orbitIds.includes(scope.orbitId)
     : thread.routineId === scope.routineId
   ).sort((left, right) => Number(Boolean(right.mainThread)) - Number(Boolean(left.mainThread)) || newestFirst(left, right));
 }
@@ -52,7 +52,7 @@ export function conversationSidebar(orbits: Orbit[], conversations: Conversation
   const directByOrbit = new Map<string, Conversation>();
   const groups: Conversation[] = [];
   for (const conversation of uniqueConversations.values()) {
-    const participants = [...new Set(conversation.spriteIds)];
+    const participants = [...new Set(conversation.orbitIds)];
     if (isTeamConversation(conversation)) groups.push(conversation);
     else if (conversation.mainThread && participants.length === 1 && isDirectThread(conversation, participants[0])) {
       directByOrbit.set(participants[0], conversation);

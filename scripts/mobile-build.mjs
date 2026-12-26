@@ -32,7 +32,7 @@ const deliveryPermissions = [
 
 const widgets = [
   { provider: "SunWidgetProvider", resource: "solar_widget_sun" },
-  { provider: "SpriteWidgetProvider", resource: "solar_widget_sprite" },
+  { provider: "OrbitWidgetProvider", resource: "solar_widget_orbit" },
 ];
 
 export function androidDeliveryManifest(source) {
@@ -80,12 +80,12 @@ export function androidDeliveryManifest(source) {
   if (!source.includes('android:name=".notifications.SolarChimeProvider"')) {
     source = source.replace("</application>", `    <provider
             android:name=".notifications.SolarChimeProvider"
-            android:authorities="\${applicationId}.sprite-sounds"
+            android:authorities="\${applicationId}.orbit-sounds"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/sprite_chimes" />
+                android:resource="@xml/orbit_chimes" />
         </provider>
     </application>`);
   }
@@ -103,9 +103,9 @@ export function androidDeliveryManifest(source) {
         </receiver>
     </application>`);
   }
-  if (!source.includes('android:name=".widgets.SpriteWidgetConfiguration"')) {
+  if (!source.includes('android:name=".widgets.OrbitWidgetConfiguration"')) {
     source = source.replace("</application>", `    <activity
-            android:name=".widgets.SpriteWidgetConfiguration"
+            android:name=".widgets.OrbitWidgetConfiguration"
             android:label="@string/solar_widget_configure"
             android:theme="@style/SolarWidgetTheme"
             android:exported="true">
@@ -257,9 +257,9 @@ export function verifyAndroidWidgets(analyzer, apk, manifest, resources, inspect
     }
     verifyConstructor(analyzer, apk, name, "widget", inspect);
   }
-  const picker = "net.solar.orbits.widgets.SpriteWidgetConfiguration";
+  const picker = "net.solar.orbits.widgets.OrbitWidgetConfiguration";
   if (!manifest.includes(`android:name="${picker}"`) || !manifest.includes('android:name="android.appwidget.action.APPWIDGET_CONFIGURE"')) {
-    throw new Error("The Android APK is missing the Sprite widget picker.");
+    throw new Error("The Android APK is missing the Orbit widget picker.");
   }
   verifyConstructor(analyzer, apk, picker, "widget", inspect);
 }
@@ -357,8 +357,8 @@ export function main(mode = process.argv[2]) {
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
     });
-    if (resources.status !== 0 || !["mipmap/ic_launcher_foreground", "drawable/ic_sprite_alert"].every(icon => resources.stdout.includes(icon))) {
-      throw new Error("The beta APK is missing the launcher or Sprite alert icon.");
+    if (resources.status !== 0 || !["mipmap/ic_launcher_foreground", "drawable/ic_orbit_alert"].every(icon => resources.stdout.includes(icon))) {
+      throw new Error("The beta APK is missing the launcher or Orbit alert icon.");
     }
     verifyAndroidWidgets(analyzer, apk, manifest.stdout, resources.stdout);
     verifyAndroidVpn(analyzer, apk, manifest.stdout);

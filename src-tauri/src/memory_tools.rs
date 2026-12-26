@@ -22,8 +22,8 @@ pub(super) fn save_definition() -> ToolDefinition {
             "properties": {
                 "content": {"type":"string","minLength":1,"maxLength":16000,"description":"Complete new or replacement memory text, up to 16,000 UTF-8 bytes."},
                 "memoryId": {"type":["string","null"],"description":"Existing memory id returned by search or save. Omit, use null, or leave blank to create."},
-                "scope": {"type":["string","null"],"enum":["system","sprite","project",null],"description":"system shares with every Sprite. sprite shares with selected Sprites. project shares with selected projects."},
-                "spriteIds": {"type":["array","null"],"items":{"type":"string"},"description":"Sprite IDs from orbit_list, including yourself. Omit to keep an existing Sprite audience. Defaults to yourself on creation."},
+                "scope": {"type":["string","null"],"enum":["system","orbit","project",null],"description":"system shares with every Orbit. orbit shares with selected Orbits. project shares with selected projects."},
+                "orbitIds": {"type":["array","null"],"items":{"type":"string"},"description":"Orbit IDs from orbit_list, including yourself. Omit to keep an existing Orbit audience. Defaults to yourself on creation."},
                 "projectIds": {"type":["array","null"],"items":{"type":"string"},"description":"Accessible project IDs from project_list. Omit to retain the current audience, use the conversation's project, or use the sole accessible project in a direct message."}
             },
             "required": ["content"],
@@ -35,7 +35,7 @@ pub(super) fn save_definition() -> ToolDefinition {
 pub(super) fn model_memory(memory: &Memory) -> Value {
     json!({
         "id": memory.id,
-        "spriteIds": memory.sprite_ids(),
+        "orbitIds": memory.orbit_ids(),
         "projectIds": memory.project_ids(),
         "content": memory.content,
         "createdAt": memory.created_at,
@@ -45,7 +45,7 @@ pub(super) fn model_memory(memory: &Memory) -> Value {
 #[derive(PartialEq, Eq)]
 enum Scope {
     System,
-    Sprite,
+    Orbit,
     Project,
 }
 
@@ -57,7 +57,7 @@ struct SaveMemoryArgs {
     memory_id: Option<String>,
     scope: Option<String>,
     #[serde(default, deserialize_with = "audience")]
-    sprite_ids: Vec<String>,
+    orbit_ids: Vec<String>,
     #[serde(default, deserialize_with = "audience")]
     project_ids: Vec<String>,
     shared: Option<bool>,
@@ -100,7 +100,7 @@ impl Engine {
             .filter(|memory| {
                 ctx.ancestry
                     .iter()
-                    .all(|sprite_id| memory.visible_to(sprite_id, &projects))
+                    .all(|orbit_id| memory.visible_to(orbit_id, &projects))
             })
             .collect())
     }
@@ -224,9 +224,9 @@ impl Engine {
         } else {
             Memory {
                 id: id(),
-                sprite_ids: vec![ctx.task.sprite_id.clone()],
+                orbit_ids: vec![ctx.task.orbit_id.clone()],
                 project_ids: vec![],
-                sprite_id: None,
+                orbit_id: None,
                 project_id: None,
                 content: String::new(),
                 created_at: now(),
@@ -238,21 +238,21 @@ impl Engine {
             .map(|p| p.id)
             .collect();
         let scope = match args.scope.as_deref().map(str::trim) {
-            Some("sprite") => Some(Scope::Sprite),
+            Some("orbit") => Some(Scope::Orbit),
             Some("system") => Some(Scope::System),
             Some("project") => Some(Scope::Project),
             None | Some("") => {
                 if args.shared == Some(true) || !args.project_ids.is_empty() {
                     Some(Scope::Project)
-                } else if !args.sprite_ids.is_empty() {
-                    Some(Scope::Sprite)
+                } else if !args.orbit_ids.is_empty() {
+                    Some(Scope::Orbit)
                 } else {
                     None
                 }
             }
-            _ => return Err("Memory scope must be system, sprite, or project".into()),
+            _ => return Err("Memory scope must be system, orbit, or project".into()),
         };
-        if (!args.sprite_ids.is_empty() && scope != Some(Scope::Sprite))
+        if (!args.orbit_ids.is_empty() && scope != Some(Scope::Orbit))
             || (!args.project_ids.is_empty() && scope != Some(Scope::Project))
         {
             return Err("Memory scope and audience IDs must agree".into());
@@ -261,14 +261,14 @@ impl Engine {
             let mut orbits = Vec::new();
             let mut attached_projects = Vec::new();
             match scope {
-                Scope::Sprite => {
-                    orbits = if args.sprite_ids.is_empty() {
-                        memory.sprite_ids()
+                Scope::Orbit => {
+                    orbits = if args.orbit_ids.is_empty() {
+                        memory.orbit_ids()
                     } else {
-                        args.sprite_ids
+                        args.orbit_ids
                     };
                     if orbits.is_empty() {
-                        orbits.push(ctx.task.sprite_id.clone());
+                        orbits.push(ctx.task.orbit_id.clone());
                     }
                 }
                 Scope::Project => {
@@ -280,7 +280,7 @@ impl Engine {
                     if attached_projects.is_empty() {
                         let project = match (
                             &ctx.conversation.project_id,
-                            ctx.conversation.sprite_ids.as_slice(),
+                            ctx.conversation.orbit_ids.as_slice(),
                             projects.as_slice(),
                         ) {
                             (Some(project), _, _) | (None, [_], [project]) => project,
@@ -291,9 +291,9 @@ impl Engine {
                 }
                 Scope::System => {}
             }
-            memory.sprite_ids = orbits;
+            memory.orbit_ids = orbits;
             memory.project_ids = attached_projects;
-            memory.sprite_id = None;
+            memory.orbit_id = None;
             memory.project_id = None;
         }
         if memory.project_ids().iter().any(|id| !projects.contains(id)) {
@@ -301,16 +301,14 @@ impl Engine {
                 "Every project attached to this memory must be available to this task".into(),
             );
         }
-        let sprite_ids = memory.sprite_ids();
-        if !sprite_ids.is_empty() && !sprite_ids.contains(&ctx.task.sprite_id) {
-            return Err("Shared Sprite memories must include the Sprite saving them".into());
+        let orbit_ids = memory.orbit_ids();
+        if !orbit_ids.is_empty() && !orbit_ids.contains(&ctx.task.orbit_id) {
+            return Err("Shared Orbit memories must include the Orbit saving them".into());
         }
         if ctx.ancestry.len() > 1
-            && (sprite_ids != vec![ctx.task.sprite_id.clone()] || !memory.project_ids().is_empty())
+            && (orbit_ids != vec![ctx.task.orbit_id.clone()] || !memory.project_ids().is_empty())
         {
-            return Err(
-                "Delegated tasks may only save private notes for the current Sprite".into(),
-            );
+            return Err("Delegated tasks may only save private notes for the current Orbit".into());
         }
         memory.content = args.content;
         let saved = self.save_memory(memory)?;
@@ -329,12 +327,12 @@ mod tests {
     #[test]
     fn model_records_expose_singular_recipients_as_a_list() {
         let stored: Memory = serde_json::from_value(json!({
-            "id":"old", "spriteId":"assistant", "projectId":null, "content":"Stored fact", "createdAt":"then"
+            "id":"old", "orbitId":"assistant", "projectId":null, "content":"Stored fact", "createdAt":"then"
         })).unwrap();
         assert_eq!(
             model_memory(&stored),
             json!({
-                "id":"old", "spriteIds":["assistant"], "projectIds":[], "content":"Stored fact", "createdAt":"then"
+                "id":"old", "orbitIds":["assistant"], "projectIds":[], "content":"Stored fact", "createdAt":"then"
             })
         );
     }
@@ -347,7 +345,7 @@ mod tests {
             task: Task {
                 id: id(),
                 conversation_id: conversation.id.clone(),
-                sprite_id: orbit.into(),
+                orbit_id: orbit.into(),
                 status: "running".into(),
                 summary: String::new(),
                 error: None,
@@ -382,24 +380,24 @@ mod tests {
             serde_json::from_str(&engine.save_task_memory(&ctx, &args).unwrap().content).unwrap()
         };
         let private = save(
-            json!({"id":"  ","content":"Private","scope":null,"spriteIds":null,"projectIds":"","shared":false}),
+            json!({"id":"  ","content":"Private","scope":null,"orbitIds":null,"projectIds":"","shared":false}),
         );
-        assert_eq!(private["spriteIds"], json!(["assistant"]));
-        assert!(private.get("orbitIds").is_none());
-        assert!(private.get("orbitId").is_none());
+        assert_eq!(private["orbitIds"], json!(["assistant"]));
+        assert!(private.get("spriteIds").is_none());
+        assert!(private.get("spriteId").is_none());
         let global = save(json!({"content":"System","scope":"system","shared":true}));
         let edited = save(
-            json!({"id":global["id"],"content":"Revised","scope":"","spriteIds":["  "],"projectIds":[],"shared":false}),
+            json!({"id":global["id"],"content":"Revised","scope":"","orbitIds":["  "],"projectIds":[],"shared":false}),
         );
         assert_eq!(edited["id"], global["id"]);
-        assert_eq!(edited["spriteIds"], json!([]));
+        assert_eq!(edited["orbitIds"], json!([]));
         assert_eq!(edited["projectIds"], json!([]));
         let shared =
-            save(json!({"content":"Shared","scope":"sprite","spriteIds":["assistant","other"]}));
+            save(json!({"content":"Shared","scope":"orbit","orbitIds":["assistant","other"]}));
         let edited = save(
-            json!({"memoryId":shared["id"],"content":"Still shared","scope":"sprite","spriteIds":[],"shared":false}),
+            json!({"memoryId":shared["id"],"content":"Still shared","scope":"orbit","orbitIds":[],"shared":false}),
         );
-        assert_eq!(edited["spriteIds"], json!(["assistant", "other"]));
+        assert_eq!(edited["orbitIds"], json!(["assistant", "other"]));
         let before = engine.store.list::<Memory>("memories").unwrap().len();
         let error = engine
             .save_task_memory(&ctx, &json!({"id":"nonexistent","content":"Unexpected"}))
@@ -413,7 +411,7 @@ mod tests {
             engine
                 .save_task_memory(
                     &ctx,
-                    &json!({"scope":"system","spriteIds":"assistant","content":"Unexpected"})
+                    &json!({"scope":"system","orbitIds":"assistant","content":"Unexpected"})
                 )
                 .is_err()
         );
@@ -503,7 +501,7 @@ mod tests {
                 .content,
             "Use concise, friendly explanations"
         );
-        engine.save_task_memory(&first, &json!({"scope":"sprite","spriteIds":["assistant","other"],"content":"Shared preference"})).unwrap();
+        engine.save_task_memory(&first, &json!({"scope":"orbit","orbitIds":["assistant","other"],"content":"Shared preference"})).unwrap();
         let private = engine
             .save_task_memory(&first, &json!({"content":"Private preference"}))
             .unwrap();
@@ -549,7 +547,7 @@ mod tests {
                 )
                 .is_err()
         );
-        assert!(engine.save_task_memory(&delegated, &json!({"scope":"sprite","spriteIds":["assistant","other"],"content":"Do not broaden"})).is_err());
+        assert!(engine.save_task_memory(&delegated, &json!({"scope":"orbit","orbitIds":["assistant","other"],"content":"Do not broaden"})).is_err());
     }
 
     #[test]
@@ -600,7 +598,7 @@ mod tests {
         engine
             .save_task_memory(
                 &parent,
-                &json!({"scope":"sprite","spriteIds":["assistant","other"],"content":"Joint fact"}),
+                &json!({"scope":"orbit","orbitIds":["assistant","other"],"content":"Joint fact"}),
             )
             .unwrap();
         let system: Memory = serde_json::from_str(

@@ -27,7 +27,7 @@ impl Default for ChatSchedule {
 
 pub(super) struct Recipient {
     pub(super) task_id: String,
-    pub(super) sprite_id: String,
+    pub(super) orbit_id: String,
     inputs: Vec<Message>,
     pending: watch::Sender<bool>,
     active_tool: Option<CancellationToken>,
@@ -46,8 +46,8 @@ impl Recipient {
 }
 
 impl ChatSchedule {
-    pub(super) fn sprite_working(&self, sprite_id: &str) -> bool {
-        self.workers.values().any(|id| id == sprite_id)
+    pub(super) fn orbit_working(&self, orbit_id: &str) -> bool {
+        self.workers.values().any(|id| id == orbit_id)
     }
 
     pub(super) fn thread_busy(&self, conversation_id: &str) -> bool {
@@ -91,7 +91,7 @@ impl ChatSchedule {
         self.workers.contains_key(&task.id)
     }
 
-    /// Waiting Team messages reserve their transcript position before reserving a Sprite.
+    /// Waiting Team messages reserve their transcript position before reserving an Orbit.
     pub(super) fn next_team_turn(&self, task: &Task) -> Option<bool> {
         let (id, pinned) = self.teams.get(&task.conversation_id)?.front()?;
         (id == &task.id).then_some(*pinned)
@@ -118,13 +118,13 @@ impl ChatSchedule {
     }
 
     pub(super) fn activate(&mut self, task: &Task, receives_user_input: bool) {
-        self.workers.insert(task.id.clone(), task.sprite_id.clone());
+        self.workers.insert(task.id.clone(), task.orbit_id.clone());
         if receives_user_input {
             self.recipients
                 .entry(task.conversation_id.clone())
                 .or_insert_with(|| Recipient {
                     task_id: task.id.clone(),
-                    sprite_id: task.sprite_id.clone(),
+                    orbit_id: task.orbit_id.clone(),
                     inputs: vec![],
                     pending: watch::channel(false).0,
                     active_tool: None,
@@ -135,11 +135,11 @@ impl ChatSchedule {
     pub(super) fn recipient(
         &mut self,
         conversation: &str,
-        sprite: Option<&str>,
+        orbit: Option<&str>,
     ) -> Option<&mut Recipient> {
         self.recipients
             .get_mut(conversation)
-            .filter(|r| sprite.is_none_or(|id| r.sprite_id == id))
+            .filter(|r| orbit.is_none_or(|id| r.orbit_id == id))
     }
 
     fn for_task(&self, task: &Task) -> Option<&Recipient> {
@@ -216,7 +216,7 @@ mod tests {
         Task {
             id: id.into(),
             conversation_id: thread.into(),
-            sprite_id: "sprite".into(),
+            orbit_id: "orbit".into(),
             status: "queued".into(),
             summary: String::new(),
             error: None,
@@ -232,7 +232,7 @@ mod tests {
         Message {
             id: text.into(),
             conversation_id: "a".into(),
-            sprite_id: None,
+            orbit_id: None,
             role: "user".into(),
             created_at: String::new(),
             content: text.into(),
@@ -248,13 +248,13 @@ mod tests {
         let first = task("first", "a");
         let next = task("next", "a");
         let mut other = task("other", "a");
-        other.sprite_id = "specialist".into();
+        other.orbit_id = "specialist".into();
         schedule.enqueue(&first, true);
         schedule.enqueue(&next, false);
         schedule.activate(&other, false);
         assert!(schedule.recipient("a", Some("specialist")).is_none());
         schedule
-            .recipient("a", Some("sprite"))
+            .recipient("a", Some("orbit"))
             .unwrap()
             .push(steer("1"));
         schedule.recipient("a", None).unwrap().push(steer("2"));
@@ -267,17 +267,17 @@ mod tests {
         assert!(!schedule.pending(&first));
         // A send between two checks remains owned by the same run.
         schedule
-            .recipient("a", Some("sprite"))
+            .recipient("a", Some("orbit"))
             .unwrap()
             .push(steer("3"));
         assert_eq!(schedule.take(&first, true)[0].id, "3");
         assert!(schedule.take(&first, true).is_empty());
-        assert!(schedule.recipient("a", Some("sprite")).is_none());
+        assert!(schedule.recipient("a", Some("orbit")).is_none());
         schedule.finish(&first);
         assert!(*schedule.admission(&next).unwrap().borrow());
         schedule.activate(&next, true);
         assert_eq!(
-            schedule.recipient("a", Some("sprite")).unwrap().task_id,
+            schedule.recipient("a", Some("orbit")).unwrap().task_id,
             "next"
         );
     }
@@ -294,7 +294,7 @@ mod tests {
         schedule.enqueue(&c, false);
         schedule.enqueue(&other, true);
         assert!(*schedule.admission(&other).unwrap().borrow());
-        assert!(schedule.sprite_working("sprite"));
+        assert!(schedule.orbit_working("orbit"));
         assert!(!*schedule.admission(&c).unwrap().borrow());
         schedule.finish(&b);
         assert!(!*schedule.admission(&c).unwrap().borrow());
@@ -304,6 +304,6 @@ mod tests {
         assert!(!schedule.thread_busy("a"));
         assert!(schedule.thread_busy("child"));
         schedule.finish(&other);
-        assert!(!schedule.sprite_working("sprite"));
+        assert!(!schedule.orbit_working("orbit"));
     }
 }

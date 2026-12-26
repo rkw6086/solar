@@ -4,9 +4,9 @@ import { flushSync } from "react-dom";
 import { emptyBootstrap, type Conversation, type Message } from "../../src/types";
 
 const at = (n: number) => new Date(n).toISOString();
-const first: Conversation = { id: "first", title: "One", leadSpriteId: "nova", spriteIds: ["nova"], createdAt: at(10), latestAssistantAt: at(60) };
+const first: Conversation = { id: "first", title: "One", leadOrbitId: "nova", orbitIds: ["nova"], createdAt: at(10), latestAssistantAt: at(60) };
 const next = { ...first, id: "next", title: "Two", latestAssistantAt: at(80) };
-const remote = { spriteId: "nova", hostId: "office" };
+const remote = { orbitId: "nova", hostId: "office" };
 const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 function expect(ok: unknown, reason: string) { if (!ok) throw new Error(reason); }
 const indicator = (title: string) => [...document.querySelectorAll(".thread-choice")]
@@ -32,14 +32,14 @@ async function run() {
     useThreadActivity();
     const pane = useRef<HTMLDivElement>(null);
     const message: Message = { id: "reply", role: "assistant", conversationId: "first", content: "Done", createdAt: at(stamp) };
-    useThreadRead({ spriteId: "nova", conversationId: "first", messages: [message], approvals: [], tasks: [], pane });
+    useThreadRead({ orbitId: "nova", conversationId: "first", messages: [message], approvals: [], tasks: [], pane });
     const choices = { title: "Browse", onOpen: () => {}, onClose: () => {} };
     const threads = [first, next];
     return <><div ref={pane}>One</div>
-      {picker === "approval" ? <ThreadBrowser {...choices} scope={{ spriteId: "nova" }} onChanged={async () => {}}
-        data={{ ...emptyBootstrap, conversations: threads, tasks: [{ id: "t", conversationId: "next", spriteId: "nova",
+      {picker === "approval" ? <ThreadBrowser {...choices} scope={{ orbitId: "nova" }} onChanged={async () => {}}
+        data={{ ...emptyBootstrap, conversations: threads, tasks: [{ id: "t", conversationId: "next", orbitId: "nova",
           createdAt: at(55), summary: "Review", status: "awaiting_approval" }],
-          approvals: [{ id: "a", taskId: "t", spriteId: "nova", tool: "shell", arguments: {} }] }} /> :
+          approvals: [{ id: "a", taskId: "t", orbitId: "nova", tool: "shell", arguments: {} }] }} /> :
       picker && <ThreadPicker {...choices} threads={threads} remote={picker === "remote" ? remote : undefined} />}</>;
   }
   const root = createRoot(document.querySelector("#root")!);
@@ -70,7 +70,7 @@ async function run() {
   await render(60, "approval");
   expect(indicator("Two") === "Awaiting approval" && document.querySelector(".thread-working-icon"), "Approval hid the spinner or vanished");
   await render(60, "remote");
-  expect(indicator("One") === "Unread" && indicator("Two") === "Unread", "Local reads leaked into a remote Sprite");
+  expect(indicator("One") === "Unread" && indicator("Two") === "Unread", "Local reads leaked into a remote Orbit");
   root.unmount();
 }
 

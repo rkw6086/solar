@@ -27,7 +27,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(crate) struct Worker {
     engine: Arc<Engine>,
-    sprite: Orbit,
+    orbit: Orbit,
     journal: Journal,
     events: broadcast::Receiver<AppEvent>,
     dirty: bool,
@@ -48,11 +48,11 @@ pub(crate) async fn run(
         .write(true)
         .open(data.join("worker.lock"))?;
     lock.try_lock()
-        .context("Solar Sprite is already running for this data volume")?;
-    let identity = identity(data, Role::Sprite)?;
+        .context("Solar Orbit is already running for this data volume")?;
+    let identity = identity(data, Role::Orbit)?;
     #[cfg(target_os = "linux")]
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
-        bail!("Cannot protect the Sprite process from local inspection");
+        bail!("Cannot protect the Orbit process from local inspection");
     }
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
@@ -63,7 +63,7 @@ pub(crate) async fn run(
                 return Ok::<_, anyhow::Error>(trust);
             }
             if !waiting_logged {
-                eprintln!("Waiting for the Solar Relay owner to enroll this Sprite");
+                eprintln!("Waiting for the Solar Relay owner to enroll this Orbit");
                 waiting_logged = true;
             }
             time::sleep(POLL_INTERVAL).await;
@@ -108,51 +108,51 @@ fn env_value(key: &str) -> Option<String> {
 }
 
 fn provider_key() -> Result<Option<String>> {
-    if let Some(path) = env::var_os("SOLAR_SPRITE_API_KEY_FILE") {
+    if let Some(path) = env::var_os("SOLAR_ORBIT_API_KEY_FILE") {
         let mut key = String::new();
         File::open(path)
-            .context("Cannot open the Sprite provider key file")?
+            .context("Cannot open the Orbit provider key file")?
             .take(32_769)
             .read_to_string(&mut key)
-            .context("Cannot read the Sprite provider key file")?;
+            .context("Cannot read the Orbit provider key file")?;
         ensure!(
             key.len() <= 32_768 && !key.trim().is_empty(),
-            "The Sprite provider key file is empty or too large"
+            "The Orbit provider key file is empty or too large"
         );
         return Ok(Some(key.trim().to_owned()));
     }
-    Ok(env_value("SOLAR_SPRITE_API_KEY"))
+    Ok(env_value("SOLAR_ORBIT_API_KEY"))
 }
 
 impl Worker {
-    async fn open(data: &Path, sprite_id: &str) -> Result<Self> {
+    async fn open(data: &Path, orbit_id: &str) -> Result<Self> {
         Self::open_with(
             data,
-            sprite_id,
+            orbit_id,
             Self::provision,
-            env::var_os("SOLAR_SPRITE_MCP_CONFIG_FILE"),
+            env::var_os("SOLAR_ORBIT_MCP_CONFIG_FILE"),
         )
         .await
     }
 
     async fn open_with(
         data: &Path,
-        sprite_id: &str,
+        orbit_id: &str,
         provision: impl FnOnce(&Engine, &mut Orbit) -> Result<()>,
         mcp_config: Option<std::ffi::OsString>,
     ) -> Result<Self> {
         let data_dir = solar_relay_client::private_dir(&data.join("engine"))?;
         let engine = Engine::open_headless(data_dir).map_err(as_error)?;
-        let existing = engine.orbit(sprite_id).ok();
-        let mut sprite = existing.clone().unwrap_or_else(|| Orbit {
-            id: sprite_id.into(),
-            name: "Remote Sprite".into(),
+        let existing = engine.orbit(orbit_id).ok();
+        let mut orbit = existing.clone().unwrap_or_else(|| Orbit {
+            id: orbit_id.into(),
+            name: "Remote Orbit".into(),
             role: "Assistant".into(),
             tasks: String::new(),
             personality: "Curious, clear and thoughtful".into(),
             instructions: String::new(),
             color: "#86a5d7".into(),
-            avatar_seed: Some(sprite_id.into()),
+            avatar_seed: Some(orbit_id.into()),
             model: String::new(),
             provider_id: String::new(),
             autonomy: "workspace".into(),
@@ -164,23 +164,23 @@ impl Worker {
         });
         let managed_path = data.join("client-settings.json");
         let managed = managed_path.try_exists()?
-            && solar_relay_client::read_local_record::<String>(&managed_path)? == sprite_id
+            && solar_relay_client::read_local_record::<String>(&managed_path)? == orbit_id
             && existing.is_some();
         if !managed {
-            provision(&engine, &mut sprite)?;
+            provision(&engine, &mut orbit)?;
         }
         if let Some(previous) = existing
-            && serde_json::to_value(previous)? == serde_json::to_value(&sprite)?
+            && serde_json::to_value(previous)? == serde_json::to_value(&orbit)?
         {
             // Preserve recovered task state when no provisioning field changed.
         } else {
-            sprite = engine.save_orbit(sprite).map_err(as_error)?;
+            orbit = engine.save_orbit(orbit).map_err(as_error)?;
         }
         if let Some(path) = mcp_config {
             let drafts: Vec<McpServerDraft> = solar_relay_client::read_record(Path::new(&path))?;
             ensure!(
                 drafts.len() <= 32,
-                "Configure at most 32 MCP servers on one Sprite"
+                "Configure at most 32 MCP servers on one Orbit"
             );
             for draft in drafts {
                 engine.save_mcp_server(draft).await.map_err(as_error)?;
@@ -197,7 +197,7 @@ impl Worker {
         let journal = Journal::open(&data.join("mailbox.sqlite3"))?;
         Ok(Self {
             engine,
-            sprite,
+            orbit,
             journal,
             events,
             dirty: true,
@@ -206,31 +206,31 @@ impl Worker {
         })
     }
 
-    fn provision(engine: &Engine, sprite: &mut Orbit) -> Result<()> {
-        if let Some(name) = env_value("SOLAR_SPRITE_NAME") {
-            sprite.name = name;
+    fn provision(engine: &Engine, orbit: &mut Orbit) -> Result<()> {
+        if let Some(name) = env_value("SOLAR_ORBIT_NAME") {
+            orbit.name = name;
         }
-        if let Some(model) = env_value("SOLAR_SPRITE_MODEL") {
-            sprite.model = model;
+        if let Some(model) = env_value("SOLAR_ORBIT_MODEL") {
+            orbit.model = model;
         }
-        if let Some(role) = env_value("SOLAR_SPRITE_ROLE") {
-            sprite.role = role;
+        if let Some(role) = env_value("SOLAR_ORBIT_ROLE") {
+            orbit.role = role;
         }
-        if let Some(instructions) = env_value("SOLAR_SPRITE_INSTRUCTIONS") {
-            sprite.instructions = instructions;
+        if let Some(instructions) = env_value("SOLAR_ORBIT_INSTRUCTIONS") {
+            orbit.instructions = instructions;
         }
-        if let Some(personality) = env_value("SOLAR_SPRITE_PERSONALITY") {
-            sprite.personality = personality;
+        if let Some(personality) = env_value("SOLAR_ORBIT_PERSONALITY") {
+            orbit.personality = personality;
         }
-        if let Some(tasks) = env_value("SOLAR_SPRITE_TASKS") {
-            sprite.tasks = tasks;
+        if let Some(tasks) = env_value("SOLAR_ORBIT_TASKS") {
+            orbit.tasks = tasks;
         }
-        if let Some(autonomy) = env_value("SOLAR_SPRITE_AUTONOMY") {
-            sprite.autonomy = autonomy;
+        if let Some(autonomy) = env_value("SOLAR_ORBIT_AUTONOMY") {
+            orbit.autonomy = autonomy;
         }
-        let endpoint = env_value("SOLAR_SPRITE_PROVIDER_URL");
+        let endpoint = env_value("SOLAR_ORBIT_PROVIDER_URL");
         let key = provider_key()?;
-        if !sprite.model.is_empty() || endpoint.is_some() || key.is_some() {
+        if !orbit.model.is_empty() || endpoint.is_some() || key.is_some() {
             let profile = engine.provider(PROVIDER_ID).ok();
             let base_url = endpoint
                 .or_else(|| profile.as_ref().map(|profile| profile.base_url.clone()))
@@ -240,7 +240,7 @@ impl Worker {
                 name: "Container provider".into(),
                 kind: ProviderKind::OpenAi,
                 base_url,
-                models: settings::models(&sprite.model),
+                models: settings::models(&orbit.model),
                 experimental: false,
             };
             if key.is_none()
@@ -258,7 +258,7 @@ impl Worker {
                     })
                     .map_err(as_error)?;
             }
-            sprite.provider_id = PROVIDER_ID.into();
+            orbit.provider_id = PROVIDER_ID.into();
         }
         Ok(())
     }
@@ -276,10 +276,10 @@ impl Worker {
             match self.sync(relay, data, trust, wait).await {
                 Ok(poll_again) => {
                     if !connected {
-                        eprintln!("Solar Sprite connected to its Relay");
+                        eprintln!("Solar Orbit connected to its Relay");
                         connected = true;
                     } else if failure {
-                        eprintln!("Solar Sprite reconnected to its Relay");
+                        eprintln!("Solar Orbit reconnected to its Relay");
                     }
                     failure = false;
                     delay = POLL_INTERVAL;
@@ -289,7 +289,7 @@ impl Worker {
                 }
                 Err(error) => {
                     if !failure {
-                        eprintln!("Solar Sprite could not sync with its Relay: {error:#}");
+                        eprintln!("Solar Orbit could not sync with its Relay: {error:#}");
                     }
                     failure = true;
                     delay = (delay * 2).min(Duration::from_secs(30));
@@ -344,7 +344,7 @@ impl Worker {
                 Receipt::Complete => continue,
                 Receipt::Uncertain => Some(error_response(
                     &envelope.id,
-                    "The Sprite received this request but could not confirm its result. Check the current conversation or task state before retrying.",
+                    "The Orbit received this request but could not confirm its result. Check the current conversation or task state before retrying.",
                 )),
                 Receipt::New => match self.handle(&envelope, payload).await {
                     Ok(result) => result,
@@ -439,11 +439,11 @@ impl Worker {
             None,
             json!({
                 "kind": "activity",
-                "spriteId": self.sprite.id,
+                "orbitId": self.orbit.id,
                 "configurable": true,
-                "avatarSeed": self.sprite.avatar_seed,
-                "color": self.sprite.color,
-                "role": self.sprite.role,
+                "avatarSeed": self.orbit.avatar_seed,
+                "color": self.orbit.color,
+                "role": self.orbit.role,
                 "sampledAt": chrono::Utc::now().timestamp_millis(),
                 "tasks": state.tasks.into_iter().take(20).collect::<Vec<_>>(),
                 "approvals": state.approvals,
@@ -468,17 +468,17 @@ impl Worker {
         let mut state = self.engine.bootstrap().map_err(as_error)?;
         state
             .conversations
-            .retain(|thread| thread.lead_sprite_id == self.sprite.id);
-        state.tasks.retain(|task| task.sprite_id == self.sprite.id);
+            .retain(|thread| thread.lead_orbit_id == self.orbit.id);
+        state.tasks.retain(|task| task.orbit_id == self.orbit.id);
         state
             .approvals
-            .retain(|approval| approval.sprite_id == self.sprite.id);
+            .retain(|approval| approval.orbit_id == self.orbit.id);
         state
             .attention_items
-            .retain(|item| item.sprite_id == self.sprite.id);
+            .retain(|item| item.orbit_id == self.orbit.id);
         state
             .routines
-            .retain(|routine| routine.sprite_id == self.sprite.id);
+            .retain(|routine| routine.orbit_id == self.orbit.id);
         for routine in &mut state.routines {
             routine.strip_host_metadata();
         }
@@ -492,13 +492,13 @@ impl Worker {
                     .conversations
                     .iter()
                     .any(|thread| thread.id == id),
-                "The requested conversation is unavailable on this Sprite"
+                "The requested conversation is unavailable on this Orbit"
             );
             Ok(id.to_owned())
         } else {
             Ok(self
                 .engine
-                .open_main_thread(&self.sprite.id)
+                .open_main_thread(&self.orbit.id)
                 .map_err(as_error)?
                 .id)
         }
@@ -507,7 +507,7 @@ impl Worker {
     fn state(&self, request_id: Option<String>, details: Value) -> Payload {
         Payload::State {
             request_id,
-            name: self.sprite.name.clone(),
+            name: self.orbit.name.clone(),
             version: env!("CARGO_PKG_VERSION").into(),
             details,
         }
@@ -523,7 +523,7 @@ impl Worker {
         let mut threads = ordered_threads(self.bootstrap()?.conversations);
         if let Some(routine_id) = routine_id {
             self.engine
-                .require_relay_routine(&self.sprite.id, routine_id)
+                .require_relay_routine(&self.orbit.id, routine_id)
                 .map_err(as_error)?;
             threads.retain(|thread| thread.routine_id.as_deref() == Some(routine_id));
             for thread in &mut threads {
@@ -532,7 +532,7 @@ impl Worker {
         }
         let working = self
             .engine
-            .working_thread_ids(std::slice::from_ref(&self.sprite.id))
+            .working_thread_ids(std::slice::from_ref(&self.orbit.id))
             .map_err(as_error)?;
         let active_conversations: Vec<_> = threads
             .iter()
@@ -575,7 +575,7 @@ impl Worker {
                 let mut state = self.bootstrap()?;
                 let resumable = self
                     .engine
-                    .relay_thread_tasks(&self.sprite.id, &conversation_id)
+                    .relay_thread_tasks(&self.orbit.id, &conversation_id)
                     .map_err(as_error)?
                     .into_iter()
                     .find(|task| task.can_resume);
@@ -591,7 +591,7 @@ impl Worker {
                     self.engine
                         .relay_checklist(
                             &conversation_id,
-                            |sprite_id| sprite_id == self.sprite.id,
+                            |orbit_id| orbit_id == self.orbit.id,
                             |thread_id| conversations.iter().any(|thread| thread.id == thread_id),
                         )
                         .map_err(as_error)?
@@ -606,15 +606,15 @@ impl Worker {
                 self.state(Some(id.clone()), json!({
                     "kind": "status",
                     "configurable": true,
-                    "spriteId": self.sprite.id,
-                    "avatarSeed": self.sprite.avatar_seed,
-                    "color": self.sprite.color,
-                    "role": self.sprite.role,
-                    "model": self.sprite.model,
+                    "orbitId": self.orbit.id,
+                    "avatarSeed": self.orbit.avatar_seed,
+                    "color": self.orbit.color,
+                    "role": self.orbit.role,
+                    "model": self.orbit.model,
                     // Custom endpoints may run without authentication. Only
                     // show the chat's setup prompt for an incomplete profile.
-                    "providerConnected": !self.sprite.model.is_empty() && state.providers.iter().any(|p| {
-                        p.profile.id == self.sprite.provider_id
+                    "providerConnected": !self.orbit.model.is_empty() && state.providers.iter().any(|p| {
+                        p.profile.id == self.orbit.provider_id
                             && (p.connected || p.profile.base_url.trim_end_matches('/') != DEFAULT_PROVIDER_URL)
                     }),
                     "conversationId": conversation_id,
@@ -630,14 +630,14 @@ impl Worker {
             }
             request @ Payload::Secret { .. } => self
                 .engine
-                .relay_vault_request(&self.sprite.id, id, request, None)
+                .relay_vault_request(&self.orbit.id, id, request, None)
                 .await
                 .map_err(as_error)?,
             Payload::ContainerSettings {
-                sprite_id,
+                orbit_id,
                 expires_at,
                 update,
-            } => self.handle_settings(id, &sprite_id, expires_at, update)?,
+            } => self.handle_settings(id, &orbit_id, expires_at, update)?,
             Payload::Threads { before, limit } => {
                 self.thread_page(id, None, before.as_deref(), limit)?
             }
@@ -646,27 +646,27 @@ impl Worker {
                 before,
                 limit,
             } => self.thread_page(id, Some(&routine_id), before.as_deref(), limit)?,
-            Payload::SpriteResources { kind, before } => {
-                let sprite_id = &self.sprite.id;
-                let shared = |id: &str| id == sprite_id;
+            Payload::OrbitResources { kind, before } => {
+                let orbit_id = &self.orbit.id;
+                let shared = |id: &str| id == orbit_id;
                 let details = match kind {
                     ResourceKind::Memories => {
                         self.engine
-                            .relay_memories_page(sprite_id, before.as_deref(), shared)
+                            .relay_memories_page(orbit_id, before.as_deref(), shared)
                     }
                     ResourceKind::Skills => {
                         self.engine
-                            .relay_skills_page(sprite_id, before.as_deref(), shared)
+                            .relay_skills_page(orbit_id, before.as_deref(), shared)
                     }
-                    ResourceKind::Routines => self
-                        .engine
-                        .relay_routines_page(sprite_id, before.as_deref()),
+                    ResourceKind::Routines => {
+                        self.engine.relay_routines_page(orbit_id, before.as_deref())
+                    }
                     ResourceKind::Secrets => {
-                        self.engine.relay_secrets_page(sprite_id, before.as_deref())
+                        self.engine.relay_secrets_page(orbit_id, before.as_deref())
                     }
                     ResourceKind::Projects => {
                         self.engine
-                            .relay_projects_page(sprite_id, before.as_deref())
+                            .relay_projects_page(orbit_id, before.as_deref())
                             .await
                     }
                 }
@@ -676,7 +676,7 @@ impl Worker {
             Payload::ProjectDiff { project_id } => {
                 let details = self
                     .engine
-                    .relay_project_diff(&self.sprite.id, &project_id)
+                    .relay_project_diff(&self.orbit.id, &project_id)
                     .await
                     .map_err(as_error)?;
                 self.state(Some(id.clone()), details)
@@ -684,13 +684,13 @@ impl Worker {
             Payload::Chat {
                 text,
                 conversation_id,
-                recipient_sprite_id,
+                recipient_orbit_id,
                 attachments,
                 attachment_transfers,
             } => {
                 ensure!(
-                    !self.sprite.model.is_empty(),
-                    "Open this Sprite’s settings to choose its AI connection and model before starting a chat."
+                    !self.orbit.model.is_empty(),
+                    "Open this Orbit’s settings to choose its AI connection and model before starting a chat."
                 );
                 let conversation_id = self.conversation(conversation_id.as_deref())?;
                 let uploads = self.uploads(&envelope.from, attachments, &attachment_transfers)?;
@@ -706,7 +706,7 @@ impl Worker {
                 };
                 let submission = self
                     .engine
-                    .submit_chat_message_to(&conversation_id, text, ids, recipient_sprite_id)
+                    .submit_chat_message_to(&conversation_id, text, ids, recipient_orbit_id)
                     .map_err(as_error)?;
                 if !attachment_transfers.is_empty() {
                     let _ = self
@@ -776,8 +776,8 @@ impl Worker {
                     self.engine
                         .task(&task_id)
                         .map_err(as_error)?
-                        .is_some_and(|task| task.sprite_id == self.sprite.id),
-                    "The requested task is unavailable on this Sprite"
+                        .is_some_and(|task| task.orbit_id == self.orbit.id),
+                    "The requested task is unavailable on this Orbit"
                 );
                 match action {
                     TaskAction::Stop => {
@@ -878,14 +878,14 @@ mod vault_tests {
     #[tokio::test]
     async fn paired_client_can_update_only_its_target_container_vault() {
         let data = tempfile::tempdir().unwrap();
-        let host = Identity::generate(Role::Sprite);
+        let host = Identity::generate(Role::Orbit);
         let viewer = Identity::generate(Role::Client);
         let id = &host.public().id;
         let mut worker = Worker::open_with(data.path(), id, |_, _| Ok(()), None)
             .await
             .unwrap();
         let change = |target: &str, change: SecretChange| Payload::Secret {
-            sprite_id: target.into(),
+            orbit_id: target.into(),
             expires_at: chrono::Utc::now().timestamp() + 30,
             action: SecretAction::Change(Box::new(change)),
         };
@@ -912,7 +912,7 @@ mod vault_tests {
             exec(&mut worker, change(id, save)).await.unwrap(),
             Some(Payload::SecretResult { code: None, .. })
         ));
-        let list = Payload::SpriteResources {
+        let list = Payload::OrbitResources {
             kind: ResourceKind::Secrets,
             before: None,
         };
@@ -924,7 +924,7 @@ mod vault_tests {
         assert_eq!(details["items"][0]["canReveal"], true);
         assert!(!details.to_string().contains("fixture-only-password"));
         let read = |target: &str, kind, expires_at| Payload::Secret {
-            sprite_id: target.to_owned(),
+            orbit_id: target.to_owned(),
             expires_at,
             action: SecretAction::Reveal {
                 id: details["items"][0]["id"].as_str().unwrap().into(),

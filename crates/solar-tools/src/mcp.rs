@@ -75,7 +75,7 @@ pub async fn account_command_environment() -> Result<BTreeMap<OsString, OsString
     let home = std::env::home_dir().ok_or("The account home directory is unavailable")?;
     user_environment(&ToolContext {
         local_access: crate::LocalAccess::UserAccount,
-        sprite_id: String::new(),
+        orbit_id: String::new(),
         data_directory: home.clone(),
         workspace: home,
         allowed_roots: vec![],
@@ -444,12 +444,12 @@ impl McpManager {
         }
     }
 
-    async fn disconnect_orbit(&self, sprite_id: &str) {
+    async fn disconnect_orbit(&self, orbit_id: &str) {
         let stale = {
             let mut clients = self.scoped.lock().await;
             let keys: Vec<_> = clients
                 .keys()
-                .filter(|(id, _)| id == sprite_id)
+                .filter(|(id, _)| id == orbit_id)
                 .cloned()
                 .collect();
             keys.into_iter()
@@ -526,7 +526,7 @@ impl McpManager {
             return Err("This MCP id collides with an existing server's tool namespace".into());
         }
         // Discovery has its own working directory and uses the configured
-        // host policy. Its connection is never reused for Sprite tool calls.
+        // host policy. Its connection is never reused for Orbit tool calls.
         let mut client = McpClient::connect_with_authorization(
             config.clone(),
             self.http.clone(),
@@ -608,12 +608,12 @@ impl McpManager {
         let fingerprint = match crate::shell_scope::fingerprint(context) {
             Ok(value) => value,
             Err(error) => {
-                self.disconnect_orbit(&context.sprite_id).await;
+                self.disconnect_orbit(&context.orbit_id).await;
                 return Err(error);
             }
         };
         let generation = self.generation.load(Ordering::SeqCst);
-        let key = (context.sprite_id.clone(), config.id.clone());
+        let key = (context.orbit_id.clone(), config.id.clone());
         let mut clients = self.scoped.lock().await;
         if clients.get(&key).is_some_and(|value| {
             value.fingerprint != fingerprint
@@ -676,7 +676,7 @@ impl McpManager {
             let local = matches!(discovery.config.transport, McpTransport::Stdio { .. });
             let selected = if local {
                 if !context.allow_host_execution {
-                    self.disconnect_orbit(&context.sprite_id).await;
+                    self.disconnect_orbit(&context.orbit_id).await;
                     return Err(
                         "Local MCP executables require an explicit host-execution grant".into(),
                     );
@@ -710,7 +710,7 @@ impl McpManager {
                 .tools
                 .get(alias)
                 .cloned()
-                .ok_or("This tool is not available in the Sprite's scoped MCP session")?;
+                .ok_or("This tool is not available in the Orbit's scoped MCP session")?;
             let call = client.rpc(
                 "tools/call",
                 json!({"name":tool.name,"arguments":args}),
@@ -814,7 +814,7 @@ impl McpClient {
                 };
                 let discovery_context = ToolContext {
                     local_access: discovery_access,
-                    sprite_id: format!("mcp-discovery-{}", config.id),
+                    orbit_id: format!("mcp-discovery-{}", config.id),
                     data_directory: home.clone(),
                     workspace: home.clone(),
                     allowed_roots: vec![],
@@ -845,7 +845,7 @@ impl McpClient {
                             std::slice::from_ref(&home),
                         )?
                     {
-                        return Err("A local MCP path argument is outside its workspace or approved links. Use {workspace} for the server root, or share the required folder with the Sprite.".into());
+                        return Err("A local MCP path argument is outside its workspace or approved links. Use {workspace} for the server root, or share the required folder with the Orbit.".into());
                     }
                 }
                 let mut command_builder = crate::shell_scope::command(
@@ -1929,7 +1929,7 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: id.into(),
+            orbit_id: id.into(),
             data_directory: data,
             workspace,
             allowed_roots: vec![],
@@ -1975,7 +1975,7 @@ line=two'\nexec >/dev/null 2>&1\n";
         let fixture = bin.join("solar-mcp-fixture");
         std::fs::write(&fixture, "#!/bin/sh\n[ \"$PROFILE_VALUE\" = 'explicit override' ] || exit 10\n[ \"$INHERITED_TOKEN\" = 'fixture token' ] || exit 11\n[ \"$(cat \"$CLI_CONFIG\")\" = authenticated ] || exit 12\n[ \"$(cat \"$1\")\" = 'account file' ] || exit 13\n[ \"$HOME\" != \"$SOLAR_WORKSPACE\" ] || exit 14\nprintf 'account MCP ready\\n'\n").unwrap();
         std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut context = scoped_context(root.path(), "sprite");
+        let mut context = scoped_context(root.path(), "orbit");
         context.local_access = crate::LocalAccess::UserAccount;
         context.denied_roots.push(outside.clone());
         let mut shells = vec![PathBuf::from("/bin/bash")];
@@ -2102,7 +2102,7 @@ done"#;
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "test".into(),
+            orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],
@@ -2123,7 +2123,7 @@ done"#;
     }
 
     #[tokio::test]
-    async fn stdio_calls_use_distinct_sprite_processes_and_revocation_preserves_discovery() {
+    async fn stdio_calls_use_distinct_orbit_processes_and_revocation_preserves_discovery() {
         let storage = tempfile::tempdir().unwrap();
         let first = scoped_context(storage.path(), "first");
         let second = scoped_context(storage.path(), "second");
@@ -2282,7 +2282,7 @@ done"#;
         let root = tempfile::tempdir().unwrap();
         let context = ToolContext {
             local_access: crate::LocalAccess::Workspace,
-            sprite_id: "test".into(),
+            orbit_id: "test".into(),
             workspace: root.path().into(),
             data_directory: root.path().into(),
             allowed_roots: vec![],

@@ -15,7 +15,7 @@ async function run() {
   const calls: { command: string; args: Record<string, unknown> }[] = [];
   const callbacks = new Map<number, (value: unknown) => void>();
   const listeners = new Map<number, string>();
-  const remote = { spriteId: "nova", hostId: "relay-1-host", relayName: "Office", name: "Remote Nova", role: "Researcher", color: "#42abc3", online: true };
+  const remote = { orbitId: "nova", hostId: "relay-1-host", relayName: "Office", name: "Remote Nova", role: "Researcher", color: "#42abc3", online: true };
   const local = { id: "nova", name: "Local Nova", role: "Researcher", color: "#ffa944", enabled: true };
   let view: { planetCount: number; remote: typeof remote | null; needsAttention: boolean } = { planetCount: 19, remote, needsAttention: false };
   let expanded = true;
@@ -41,13 +41,13 @@ async function run() {
   } });
   const { DesktopWidget } = await import("../../src/DesktopWidget");
   const root = createRoot(document.getElementById("root")!);
-  root.render(<DesktopWidget type="orbit" spriteId="remote:fixture" />);
-  const planet = await wait(() => document.querySelector<HTMLButtonElement>('button[aria-label="Chat with Remote Nova, remote Sprite"]'), "Remote planet did not render using Relay metadata");
+  root.render(<DesktopWidget type="orbit" orbitId="remote:fixture" />);
+  const planet = await wait(() => document.querySelector<HTMLButtonElement>('button[aria-label="Chat with Remote Nova, remote Orbit"]'), "Remote planet did not render using Relay metadata");
   await wait(() => calls.some(call => call.command === "widget_ready"), "Remote planet did not join the desktop formation");
   if (planet.querySelector("svg")?.getAttribute("width") !== "72") throw new Error("Planet size ignored the combined formation count");
   planet.click();
   const open = await wait(() => calls.find(call => call.command === "open_remote_widget_chat"), "Remote planet did not open its Relay chat");
-  if (Object.keys(open.args).length || calls.some(call => call.command === "open_orbit_chat")) throw new Error("Remote opening confused the matching local Sprite or forwarded an unverified target");
+  if (Object.keys(open.args).length || calls.some(call => call.command === "open_orbit_chat")) throw new Error("Remote opening confused the matching local Orbit or forwarded an unverified target");
   const blink = (widget: Element) => getComputedStyle(widget.querySelector(".planet-eyes")!).animationDuration;
   const remoteBlink = blink(planet);
   view.planetCount = 5;
@@ -67,7 +67,7 @@ async function run() {
   await wait(() => !planet.querySelector(".planet-alert") && !planet.ariaLabel?.includes("needs your attention"), "Remote alert stayed after dismissal");
 
   view = { ...view, remote: null, needsAttention: true };
-  root.render(<DesktopWidget key="local" type="orbit" spriteId="nova" />);
+  root.render(<DesktopWidget key="local" type="orbit" orbitId="nova" />);
   const localWidget = await wait(() => document.querySelector('button[aria-label="Chat with Local Nova, needs your attention"]'), "No local alert");
   if (!localWidget.querySelector(".planet-alert") || blink(localWidget) === remoteBlink) throw new Error("Local and remote widgets did not animate independently");
 
@@ -76,7 +76,7 @@ async function run() {
   const sun = await wait(() => document.querySelector<HTMLButtonElement>(".sun-character:has(.planet-alert)"), "Collapsed Sun missed a pending alert");
   if (!sun.querySelector('[data-smile-style="smile"]') || blink(sun) === remoteBlink) throw new Error("Sun lost its smile or its own blink interval");
   sun.click();
-  await wait(() => sun.ariaExpanded === "true" && !sun.querySelector(".planet-alert"), "Sun kept the bubble with the Sprites out");
+  await wait(() => sun.ariaExpanded === "true" && !sun.querySelector(".planet-alert"), "Sun kept the bubble with the Orbits out");
   sun.click();
   await wait(() => sun.ariaExpanded === "false" && sun.querySelector(".planet-alert"), "Sun forgot the alert when gathered");
   updateView(false);

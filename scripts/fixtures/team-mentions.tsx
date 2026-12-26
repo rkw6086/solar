@@ -15,11 +15,11 @@ async function until<T>(read: () => T | undefined | null | false, message: strin
 const at = "2026-12-10T00:00:00Z";
 const lead = { id: "atlas", name: "Atlas", providerId: "missing" };
 const responder = { id: "nova", name: "Nova Prime", providerId: "available" };
-const outsider = { id: "other", name: "Other Sprite", providerId: "available" };
-const team = { id: "team", title: "Team review", spriteIds: [lead.id, responder.id], leadSpriteId: lead.id, createdAt: at };
-const dm = { ...team, id: "dm", title: lead.name, spriteIds: [lead.id], mainThread: true };
-const task = (spriteId: string, conversationId = team.id): Task => ({
-  id: `task-${spriteId}`, spriteId, conversationId, createdAt: at, status: "running", summary: "Reading",
+const outsider = { id: "other", name: "Other Orbit", providerId: "available" };
+const team = { id: "team", title: "Team review", orbitIds: [lead.id, responder.id], leadOrbitId: lead.id, createdAt: at };
+const dm = { ...team, id: "dm", title: lead.name, orbitIds: [lead.id], mainThread: true };
+const task = (orbitId: string, conversationId = team.id): Task => ({
+  id: `task-${orbitId}`, orbitId, conversationId, createdAt: at, status: "running", summary: "Reading",
 });
 const data: Bootstrap = {
   ...emptyBootstrap,
@@ -46,10 +46,10 @@ async function verify() {
         case "get_messages": return [];
         case "send_message": {
           sends.push({ command, args });
-          return { taskId: `sent-${sends.length}`, delivery: args.recipientSpriteId ? "queued" : "steered" };
+          return { taskId: `sent-${sends.length}`, delivery: args.recipientOrbitId ? "queued" : "steered" };
         }
         case "relay_remote_history": return { conversationId: team.id, messages: [], tasks: [task(responder.id), task(outsider.id)],
-          approvals: [{ id: "approval", spriteId: responder.id, taskId: `task-${responder.id}`, tool: "shell_run", arguments: { command: "pwd" } }] };
+          approvals: [{ id: "approval", orbitId: responder.id, taskId: `task-${responder.id}`, tool: "shell_run", arguments: { command: "pwd" } }] };
         case "relay_remote_send": {
           sends.push({ command, args });
           return { submission: { taskId: `sent-${sends.length}`, delivery: "queued" } };
@@ -63,7 +63,7 @@ async function verify() {
   const root = createRoot(document.querySelector("#root")!);
   const field = () => document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
   const send = () => document.querySelector<HTMLButtonElement>(".send-button")!;
-  const list = () => document.querySelector('[role="listbox"][aria-label="Team Sprites"]');
+  const list = () => document.querySelector('[role="listbox"][aria-label="Team Orbits"]');
   const options = () => [...(list()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
   const click = (element: HTMLElement) => flushSync(() => element.click());
   const key = (name: string) => flushSync(() => field().dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })));
@@ -94,15 +94,15 @@ async function verify() {
   expect(document.querySelector(".team-mention-recipient")?.textContent?.includes(responder.name), "The chosen recipient was not visible");
   click(send());
   await until(() => sends[0], "A directed local reply was not sent");
-  expect(sends[0].args.content === "Before @Nova Prime after" && sends[0].args.recipientSpriteId === responder.id,
-    "The directed send did not keep plain @Name text and the selected Sprite ID");
+  expect(sends[0].args.content === "Before @Nova Prime after" && sends[0].args.recipientOrbitId === responder.id,
+    "The directed send did not keep plain @Name text and the selected Orbit ID");
   await until(() => !field().value, "The finished draft did not clear");
   draft("@");
   expect(options().length === 2, "Unfiltered suggestions included a nonmember");
   key("ArrowDown");
   expect(options()[1].getAttribute("aria-selected") === "true", "Arrow navigation did not highlight the next Team member");
   key("Tab");
-  expect(field().value === "@Nova Prime " && document.activeElement === field(), "Tab did not select the highlighted Sprite in place");
+  expect(field().value === "@Nova Prime " && document.activeElement === field(), "Tab did not select the highlighted Orbit in place");
   draft("@Nova Prime @Nova Prime");
   draft("Note @Nova Prime @Nova Prime", 5);
   expect(document.querySelector(".team-mention-recipient"), "An edit before the chosen token did not preserve the recipient");
@@ -110,22 +110,22 @@ async function verify() {
   expect(!document.querySelector(".team-mention-recipient"), "Deleting the chosen token kept an identical plain-text mention directed");
   click(send());
   await until(() => sends[1], "A general Team reply was not sent");
-  expect(!("recipientSpriteId" in sends[1].args), "An identical plain-text mention was routed after deleting the chosen token");
+  expect(!("recipientOrbitId" in sends[1].args), "An identical plain-text mention was routed after deleting the chosen token");
   await until(() => !field().value, "The general Team draft did not clear");
   draft("A message with @unknown");
   expect(!list(), "An unknown term opened suggestions");
   key("Enter");
   await until(() => sends[2], "Enter did not send a message with an unmatched term");
-  expect(!("recipientSpriteId" in sends[2].args), "Unmatched text selected a recipient");
+  expect(!("recipientOrbitId" in sends[2].args), "Unmatched text selected a recipient");
 
   flushSync(() => root.render(<Chat key="direct" conversation={dm} data={data} onOpenThread={() => {}} />));
   draft("@");
   expect(!list() && send().getAttribute("aria-label") === "Steer current run", "Team suggestions or copy appeared in a direct chat");
 
-  const remote = { hostId: "remote-host", spriteId: team.id, name: team.title, color: "#6688bb", role: "Team", kind: "team" as const,
-    spriteIds: team.spriteIds, online: true };
-  const hostSprites = [lead, responder, outsider].map(item => ({ ...remote, spriteId: item.id, name: item.name, kind: undefined }));
-  flushSync(() => root.render(<RemoteChat key="remote-team" sprite={remote} hostSprites={hostSprites} onBack={() => {}}
+  const remote = { hostId: "remote-host", orbitId: team.id, name: team.title, color: "#6688bb", role: "Team", kind: "team" as const,
+    orbitIds: team.orbitIds, online: true };
+  const hostOrbits = [lead, responder, outsider].map(item => ({ ...remote, orbitId: item.id, name: item.name, kind: undefined }));
+  flushSync(() => root.render(<RemoteChat key="remote-team" orbit={remote} hostOrbits={hostOrbits} onBack={() => {}}
     mobile={{ relayOnline: true, backToInbox: true, onThread() {}, enterToSend: true }} />));
   await until(() => document.querySelector(".approval-title")?.textContent?.includes("Nova Prime would like permission"),
     "The remote Team omitted an approval from its current responder");
@@ -137,8 +137,8 @@ async function verify() {
   expect(field().value === "@Nova Prime " && document.activeElement === field(), "Tapping a remote suggestion did not complete the mention in place");
   click(send());
   await until(() => sends[3], "A directed remote reply was not sent");
-  expect(sends[3].command === "relay_remote_send" && sends[3].args.text === "@Nova Prime" && sends[3].args.recipientSpriteId === responder.id
-    && sends[3].args.hostId === remote.hostId && sends[3].args.spriteId === team.id, "The relay send lost its route or selected recipient");
+  expect(sends[3].command === "relay_remote_send" && sends[3].args.text === "@Nova Prime" && sends[3].args.recipientOrbitId === responder.id
+    && sends[3].args.hostId === remote.hostId && sends[3].args.orbitId === team.id, "The relay send lost its route or selected recipient");
   click(document.querySelector(".stop-button")!);
   await until(() => stops[0], "The remote Team stop action was not sent");
   expect(stops.length === 1 && stops[0].taskId === `task-${responder.id}`, "Stop targeted a run outside the shared Team roster");

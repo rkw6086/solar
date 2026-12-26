@@ -12,7 +12,7 @@ const statusText: Record<TerminalStatus, string> = {
   connecting: "Connecting…",
   live: "Connected",
   ended: "Shell closed",
-  unavailable: "Couldn’t start the shell. Check the Sprite’s access and the starting folder.",
+  unavailable: "Couldn’t start the shell. Check the Orbit’s access and the starting folder.",
   expired: "Session ended after 10 minutes without input.",
   disconnected: "Disconnected. Check the host before repeating a command.",
 };
@@ -52,8 +52,8 @@ function listenForInput(terminal: Terminal, send: (text: string) => void) {
   }, true);
 }
 
-export default function TerminalPanel({ name, location, hostId, spriteId, mobile = false, standalone, directory, onClose }: {
-  name: string; location: string; hostId?: string; spriteId: string; mobile?: boolean; standalone?: boolean;
+export default function TerminalPanel({ name, location, hostId, orbitId, mobile = false, standalone, directory, onClose }: {
+  name: string; location: string; hostId?: string; orbitId: string; mobile?: boolean; standalone?: boolean;
   directory: TerminalDirectory; onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -96,7 +96,7 @@ export default function TerminalPanel({ name, location, hostId, spriteId, mobile
       if (size) terminal.resize(Math.max(20, Math.min(240, size.cols)), Math.max(5, Math.min(100, size.rows)));
     }
     measure();
-    const connection = connectTerminal({ hostId, spriteId, directory }, {
+    const connection = connectTerminal({ hostId, orbitId, directory }, {
       size: () => ({ cols: terminal.cols, rows: terminal.rows }),
       output: bytes => terminal.write(bytes),
       status: next => {
@@ -128,7 +128,7 @@ export default function TerminalPanel({ name, location, hostId, spriteId, mobile
       void connection.close();
       terminal.dispose();
     };
-  }, [hostId, spriteId, mobile, directory]);
+  }, [hostId, orbitId, mobile, directory]);
 
   return <div className={standalone ? "terminal-window" : "modal-backdrop terminal-backdrop"}>
     <div className={standalone ? "terminal-panel" : "modal terminal-panel"} role={standalone ? "main" : "dialog"}

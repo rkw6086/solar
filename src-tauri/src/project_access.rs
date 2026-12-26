@@ -16,16 +16,16 @@ use tokio_util::sync::CancellationToken;
 const DENIALS: &str = "project_denials";
 
 impl Engine {
-    pub(crate) fn projects_for_sprites(&self, sprites: &[Orbit]) -> Result<Vec<Project>, String> {
+    pub(crate) fn projects_for_orbits(&self, orbits: &[Orbit]) -> Result<Vec<Project>, String> {
         let projects = self.store.list::<Project>("projects")?;
         let denied = self.current_project_denials(&projects)?;
         Ok(projects
             .into_iter()
             .filter(|project| {
-                sprites.iter().all(|sprite| {
-                    sprite.project_ids.contains(&project.id)
+                orbits.iter().all(|orbit| {
+                    orbit.project_ids.contains(&project.id)
                         && !denied.iter().any(|entry| {
-                            entry.project_id == project.id && entry.sprite_id == sprite.id
+                            entry.project_id == project.id && entry.orbit_id == orbit.id
                         })
                 })
             })
@@ -85,7 +85,7 @@ impl Engine {
                 .iter()
                 .filter(|project| same_source(&denied, project))
             {
-                if seen.insert((denied.sprite_id.clone(), project.id.clone())) {
+                if seen.insert((denied.orbit_id.clone(), project.id.clone())) {
                     visible.push(ProjectDenial {
                         project_id: project.id.clone(),
                         ..denied.clone()
@@ -96,19 +96,19 @@ impl Engine {
         Ok(visible)
     }
 
-    fn sprite_project_denials(&self, sprite_id: &str) -> Result<Vec<ProjectDenial>, String> {
-        Ok(self.store.get(DENIALS, sprite_id)?.unwrap_or_default())
+    fn orbit_project_denials(&self, orbit_id: &str) -> Result<Vec<ProjectDenial>, String> {
+        Ok(self.store.get(DENIALS, orbit_id)?.unwrap_or_default())
     }
 
     pub(crate) fn store_project_denials(
         &self,
-        sprite_id: &str,
+        orbit_id: &str,
         entries: &[ProjectDenial],
     ) -> Result<(), String> {
         if entries.is_empty() {
-            self.store.remove(DENIALS, sprite_id)
+            self.store.remove(DENIALS, orbit_id)
         } else {
-            self.store.put(DENIALS, sprite_id, &entries)
+            self.store.put(DENIALS, orbit_id, &entries)
         }
     }
 
@@ -120,7 +120,7 @@ impl Engine {
         if previous.project_ids == current.project_ids {
             return Ok(None);
         }
-        let old = self.sprite_project_denials(&current.id)?;
+        let old = self.orbit_project_denials(&current.id)?;
         let mut next = old.clone();
         for project_id in previous
             .project_ids
@@ -141,57 +141,57 @@ impl Engine {
         Ok((old != next).then_some((old, next)))
     }
 
-    pub fn set_project_sprite_access(
+    pub fn set_project_orbit_access(
         &self,
         project_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
         allowed: bool,
     ) -> Result<Orbit, String> {
         self.ensure_running()?;
         let mut writes = self
             .orbit_write
             .lock()
-            .map_err(|_| "Sprite storage unavailable")?;
+            .map_err(|_| "Orbit storage unavailable")?;
         self.ensure_running()?;
         let project = with_git_identity(self.project(project_id)?);
-        let mut sprite = self.orbit(sprite_id)?;
-        let assigned = sprite.project_ids.iter().any(|id| id == project_id);
+        let mut orbit = self.orbit(orbit_id)?;
+        let assigned = orbit.project_ids.iter().any(|id| id == project_id);
         if assigned != allowed {
             if allowed {
-                sprite.project_ids.push(project_id.to_owned());
+                orbit.project_ids.push(project_id.to_owned());
             } else {
-                sprite.project_ids.retain(|id| id != project_id);
+                orbit.project_ids.retain(|id| id != project_id);
             }
-            sprite = self.save_orbit_inner(sprite)?;
-            *writes.entry(sprite.id.clone()).or_default() += 1;
+            orbit = self.save_orbit_inner(orbit)?;
+            *writes.entry(orbit.id.clone()).or_default() += 1;
         } else {
-            let previous = self.sprite_project_denials(sprite_id)?;
+            let previous = self.orbit_project_denials(orbit_id)?;
             let mut next = previous.clone();
             if allowed {
                 next.retain(|denial| !same_source(denial, &project));
             } else {
-                self.record_project_denial(&mut next, sprite_id, &project)?;
+                self.record_project_denial(&mut next, orbit_id, &project)?;
             }
             if previous != next {
-                self.store_project_denials(sprite_id, &next)?;
+                self.store_project_denials(orbit_id, &next)?;
                 if !allowed {
-                    self.cancel_project_access_tasks(sprite_id)?;
+                    self.cancel_project_access_tasks(orbit_id)?;
                 }
-                *writes.entry(sprite_id.to_owned()).or_default() += 1;
+                *writes.entry(orbit_id.to_owned()).or_default() += 1;
                 self.changed();
             }
         }
-        Ok(sprite)
+        Ok(orbit)
     }
 
     fn record_project_denial(
         &self,
         entries: &mut Vec<ProjectDenial>,
-        sprite_id: &str,
+        orbit_id: &str,
         project: &Project,
     ) -> Result<(), String> {
         let project = with_git_identity(project.clone());
-        record_denial(entries, sprite_id, &project);
+        record_denial(entries, orbit_id, &project);
         if let Some(identity) = &project.git_identity {
             // Local project records written by older Solar builds have no saved origin.
             for mut alias in self
@@ -206,24 +206,24 @@ impl Engine {
             {
                 if local_git_identity(Path::new(&alias.directory)).as_ref() == Some(identity) {
                     alias.git_identity = Some(identity.clone());
-                    record_denial(entries, sprite_id, &alias);
+                    record_denial(entries, orbit_id, &alias);
                 }
             }
         }
         Ok(())
     }
 
-    pub(crate) fn cancel_project_access_tasks(&self, sprite_id: &str) -> Result<(), String> {
+    pub(crate) fn cancel_project_access_tasks(&self, orbit_id: &str) -> Result<(), String> {
         self.invalidate_workspace_sessions();
         let participant_threads = self
             .store
             .list::<Conversation>("conversations")?
             .into_iter()
             .filter(|chat| {
-                chat.sprite_ids
+                chat.orbit_ids
                     .iter()
                     .chain(&chat.delegation_ancestry)
-                    .any(|id| id == sprite_id)
+                    .any(|id| id == orbit_id)
             })
             .map(|chat| chat.id)
             .collect::<BTreeSet<_>>();
@@ -236,7 +236,7 @@ impl Engine {
             .collect::<Vec<_>>();
         for task_id in active {
             if self.task(&task_id)?.is_some_and(|task: Task| {
-                task.sprite_id == sprite_id || participant_threads.contains(&task.conversation_id)
+                task.orbit_id == orbit_id || participant_threads.contains(&task.conversation_id)
             }) {
                 self.stop_task(&task_id)?;
             }
@@ -246,12 +246,12 @@ impl Engine {
 
     pub(crate) fn denied_project_git_identities(
         &self,
-        sprite_ids: &[String],
+        orbit_ids: &[String],
     ) -> Result<Vec<String>, String> {
         let entries = self
             .project_denials()?
             .into_iter()
-            .filter(|entry| sprite_ids.contains(&entry.sprite_id))
+            .filter(|entry| orbit_ids.contains(&entry.orbit_id))
             .collect::<Vec<_>>();
         if entries.is_empty() {
             return Ok(Vec::new());
@@ -272,12 +272,12 @@ impl Engine {
 
     pub(crate) fn denied_project_roots(
         &self,
-        sprite_ids: &[String],
+        orbit_ids: &[String],
     ) -> Result<Vec<PathBuf>, String> {
         let entries = self
             .project_denials()?
             .into_iter()
-            .filter(|entry| sprite_ids.contains(&entry.sprite_id))
+            .filter(|entry| orbit_ids.contains(&entry.orbit_id))
             .collect::<Vec<_>>();
         if entries.is_empty() {
             return Ok(Vec::new());
@@ -302,7 +302,7 @@ impl Engine {
             }
         }
         if !checkout_ids.is_empty() {
-            // Retired Sprites can leave workspaces on disk alongside active ones.
+            // Retired Orbits can leave workspaces on disk alongside active ones.
             let storage = self
                 .data_dir
                 .canonicalize()
@@ -328,16 +328,16 @@ impl Engine {
         Ok(roots.into_iter().collect())
     }
 
-    pub(crate) fn project_directory_for_sprite(
+    pub(crate) fn project_directory_for_orbit(
         &self,
         project: &Project,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<PathBuf, String> {
         if project.git_url.is_none() {
             return self.approved_source(&project.directory);
         }
         validate_id(&project.id)?;
-        let workspace = self.workspace(sprite_id)?;
+        let workspace = self.workspace(orbit_id)?;
         let directory = workspace.join(project_mount(project));
         real_checkout_directory(&workspace.join("projects"))?;
         real_checkout_directory(&directory)?;
@@ -346,14 +346,14 @@ impl Engine {
 
     pub(crate) fn add_project_for_agent(
         &self,
-        sprite_ids: &[String],
-        requesting_sprite_id: &str,
+        orbit_ids: &[String],
+        requesting_orbit_id: &str,
         directory: Option<String>,
         git_url: Option<String>,
         cancellation: &CancellationToken,
     ) -> Result<Project, String> {
-        if !sprite_ids.iter().any(|id| id == requesting_sprite_id) {
-            return Err("The requesting Sprite is outside this task's project authority".into());
+        if !orbit_ids.iter().any(|id| id == requesting_orbit_id) {
+            return Err("The requesting Orbit is outside this task's project authority".into());
         }
         self.ensure_running()?;
         let directory = match (directory, git_url.as_ref()) {
@@ -368,7 +368,7 @@ impl Engine {
                             .map(|home| PathBuf::from(home).join(relative))
                             .ok_or("The account home folder is unavailable")?
                     } else {
-                        self.workspace(requesting_sprite_id)?.join(path)
+                        self.workspace(requesting_orbit_id)?.join(path)
                     };
                     resolved
                         .to_str()
@@ -391,12 +391,12 @@ impl Engine {
             let mut writes = self
                 .orbit_write
                 .lock()
-                .map_err(|_| "Sprite storage unavailable")?;
+                .map_err(|_| "Orbit storage unavailable")?;
             self.ensure_running()?;
             if cancellation.is_cancelled() {
                 return Err("Cancelled".into());
             }
-            self.ensure_agent_project_allowed(sprite_ids, &candidate)?;
+            self.ensure_agent_project_allowed(orbit_ids, &candidate)?;
             let previous = self
                 .store
                 .list::<Project>("projects")?
@@ -409,21 +409,21 @@ impl Engine {
                     }
                 });
             let project = previous.clone().unwrap_or(candidate);
-            self.ensure_agent_project_allowed(sprite_ids, &project)?;
+            self.ensure_agent_project_allowed(orbit_ids, &project)?;
             let mut changes = Vec::new();
-            for id in sprite_ids.iter().collect::<BTreeSet<_>>() {
-                let sprite = self.orbit(id)?;
-                if !sprite.project_ids.contains(&project.id) {
-                    let mut updated = sprite.clone();
+            for id in orbit_ids.iter().collect::<BTreeSet<_>>() {
+                let orbit = self.orbit(id)?;
+                if !orbit.project_ids.contains(&project.id) {
+                    let mut updated = orbit.clone();
                     updated.project_ids.push(project.id.clone());
-                    changes.push((sprite, updated));
+                    changes.push((orbit, updated));
                 }
             }
             if previous.is_none() {
                 self.store.put("projects", &project.id, &project)?;
             }
-            for (index, (_, sprite)) in changes.iter().enumerate() {
-                if let Err(error) = self.save_orbit_inner(sprite.clone()) {
+            for (index, (_, orbit)) in changes.iter().enumerate() {
+                if let Err(error) = self.save_orbit_inner(orbit.clone()) {
                     for (original, _) in &changes[..index] {
                         let _ = self.store.put("orbits", &original.id, original);
                         let _ = self.sync_workspace(&original.id);
@@ -443,31 +443,25 @@ impl Engine {
             project
         };
         if let Some(url) = project.git_url.as_deref() {
-            self.checkout_project(
-                &project,
-                url,
-                requesting_sprite_id,
-                sprite_ids,
-                cancellation,
-            )?;
+            self.checkout_project(&project, url, requesting_orbit_id, orbit_ids, cancellation)?;
         }
         Ok(project)
     }
 
     fn ensure_agent_project_allowed(
         &self,
-        sprite_ids: &[String],
+        orbit_ids: &[String],
         project: &Project,
     ) -> Result<(), String> {
         let denied = self.project_denials()?.into_iter().any(|denial| {
-            sprite_ids.contains(&denial.sprite_id)
+            orbit_ids.contains(&denial.orbit_id)
                 && (same_source(&denial, project)
                     || denial.directory.as_ref().is_some_and(|denied| {
                         project.git_url.is_none() && overlapping_paths(denied, &project.directory)
                     }))
         });
         if denied {
-            return Err("The user blocked this project for a Sprite in this task. Project tools cannot restore that access.".into());
+            return Err("The user blocked this project for an Orbit in this task. Project tools cannot restore that access.".into());
         }
         Ok(())
     }
@@ -476,11 +470,11 @@ impl Engine {
         &self,
         project: &Project,
         url: &str,
-        sprite_id: &str,
-        sprite_ids: &[String],
+        orbit_id: &str,
+        orbit_ids: &[String],
         cancellation: &CancellationToken,
     ) -> Result<(), String> {
-        let directory = self.project_directory_for_sprite(project, sprite_id)?;
+        let directory = self.project_directory_for_orbit(project, orbit_id)?;
         let identity = project
             .git_identity
             .as_deref()
@@ -504,19 +498,19 @@ impl Engine {
             let _writes = self
                 .orbit_write
                 .lock()
-                .map_err(|_| "Sprite storage unavailable")?;
+                .map_err(|_| "Orbit storage unavailable")?;
             if cancellation.is_cancelled() {
                 return Err("Cancelled".into());
             }
             self.ensure_running()?;
             let current = self.project(&project.id)?;
             if current.git_identity.as_deref() != Some(identity)
-                || !self.orbit(sprite_id)?.project_ids.contains(&project.id)
+                || !self.orbit(orbit_id)?.project_ids.contains(&project.id)
             {
-                return Err("The project or Sprite access changed during checkout".into());
+                return Err("The project or Orbit access changed during checkout".into());
             }
-            self.ensure_agent_project_allowed(sprite_ids, &current)?;
-            let current_directory = self.project_directory_for_sprite(&current, sprite_id)?;
+            self.ensure_agent_project_allowed(orbit_ids, &current)?;
+            let current_directory = self.project_directory_for_orbit(&current, orbit_id)?;
             if current_directory != directory {
                 return Err("The checkout folder changed during setup".into());
             }
@@ -536,9 +530,9 @@ impl Engine {
 fn real_checkout_directory(directory: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(directory) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
-        Ok(_) => Err(
-            "Managed Git checkout paths must be real folders inside the Sprite workspace".into(),
-        ),
+        Ok(_) => {
+            Err("Managed Git checkout paths must be real folders inside the Orbit workspace".into())
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Could not check the project folder: {error}")),
     }
@@ -581,10 +575,10 @@ fn overlapping_paths(a: &str, b: &str) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-fn record_denial(entries: &mut Vec<ProjectDenial>, sprite_id: &str, project: &Project) {
+fn record_denial(entries: &mut Vec<ProjectDenial>, orbit_id: &str, project: &Project) {
     let record = ProjectDenial {
         project_id: project.id.clone(),
-        sprite_id: sprite_id.to_owned(),
+        orbit_id: orbit_id.to_owned(),
         directory: project.git_url.is_none().then(|| project.directory.clone()),
         git_identity: project.git_identity.clone(),
     };
@@ -595,11 +589,11 @@ fn record_denial(entries: &mut Vec<ProjectDenial>, sprite_id: &str, project: &Pr
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub(crate) async fn set_project_sprite_access(
+pub(crate) async fn set_project_orbit_access(
     window: tauri::WebviewWindow,
     engine: tauri::State<'_, std::sync::Arc<Engine>>,
     project_id: String,
-    sprite_id: String,
+    orbit_id: String,
     allowed: bool,
 ) -> Result<Orbit, String> {
     if window.label() != "main" {
@@ -607,7 +601,7 @@ pub(crate) async fn set_project_sprite_access(
     }
     let engine = engine.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        engine.set_project_sprite_access(&project_id, &sprite_id, allowed)
+        engine.set_project_orbit_access(&project_id, &orbit_id, allowed)
     })
     .await
     .map_err(|_| "Could not update project access".to_owned())?
@@ -706,7 +700,7 @@ mod tests {
                 .is_err()
         );
         engine
-            .set_project_sprite_access(&registered.id, "assistant", true)
+            .set_project_orbit_access(&registered.id, "assistant", true)
             .unwrap();
         assert!(engine.denied_project_roots(&assistant).unwrap().is_empty());
         let again = engine
@@ -753,12 +747,12 @@ mod tests {
             ))
             .unwrap();
         let checkout = engine
-            .project_directory_for_sprite(&project, "second")
+            .project_directory_for_orbit(&project, "second")
             .unwrap();
         assert!(!checkout.exists());
         assert!(checkout.starts_with(engine.workspace("second").unwrap()));
         engine
-            .set_project_sprite_access(&project.id, "second", true)
+            .set_project_orbit_access(&project.id, "second", true)
             .unwrap();
         // Seed a genuine working repository so the test covers reuse without a network dependency.
         std::fs::create_dir_all(&checkout).unwrap();
@@ -785,7 +779,7 @@ mod tests {
         assert_eq!(reused.id, project.id);
 
         engine
-            .set_project_sprite_access(&project.id, "assistant", false)
+            .set_project_orbit_access(&project.id, "assistant", false)
             .unwrap();
         let assistant = ["assistant".to_owned()];
         assert!(
@@ -832,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_project_block_stops_runs_involving_the_sprite() {
+    fn explicit_project_block_stops_runs_involving_the_orbit() {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path().join("local");
         std::fs::create_dir(&directory).unwrap();
@@ -858,7 +852,7 @@ mod tests {
             let task = Task {
                 id: id.into(),
                 conversation_id: thread.id,
-                sprite_id: "teammate".into(),
+                orbit_id: "teammate".into(),
                 status: "running".into(),
                 summary: String::new(),
                 error: None,
@@ -874,7 +868,7 @@ mod tests {
             tokens.push(token);
         }
         engine
-            .set_project_sprite_access(&project.id, "assistant", false)
+            .set_project_orbit_access(&project.id, "assistant", false)
             .unwrap();
         assert!(tokens[0].is_cancelled());
         assert!(!tokens[1].is_cancelled());

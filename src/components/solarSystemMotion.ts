@@ -8,7 +8,7 @@ export interface OrbitTrack<T> {
 
 export const ORBIT_PERIOD = 120_000;
 
-// Each Sprite owns a separate path. Golden-angle phases spread the team around
+// Each Orbit owns a separate path. Golden-angle phases spread the team around
 // the star while equal-area radial spacing leaves room for the inner paths.
 // A shared 1:1 resonance preserves that spacing throughout a complete orbit;
 // neighboring paths never overtake each other on compact screens.

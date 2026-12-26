@@ -2,7 +2,7 @@
 //!
 //! Callers authorize every operation before dispatch. File operations use
 //! directory capabilities. Shell and stdio MCP sessions use the configured
-//! file scope. Browser automation targets only web documents in Sprite profiles. HTTP MCP services and native desktop
+//! file scope. Browser automation targets only web documents in Orbit profiles. HTTP MCP services and native desktop
 //! automation are separate external authority boundaries.
 
 mod browser;
@@ -40,7 +40,7 @@ pub struct ToolDefinition {
 }
 
 /// Local authority selected by the host application. Workspace mode remains
-/// available for explicitly isolated workers; desktop Sprites use the account.
+/// available for explicitly isolated workers; desktop Orbits use the account.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LocalAccess {
     #[default]
@@ -65,12 +65,12 @@ pub use shell::execute_with_secrets as run_shell_with_secrets;
 #[derive(Clone, Debug)]
 pub struct ToolContext {
     pub local_access: LocalAccess,
-    pub sprite_id: String,
+    pub orbit_id: String,
     /// Trusted Solar-owned Orbit directory, separate from its file-tool workspace.
     pub data_directory: PathBuf,
     pub workspace: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
-    /// Explicit live links anchored inside the Sprite workspace.
+    /// Explicit live links anchored inside the Orbit workspace.
     pub mounts: Vec<WorkspaceMount>,
     /// Registered project folders excluded from this task's access grants.
     /// Shell descendants must not read or write these trees.
@@ -288,11 +288,11 @@ impl ToolBroker {
             mcp.invalidate_before(generation).await;
         }
     }
-    pub async fn start_screen_share(&self, sprite_id: &str) -> Result<ToolOutput, String> {
-        self.native.lock().await.start_share(sprite_id).await
+    pub async fn start_screen_share(&self, orbit_id: &str) -> Result<ToolOutput, String> {
+        self.native.lock().await.start_share(orbit_id).await
     }
-    pub async fn stop_screen_share(&self, sprite_id: &str) -> Result<(), String> {
-        self.native.lock().await.stop_share(sprite_id).await
+    pub async fn stop_screen_share(&self, orbit_id: &str) -> Result<(), String> {
+        self.native.lock().await.stop_share(orbit_id).await
     }
 
     pub async fn shutdown(&self) {

@@ -2,7 +2,7 @@ use super::{
     RelayConnections, RelayHost, Session,
     companion::LocalHost,
     mailbox::{ManualSyncProgress, Notify},
-    sprite_call,
+    orbit_call,
 };
 use crate::{
     engine::Engine,
@@ -10,7 +10,7 @@ use crate::{
     test_support::add_assistant,
 };
 use solar_relay_client::{Relay, Trust};
-use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedSprite, Payload, ResourceKind};
+use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedOrbit, Payload, ResourceKind};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -38,7 +38,7 @@ pub(crate) async fn verify_pairing_mailboxes(
     trust: Trust,
     host: RelayHost,
     engine: &Arc<Engine>,
-    expected_sprite: &str,
+    expected_orbit: &str,
 ) {
     let viewer_engine = Engine::open_headless(root.join("viewer-engine")).unwrap();
     add_assistant(&viewer_engine);
@@ -56,14 +56,14 @@ pub(crate) async fn verify_pairing_mailboxes(
         })
         .unwrap();
     viewer_engine
-        .set_project_sprite_access("review-fixtures", "assistant", true)
+        .set_project_orbit_access("review-fixtures", "assistant", true)
         .unwrap();
     viewer_engine
         .save_routine(Routine {
             id: "test-routine".into(),
             title: "Recap".into(),
             cron: "0 9 * * *".into(),
-            sprite_id: "assistant".into(),
+            orbit_id: "assistant".into(),
             prompt: "Prepare a recap".into(),
             interval_minutes: 0,
             enabled: false,
@@ -127,38 +127,38 @@ pub(crate) async fn verify_pairing_mailboxes(
         // while each is receiving requests and returning its own host replies.
         let (owner_peer, viewer_peer) = loop {
             if let (Ok(owner_peer), Ok(viewer_peer)) = (
-                viewer.target(&owner_id, expected_sprite).await,
+                viewer.target(&owner_id, expected_orbit).await,
                 owner.target(&viewer_id, "assistant").await,
             ) {
                 break (owner_peer, viewer_peer);
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         };
-        assert!(viewer.sprites().iter().any(|sprite| {
-            sprite.host_id == owner_id && sprite.sprite_id == expected_sprite && sprite.online
+        assert!(viewer.orbits().iter().any(|orbit| {
+            orbit.host_id == owner_id && orbit.orbit_id == expected_orbit && orbit.online
         }));
-        assert!(owner.sprites().iter().any(|sprite| {
-            sprite.host_id == viewer_id && sprite.sprite_id == "assistant" && sprite.online
+        assert!(owner.orbits().iter().any(|orbit| {
+            orbit.host_id == viewer_id && orbit.orbit_id == "assistant" && orbit.online
         }));
         if std::env::var_os("SOLAR_TEST_BROWSER_TUNNEL").is_some() {
             stage.set("encrypted browser tunnel and revocation");
-            verify_browser_tunnel(&viewer, &owner_peer, expected_sprite, engine).await;
+            verify_browser_tunnel(&viewer, &owner_peer, expected_orbit, engine).await;
         }
-        stage.set("encrypted Sprite vault changes and OTP");
-        vault_writes.set(verify_secret_changes(&viewer, &owner_peer, expected_sprite).await);
+        stage.set("encrypted Orbit vault changes and OTP");
+        vault_writes.set(verify_secret_changes(&viewer, &owner_peer, expected_orbit).await);
         stage.set("correlated history and thread requests");
         let (status, threads) = tokio::try_join!(
-            sprite_call(
+            orbit_call(
                 &viewer,
                 &owner_peer,
-                expected_sprite,
+                expected_orbit,
                 Payload::Status {
                     conversation_id: None,
                     before: None,
                     limit: Some(4)
                 }
             ),
-            sprite_call(
+            orbit_call(
                 &owner,
                 &viewer_peer,
                 "assistant",
@@ -182,10 +182,10 @@ pub(crate) async fn verify_pairing_mailboxes(
             panic!("expected remote threads")
         };
         assert_eq!(status["kind"], "status");
-        assert_eq!(status["spriteId"], expected_sprite);
+        assert_eq!(status["orbitId"], expected_orbit);
         assert!(status["conversationId"].as_str().is_some());
         assert_eq!(threads["kind"], "threads");
-        assert_eq!(threads["conversations"][0]["leadSpriteId"], "assistant");
+        assert_eq!(threads["conversations"][0]["leadOrbitId"], "assistant");
         assert!({
             let announced = announced.lock().unwrap();
             announced.contains(&owner_id) && announced.contains(&viewer_id)
@@ -193,16 +193,16 @@ pub(crate) async fn verify_pairing_mailboxes(
 
         stage.set("shared routine, retained run, and checklist");
         let (resources, runs) = tokio::try_join!(
-            sprite_call(
+            orbit_call(
                 &owner,
                 &viewer_peer,
                 "assistant",
-                Payload::SpriteResources {
+                Payload::OrbitResources {
                     kind: ResourceKind::Routines,
                     before: None,
                 }
             ),
-            sprite_call(
+            orbit_call(
                 &owner,
                 &viewer_peer,
                 "assistant",
@@ -221,7 +221,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             if details["conversations"].as_array().unwrap().len() == 1
                 && details["conversations"][0]["id"] == routine_thread.id
                 && details["nextCursor"].is_null()));
-        let run = sprite_call(
+        let run = orbit_call(
             &owner,
             &viewer_peer,
             "assistant",
@@ -242,16 +242,16 @@ pub(crate) async fn verify_pairing_mailboxes(
 
         stage.set("shared project catalog and scoped diff requests");
         let (projects, diff) = tokio::try_join!(
-            sprite_call(
+            orbit_call(
                 &owner,
                 &viewer_peer,
                 "assistant",
-                Payload::SpriteResources {
+                Payload::OrbitResources {
                     kind: ResourceKind::Projects,
                     before: None
                 }
             ),
-            sprite_call(
+            orbit_call(
                 &owner,
                 &viewer_peer,
                 "assistant",
@@ -263,7 +263,7 @@ pub(crate) async fn verify_pairing_mailboxes(
         .unwrap();
         assert!(
             matches!(projects, Payload::State { details, .. } if details["items"] == serde_json::json!([{
-                "id": "review-fixtures", "spriteId": "assistant", "name": "Review fixtures", "source": "folder",
+                "id": "review-fixtures", "orbitId": "assistant", "name": "Review fixtures", "source": "folder",
             }]))
         );
         assert!(
@@ -274,7 +274,7 @@ pub(crate) async fn verify_pairing_mailboxes(
         let approval = Approval {
             id: "shared-approval".to_owned(),
             task_id: "shared-task".to_owned(),
-            sprite_id: "assistant".to_owned(),
+            orbit_id: "assistant".to_owned(),
             tool: "browser_handoff".to_owned(),
             arguments: serde_json::json!({}),
         };
@@ -286,7 +286,7 @@ pub(crate) async fn verify_pairing_mailboxes(
                 &Task {
                     id: approval.task_id.clone(),
                     conversation_id: viewer_thread.id.clone(),
-                    sprite_id: approval.sprite_id.clone(),
+                    orbit_id: approval.orbit_id.clone(),
                     status: "waiting".into(),
                     summary: "Waiting for permission".into(),
                     created_at: now(),
@@ -306,7 +306,7 @@ pub(crate) async fn verify_pairing_mailboxes(
             .insert(approval.id.clone(), (approval.clone(), decision));
         let item = AttentionItem {
             id: format!("approval:{}", approval.id),
-            sprite_id: approval.sprite_id.clone(),
+            orbit_id: approval.orbit_id.clone(),
             task_id: approval.task_id.clone(),
             conversation_id: viewer_thread.id.clone(),
             kind: "approval".to_owned(),
@@ -322,7 +322,7 @@ pub(crate) async fn verify_pairing_mailboxes(
                         && ids.as_deref() == Some(std::slice::from_ref(&approval.id))
                         && items.iter().any(|notice| {
                             notice.id == item.id
-                                && notice.sprite.id == item.sprite_id
+                                && notice.orbit.id == item.orbit_id
                                 && notice.conversation_id == item.conversation_id
                         })
                 }) {
@@ -336,10 +336,10 @@ pub(crate) async fn verify_pairing_mailboxes(
         assert!(owner.authorized_hosts().unwrap().contains(&viewer_id));
         received.lock().unwrap().clear();
         stage.set("confirm host sign-in from a paired device");
-        let reply = sprite_call(
+        let reply = orbit_call(
             &owner,
             &viewer_peer,
-            &approval.sprite_id,
+            &approval.orbit_id,
             Payload::Approval {
                 approval_id: approval.id.clone(),
                 allow: true,
@@ -374,12 +374,12 @@ pub(crate) async fn verify_pairing_mailboxes(
         let snapshot = |name: &str, time: i64| Payload::HostSnapshot {
             host_name: "Test owner".into(),
             version: "test".into(),
-            sprites: vec![HostedSprite {
-                id: expected_sprite.into(),
+            orbits: vec![HostedOrbit {
+                id: expected_orbit.into(),
                 name: name.into(),
                 role: "Assistant".into(),
                 color: "#445566".into(),
-                avatar_seed: expected_sprite.into(),
+                avatar_seed: expected_orbit.into(),
             }],
             expires_at: time + DISCOVERY_TTL_SECS,
         };
@@ -389,7 +389,7 @@ pub(crate) async fn verify_pairing_mailboxes(
         let publish = owner
             .request_sync(
                 false,
-                Some(snapshot("Published Sprite", sent_at)),
+                Some(snapshot("Published Orbit", sent_at)),
                 capture.clone(),
             )
             .unwrap()
@@ -413,9 +413,9 @@ pub(crate) async fn verify_pairing_mailboxes(
             }
         )));
         while !viewer
-            .sprites()
+            .orbits()
             .iter()
-            .any(|sprite| sprite.name == "Published Sprite")
+            .any(|orbit| orbit.name == "Published Orbit")
         {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
@@ -424,7 +424,7 @@ pub(crate) async fn verify_pairing_mailboxes(
         let publish = owner
             .request_sync(
                 false,
-                Some(snapshot("Older Sprite", sent_at - 1)),
+                Some(snapshot("Older Orbit", sent_at - 1)),
                 capture.clone(),
             )
             .unwrap()
@@ -437,9 +437,9 @@ pub(crate) async fn verify_pairing_mailboxes(
         }
         assert!(
             viewer
-                .sprites()
+                .orbits()
                 .iter()
-                .any(|sprite| sprite.name == "Published Sprite")
+                .any(|orbit| orbit.name == "Published Orbit")
         );
 
         stage.set("forced inventory pull");
@@ -465,10 +465,10 @@ pub(crate) async fn verify_pairing_mailboxes(
                 total: 1
             }
         )));
-        assert!(viewer.sprites().iter().any(|sprite| {
-            sprite.host_id == owner_id
-                && sprite.sprite_id == expected_sprite
-                && sprite.name != "Published Sprite"
+        assert!(viewer.orbits().iter().any(|orbit| {
+            orbit.host_id == owner_id
+                && orbit.orbit_id == expected_orbit
+                && orbit.name != "Published Orbit"
         }));
     };
     // Each device has an independent mailbox. Waiting for the slower device
@@ -522,7 +522,7 @@ pub(crate) async fn verify_pairing_mailboxes(
 async fn verify_browser_tunnel(
     viewer: &Session,
     host: &solar_relay_protocol::PublicDevice,
-    sprite: &str,
+    orbit: &str,
     engine: &Arc<Engine>,
 ) {
     use crate::{relay_sharing::set_tunnel_access, tunnel::Policy};
@@ -533,7 +533,7 @@ async fn verify_browser_tunnel(
             &relay.audience,
             true,
             &host.id,
-            sprite,
+            orbit,
             enabled,
             Policy {
                 all_hosts: false,
@@ -544,10 +544,10 @@ async fn verify_browser_tunnel(
     };
     let id = uuid::Uuid::new_v4();
     let open = || {
-        sprite_call(
+        orbit_call(
             viewer,
             host,
-            sprite,
+            orbit,
             Payload::OpenTunnel {
                 expires_at: chrono::Utc::now().timestamp() + 30,
                 session_id: id.to_string(),
@@ -570,25 +570,24 @@ async fn verify_browser_tunnel(
 async fn verify_secret_changes(
     viewer: &Session,
     host: &solar_relay_protocol::PublicDevice,
-    sprite: &str,
+    orbit: &str,
 ) -> u32 {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use solar_relay_protocol::{SecretAction, SecretChange, SecretContent, SecretKind};
     let writes = Cell::new(0);
     let get = async || {
-        let payload = sprite_call(
+        let payload = orbit_call(
             viewer,
             host,
-            sprite,
-            Payload::SpriteResources {
+            orbit,
+            Payload::OrbitResources {
                 kind: ResourceKind::Secrets,
                 before: None,
             },
         )
         .await
         .unwrap();
-        let page: super::RemoteResources =
-            super::state_details(payload, "spriteResources").unwrap();
+        let page: super::RemoteResources = super::state_details(payload, "orbitResources").unwrap();
         assert_eq!(page.can_manage_secrets, Some(true));
         page.items
     };
@@ -596,12 +595,12 @@ async fn verify_secret_changes(
         if matches!(action, SecretAction::Change(_)) {
             writes.set(writes.get() + 1);
         }
-        sprite_call(
+        orbit_call(
             viewer,
             host,
-            sprite,
+            orbit,
             Payload::Secret {
-                sprite_id: sprite.into(),
+                orbit_id: orbit.into(),
                 expires_at: chrono::Utc::now().timestamp() + 30,
                 action,
             },
@@ -633,15 +632,15 @@ async fn verify_secret_changes(
         assert!(get().await.is_empty());
         let create = save(None, None, "GATE", initial);
         if kind == SecretKind::Otp {
-            for (id, time) in [("other", chrono::Utc::now().timestamp() + 30), (sprite, 0)] {
+            for (id, time) in [("other", chrono::Utc::now().timestamp() + 30), (orbit, 0)] {
                 writes.set(writes.get() + 1);
                 assert!(
-                    sprite_call(
+                    orbit_call(
                         viewer,
                         host,
-                        sprite,
+                        orbit,
                         Payload::Secret {
-                            sprite_id: id.into(),
+                            orbit_id: id.into(),
                             expires_at: time,
                             action: create.clone()
                         }
@@ -677,7 +676,7 @@ async fn verify_secret_changes(
             assert!(read.is_err());
         } else {
             let Payload::SecretValue {
-                sprite_id,
+                orbit_id,
                 id: returned_id,
                 revision,
                 content,
@@ -686,7 +685,7 @@ async fn verify_secret_changes(
             else {
                 panic!("Expected a private value response")
             };
-            assert_eq!(sprite_id, sprite);
+            assert_eq!(orbit_id, orbit);
             assert_eq!(returned_id, id);
             assert_eq!(revision, rev);
             match (kind, &content) {

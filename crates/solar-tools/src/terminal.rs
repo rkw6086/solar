@@ -362,7 +362,7 @@ mod tests {
         fs::create_dir_all(&workspace).unwrap();
         ToolContext {
             local_access: LocalAccess::UserAccount,
-            sprite_id: "fixture".into(),
+            orbit_id: "fixture".into(),
             data_directory: root.into(),
             allowed_roots: vec![workspace.clone()],
             workspace,
@@ -532,10 +532,10 @@ mod tests {
     }
 
     #[test]
-    fn guarded_account_home_is_separate_from_sprite_data_and_preserves_denials() {
+    fn guarded_account_home_is_separate_from_orbit_data_and_preserves_denials() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join("home");
-        let mut ctx = context(&home.join("sprite-data"));
+        let mut ctx = context(&home.join("orbit-data"));
         ctx.workspace = home.clone();
         ctx.allowed_roots = vec![home.clone()];
         ctx.local_access = LocalAccess::GuardedAccount;

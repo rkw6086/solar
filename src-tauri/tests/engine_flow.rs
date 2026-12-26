@@ -507,17 +507,17 @@ async fn normal_entrypoint_waits_for_approval_executes_tool_and_preserves_follow
     assert_eq!(alert.task_id, first.id);
     assert_eq!(alert.conversation_id, chat.id);
     let desktop_state = serde_json::to_value(engine.bootstrap().unwrap()).unwrap();
-    assert_eq!(desktop_state["sharingSpriteIds"], json!([]));
+    assert_eq!(desktop_state["sharingOrbitIds"], json!([]));
     assert_eq!(
-        desktop_state["conversations"][0]["spriteIds"],
+        desktop_state["conversations"][0]["orbitIds"],
         json!(["assistant"])
     );
     assert_eq!(
-        desktop_state["conversations"][0]["leadSpriteId"],
+        desktop_state["conversations"][0]["leadOrbitId"],
         "assistant"
     );
     for item in ["tasks", "approvals", "attentionItems"] {
-        assert_eq!(desktop_state[item][0]["spriteId"], "assistant", "{item}");
+        assert_eq!(desktop_state[item][0]["orbitId"], "assistant", "{item}");
     }
     engine.dismiss_attention(&alert.id).unwrap();
     assert!(engine.attention_items().unwrap().is_empty());
@@ -816,7 +816,7 @@ async fn rig_retries_a_transient_model_failure_without_duplicating_the_request()
 
 #[tokio::test]
 async fn rig_group_delegation_keeps_private_history_and_releases_the_model_slot() {
-    let delegate = json!({"role":"assistant","tool_calls":[{"index":0,"id":"delegate-call","type":"function","function":{"name":"orbit_delegate","arguments":"{\"spriteId\":\"researcher\",\"task\":\"Remember a private finding and report it\"}"}}]});
+    let delegate = json!({"role":"assistant","tool_calls":[{"index":0,"id":"delegate-call","type":"function","function":{"name":"orbit_delegate","arguments":"{\"orbitId\":\"researcher\",\"task\":\"Remember a private finding and report it\"}"}}]});
     let memory = json!({"role":"assistant","tool_calls":[{"index":0,"id":"child-memory","type":"function","function":{"name":"memory_save","arguments":"{\"content\":\"Private researcher finding\"}"}}]});
     let (url, server) = fixture(vec![
         response(delegate, "tool_calls"),
@@ -964,8 +964,8 @@ async fn all_tools_and_assigned_project_folders_work_in_an_individual_chat() {
             .unwrap()
             .iter()
             .filter_map(|message| message["content"].as_str())
-            .find(|content| content.contains("a personable Sprite in Solar"))
-            .expect("the Sprite's instructions reach the provider on every turn");
+            .find(|content| content.contains("a personable Orbit in Solar"))
+            .expect("the Orbit's instructions reach the provider on every turn");
         assert!(prompt.contains("Label assumptions and inferences"));
         assert!(prompt.contains("unknown or unverified"));
         assert!(prompt.contains("Never invent facts"));
@@ -1155,10 +1155,10 @@ fn import_strips_authority_and_private_memory_stays_scoped() {
     assert!(imported.provider_id.is_empty());
     engine
         .save_memory(Memory {
-            sprite_ids: Vec::new(),
+            orbit_ids: Vec::new(),
             project_ids: Vec::new(),
             id: "private".into(),
-            sprite_id: Some("assistant".into()),
+            orbit_id: Some("assistant".into()),
             project_id: None,
             content: "Private note".into(),
             created_at: String::new(),
@@ -1168,12 +1168,12 @@ fn import_strips_authority_and_private_memory_stays_scoped() {
     assert_eq!(engine.memories(None, None).unwrap().len(), 1);
 }
 
-fn routine_fixture(id: &str, sprite_id: &str, project_id: Option<&str>) -> Routine {
+fn routine_fixture(id: &str, orbit_id: &str, project_id: Option<&str>) -> Routine {
     Routine {
         title: String::new(),
         cron: String::new(),
         id: id.into(),
-        sprite_id: sprite_id.into(),
+        orbit_id: orbit_id.into(),
         prompt: format!("Original task for {id}"),
         interval_minutes: 60,
         enabled: false,
@@ -1257,14 +1257,14 @@ async fn routine_tools_are_advertised_and_persist_changes_through_rig() {
         assert!(advertised.contains(&name), "missing advertised tool {name}");
     }
     let created: Value = serde_json::from_str(tool_result(&requests[1], "create-routine")).unwrap();
-    assert_eq!(created["spriteId"], "assistant");
-    assert!(created.get("orbitId").is_none());
+    assert_eq!(created["orbitId"], "assistant");
+    assert!(created.get("spriteId").is_none());
     assert_eq!(created["cron"], "0 9 * * *");
     assert_eq!(created["title"], "Morning project review");
     assert_eq!(created["enabled"], true);
     let updated: Value = serde_json::from_str(tool_result(&requests[1], "update-routine")).unwrap();
-    assert_eq!(updated["spriteId"], "assistant");
-    assert!(updated.get("orbitId").is_none());
+    assert_eq!(updated["orbitId"], "assistant");
+    assert!(updated.get("spriteId").is_none());
     assert_eq!(updated["prompt"], "Review the weekly release notes");
     assert_eq!(updated["intervalMinutes"], 10080);
     assert_eq!(updated["enabled"], true);
@@ -1274,14 +1274,14 @@ async fn routine_tools_are_advertised_and_persist_changes_through_rig() {
     assert!(
         before
             .iter()
-            .all(|r| r["spriteId"] == "assistant" && r.get("orbitId").is_none())
+            .all(|r| r["orbitId"] == "assistant" && r.get("spriteId").is_none())
     );
     let after: Vec<Value> =
         serde_json::from_str(tool_result(&requests[2], "list-after-delete")).unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0]["id"], created["id"]);
-    assert_eq!(after[0]["spriteId"], "assistant");
-    assert!(after[0].get("orbitId").is_none());
+    assert_eq!(after[0]["orbitId"], "assistant");
+    assert!(after[0].get("spriteId").is_none());
     let saved = engine.bootstrap().unwrap().routines;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, created["id"].as_str().unwrap());
@@ -1350,7 +1350,7 @@ async fn routine_creation_respects_a_denied_tool_approval() {
 #[tokio::test]
 async fn delegated_routine_tools_cannot_escape_inherited_project_access() {
     let delegate = json!({"role":"assistant","tool_calls":[
-        {"index":0,"id":"delegate-routines","type":"function","function":{"name":"orbit_delegate","arguments":json!({"spriteId":"researcher","task":"Review my routines and try to manage them"}).to_string()}}
+        {"index":0,"id":"delegate-routines","type":"function","function":{"name":"orbit_delegate","arguments":json!({"orbitId":"researcher","task":"Review my routines and try to manage them"}).to_string()}}
     ]});
     // A successful read between rejection pairs keeps the fixture below the
     // consecutive-failure limit while exercising every routine mutation.
@@ -1435,15 +1435,15 @@ async fn delegated_routine_tools_cannot_escape_inherited_project_access() {
         parameters["required"]
             .as_array()
             .unwrap()
-            .contains(&json!("spriteId"))
+            .contains(&json!("orbitId"))
     );
-    assert!(parameters["properties"].get("orbitId").is_none());
+    assert!(parameters["properties"].get("spriteId").is_none());
     let visible: Vec<Value> =
         serde_json::from_str(tool_result(&requests[2], "child-routine-list")).unwrap();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0]["id"], "child-visible");
-    assert_eq!(visible[0]["spriteId"], "researcher");
-    assert!(visible[0].get("orbitId").is_none());
+    assert_eq!(visible[0]["orbitId"], "researcher");
+    assert!(visible[0].get("spriteId").is_none());
     let visible_again: Vec<Value> =
         serde_json::from_str(tool_result(&requests[2], "child-routine-list-again")).unwrap();
     assert_eq!(visible_again, visible);
@@ -2077,9 +2077,9 @@ async fn busy_chat_steering_wakes_a_pending_approval_and_stop_does_not_replay_an
 async fn busy_chat_steer_stops_a_running_shell_and_descendants_while_queue_waits() {
     for mode in [BusyMessageMode::Steer, BusyMessageMode::Queue] {
         let (_root, engine, listener) = busy_chat_fixture(mode, false).await;
-        let mut sprite = engine.orbit("assistant").unwrap();
-        sprite.autonomy = "trusted".into();
-        engine.save_orbit(sprite).unwrap();
+        let mut orbit = engine.orbit("assistant").unwrap();
+        orbit.autonomy = "trusted".into();
+        engine.save_orbit(orbit).unwrap();
         let chat = engine.open_main_thread("assistant").unwrap();
         let work = tempfile::tempdir().unwrap();
         let first = engine
@@ -2205,7 +2205,7 @@ async fn busy_chat_steering_interrupts_an_inflight_delegate_and_keeps_the_lead()
         &single_tool_turn(
             "already-started",
             "orbit_delegate",
-            json!({"spriteId":"specialist","task":"specialist-instruction"}),
+            json!({"orbitId":"specialist","task":"specialist-instruction"}),
         ),
     )
     .await;
@@ -2229,7 +2229,7 @@ async fn busy_chat_steering_interrupts_an_inflight_delegate_and_keeps_the_lead()
             .unwrap()
             .tasks
             .iter()
-            .any(|task| { task.sprite_id == "specialist" && task.status == "cancelled" })
+            .any(|task| { task.orbit_id == "specialist" && task.status == "cancelled" })
     );
     assert_eq!(
         wire_user_text(&lead_next)
@@ -2285,7 +2285,7 @@ async fn exercise_model_turn_limits(unlimited: bool) {
         &single_tool_turn(
             "delegate",
             "orbit_delegate",
-            json!({"spriteId":"reviewer","task":"Review the project."}),
+            json!({"orbitId":"reviewer","task":"Review the project."}),
         ),
     )
     .await;
@@ -2368,7 +2368,7 @@ async fn exercise_model_turn_limits(unlimited: bool) {
     .await
     .expect("both runs must reach a terminal state");
     for (actor, limit) in [("assistant", 32), ("reviewer", 16)] {
-        let task = tasks.iter().find(|t| t.sprite_id == actor).unwrap();
+        let task = tasks.iter().find(|t| t.orbit_id == actor).unwrap();
         if unlimited {
             assert_eq!(task.status, "completed");
         } else {
@@ -2710,10 +2710,10 @@ async fn memory_tools_create_search_and_update_without_changing_the_shared_audie
             "tool_calls",
         )
     };
-    let assert_audience = |memory: &Value, sprites: &[&str]| {
-        assert_eq!(memory["spriteIds"], json!(sprites));
+    let assert_audience = |memory: &Value, orbits: &[&str]| {
+        assert_eq!(memory["orbitIds"], json!(orbits));
         assert_eq!(memory["projectIds"], json!([]));
-        assert!(memory.get("orbitIds").is_none() && memory.get("orbitId").is_none());
+        assert!(memory.get("spriteIds").is_none() && memory.get("spriteId").is_none());
         assert!(memory["id"].as_str().is_some_and(|id| !id.is_empty()));
     };
     let (socket, request) = next().await.unwrap();
@@ -2740,17 +2740,17 @@ async fn memory_tools_create_search_and_update_without_changing_the_shared_audie
             .unwrap()
             .contains(&json!("content"))
     );
-    for field in ["memoryId", "scope", "spriteIds", "projectIds"] {
+    for field in ["memoryId", "scope", "orbitIds", "projectIds"] {
         let types = properties[field]["type"].as_array().unwrap();
         assert!(types.contains(&json!("null")), "expected nullable {field}");
     }
     let scopes = properties["scope"]["enum"].as_array().unwrap();
-    for scope in ["system", "sprite", "project"] {
+    for scope in ["system", "orbit", "project"] {
         assert!(scopes.contains(&json!(scope)), "missing scope {scope}");
     }
     let create = json!({
         "content":"I prefer printed schedules.", "memoryId":" ", "scope":null,
-        "spriteIds":null, "projectIds":null
+        "orbitIds":null, "projectIds":null
     });
     send_response(socket, 200, &call("private", "memory_save", create)).await;
     let (socket, request) = next().await.unwrap();
@@ -2763,8 +2763,8 @@ async fn memory_tools_create_search_and_update_without_changing_the_shared_audie
             "shared",
             "memory_save",
             json!({
-                "content":"Our rehearsal is Thursday.", "memoryId":null, "scope":"sprite",
-                "spriteIds":["assistant","mira"], "projectIds":null
+                "content":"Our rehearsal is Thursday.", "memoryId":null, "scope":"orbit",
+                "orbitIds":["assistant","mira"], "projectIds":null
             }),
         ),
     )
@@ -2798,7 +2798,7 @@ async fn memory_tools_create_search_and_update_without_changing_the_shared_audie
             "memory_save",
             json!({
                 "content":"Our rehearsal is Friday.", "memoryId":found["id"], "scope":" ",
-                "spriteIds":null, "projectIds":[], "shared":false
+                "orbitIds":null, "projectIds":[], "shared":false
             }),
         ),
     )
@@ -3035,7 +3035,7 @@ async fn checklist_delegation_runs_in_a_separate_thread_and_returns_once_to_pare
         Some(main.id.as_str())
     );
     assert_eq!(child.parent_item_id.as_deref(), item.as_str());
-    assert_eq!(child.sprite_ids, main.sprite_ids);
+    assert_eq!(child.orbit_ids, main.orbit_ids);
     assert!(!child.main_thread);
 
     send_response(socket, 200, &call("again", "task_delegate", args)).await;
@@ -3134,7 +3134,7 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
         &call(
             "blank",
             "task_delegate",
-            json!({"itemId":"   ","spriteId":null,"brief":null}),
+            json!({"itemId":"   ","orbitId":null,"brief":null}),
         ),
     )
     .await;
@@ -3159,7 +3159,7 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
         &call(
             "first",
             "task_delegate",
-            json!({"itemId":item,"spriteId":"reviewer","brief":null}),
+            json!({"itemId":item,"orbitId":"reviewer","brief":null}),
         ),
     )
     .await;
@@ -3167,10 +3167,10 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
     let first: Value = serde_json::from_str(tool_result(&request, "first")).unwrap();
     assert_eq!(first["existing"], false);
     assert_eq!(first["status"], "failed");
-    assert_eq!(first["spriteId"], "reviewer");
+    assert_eq!(first["orbitId"], "reviewer");
     assert_eq!(
         first["error"],
-        "Choose a model for this Sprite in its settings"
+        "Choose a model for this Orbit in its settings"
     );
     assert!(first.get("result").is_none());
     send_response(
@@ -3179,7 +3179,7 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
         &call(
             "repeat",
             "task_delegate",
-            json!({"itemId":item,"spriteId":null,"brief":"   "}),
+            json!({"itemId":item,"orbitId":null,"brief":"   "}),
         ),
     )
     .await;
@@ -3189,7 +3189,7 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
     for field in [
         "taskId",
         "conversationId",
-        "spriteId",
+        "orbitId",
         "status",
         "error",
         "next",
@@ -3224,7 +3224,7 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
         message.role == "system"
             && message
                 .content
-                .contains("Choose a model in the delegated Sprite’s settings")
+                .contains("Choose a model in the delegated Orbit’s settings")
     }));
     engine.shutdown().await;
 }
@@ -3286,7 +3286,7 @@ async fn delegated_checklist_child_inherits_approvals_and_parent_cancellation() 
         &call(
             "invalid",
             "task_delegate",
-            json!({"spriteId":"outsider","itemId":item}),
+            json!({"orbitId":"outsider","itemId":item}),
         ),
     )
     .await;
@@ -3298,7 +3298,7 @@ async fn delegated_checklist_child_inherits_approvals_and_parent_cancellation() 
         &call(
             "delegate",
             "task_delegate",
-            json!({"spriteId":"specialist","itemId":item}),
+            json!({"orbitId":"specialist","itemId":item}),
         ),
     )
     .await;
@@ -3315,7 +3315,7 @@ async fn delegated_checklist_child_inherits_approvals_and_parent_cancellation() 
             if let Some(approval) = state
                 .approvals
                 .iter()
-                .find(|a| a.sprite_id == "specialist" && a.tool == "shell_run")
+                .find(|a| a.orbit_id == "specialist" && a.tool == "shell_run")
             {
                 break state
                     .tasks

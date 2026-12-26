@@ -8,7 +8,7 @@ async function check() {
   localStorage.setItem(previewKey, JSON.stringify({
     schemaVersion: previewSchemaVersion,
     settings: { unlimitedModelTurns: true, autoResumeCancelled: false },
-    conversations: [{ id: "first" }, { id: "second" }, { id: "goals", spriteIds: ["halo"], leadSpriteId: "halo", projectId: "docs" }],
+    conversations: [{ id: "first" }, { id: "second" }, { id: "goals", orbitIds: ["halo"], leadOrbitId: "halo", projectId: "docs" }],
     threadTasks: {
       first: [{ jobId: "active", status: "pending" }, { status: "pending" }, { jobId: "done", status: "completed" }],
       second: [{ jobId: "other", status: "pending" }],

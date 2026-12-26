@@ -5,7 +5,7 @@ import { errorText } from "./types";
 
 export interface ProjectDiffRow {
   projectId: string;
-  spriteId: string | null;
+  orbitId: string | null;
   additions: number;
   deletions: number;
   fileCount: number;
@@ -20,8 +20,8 @@ export interface ProjectDiffOverview {
 
 const REFRESH_INTERVAL = 4_000;
 
-export function useProjectDiffOverview(enabled: boolean, spriteId?: string) {
-  const key = enabled ? spriteId ?? "" : null;
+export function useProjectDiffOverview(enabled: boolean, orbitId?: string) {
+  const key = enabled ? orbitId ?? "" : null;
   const [snapshot, setSnapshot] = useState<{
     key: string;
     overview: ProjectDiffOverview | null;
@@ -54,7 +54,7 @@ export function useProjectDiffOverview(enabled: boolean, spriteId?: string) {
       }
       running = true;
       try {
-        const overview = await api<ProjectDiffOverview>("get_project_diff_overview", { spriteId: spriteId ?? null });
+        const overview = await api<ProjectDiffOverview>("get_project_diff_overview", { orbitId: orbitId ?? null });
         if (disposed) return;
         setSnapshot(previous => previous?.key === snapshotKey && !previous.error &&
           JSON.stringify(previous.overview) === JSON.stringify(overview) ? previous : { key: snapshotKey, overview, error: "" });
@@ -86,7 +86,7 @@ export function useProjectDiffOverview(enabled: boolean, spriteId?: string) {
       document.removeEventListener("visibilitychange", refreshVisible);
       unlisten?.();
     };
-  }, [key, spriteId]);
+  }, [key, orbitId]);
 
   const current = snapshot?.key === key ? snapshot : null;
   return {

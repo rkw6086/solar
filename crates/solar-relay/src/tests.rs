@@ -312,7 +312,7 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
     let directory = tempfile::tempdir().unwrap();
     let relay = test_relay(directory.path()).await;
     let owner = Identity::generate(Role::Owner);
-    let sprite = Identity::generate(Role::Sprite);
+    let orbit = Identity::generate(Role::Orbit);
     let owner_claim = json(&owner.claim(TOKEN.to_owned(), AUDIENCE).unwrap());
     assert_eq!(
         call(&relay, "POST", "/v1/claim", owner_claim, None)
@@ -322,7 +322,7 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
     );
     let active = json(
         &owner
-            .membership(sprite.public().clone(), true, 1, AUDIENCE)
+            .membership(orbit.public().clone(), true, 1, AUDIENCE)
             .unwrap(),
     );
     assert_eq!(
@@ -334,17 +334,17 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
 
     let revoke = json(
         &owner
-            .membership(sprite.public().clone(), false, 2, AUDIENCE)
+            .membership(orbit.public().clone(), false, 2, AUDIENCE)
             .unwrap(),
     );
     assert_eq!(
-        signed_call(&relay, &sprite, "POST", "/v1/members", revoke.clone())
+        signed_call(&relay, &orbit, "POST", "/v1/members", revoke.clone())
             .await
             .status(),
         StatusCode::FORBIDDEN
     );
     let envelope = owner
-        .seal(sprite.public(), AUDIENCE, &Payload::Ping)
+        .seal(orbit.public(), AUDIENCE, &Payload::Ping)
         .unwrap();
     let send = json(&envelope);
     let auth = sign(&owner, "POST", "/v1/messages", &send);
@@ -373,7 +373,7 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
         StatusCode::CONFLICT
     );
     let path = "/v1/inbox?limit=2";
-    let list_auth = sign(&sprite, "GET", path, &[]);
+    let list_auth = sign(&orbit, "GET", path, &[]);
     assert_eq!(
         call(&relay, "GET", "/v1/inbox?limit=3", vec![], Some(&list_auth))
             .await
@@ -383,14 +383,14 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
     let inbox: Inbox = read(call(&relay, "GET", path, vec![], Some(&list_auth)).await).await;
     assert_eq!(&inbox.messages, &[envelope]);
     assert_eq!(
-        sprite
+        orbit
             .open(&inbox.messages[0], owner.public(), AUDIENCE)
             .unwrap(),
         Payload::Ping
     );
 
     assert_eq!(
-        signed_call(&relay, &sprite, "POST", "/v1/ack", ack)
+        signed_call(&relay, &orbit, "POST", "/v1/ack", ack)
             .await
             .status(),
         StatusCode::NO_CONTENT
@@ -401,7 +401,7 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
             .status(),
         StatusCode::NO_CONTENT
     );
-    let inbox: Inbox = read(signed_call(&relay, &sprite, "GET", path, vec![]).await).await;
+    let inbox: Inbox = read(signed_call(&relay, &orbit, "GET", path, vec![]).await).await;
     assert!(inbox.messages.is_empty());
 
     assert_eq!(
@@ -417,7 +417,7 @@ async fn mailbox_survives_restart_and_acknowledgement_blocks_redelivery() {
         StatusCode::CONFLICT
     );
     assert_eq!(
-        signed_call(&relay, &sprite, "GET", path, vec![])
+        signed_call(&relay, &orbit, "GET", path, vec![])
             .await
             .status(),
         StatusCode::UNAUTHORIZED
@@ -604,7 +604,7 @@ async fn approved_user_devices_can_pair_others_but_cannot_override_revocation() 
     let approver = Identity::generate(Role::Client);
     let applicant = Identity::generate(Role::Client);
     let unrelated = Identity::generate(Role::Client);
-    let sprite = Identity::generate(Role::Sprite);
+    let orbit = Identity::generate(Role::Orbit);
     let claim = owner.claim(TOKEN.to_owned(), AUDIENCE).unwrap();
     assert_eq!(
         call(&relay, "POST", "/v1/claim", json(&claim), None)
@@ -618,7 +618,7 @@ async fn approved_user_devices_can_pair_others_but_cannot_override_revocation() 
     for certificate in [
         grant.clone(),
         owner
-            .membership(sprite.public().clone(), true, 1, AUDIENCE)
+            .membership(orbit.public().clone(), true, 1, AUDIENCE)
             .unwrap(),
     ] {
         assert_eq!(
@@ -629,7 +629,7 @@ async fn approved_user_devices_can_pair_others_but_cannot_override_revocation() 
         );
     }
     assert_eq!(
-        signed_call(&relay, &sprite, "GET", REQUESTS, vec![])
+        signed_call(&relay, &orbit, "GET", REQUESTS, vec![])
             .await
             .status(),
         StatusCode::FORBIDDEN
@@ -850,7 +850,7 @@ async fn browser_stream_pairs_only_the_signed_peers_and_closes_on_revocation() {
     let owner = device(Role::Owner);
     let client = device(Role::Client);
     let other = device(Role::Client);
-    let sprite = device(Role::Sprite);
+    let orbit = device(Role::Orbit);
     let a = &owner.identity.public().id;
     let b = &client.identity.public().id;
     let session = || uuid::Uuid::new_v4().to_string();
@@ -862,7 +862,7 @@ async fn browser_stream_pairs_only_the_signed_peers_and_closes_on_revocation() {
         unauthorized.downcast_ref::<RelayStatus>().unwrap().0,
         StatusCode::UNAUTHORIZED
     );
-    for member in [&client, &other, &sprite] {
+    for member in [&client, &other, &orbit] {
         let grant = owner
             .identity
             .membership(member.identity.public().clone(), true, 1, AUDIENCE)
@@ -878,11 +878,11 @@ async fn browser_stream_pairs_only_the_signed_peers_and_closes_on_revocation() {
     );
     assert!(
         owner
-            .connect_browser_stream(&sprite.identity.public().id, &id)
+            .connect_browser_stream(&orbit.identity.public().id, &id)
             .await
             .is_err()
     );
-    assert!(sprite.connect_browser_stream(a, &id).await.is_err());
+    assert!(orbit.connect_browser_stream(a, &id).await.is_err());
 
     // An unrelated paired client cannot claim the second endpoint. A
     // single encrypted frame may arrive before the expected device joins.

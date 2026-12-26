@@ -4,7 +4,7 @@ import type { Routine } from "../types";
 import { Modal } from "./Modal";
 import { Planet } from "./Planet";
 import { RemoteResourceMarkdown, RemoteResourceSource, remoteResourceSource } from "./remoteResources";
-import { remoteSpriteKey, type RemoteSprite } from "./remoteSprites";
+import { remoteOrbitKey, type RemoteOrbit } from "./remoteOrbits";
 import { useRemoteThreads } from "./remoteThreads";
 import { ThreadPicker } from "./ThreadBrowser";
 
@@ -21,18 +21,18 @@ function remoteRoutineSchedule(routine: Routine) {
   }
 }
 
-export function RemoteRoutineCard({ routine, sprite, onBrowse }: {
+export function RemoteRoutineCard({ routine, orbit, onBrowse }: {
   routine: Routine;
-  sprite: RemoteSprite;
+  orbit: RemoteOrbit;
   onBrowse: () => void;
 }) {
   const title = remoteRoutineTitle(routine);
   return <article className="surface-card routine-card remote-routine-card">
-    <Planet identity={sprite.avatarSeed || sprite.spriteId} color={sprite.color} size={52} />
+    <Planet identity={orbit.avatarSeed || orbit.orbitId} color={orbit.color} size={52} />
     <details className="routine-details">
       <summary>
         <strong>{title}</strong>
-        <RemoteResourceSource sprites={[sprite]} />
+        <RemoteResourceSource orbits={[orbit]} />
         <span className="subtle-label">{remoteRoutineSchedule(routine)} · {routine.enabled ? "Enabled" : "Paused"}</span>
       </summary>
       <div className="routine-markdown"><RemoteResourceMarkdown text={routine.prompt} /></div>
@@ -50,32 +50,32 @@ export function RemoteRoutineCard({ routine, sprite, onBrowse }: {
 }
 
 interface HistoryProps {
-  sprite?: RemoteSprite;
+  orbit?: RemoteOrbit;
   routineId: string;
   title: string;
-  onOpen: (sprite: RemoteSprite, threadId: string) => void;
+  onOpen: (orbit: RemoteOrbit, threadId: string) => void;
   onClose: () => void;
 }
 
-export function RemoteRoutineHistory({ sprite, routineId, title, onOpen, onClose }: HistoryProps) {
-  if (!sprite?.online) return <Modal title="Remote run history" onClose={onClose}>
-    <p className="muted" role="status">This Sprite is unavailable on the Relay.</p>
+export function RemoteRoutineHistory({ orbit, routineId, title, onOpen, onClose }: HistoryProps) {
+  if (!orbit?.online) return <Modal title="Remote run history" onClose={onClose}>
+    <p className="muted" role="status">This Orbit is unavailable on the Relay.</p>
   </Modal>;
-  return <RemoteRoutineThreads key={JSON.stringify([remoteSpriteKey(sprite), routineId])} sprite={sprite} routineId={routineId}
+  return <RemoteRoutineThreads key={JSON.stringify([remoteOrbitKey(orbit), routineId])} orbit={orbit} routineId={routineId}
     title={`${title} run history`} onOpen={onOpen} onClose={onClose} />;
 }
 
-function RemoteRoutineThreads({ sprite, routineId, title, onOpen, onClose }: HistoryProps & { sprite: RemoteSprite }) {
+function RemoteRoutineThreads({ orbit, routineId, title, onOpen, onClose }: HistoryProps & { orbit: RemoteOrbit }) {
   const [request, setRequest] = useState<{ before?: string }>({});
-  const { threads, workingThreadIds, cursor, loading, failure, load } = useRemoteThreads(sprite, true, routineId);
+  const { threads, workingThreadIds, cursor, loading, failure, load } = useRemoteThreads(orbit, true, routineId);
 
   useEffect(() => {
     void load(request.before);
   }, [load, request]);
 
-  return <ThreadPicker remote={sprite} title={title} subtitle={`Remote · ${sprite.name} · ${remoteResourceSource(sprite)}`} routineHistory
+  return <ThreadPicker remote={orbit} title={title} subtitle={`Remote · ${orbit.name} · ${remoteResourceSource(orbit)}`} routineHistory
     threads={threads} workingThreadIds={workingThreadIds} loading={loading} loadError={failure} onClose={onClose}
     onMore={cursor ? () => setRequest({ before: cursor }) : undefined}
     onRetry={() => setRequest({ before: request.before })}
-    onOpen={thread => onOpen(sprite, thread.id)} />;
+    onOpen={thread => onOpen(orbit, thread.id)} />;
 }

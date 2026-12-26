@@ -9,7 +9,7 @@ import { Modal } from "./Modal";
 type Mode = "auto" | "sandbox" | "account";
 type Access = { terminal: Mode; commands: Mode };
 type Scope = keyof Access;
-const labels = { terminal: "Interactive terminals", commands: "Sprite commands" };
+const labels = { terminal: "Interactive terminals", commands: "Orbit commands" };
 const descriptions = {
   terminal: {
     auto: "Paired devices always use the sandbox. Local terminals use it when projects are blocked or the vault has secrets.",
@@ -17,20 +17,20 @@ const descriptions = {
     account: "Local and paired terminals can access files as you, including blocked projects and credentials.",
   },
   commands: {
-    auto: "The Sprite’s own commands use the sandbox when projects are blocked or the vault has secrets.",
-    sandbox: "Protect Solar files and blocked projects whenever this Sprite runs a command.",
-    account: "This Sprite can run commands on its own with access to blocked projects and credential files.",
+    auto: "The Orbit’s own commands use the sandbox when projects are blocked or the vault has secrets.",
+    sandbox: "Protect Solar files and blocked projects whenever this Orbit runs a command.",
+    account: "This Orbit can run commands on its own with access to blocked projects and credential files.",
   },
 };
 
-export function ShellAccessSettings({ sprite }: { sprite: Orbit }) {
-  if (!native || "hostId" in sprite || ("container" in sprite && sprite.container) ||
+export function ShellAccessSettings({ orbit }: { orbit: Orbit }) {
+  if (!native || "hostId" in orbit || ("container" in orbit && orbit.container) ||
     !/Macintosh|Linux/i.test(navigator.userAgent) || /Android|Mobile/i.test(navigator.userAgent) ||
     getCurrentWindow().label !== "main") return null;
-  return <HostShellAccess spriteId={sprite.id} name={sprite.name} />;
+  return <HostShellAccess orbitId={orbit.id} name={orbit.name} />;
 }
 
-function HostShellAccess({ spriteId, name }: { spriteId: string; name: string }) {
+function HostShellAccess({ orbitId, name }: { orbitId: string; name: string }) {
   const id = useId();
   const [access, setAccess] = useState<Access>();
   const [retry, setRetry] = useState(0);
@@ -43,11 +43,11 @@ function HostShellAccess({ spriteId, name }: { spriteId: string; name: string })
   useEffect(() => {
     let current = true;
     setError("");
-    void api<Access>("sprite_shell_access", { spriteId })
+    void api<Access>("orbit_shell_access", { orbitId })
       .then(result => { if (current) setAccess(result); })
       .catch(reason => { if (current) setError(errorText(reason)); });
     return () => { current = false; };
-  }, [spriteId, retry]);
+  }, [orbitId, retry]);
 
   function choose(scope: Scope, mode: Mode) {
     if (!access || busy.current || confirm || access[scope] === mode) return;
@@ -64,8 +64,8 @@ function HostShellAccess({ spriteId, name }: { spriteId: string; name: string })
     busy.current = true;
     setSaving(next);
     try {
-      const result = await api<Access>("set_sprite_shell_access", {
-        spriteId, access: next, confirmed: mode === "account",
+      const result = await api<Access>("set_orbit_shell_access", {
+        orbitId, access: next, confirmed: mode === "account",
       });
       setAccess(result);
       setConfirm(undefined);
@@ -106,7 +106,7 @@ function HostShellAccess({ spriteId, name }: { spriteId: string; name: string })
         </div>
         <p id={field + "-hint"}>
           <span className={mode === "account" ? "shell-access-risk" : undefined}>{descriptions[scope][mode]}</span>{" "}
-          {scope === "terminal" ? "Changing this closes all open terminals for this Sprite."
+          {scope === "terminal" ? "Changing this closes all open terminals for this Orbit."
             : "Changes apply to new commands. Commands using vault secrets stay protected."}
         </p>
       </div>;
@@ -123,7 +123,7 @@ function HostShellAccess({ spriteId, name }: { spriteId: string; name: string })
             ? "Local users and anyone with terminal access on current or future paired devices could run commands with your account permissions."
             : name + " could run commands independently with your account permissions."}</p>
           <p>This can expose credential files and allow changes to projects you blocked in Solar.</p>
-          <p>{confirm === "terminal" ? "All open Solar terminals for this Sprite will close immediately."
+          <p>{confirm === "terminal" ? "All open Solar terminals for this Orbit will close immediately."
             : "Commands using vault secrets will still run in the sandbox."}</p>
         </div>
       </div>

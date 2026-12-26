@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { ThreadActivity, lastReply, noticeKey, threadKey } from "./threadActivity.ts";
 
 const iso = at => new Date(at).toISOString();
-const thread = { id: "main", leadSpriteId: "nova", latestAssistantAt: iso(100) };
-const remote = { hostId: "office", spriteId: "nova" };
+const thread = { id: "main", leadOrbitId: "nova", latestAssistantAt: iso(100) };
+const remote = { hostId: "office", orbitId: "nova" };
 const notice = { id: "relay:office:task:job", kind: "message", conversationId: "main",
-  spriteId: "nova", createdAt: iso(120), remote };
+  orbitId: "nova", createdAt: iso(120), remote };
 
 test("first launch leaves existing history quiet and only assistant replies advance the dot", () => {
   const activity = new ThreadActivity();
@@ -24,7 +24,7 @@ test("first launch leaves existing history quiet and only assistant replies adva
   assert.equal(activity.unread(thread), false);
 });
 
-test("reads are monotonic and scoped by host, Sprite and thread, even on a slow host clock", () => {
+test("reads are monotonic and scoped by host, Orbit and thread, even on a slow host clock", () => {
   const activity = new ThreadActivity();
   activity.since = 90;
   const key = threadKey("main", "nova", "office");
@@ -32,7 +32,7 @@ test("reads are monotonic and scoped by host, Sprite and thread, even on a slow 
   assert.equal(activity.mark(key, 99), false);
   assert.equal(activity.unread(thread, remote), false);
   assert.equal(activity.unread(thread), true);
-  assert.equal(activity.unread(thread, { ...remote, spriteId: "halo" }), true);
+  assert.equal(activity.unread(thread, { ...remote, orbitId: "halo" }), true);
   assert.equal(activity.unread(thread, { ...remote, hostId: "studio" }), true);
   assert.equal(activity.unread({ ...thread, id: "child" }, remote), true);
   activity.since = 1000;

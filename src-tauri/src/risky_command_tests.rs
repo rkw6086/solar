@@ -13,7 +13,7 @@ use tokio::{
 };
 
 #[tokio::test]
-async fn trusted_sprite_needs_one_human_review_per_risky_command_and_stops_on_denial() {
+async fn trusted_orbit_needs_one_human_review_per_risky_command_and_stops_on_denial() {
     timeout(Duration::from_secs(20), exercise_command_review())
         .await
         .expect("the approval conversation stalled");
@@ -37,11 +37,11 @@ async fn exercise_command_review() {
             api_key: None,
         })
         .unwrap();
-    let mut sprite = engine.orbit("assistant").unwrap();
-    sprite.autonomy = "trusted".into();
-    sprite.provider_id = "fixture".into();
-    sprite.model = "mock".into();
-    engine.save_orbit(sprite).unwrap();
+    let mut orbit = engine.orbit("assistant").unwrap();
+    orbit.autonomy = "trusted".into();
+    orbit.provider_id = "fixture".into();
+    orbit.model = "mock".into();
+    engine.save_orbit(orbit).unwrap();
     let chat = engine.open_main_thread("assistant").unwrap();
     let work = engine.workspace("assistant").unwrap().join("demo");
     std::fs::create_dir(&work).unwrap();

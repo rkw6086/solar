@@ -19,13 +19,13 @@ fn valid_key(key: &str) -> bool {
     }
     // A notice and the reply in the same thread can have different timestamps.
     let key = key.strip_prefix("notice:").unwrap_or(key);
-    let Ok([host, sprite, thread]) = serde_json::from_str::<[&str; 3]>(key) else {
+    let Ok([host, orbit, thread]) = serde_json::from_str::<[&str; 3]>(key) else {
         return false;
     };
     (host.is_empty() || validate_id(host).is_ok())
-        && validate_id(sprite).is_ok()
+        && validate_id(orbit).is_ok()
         && validate_id(thread).is_ok()
-        && key == format!(r#"["{host}","{sprite}","{thread}"]"#)
+        && key == format!(r#"["{host}","{orbit}","{thread}"]"#)
 }
 
 fn valid_time(at: i64) -> bool {

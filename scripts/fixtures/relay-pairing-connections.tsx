@@ -44,7 +44,7 @@ async function check() {
       calls.push({command,args});
       if (command === "plugin:event|listen") return args.handler;
       if (command === "get_bootstrap") return {...emptyBootstrap, settings:{onboardingComplete:true,desktopEnabled:false,reducedMotion:true}};
-      if (command === "relay_remote_sprites" || command === "get_remote_attention") return [];
+      if (command === "relay_remote_orbits" || command === "get_remote_attention") return [];
       if (command === "get_update_state") return {status:"idle",channel:"development",currentVersion:"1.0.9"};
       if (command === "plugin:app|version") return "1.0.9";
       if (command === "relay_connections") return multiple ? [...relays].map(([url, entry]) => ({
@@ -145,8 +145,8 @@ async function check() {
   expect(count("relay_pairing_requests")===reads && !button("Approve"), "Offline device offered approval");
   panel({state:"awaitingApproval",role:"client",code:request.code}); await until(()=>text().includes("Waiting for device approval"), "Joining status missing");
   expect(!button("Add a device") && !button("Approve"), "Pending client could invite or approve");
-  panel({state:"connected",role:"sprite",paired:true,canApprovePairing:true}); await until(()=>text().includes("Connected") && !text().includes("Checking Relay connection"), "Sprite status missing");
-  expect(!button("Add a device"), "A Sprite process was offered pairing management");
+  panel({state:"connected",role:"orbit",paired:true,canApprovePairing:true}); await until(()=>text().includes("Connected") && !text().includes("Checking Relay connection"), "Orbit status missing");
+  expect(!button("Add a device"), "An Orbit process was offered pairing management");
   statusFails=true; panel({state:"unpaired"}); await until(()=>button("Retry connection"), "Missing initial status retry");
   expect(!button("Pair"), "A failed status check misrepresented a saved pairing as unpaired");
   statusFails=false; click(button("Retry connection")); await until(()=>button("Pair"), "Connection status retry did not recover");

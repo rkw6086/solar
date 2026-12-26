@@ -1,4 +1,4 @@
-use super::{RelayRemote, require_main, sprite_call};
+use super::{RelayRemote, orbit_call, require_main};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use solar_relay_protocol::{Payload, Role, SecretAction, SecretChange, SecretContent, SecretKind};
 use tauri::{State, WebviewWindow};
@@ -23,7 +23,7 @@ fn change_error(error: &str) -> &'static str {
         "Choose a file with an ordinary filename.",
         "Enter a new value or file for this vault entry.",
         "Solar's secrets vault can hold up to 128 entries.",
-        "This Sprite is unavailable on this Relay.",
+        "This Orbit is unavailable on this Relay.",
     ];
     SAFE.iter()
         .copied()
@@ -34,19 +34,19 @@ fn change_error(error: &str) -> &'static str {
 async fn request(
     remote: &RelayRemote,
     host_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     action: SecretAction,
 ) -> Result<Payload, String> {
-    let (session, peer) = remote.target(host_id, sprite_id).await?;
-    if session.is_team(&peer.id, sprite_id) || (peer.role == Role::Sprite && peer.id != sprite_id) {
-        return Err("This Sprite is unavailable on this Relay.".into());
+    let (session, peer) = remote.target(host_id, orbit_id).await?;
+    if session.is_team(&peer.id, orbit_id) || (peer.role == Role::Orbit && peer.id != orbit_id) {
+        return Err("This Orbit is unavailable on this Relay.".into());
     }
-    sprite_call(
+    orbit_call(
         &session,
         &peer,
-        sprite_id,
+        orbit_id,
         Payload::Secret {
-            sprite_id: sprite_id.into(),
+            orbit_id: orbit_id.into(),
             expires_at: chrono::Utc::now().timestamp() + 30,
             action,
         },
@@ -59,24 +59,24 @@ pub(crate) async fn relay_remote_change_secret(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     change: SecretChange,
 ) -> Result<(), String> {
     require_main(&window)?;
     let reply = request(
         &remote,
         &host_id,
-        &sprite_id,
+        &orbit_id,
         SecretAction::Change(Box::new(change)),
     )
     .await
     .map_err(|e| change_error(&e))?;
     match reply {
         Payload::SecretResult {
-            sprite_id: actual,
+            orbit_id: actual,
             code: None,
             ..
-        } if actual == sprite_id => Ok(()),
+        } if actual == orbit_id => Ok(()),
         _ => Err(UNCONFIRMED.into()),
     }
 }
@@ -84,10 +84,10 @@ pub(crate) async fn relay_remote_change_secret(
 fn current_code(reply: Payload, expected: &str, now: i64) -> Result<String, String> {
     match reply {
         Payload::SecretResult {
-            sprite_id,
+            orbit_id,
             code: Some(mut code),
             ..
-        } if sprite_id == expected
+        } if orbit_id == expected
             && code.expires_at == (now / 30 + 1) * 30
             && matches!(code.value.len(), 6 | 8)
             && code.value.bytes().all(|b| b.is_ascii_digit()) =>
@@ -103,7 +103,7 @@ pub(crate) async fn relay_remote_secret_code(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     secret_id: String,
     revision: String,
 ) -> Result<String, String> {
@@ -111,7 +111,7 @@ pub(crate) async fn relay_remote_secret_code(
     let reply = request(
         &remote,
         &host_id,
-        &sprite_id,
+        &orbit_id,
         SecretAction::Code {
             id: secret_id,
             revision,
@@ -119,7 +119,7 @@ pub(crate) async fn relay_remote_secret_code(
     )
     .await
     .map_err(|_| NO_CODE)?;
-    current_code(reply, &sprite_id, chrono::Utc::now().timestamp())
+    current_code(reply, &orbit_id, chrono::Utc::now().timestamp())
 }
 
 // Correlate against the exact card the user opened, in addition to the
@@ -132,12 +132,12 @@ fn checked_content(
 ) -> Result<SecretContent, String> {
     match reply {
         Payload::SecretValue {
-            sprite_id,
+            orbit_id,
             id,
             revision,
             content,
             ..
-        } if sprite_id == target && id == expected_id && revision == expected_revision => {
+        } if orbit_id == target && id == expected_id && revision == expected_revision => {
             Ok(content)
         }
         _ => Err(NO_VALUE.into()),
@@ -147,7 +147,7 @@ fn checked_content(
 async fn read(
     remote: &RelayRemote,
     host_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     secret_id: String,
     revision: String,
     kind: SecretKind,
@@ -157,10 +157,10 @@ async fn read(
         revision: revision.clone(),
         kind,
     };
-    let reply = request(remote, host_id, sprite_id, action)
+    let reply = request(remote, host_id, orbit_id, action)
         .await
         .map_err(|_| NO_VALUE)?;
-    checked_content(reply, sprite_id, &secret_id, &revision)
+    checked_content(reply, orbit_id, &secret_id, &revision)
 }
 
 fn text_value(mut content: SecretContent, kind: SecretKind) -> Result<String, String> {
@@ -195,7 +195,7 @@ pub(crate) async fn relay_remote_reveal_secret(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     secret_id: String,
     revision: String,
     kind: SecretKind,
@@ -204,7 +204,7 @@ pub(crate) async fn relay_remote_reveal_secret(
     if !matches!(kind, SecretKind::Text | SecretKind::Password) {
         return Err(NO_VALUE.into());
     }
-    let content = read(&remote, &host_id, &sprite_id, secret_id, revision, kind).await?;
+    let content = read(&remote, &host_id, &orbit_id, secret_id, revision, kind).await?;
     text_value(content, kind)
 }
 
@@ -213,7 +213,7 @@ pub(crate) async fn relay_remote_download_secret(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
     host_id: String,
-    sprite_id: String,
+    orbit_id: String,
     secret_id: String,
     revision: String,
 ) -> Result<bool, String> {
@@ -221,7 +221,7 @@ pub(crate) async fn relay_remote_download_secret(
     let content = read(
         &remote,
         &host_id,
-        &sprite_id,
+        &orbit_id,
         secret_id,
         revision,
         SecretKind::File,
@@ -237,30 +237,30 @@ mod tests {
     use solar_relay_protocol::SecretCode;
 
     #[test]
-    fn a_value_is_bound_to_the_selected_sprite_card_revision_and_type() {
+    fn a_value_is_bound_to_the_selected_orbit_card_revision_and_type() {
         let sample = "private fixture";
         let response = || Payload::SecretValue {
             request_id: "test".into(),
-            sprite_id: "sprite".into(),
+            orbit_id: "orbit".into(),
             id: "entry".into(),
             revision: "fresh".into(),
             content: SecretContent::Password {
                 value: sample.into(),
             },
         };
-        let get = || checked_content(response(), "sprite", "entry", "fresh").unwrap();
+        let get = || checked_content(response(), "orbit", "entry", "fresh").unwrap();
         assert_eq!(text_value(get(), SecretKind::Password).unwrap(), sample);
         for kind in [SecretKind::Text, SecretKind::File, SecretKind::Otp] {
             assert_eq!(text_value(get(), kind).unwrap_err(), NO_VALUE);
         }
         assert!(file_bytes(&get()).is_err());
-        for (sprite, id, revision) in [
+        for (orbit, id, revision) in [
             ("other", "entry", "fresh"),
-            ("sprite", "other", "fresh"),
-            ("sprite", "entry", "stale"),
+            ("orbit", "other", "fresh"),
+            ("orbit", "entry", "stale"),
         ] {
             assert_eq!(
-                checked_content(response(), sprite, id, revision).unwrap_err(),
+                checked_content(response(), orbit, id, revision).unwrap_err(),
                 NO_VALUE
             );
         }
@@ -291,10 +291,10 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_current_codes_for_the_expected_sprite() {
+    fn accepts_only_current_codes_for_the_expected_orbit() {
         let reply = |value: &str| Payload::SecretResult {
             request_id: "test".into(),
-            sprite_id: "one".into(),
+            orbit_id: "one".into(),
             code: Some(SecretCode {
                 value: value.into(),
                 expires_at: 120,

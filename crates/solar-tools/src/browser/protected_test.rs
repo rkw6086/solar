@@ -52,7 +52,7 @@ async fn serve(listener: TcpListener, private_url: url::Url) {
 async fn exercise_chrome(access: LocalAccess, protected: bool) {
     let root = tempfile::tempdir().unwrap();
     let base = root.path().canonicalize().unwrap();
-    let data_directory = base.join("sprite");
+    let data_directory = base.join("orbit");
     let workspace = data_directory.join("workspace");
     let denied = base.join("blocked");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -66,7 +66,7 @@ async fn exercise_chrome(access: LocalAccess, protected: bool) {
     let broker = ToolBroker::new(base).unwrap();
     let ctx = ToolContext {
         local_access: access,
-        sprite_id: "protected".into(),
+        orbit_id: "protected".into(),
         data_directory,
         allowed_roots: vec![workspace.clone()],
         workspace,
@@ -77,7 +77,7 @@ async fn exercise_chrome(access: LocalAccess, protected: bool) {
         cancellation: Default::default(),
         progress: None,
     };
-    let id = &ctx.sprite_id;
+    let id = &ctx.orbit_id;
     let opened = broker
         .execute("browser_open", json!({"url":origin}), &ctx)
         .await

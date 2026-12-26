@@ -5,32 +5,33 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
-- Connect a SuperGrok subscription in desktop setup or Connections. This experimental option supports browser sign-in, model discovery, streamed replies, and Sprite tools.
-- Use Solar on Android and iOS to chat with Relay Sprites, browse threads, and send photos or files.
+- **Breaking:** Renamed agent companions from Sprites to Orbits throughout the interface, CLI, Relay protocol, container images, configuration, and storage. Update Relay clients, headless workers, Compose/Helm values, and `SOLAR_SPRITE_*` environment variables to the matching Orbit names. Existing Sprite-era profiles are migrated on startup.
+- Connect a SuperGrok subscription in desktop setup or Connections. This experimental option supports browser sign-in, model discovery, streamed replies, and Orbit tools.
+- Use Solar on Android and iOS to chat with Relay Orbits, browse threads, and send photos or files.
 - Select the magic wand in the Skills editor to have AI rewrite the instructions. Review the revision before applying and saving it.
 - Fix vault startup when macOS supplies a storage path through a system directory alias.
-- Use the Skills library to share reusable Markdown instructions across the Solar System, selected Sprites, or selected projects.
+- Use the Skills library to share reusable Markdown instructions across the Solar System, selected Orbits, or selected projects.
 - Copy a pairing link from an approved Relay device. Updated Relays let approved desktop and mobile devices review and approve new pairings.
 - Give the Relay connection more room and separate Relay, model providers, and MCP tools on Connections.
-- Open a Sprite’s live Git additions and deletions from its chat header, or browse changes by Sprite and project in the Projects Diffs tab.
-- Sprites can register local project folders and check out remote Git repositories in their workspaces. Projects keeps explicit access blocks and shows staged, unstaged, and new file changes for review.
-- Workspace → Secrets stores encrypted text and files with per-Sprite access. Shell commands can use named references without exposing their values or command output in chat.
+- Open an Orbit’s live Git additions and deletions from its chat header, or browse changes by Orbit and project in the Projects Diffs tab.
+- Orbits can register local project folders and check out remote Git repositories in their workspaces. Projects keeps explicit access blocks and shows staged, unstaged, and new file changes for review.
+- Workspace → Secrets stores encrypted text and files with per-Orbit access. Shell commands can use named references without exposing their values or command output in chat.
 - Recalculate the context budget when switching an existing chat to LiteLLM. Compact long model context in smaller Rig requests while retaining the chat transcript and current message.
 - Send size-limited image copies to Claude and LiteLLM, including images already in the conversation. Keep original attachments available in chat.
-- Use Sync and Force Resync under Settings → Solar Relay to check progress and send or receive the shared Sprite list.
+- Use Sync and Force Resync under Settings → Solar Relay to check progress and send or receive the shared Orbit list.
 - Open local and remote conversations at the latest message. Remote chats use the same layout as local chats, with a Remote badge.
-- Receive Sprite notifications on paired desktops and open the host’s conversation from the alert.
+- Receive Orbit notifications on paired desktops and open the host’s conversation from the alert.
 - Show only the current, recoverable run’s Resume button in remote chats, and refresh open chats when updates arrive during an earlier request.
-- Use Sprites from any desktop paired with the same Relay. Remote Sprites appear in Direct messages and Your Sprites, with access to chat, thread history, attachments, run controls, and tool approvals.
+- Use Orbits from any desktop paired with the same Relay. Remote Orbits appear in Direct messages and Your Orbits, with access to chat, thread history, attachments, run controls, and tool approvals.
 - Pair Solar with a Relay from Connections using its URL. The mobile pairing screen can scan an owner-approved QR link.
-- Run Solar Relay and headless Sprites in Docker. Pair clients to exchange encrypted chat, thread history, tool approvals, and attachments. Deploy with Compose or Helm.
+- Run Solar Relay and headless Orbits in Docker. Pair clients to exchange encrypted chat, thread history, tool approvals, and attachments. Deploy with Compose or Helm.
 - Publish **Solar Beta** on pushes to `main` or by manual request. Superseded beta builds are cancelled. Release notes list changes since the previous numbered Solar tag.
-- Choose **Queue** or **Steer** for messages sent to a busy Sprite. Queue starts a new run when the Sprite is free. Steer lets you redirect the active run in the same thread, including with attachments. Sending a follow-up and stopping work now have separate controls.
-- Choose **Unlimited** in Settings to let Sprite runs continue past the default 32 model turns, or 16 in delegated work. Existing workspaces keep their limits until you opt in.
+- Choose **Queue** or **Steer** for messages sent to a busy Orbit. Queue starts a new run when the Orbit is free. Steer lets you redirect the active run in the same thread, including with attachments. Sending a follow-up and stopping work now have separate controls.
+- Choose **Unlimited** in Settings to let Orbit runs continue past the default 32 model turns, or 16 in delegated work. Existing workspaces keep their limits until you opt in.
 - Enable RyServe diagnostics for Finder and Dock launches with an optional logging key in `~/.solar/config.toml`.
-- Keep keyboard focus in the Create Sprite field during background refreshes so Enter cannot accidentally activate the dialog’s close button.
-- Sprites can reuse checklist items returned by Solar when updating tasks. A missing task now shows how to recover its ID in the current thread, and delegated task cards distinguish failed work from completed work.
-- Open a Sprite’s threads from its chat, or open a routine’s run history to revisit the conversation for a specific execution. Sprites can look up their own earlier conversations.
+- Keep keyboard focus in the Create Orbit field during background refreshes so Enter cannot accidentally activate the dialog’s close button.
+- Orbits can reuse checklist items returned by Solar when updating tasks. A missing task now shows how to recover its ID in the current thread, and delegated task cards distinguish failed work from completed work.
+- Open an Orbit’s threads from its chat, or open a routine’s run history to revisit the conversation for a specific execution. Orbits can look up their own earlier conversations.
 - Long chats render the visible messages and a small scroll buffer. Streaming no longer reloads the whole workspace for every message update.
 
 ## [1.0.9]

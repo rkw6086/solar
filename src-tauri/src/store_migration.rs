@@ -5,7 +5,7 @@ use serde_json::Value;
 #[path = "legacy_tool_data.rs"]
 mod tool_data;
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     let version = |db: &Connection| {
@@ -14,7 +14,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     };
     match version(db)? {
         VERSION => return Ok(()),
-        0 | 1 => {}
+        0..=2 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     let tx = db
@@ -23,24 +23,26 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     // Another instance may have completed the upgrade while SQLite was granting our write lock.
     match version(&tx)? {
         VERSION => return tx.commit().map_err(|e| e.to_string()),
-        0 | 1 => {}
+        0..=2 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
-    let old_column: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('model_contexts') WHERE name='orbit_id')",
-        [], |r| r.get(0),
-    ).map_err(|e| e.to_string())?;
-    if old_column {
-        tx.execute_batch("ALTER TABLE model_contexts RENAME COLUMN orbit_id TO sprite_id")
-            .map_err(|e| e.to_string())?;
-    }
+    rename_column(&tx, "model_contexts", "sprite_id", "orbit_id")?;
+    rename_column(&tx, "thread_checklists", "sprite_id", "orbit_id")?;
+    rename_column(
+        &tx,
+        "thread_checklists",
+        "assigned_sprite_id",
+        "assigned_orbit_id",
+    )?;
+    rename_column(&tx, "task_goals", "sprite_id", "orbit_id")?;
+    recreate_owner_indexes(&tx)?;
 
     for (table, column, kind, filter) in [
         (
             "documents",
             "data",
             "kind",
-            "kind IN ('conversations','memories','tasks','routines','shared_folders','history','runs')",
+            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs')",
         ),
         ("messages", "data", "'messages'", "1"),
         (
@@ -65,6 +67,69 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     tx.pragma_update(None, "user_version", VERSION)
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
+}
+
+fn table_exists(db: &Connection, table: &str) -> Result<bool, String> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [table],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn column_exists(db: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        params![table, column],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn rename_column(db: &Connection, table: &str, old: &str, new: &str) -> Result<(), String> {
+    if !table_exists(db, table)? {
+        return Ok(());
+    }
+    let has_old = column_exists(db, table, old)?;
+    let has_new = column_exists(db, table, new)?;
+    if has_old && has_new {
+        return Err(format!("Conflicting {old} and {new} columns in {table}"));
+    }
+    if has_old {
+        db.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn recreate_owner_indexes(db: &Connection) -> Result<(), String> {
+    db.execute_batch(
+        "DROP INDEX IF EXISTS conversations_by_lead;
+         DROP INDEX IF EXISTS checklist_by_thread;
+         DROP INDEX IF EXISTS goals_by_thread;",
+    )
+    .map_err(|e| e.to_string())?;
+    if table_exists(db, "documents")? {
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS conversations_by_lead ON documents(json_extract(data,'$.leadOrbitId')) WHERE kind='conversations';",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if table_exists(db, "thread_checklists")? && column_exists(db, "thread_checklists", "orbit_id")?
+    {
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS checklist_by_thread ON thread_checklists(conversation_id,orbit_id);",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if table_exists(db, "task_goals")? && column_exists(db, "task_goals", "orbit_id")? {
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS goals_by_thread ON task_goals(conversation_id,orbit_id);",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn migrate_rows(
@@ -123,13 +188,36 @@ fn migrate_rows(
 }
 
 fn migrate_owner(kind: &str, value: &mut Value) -> Result<bool, String> {
+    if kind == "project_denials" {
+        let Some(items) = value.as_array_mut() else {
+            return Err("Invalid project_denials record in Solar database".into());
+        };
+        let mut changed = false;
+        for item in items {
+            changed |= rename_fields(kind, item, &[("spriteId", "orbitId")])?;
+        }
+        return Ok(changed);
+    }
     let keys: &[(&str, &str)] = match kind {
-        "conversations" => &[("orbitIds", "spriteIds"), ("leadOrbitId", "leadSpriteId")],
-        "memories" => &[("orbitId", "spriteId"), ("orbitIds", "spriteIds")],
-        "shared_folders" => &[("orbitIds", "spriteIds")],
-        "tasks" | "routines" | "messages" | "model_inputs" => &[("orbitId", "spriteId")],
+        "conversations" => &[("spriteIds", "orbitIds"), ("leadSpriteId", "leadOrbitId")],
+        "memories" => &[("spriteId", "orbitId"), ("spriteIds", "orbitIds")],
+        "shared_folders" => &[("spriteIds", "orbitIds"), ("allSprites", "allOrbits")],
+        "skills" => &[("spriteIds", "orbitIds")],
+        "tasks" | "routines" | "messages" | "model_inputs" => &[("spriteId", "orbitId")],
         _ => return Ok(false),
     };
+    let mut changed = rename_fields(kind, value, keys)?;
+    if kind == "skills"
+        && let Some(record) = value.as_object_mut()
+        && record.get("scope").and_then(Value::as_str) == Some("sprite")
+    {
+        record.insert("scope".into(), "orbit".into());
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn rename_fields(kind: &str, value: &mut Value, keys: &[(&str, &str)]) -> Result<bool, String> {
     let record = value
         .as_object_mut()
         .ok_or_else(|| format!("Invalid {kind} record in Solar database"))?;
@@ -181,21 +269,22 @@ mod tests {
         drop(store);
         let mut legacy_toml = fs::read_to_string(&config)
             .unwrap()
-            .replace("version = 2", "version = 1 # keep this comment")
+            .replace("version = 3", "version = 2 # keep this comment")
             .replace("shared_folders = []", "")
-            .replace("routines = []", "");
+            .replace("routines = []", "")
+            .replace("orbitClusters", "spriteClusters");
         legacy_toml += r#"
 [[shared_folders]]
 id = "shared"
-name = "The text orbitIds belongs to the user"
+name = "The text spriteIds belongs to the user"
 directory = "/tmp"
 mountPath = "shared/example"
-"orbitIds" = ["halo"] # keep recipients comment
+"spriteIds" = ["halo"] # keep recipients comment
 [[routines]]
 id = "daily"
 title = "Daily"
-orbitId = "halo"
-prompt = "Keep orbitId in ordinary text."
+spriteId = "halo"
+prompt = "Keep spriteId in ordinary text."
 intervalMinutes = 30
 enabled = false
 trigger = "interval"
@@ -205,14 +294,14 @@ trigger = "interval"
         let shared = Connection::open(&shared_file).unwrap();
         let private = Connection::open(&private_file).unwrap();
         for db in [&shared, &private] {
-            db.execute_batch("ALTER TABLE model_contexts RENAME COLUMN sprite_id TO orbit_id; PRAGMA user_version=1").unwrap();
+            db.execute_batch("ALTER TABLE model_contexts RENAME COLUMN orbit_id TO sprite_id; PRAGMA user_version=2").unwrap();
         }
         put(
             &shared,
             "conversations",
             "dm",
             &json!({
-                "id":"dm", "title":"Private", "orbitIds":["halo"], "leadOrbitId":"halo",
+                "id":"dm", "title":"Private", "spriteIds":["halo"], "leadSpriteId":"halo",
                 "createdAt":"before", "projectId":null,
             }),
         );
@@ -221,8 +310,8 @@ trigger = "interval"
             "tasks",
             "task",
             &json!({
-                "id":"task", "conversationId":"dm", "orbitId":"halo", "status":"running",
-                "summary":"Keep orbitId here.", "createdAt":"before","userMessageId":"input",
+                "id":"task", "conversationId":"dm", "spriteId":"halo", "status":"running",
+                "summary":"Keep spriteId here.", "createdAt":"before","userMessageId":"input",
             }),
         );
         put(
@@ -230,7 +319,7 @@ trigger = "interval"
             "memories",
             "memory",
             &json!({
-                "id":"memory","orbitId":"halo","orbitIds":["halo"],"projectId":null,"createdAt":"before","content":"Private old fact",
+                "id":"memory","spriteId":"halo","spriteIds":["halo"],"projectId":null,"createdAt":"before","content":"Private old fact",
             }),
         );
         private
@@ -240,7 +329,7 @@ trigger = "interval"
             )
             .unwrap();
         let message = json!({
-            "id":"input","conversationId":"dm","orbitId":null,"role":"user","content":"The string orbitId belongs here.","createdAt":"before"
+            "id":"input","conversationId":"dm","spriteId":null,"role":"user","content":"The string spriteId belongs here.","createdAt":"before"
         }).to_string();
         private
             .execute(
@@ -249,31 +338,31 @@ trigger = "interval"
             )
             .unwrap();
         private.execute("INSERT INTO model_inputs(message_id,conversation_id,payload) VALUES('input','dm',?1)", [&message]).unwrap();
-        private.execute("INSERT INTO model_contexts(conversation_id,orbit_id,messages,summary,summary_version)
-                         VALUES('dm','halo','[]','keep orbitId in summary','v')", []).unwrap();
+        private.execute("INSERT INTO model_contexts(conversation_id,sprite_id,messages,summary,summary_version)
+                         VALUES('dm','halo','[]','keep spriteId in summary','v')", []).unwrap();
         drop((shared, private));
 
         for _ in 0..2 {
             let store = Store::open_profile(root.path()).unwrap();
             let dm: Conversation = store.get("conversations", "dm").unwrap().unwrap();
-            assert_eq!(dm.sprite_ids, ["halo"]);
-            assert_eq!(dm.lead_sprite_id, "halo");
+            assert_eq!(dm.orbit_ids, ["halo"]);
+            assert_eq!(dm.lead_orbit_id, "halo");
             assert_eq!(store.orbit_dir("halo").unwrap(), private_dir);
             assert_eq!(
                 store.messages("dm").unwrap()[0].content,
-                "The string orbitId belongs here."
+                "The string spriteId belongs here."
             );
             assert_eq!(store.model_inputs("dm", None, "input").unwrap().len(), 1);
             assert_eq!(
                 store.model_context("dm", "halo").unwrap().summary,
-                "keep orbitId in summary"
+                "keep spriteId in summary"
             );
             assert_eq!(
                 store
                     .get::<Memory>("memories", "memory")
                     .unwrap()
                     .unwrap()
-                    .sprite_ids(),
+                    .orbit_ids(),
                 ["halo"]
             );
             assert_eq!(
@@ -287,7 +376,7 @@ trigger = "interval"
                     .get::<Routine>("routines", "daily")
                     .unwrap()
                     .unwrap()
-                    .sprite_id,
+                    .orbit_id,
                 "halo"
             );
             assert_eq!(
@@ -295,17 +384,17 @@ trigger = "interval"
                     .get::<SharedFolder>("shared_folders", "shared")
                     .unwrap()
                     .unwrap()
-                    .sprite_ids,
+                    .orbit_ids,
                 ["halo"]
             );
             let private = Connection::open(&private_file).unwrap();
-            let names: i64 = private.query_row("SELECT count(*) FROM pragma_table_info('model_contexts') WHERE name='orbit_id'", [], |r|r.get(0)).unwrap();
+            let names: i64 = private.query_row("SELECT count(*) FROM pragma_table_info('model_contexts') WHERE name='sprite_id'", [], |r|r.get(0)).unwrap();
             assert_eq!(names, 0);
             assert_eq!(
                 private
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                2
+                3
             );
             let values: (String, String, String) = private
                 .query_row(
@@ -318,8 +407,8 @@ trigger = "interval"
                 .unwrap();
             for value in [values.0, values.1, values.2] {
                 let value: Value = serde_json::from_str(&value).unwrap();
-                assert!(value.get("spriteId").is_some());
-                assert!(value.get("orbitId").is_none() && value.get("orbitIds").is_none());
+                assert!(value.get("orbitId").is_some());
+                assert!(value.get("spriteId").is_none() && value.get("spriteIds").is_none());
             }
             let shared = Connection::open(&shared_file).unwrap();
             let task: String = shared
@@ -330,7 +419,7 @@ trigger = "interval"
                 )
                 .unwrap();
             assert_eq!(
-                serde_json::from_str::<Value>(&task).unwrap()["spriteId"],
+                serde_json::from_str::<Value>(&task).unwrap()["orbitId"],
                 "halo"
             );
             let central_private: i64 = shared
@@ -343,11 +432,11 @@ trigger = "interval"
             assert_eq!(central_private, 0);
         }
         let text = fs::read_to_string(config).unwrap();
-        assert!(text.contains("version = 2 # keep this comment"));
-        assert!(text.contains("spriteIds = [\"halo\"] # keep recipients comment"));
-        assert!(text.contains("spriteId = \"halo\""));
-        assert!(text.contains("Keep orbitId in ordinary text."));
-        assert!(text.contains("The text orbitIds belongs to the user"));
+        assert!(text.contains("version = 3 # keep this comment"));
+        assert!(text.contains("orbitIds = [\"halo\"] # keep recipients comment"));
+        assert!(text.contains("orbitId = \"halo\""));
+        assert!(text.contains("Keep spriteId in ordinary text."));
+        assert!(text.contains("The text spriteIds belongs to the user"));
         assert_eq!(
             fs::read_to_string(private_dir.join("config.toml")).unwrap(),
             private_config
@@ -357,26 +446,26 @@ trigger = "interval"
     #[test]
     fn conflicting_owners_roll_back_columns_records_and_version() {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA user_version=1;
-            CREATE TABLE model_contexts(conversation_id TEXT, orbit_id TEXT, messages TEXT, PRIMARY KEY(conversation_id,orbit_id));
+        db.execute_batch("PRAGMA user_version=2;
+            CREATE TABLE model_contexts(conversation_id TEXT, sprite_id TEXT, messages TEXT, PRIMARY KEY(conversation_id,sprite_id));
             CREATE TABLE documents(kind TEXT, id TEXT, data TEXT, updated_at TEXT, PRIMARY KEY(kind,id));").unwrap();
-        put(&db, "tasks", "first", &json!({"orbitId":"one"}));
+        put(&db, "tasks", "first", &json!({"spriteId":"one"}));
         put(
             &db,
             "tasks",
             "conflict",
-            &json!({"orbitId":"one","spriteId":"two"}),
+            &json!({"spriteId":"one","orbitId":"two"}),
         );
         assert!(upgrade(&mut db).unwrap_err().contains("Conflicting"));
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            1
+            2
         );
-        db.prepare("SELECT orbit_id FROM model_contexts").unwrap();
+        db.prepare("SELECT sprite_id FROM model_contexts").unwrap();
         let id: String = db
             .query_row(
-                "SELECT json_extract(data,'$.orbitId') FROM documents WHERE id='first'",
+                "SELECT json_extract(data,'$.spriteId') FROM documents WHERE id='first'",
                 [],
                 |r| r.get(0),
             )
@@ -387,9 +476,9 @@ trigger = "interval"
     #[test]
     fn old_ipc_owner_fields_cannot_turn_a_private_memory_into_a_system_memory() {
         let memory =
-            json!({"id":"private","orbitId":"halo","content":"Private fact","createdAt":"now"});
+            json!({"id":"private","spriteId":"halo","content":"Private fact","createdAt":"now"});
         assert!(serde_json::from_value::<Memory>(memory).is_err());
-        let folder = json!({"id":"share","name":"Share","directory":"/tmp","mountPath":"shared/tmp","orbitIds":["halo"]});
+        let folder = json!({"id":"share","name":"Share","directory":"/tmp","mountPath":"shared/tmp","spriteIds":["halo"]});
         assert!(serde_json::from_value::<SharedFolder>(folder).is_err());
     }
 
@@ -398,7 +487,7 @@ trigger = "interval"
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("config.toml");
         let original =
-            "version = 1\n[[shared_folders]]\norbitIds=['old']\nspriteIds=['different']\n";
+            "version = 2\n[[shared_folders]]\nspriteIds=['old']\norbitIds=['different']\n";
         fs::write(&path, original).unwrap();
         assert!(
             Store::open_profile(root.path())

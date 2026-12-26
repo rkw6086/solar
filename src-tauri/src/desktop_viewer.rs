@@ -16,7 +16,7 @@ use tauri::{
 };
 use uuid::Uuid;
 
-const DENIED: &str = "Reopen this viewer from the Sprite’s chat.";
+const DENIED: &str = "Reopen this viewer from the Orbit’s chat.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +29,7 @@ enum Kind {
 pub(crate) struct ViewerOptions {
     kind: Kind,
     name: String,
-    sprite_id: String,
+    orbit_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,11 +40,11 @@ pub(crate) struct ViewerOptions {
 
 impl ViewerOptions {
     fn validate(&self) -> Result<(), String> {
-        validate_id(&self.sprite_id)?;
+        validate_id(&self.orbit_id)?;
         if let Some(id) = &self.host_id {
             validate_id(id)?;
         }
-        validate_text(&self.name, "Sprite name", 256)?;
+        validate_text(&self.name, "Orbit name", 256)?;
         if self.name.chars().any(char::is_control)
             || self
                 .host_name
@@ -56,8 +56,8 @@ impl ViewerOptions {
         Ok(())
     }
 
-    fn matches(&self, host: Option<&str>, sprite: &str) -> bool {
-        self.host_id.as_deref() == host && self.sprite_id == sprite
+    fn matches(&self, host: Option<&str>, orbit: &str) -> bool {
+        self.host_id.as_deref() == host && self.orbit_id == orbit
     }
 }
 
@@ -97,17 +97,17 @@ impl Drop for Viewer {
             return;
         };
         let id = std::mem::take(id);
-        let sprite = self.options.sprite_id.clone();
+        let orbit = self.options.orbit_id.clone();
         let host = self.options.host_id.take();
         let remote = self.remote.clone();
         let engine = self.engine.upgrade();
         tauri::async_runtime::spawn(async move {
             if let Some(host) = host {
-                remote.close_terminal(&host, &sprite, id).await;
+                remote.close_terminal(&host, &orbit, id).await;
             } else if let Some(engine) = engine {
                 let _ = engine
                     .terminal_action(
-                        &sprite,
+                        &orbit,
                         crate::relay_terminal::Access::Local,
                         TerminalAction::Close { session_id: id },
                     )
@@ -164,7 +164,7 @@ pub(crate) async fn open_viewer<R: tauri::Runtime>(
         let mut entries = viewers.0.lock().map_err(|_| DENIED)?;
         if let Some((existing, _)) = entries.iter().find(|(_, v)| {
             v.options
-                .matches(options.host_id.as_deref(), &options.sprite_id)
+                .matches(options.host_id.as_deref(), &options.orbit_id)
         }) {
             let existing = existing.clone();
             drop(entries);
@@ -233,14 +233,14 @@ impl Permit {
     fn acquire(
         window: &WebviewWindow<impl tauri::Runtime>,
         host: Option<&str>,
-        sprite: &str,
+        orbit: &str,
         session: Option<&str>,
     ) -> Result<Self, String> {
         if window.label() == "main" {
             return Ok(Self::main());
         }
         let viewer = lookup(window)?;
-        if !viewer.options.matches(host, sprite) {
+        if !viewer.options.matches(host, orbit) {
             return Err(DENIED.into());
         }
         viewer
@@ -254,7 +254,7 @@ impl Permit {
     pub(crate) fn terminal(
         window: &WebviewWindow<impl tauri::Runtime>,
         host: Option<&str>,
-        sprite: &str,
+        orbit: &str,
         action: &TerminalAction,
     ) -> Result<Self, String> {
         let session = match action {
@@ -263,7 +263,7 @@ impl Permit {
                 Some(session_id.as_str())
             }
         };
-        let permit = Self::acquire(window, host, sprite, session)?;
+        let permit = Self::acquire(window, host, orbit, session)?;
         if let (Some(viewer), TerminalAction::Open { directory, .. }) = (&permit.0, action)
             && viewer
                 .options
@@ -306,7 +306,7 @@ mod tests {
             .build()
             .unwrap();
         let options: ViewerOptions = serde_json::from_value(json!({
-            "kind":"terminal","name":"Halo","spriteId":"halo"
+            "kind":"terminal","name":"Halo","orbitId":"halo"
         }))
         .unwrap();
         let open = |window| {
@@ -328,7 +328,7 @@ mod tests {
             .unwrap();
         assert!(open(popup.clone()).await.is_err());
         assert!(viewer_options(main).is_err());
-        assert_eq!(viewer_options(popup.clone()).unwrap().sprite_id, "halo");
+        assert_eq!(viewer_options(popup.clone()).unwrap().orbit_id, "halo");
         assert!(Permit::acquire(&popup, Some("remote"), "halo", None).is_err());
         assert!(Permit::acquire(&popup, None, "aurora", None).is_err());
         let permit = Permit::acquire(&popup, None, "halo", None).unwrap();
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn viewer_options_bind_one_route_and_omit_absent_host() {
-        let local = json!({"kind":"terminal","name":"Halo","spriteId":"halo","directory":"home"});
+        let local = json!({"kind":"terminal","name":"Halo","orbitId":"halo","directory":"home"});
         let mut options: ViewerOptions = serde_json::from_value(local.clone()).unwrap();
         options.validate().unwrap();
         assert_eq!(serde_json::to_value(&options).unwrap(), local);
@@ -361,7 +361,7 @@ mod tests {
         assert!(options.matches(Some("desktop"), "halo"));
         assert!(!options.matches(None, "halo"));
         assert!(!options.matches(Some("second"), "halo"));
-        options.sprite_id = "../halo".into();
+        options.orbit_id = "../halo".into();
         assert!(options.validate().is_err());
     }
 

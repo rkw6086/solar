@@ -73,6 +73,8 @@ mod validation;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 pub use relay_mobile::run;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod orbit_resources;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod otp;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod relay_vault;
@@ -99,8 +101,6 @@ mod sharing;
 mod skill_rewrite;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod skills;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod sprite_resources;
 #[cfg(any(feature = "desktop", test))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod storage_root;

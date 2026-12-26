@@ -45,7 +45,7 @@
 .remote-chat:has(.tunnel-action) { container: tunnel-chat / inline-size; }
 @container tunnel-chat (max-width: 790px) {
   .chat-header { gap: 6px; padding-inline: 12px; }
-  .chat-tasks-button span, .chat-threads-button span, .chat-header > .remote-sprite-badge { display: none; }
+  .chat-tasks-button span, .chat-threads-button span, .chat-header > .remote-orbit-badge { display: none; }
 }
 @container tunnel-chat (max-width: 540px) {
   .chat-header { gap: 3px; padding-inline: 6px; }

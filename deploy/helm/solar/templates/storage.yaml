@@ -1,5 +1,5 @@
 {{- $root := . }}
-{{- range $name, $config := dict "relay" .Values.relay "sprite" .Values.sprite }}
+{{- range $name, $config := dict "relay" .Values.relay "orbit" .Values.orbit }}
 {{- if and $config.enabled (not $config.persistence.existingClaim) }}
 ---
 apiVersion: v1

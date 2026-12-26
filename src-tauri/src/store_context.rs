@@ -21,9 +21,9 @@ pub(crate) struct ModelContext {
 pub(super) fn initialize(db: &Connection) -> Result<(), String> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS model_contexts (
-            conversation_id TEXT NOT NULL, sprite_id TEXT NOT NULL, messages TEXT NOT NULL,
+            conversation_id TEXT NOT NULL, orbit_id TEXT NOT NULL, messages TEXT NOT NULL,
             summary TEXT NOT NULL, summary_version TEXT NOT NULL, provider_id TEXT, model TEXT, last_user_id TEXT,
-            PRIMARY KEY(conversation_id, sprite_id));
+            PRIMARY KEY(conversation_id, orbit_id));
          CREATE TABLE IF NOT EXISTS model_inputs (
             sequence INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
             payload TEXT);
@@ -64,11 +64,11 @@ pub(super) fn import_pending_inputs(state: &mut StoreState) -> Result<(), String
         let mut stmt = state
             .main
             .prepare(
-                "SELECT json_extract(data,'$.conversationId'), json_extract(data,'$.spriteId'),
+                "SELECT json_extract(data,'$.conversationId'), json_extract(data,'$.orbitId'),
                     json_extract(data,'$.userMessageId') FROM documents WHERE kind='tasks'
              AND json_extract(data,'$.status') IN ('running','waiting','queued')
              AND json_type(data,'$.userMessageId')='text'
-             AND json_type(data,'$.conversationId')='text' AND json_type(data,'$.spriteId')='text'",
+             AND json_type(data,'$.conversationId')='text' AND json_type(data,'$.orbitId')='text'",
             )
             .map_err(|e| e.to_string())?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -76,12 +76,12 @@ pub(super) fn import_pending_inputs(state: &mut StoreState) -> Result<(), String
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?
     };
-    for (conversation, sprite, id) in pending {
-        if !is_member(state, &conversation, &sprite)? {
+    for (conversation, orbit, id) in pending {
+        if !is_member(state, &conversation, &orbit)? {
             continue;
         }
-        let context_owner = state.profile.as_ref().map(|_| sprite.as_str());
-        let last = last_input_id(state.connection(context_owner)?, &conversation, &sprite)?;
+        let context_owner = state.profile.as_ref().map(|_| orbit.as_str());
+        let last = last_input_id(state.connection(context_owner)?, &conversation, &orbit)?;
         let input_owner = state.message_owner(&conversation)?;
         let db = state.connection(input_owner.as_deref())?;
         let after = last
@@ -108,12 +108,12 @@ pub(super) fn import_pending_inputs(state: &mut StoreState) -> Result<(), String
     Ok(())
 }
 
-fn terminal_task(db: &Connection, task_id: &str, sprite_id: &str) -> Result<bool, String> {
+fn terminal_task(db: &Connection, task_id: &str, orbit_id: &str) -> Result<bool, String> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM documents WHERE kind='tasks' AND id=?1
-            AND json_extract(data,'$.spriteId')=?2
+            AND json_extract(data,'$.orbitId')=?2
             AND json_extract(data,'$.status') IN ('completed','failed','cancelled','interrupted'))",
-        params![task_id, sprite_id],
+        params![task_id, orbit_id],
         |r| r.get(0),
     )
     .map_err(|e| e.to_string())
@@ -121,12 +121,12 @@ fn terminal_task(db: &Connection, task_id: &str, sprite_id: &str) -> Result<bool
 
 pub(super) fn retire_finished_journals(
     state: &mut StoreState,
-    sprite_id: &str,
+    orbit_id: &str,
 ) -> Result<(), String> {
     // A crash between saving the terminal task and freeing its checkpoint leaves an obsolete
     // journal. Scan its ID only; active tasks still need their checkpoints for recovery.
     let ids: Vec<String> = {
-        let db = state.connection(Some(sprite_id))?;
+        let db = state.connection(Some(orbit_id))?;
         let mut stmt = db
             .prepare("SELECT id FROM documents WHERE kind='runs'")
             .map_err(|e| e.to_string())?;
@@ -137,7 +137,7 @@ pub(super) fn retire_finished_journals(
     };
     let mut finished = Vec::new();
     for id in ids {
-        if terminal_task(&state.main, &id, sprite_id)? {
+        if terminal_task(&state.main, &id, orbit_id)? {
             finished.push(id);
         }
     }
@@ -145,7 +145,7 @@ pub(super) fn retire_finished_journals(
         return Ok(());
     }
     let tx = state
-        .connection(Some(sprite_id))?
+        .connection(Some(orbit_id))?
         .transaction()
         .map_err(|e| e.to_string())?;
     for id in finished {
@@ -174,32 +174,32 @@ pub(super) fn clear_private(db: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn clear_group_inputs(db: &Connection, sprite_id: &str) -> Result<(), String> {
-    // Team conversations survive a reset, but the reset Sprite's goals do not.
+pub(super) fn clear_group_inputs(db: &Connection, orbit_id: &str) -> Result<(), String> {
+    // Team conversations survive a reset, but the reset Orbit's goals do not.
     db.execute(
-        "DELETE FROM documents WHERE (kind='task_goal_focus' AND json_extract(data,'$.sprite')=?1)
-            OR (kind='task_jobs' AND json_extract(data,'$.spriteId')=?1)",
-        [sprite_id],
+        "DELETE FROM documents WHERE (kind='task_goal_focus' AND json_extract(data,'$.orbit')=?1)
+            OR (kind='task_jobs' AND json_extract(data,'$.orbitId')=?1)",
+        [orbit_id],
     )
     .map_err(|e| e.to_string())?;
-    // Visible group messages survive Sprite reset. Previously accepted prompts cannot be replayed into a fresh model context.
+    // Visible group messages survive Orbit reset. Previously accepted prompts cannot be replayed into a fresh model context.
     db.execute(
         "UPDATE model_inputs SET payload=NULL WHERE payload IS NOT NULL AND conversation_id IN
-         (SELECT id FROM documents WHERE kind='conversations' AND json_extract(data,'$.leadSpriteId')=?1)",
-        [sprite_id],
+         (SELECT id FROM documents WHERE kind='conversations' AND json_extract(data,'$.leadOrbitId')=?1)",
+        [orbit_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-pub(super) fn clear_sprite(state: &mut StoreState, sprite_id: &str) -> Result<(), String> {
+pub(super) fn clear_orbit(state: &mut StoreState, orbit_id: &str) -> Result<(), String> {
     let tx = state
-        .connection(Some(sprite_id))?
+        .connection(Some(orbit_id))?
         .transaction()
         .map_err(|e| e.to_string())?;
     clear_private(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
-    clear_group_inputs(&state.main, sprite_id)
+    clear_group_inputs(&state.main, orbit_id)
 }
 
 fn input_state(
@@ -229,7 +229,7 @@ fn consume(db: &Connection, conversation_id: &str, sequence: i64) -> Result<(), 
     Ok(())
 }
 
-fn is_member(state: &StoreState, conversation_id: &str, sprite_id: &str) -> Result<bool, String> {
+fn is_member(state: &StoreState, conversation_id: &str, orbit_id: &str) -> Result<bool, String> {
     if state.profile.is_none() {
         return Ok(true);
     }
@@ -237,9 +237,9 @@ fn is_member(state: &StoreState, conversation_id: &str, sprite_id: &str) -> Resu
         .main
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM documents WHERE kind='orbits' AND id=?2)
-             AND EXISTS(SELECT 1 FROM documents d, json_each(d.data,'$.spriteIds') m
+             AND EXISTS(SELECT 1 FROM documents d, json_each(d.data,'$.orbitIds') m
                 WHERE d.kind='conversations' AND d.id=?1 AND m.value=?2)",
-            params![conversation_id, sprite_id],
+            params![conversation_id, orbit_id],
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())
@@ -248,40 +248,38 @@ fn is_member(state: &StoreState, conversation_id: &str, sprite_id: &str) -> Resu
 fn context_owner(
     state: &StoreState,
     conversation_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
 ) -> Result<Option<String>, String> {
-    if !is_member(state, conversation_id, sprite_id)? {
-        return Err(
-            "Conversation or Sprite no longer exists, or the Sprite is not a member".into(),
-        );
+    if !is_member(state, conversation_id, orbit_id)? {
+        return Err("Conversation or Orbit no longer exists, or the Orbit is not a member".into());
     }
-    Ok(state.profile.as_ref().map(|_| sprite_id.to_owned()))
+    Ok(state.profile.as_ref().map(|_| orbit_id.to_owned()))
 }
 
 fn upsert_context(
     db: &Connection,
     conversation_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     context: &ModelContext,
 ) -> Result<(), String> {
     let messages = serde_json::to_string(&context.messages).map_err(|e| e.to_string())?;
     db.execute(
-        "INSERT INTO model_contexts(conversation_id,sprite_id,messages,summary,summary_version,provider_id,model,last_user_id)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(conversation_id,sprite_id) DO UPDATE SET
+        "INSERT INTO model_contexts(conversation_id,orbit_id,messages,summary,summary_version,provider_id,model,last_user_id)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(conversation_id,orbit_id) DO UPDATE SET
           messages=excluded.messages, summary=excluded.summary,
           summary_version=excluded.summary_version, provider_id=excluded.provider_id,
           model=excluded.model, last_user_id=excluded.last_user_id",
-        params![conversation_id, sprite_id, messages, context.summary, context.summary_version,
+        params![conversation_id, orbit_id, messages, context.summary, context.summary_version,
             context.provider_id, context.model, context.last_user_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn remove_legacy(db: &Connection, conversation_id: &str, sprite_id: &str) -> Result<(), String> {
+fn remove_legacy(db: &Connection, conversation_id: &str, orbit_id: &str) -> Result<(), String> {
     db.execute(
         "DELETE FROM documents WHERE id=?1 AND kind IN ('history','history_origin','last_user')",
-        [format!("{conversation_id}_{sprite_id}")],
+        [format!("{conversation_id}_{orbit_id}")],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -290,12 +288,12 @@ fn remove_legacy(db: &Connection, conversation_id: &str, sprite_id: &str) -> Res
 fn last_input_id(
     db: &Connection,
     conversation_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
 ) -> Result<Option<String>, String> {
     let row: Option<Option<String>> = db
         .query_row(
-            "SELECT last_user_id FROM model_contexts WHERE conversation_id=?1 AND sprite_id=?2",
-            params![conversation_id, sprite_id],
+            "SELECT last_user_id FROM model_contexts WHERE conversation_id=?1 AND orbit_id=?2",
+            params![conversation_id, orbit_id],
             |r| r.get(0),
         )
         .optional()
@@ -303,7 +301,7 @@ fn last_input_id(
     if let Some(id) = row {
         return Ok(id);
     }
-    query_document(db, "last_user", &format!("{conversation_id}_{sprite_id}"))?
+    query_document(db, "last_user", &format!("{conversation_id}_{orbit_id}"))?
         .map(|row| serde_json::from_str(&row.data))
         .transpose()
         .map_err(|e| e.to_string())
@@ -312,14 +310,14 @@ fn last_input_id(
 fn load_context(
     db: &mut Connection,
     conversation_id: &str,
-    sprite_id: &str,
+    orbit_id: &str,
     migrate_legacy: bool,
 ) -> Result<ModelContext, String> {
     let row = db
         .query_row(
             "SELECT messages,summary,summary_version,provider_id,model,last_user_id FROM model_contexts
-             WHERE conversation_id=?1 AND sprite_id=?2",
-            params![conversation_id, sprite_id],
+             WHERE conversation_id=?1 AND orbit_id=?2",
+            params![conversation_id, orbit_id],
             |row| {
                 Ok((row.get::<_, String>(0)?, ModelContext {
                     summary: row.get(1)?, summary_version: row.get(2)?, provider_id: row.get(3)?,
@@ -334,7 +332,7 @@ fn load_context(
         return Ok(context);
     }
 
-    let key = format!("{conversation_id}_{sprite_id}");
+    let key = format!("{conversation_id}_{orbit_id}");
     let history = query_document(db, "history", &key)?;
     let origin = query_document(db, "history_origin", &key)?;
     let last_user = query_document(db, "last_user", &key)?;
@@ -366,8 +364,8 @@ fn load_context(
     };
     if migrate_legacy {
         let tx = db.transaction().map_err(|e| e.to_string())?;
-        upsert_context(&tx, conversation_id, sprite_id, &context)?;
-        remove_legacy(&tx, conversation_id, sprite_id)?;
+        upsert_context(&tx, conversation_id, orbit_id, &context)?;
+        remove_legacy(&tx, conversation_id, orbit_id)?;
         tx.commit().map_err(|e| e.to_string())?;
     }
     Ok(context)
@@ -395,10 +393,10 @@ impl Store {
 
     pub(crate) fn discard_run_journal(&self, task: &Task) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        if !terminal_task(&state.main, &task.id, &task.sprite_id)? {
+        if !terminal_task(&state.main, &task.id, &task.orbit_id)? {
             return Ok(());
         }
-        let owner = state.profile.as_ref().map(|_| task.sprite_id.as_str());
+        let owner = state.profile.as_ref().map(|_| task.orbit_id.as_str());
         state
             .connection(owner)?
             .execute(
@@ -412,14 +410,14 @@ impl Store {
     pub(crate) fn model_context(
         &self,
         conversation_id: &str,
-        sprite_id: &str,
+        orbit_id: &str,
     ) -> Result<ModelContext, String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let owner = context_owner(&state, conversation_id, sprite_id)?;
+        let owner = context_owner(&state, conversation_id, orbit_id)?;
         let context = load_context(
             state.connection(owner.as_deref())?,
             conversation_id,
-            sprite_id,
+            orbit_id,
             true,
         )?;
         if let Some(id) = &context.last_user_id {
@@ -433,17 +431,17 @@ impl Store {
     }
 
     /// Recall accepted context without opening a thread, replaying its input, or
-    /// changing its model checkpoints. The caller only supplies the Sprite owner.
-    pub(crate) fn own_main_model_context(&self, sprite_id: &str) -> Result<ModelContext, String> {
+    /// changing its model checkpoints. The caller only supplies the Orbit owner.
+    pub(crate) fn own_main_model_context(&self, orbit_id: &str) -> Result<ModelContext, String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let Some(thread) = super::threads::preferred_main_thread(&state.main, sprite_id)? else {
+        let Some(thread) = super::threads::preferred_main_thread(&state.main, orbit_id)? else {
             return Ok(ModelContext::default());
         };
-        let owner = context_owner(&state, &thread.id, sprite_id)?;
+        let owner = context_owner(&state, &thread.id, orbit_id)?;
         load_context(
             state.connection(owner.as_deref())?,
             &thread.id,
-            sprite_id,
+            orbit_id,
             false,
         )
     }
@@ -456,7 +454,7 @@ impl Store {
         recipient: &str,
         through: &str,
     ) -> Result<Option<(String, ModelContext)>, String> {
-        if !conversation.is_team() || !conversation.sprite_ids.iter().any(|id| id == recipient) {
+        if !conversation.is_team() || !conversation.orbit_ids.iter().any(|id| id == recipient) {
             return Ok(None);
         }
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
@@ -464,12 +462,12 @@ impl Store {
             return Ok(None);
         }
         let previous: Option<(String, String)> = state.main.query_row(
-            "SELECT sprite.id, input.message_id FROM documents t
+            "SELECT orbit.id, input.message_id FROM documents t
              JOIN model_inputs input ON input.conversation_id=?1
                AND input.message_id=json_extract(t.data,'$.userMessageId')
              JOIN documents team ON team.kind='conversations' AND team.id=?1
-             JOIN json_each(team.data,'$.spriteIds') member ON member.value=json_extract(t.data,'$.spriteId')
-             JOIN documents sprite ON sprite.kind='orbits' AND sprite.id=member.value
+             JOIN json_each(team.data,'$.orbitIds') member ON member.value=json_extract(t.data,'$.orbitId')
+             JOIN documents orbit ON orbit.kind='orbits' AND orbit.id=member.value
              WHERE t.kind='tasks' AND json_extract(t.data,'$.conversationId')=?1
                AND json_extract(t.data,'$.status')='completed'
                AND input.sequence < (SELECT sequence FROM model_inputs WHERE conversation_id=?1 AND message_id=?2)
@@ -477,18 +475,18 @@ impl Store {
             params![conversation.id, through],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(|error| error.to_string())?;
-        let Some((sprite_id, input_id)) = previous.filter(|(id, _)| id != recipient) else {
+        let Some((orbit_id, input_id)) = previous.filter(|(id, _)| id != recipient) else {
             return Ok(None);
         };
-        let owner = context_owner(&state, &conversation.id, &sprite_id)?;
+        let owner = context_owner(&state, &conversation.id, &orbit_id)?;
         let context = load_context(
             state.connection(owner.as_deref())?,
             &conversation.id,
-            &sprite_id,
+            &orbit_id,
             false,
         )?;
-        // A later failed run may have overwritten that Sprite's checkpoint.
-        Ok((context.last_user_id.as_deref() == Some(&input_id)).then_some((sprite_id, context)))
+        // A later failed run may have overwritten that Orbit's checkpoint.
+        Ok((context.last_user_id.as_deref() == Some(&input_id)).then_some((orbit_id, context)))
     }
 
     pub(crate) fn input_order(
@@ -570,7 +568,7 @@ impl Store {
         context: Option<&ModelContext>,
     ) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Database lock unavailable")?;
-        let owner = context_owner(&state, &task.conversation_id, &task.sprite_id)?;
+        let owner = context_owner(&state, &task.conversation_id, &task.orbit_id)?;
         if state.owner("runs", &task.id, journal)? != owner {
             return Err("Journal owner does not match task".into());
         }
@@ -581,7 +579,7 @@ impl Store {
             let previous = last_input_id(
                 state.connection(owner.as_deref())?,
                 &task.conversation_id,
-                &task.sprite_id,
+                &task.orbit_id,
             )?;
             let db = state.connection(input_owner.as_deref())?;
             let incoming = context
@@ -619,8 +617,8 @@ impl Store {
         )
         .map_err(|e| e.to_string())?;
         if let Some(context) = current_context {
-            upsert_context(&tx, &task.conversation_id, &task.sprite_id, context)?;
-            remove_legacy(&tx, &task.conversation_id, &task.sprite_id)?;
+            upsert_context(&tx, &task.conversation_id, &task.orbit_id, context)?;
+            remove_legacy(&tx, &task.conversation_id, &task.orbit_id)?;
             if input_owner == owner
                 && let Some(cursor) = cursor
             {
@@ -655,7 +653,7 @@ mod tests {
         Message {
             id: id.into(),
             conversation_id: conversation_id.into(),
-            sprite_id: None,
+            orbit_id: None,
             role: "user".into(),
             content: format!("prompt {id}"),
             created_at: "same-timestamp".into(),
@@ -683,7 +681,7 @@ mod tests {
         let task = Task {
             id: format!("task-{}", user.id),
             conversation_id: user.conversation_id.clone(),
-            sprite_id: orbit.into(),
+            orbit_id: orbit.into(),
             status: "completed".into(),
             summary: String::new(),
             error: None,
@@ -1103,7 +1101,7 @@ mod tests {
                 Some(&context("after-reset", "fresh")),
             )
             .unwrap();
-        let old_sprite: Orbit = store.get("orbits", "assistant").unwrap().unwrap();
+        let old_orbit: Orbit = store.get("orbits", "assistant").unwrap().unwrap();
         store.remove("orbits", "assistant").unwrap();
         assert!(
             store
@@ -1119,7 +1117,7 @@ mod tests {
         let store = Store::open_profile(dir.path()).unwrap();
         assert!(store.model_context(&group.id, "assistant").is_err());
         assert!(store.get::<Value>("runs", &next_task.id).unwrap().is_none());
-        store.put("orbits", "assistant", &old_sprite).unwrap();
+        store.put("orbits", "assistant", &old_orbit).unwrap();
         store
             .save_model_journal(
                 &next_task,

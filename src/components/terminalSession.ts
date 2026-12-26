@@ -12,8 +12,8 @@ const maxInput = 8192;
 const timeout = 30_000;
 const idleLimit = 10 * 60_000;
 
-export function connectTerminal({ hostId, spriteId, directory }: {
-  hostId?: string; spriteId: string; directory: TerminalDirectory;
+export function connectTerminal({ hostId, orbitId, directory }: {
+  hostId?: string; orbitId: string; directory: TerminalDirectory;
 }, target: {
   size: () => Size;
   output: (bytes: Uint8Array) => void;
@@ -21,8 +21,8 @@ export function connectTerminal({ hostId, spriteId, directory }: {
   warning: (message: string) => void;
 }) {
   const request = (action: Action) => hostId === undefined
-    ? api<Result>("local_terminal", { spriteId, action })
-    : api<Result>("relay_remote_terminal", { hostId, spriteId, action });
+    ? api<Result>("local_terminal", { orbitId, action })
+    : api<Result>("relay_remote_terminal", { hostId, orbitId, action });
   const pending = new Uint8Array(maxInput);
   const encoder = new TextEncoder();
   let queued = 0;

@@ -51,7 +51,7 @@ struct MasterConfig {
 impl Default for MasterConfig {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             logging: None,
             settings: Settings::default(),
             providers: vec![],
@@ -239,38 +239,43 @@ fn upgrade_master_text(text: &str, path: &Path) -> Result<Option<String>, String
     #[serde(default)]
     struct Stored {
         version: Option<toml::Spanned<u32>>,
+        settings: Fields,
         shared_folders: Vec<Fields>,
         routines: Vec<Fields>,
     }
     let stored: Stored = parse_toml(text, path)?;
     let version = stored.version.as_ref().map(|v| *v.get_ref()).unwrap_or(1);
-    if !matches!(version, 1 | 2) {
+    if !matches!(version, 1..=3) {
         return Err("Unsupported Solar config.toml version".into());
     }
     let mut edits = Vec::new();
-    for (rows, old, new) in [
-        (&stored.shared_folders, "orbitIds", "spriteIds"),
-        (&stored.routines, "orbitId", "spriteId"),
-    ] {
-        for row in rows {
-            if let Some(key) = row.keys().find(|k| k.get_ref() == old) {
-                if version == 2 {
-                    return Err(format!(
-                        "Version 2 master config.toml uses {new}. Replace the obsolete {old} field."
-                    ));
-                }
-                if row.keys().any(|k| k.get_ref() == new) {
-                    return Err(format!("Conflicting {old} and {new} in master config.toml"));
-                }
-                edits.push((key.span(), new));
+    let mut rename_key = |row: &Fields, old: &str, new: &str| -> Result<(), String> {
+        if let Some(key) = row.keys().find(|k| k.get_ref() == old) {
+            if version == 3 {
+                return Err(format!(
+                    "Version 3 master config.toml uses {new}. Replace the obsolete {old} field."
+                ));
             }
+            if row.keys().any(|k| k.get_ref() == new) {
+                return Err(format!("Conflicting {old} and {new} in master config.toml"));
+            }
+            edits.push((key.span(), new.to_string()));
         }
+        Ok(())
+    };
+    for row in &stored.shared_folders {
+        rename_key(row, "spriteIds", "orbitIds")?;
+        rename_key(row, "allSprites", "allOrbits")?;
     }
-    if version == 1 {
+    for row in &stored.routines {
+        rename_key(row, "spriteId", "orbitId")?;
+    }
+    rename_key(&stored.settings, "spriteClusters", "orbitClusters")?;
+    if version != 3 {
         if let Some(v) = stored.version {
-            edits.push((v.span(), "2"));
+            edits.push((v.span(), "3".into()));
         } else {
-            edits.push((0..0, "version = 2\n"));
+            edits.push((0..0, "version = 3\n".into()));
         }
     }
     if edits.is_empty() {
@@ -279,13 +284,13 @@ fn upgrade_master_text(text: &str, path: &Path) -> Result<Option<String>, String
     edits.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
     let mut updated = text.to_owned();
     for (span, replacement) in edits {
-        updated.replace_range(span, replacement);
+        updated.replace_range(span, &replacement);
     }
     Ok(Some(updated))
 }
 
 fn validate_master(master: &MasterConfig) -> Result<(), String> {
-    if master.version != 2 {
+    if master.version != 3 {
         return Err("Unsupported Solar config.toml version".into());
     }
     let settings = &master.settings;
@@ -355,7 +360,7 @@ fn validate_orbit(orbit: &Orbit) -> Result<(), String> {
         || orbit.y.is_some_and(|v| !v.is_finite())
     {
         return Err(
-            "Invalid Sprite configuration: check its name, role, autonomy, and instruction lengths"
+            "Invalid Orbit configuration: check its name, role, autonomy, and instruction lengths"
                 .into(),
         );
     }
@@ -385,14 +390,14 @@ impl ProfileConfig {
         let mut seen_directories = BTreeMap::new();
         for reference in &master.orbits {
             if !valid_id(&reference.id) || !safe_component(&reference.directory) {
-                return Err("Invalid Sprite id or directory in config.toml".into());
+                return Err("Invalid Orbit id or directory in config.toml".into());
             }
             let folded = reference.directory.to_ascii_lowercase();
             if seen_directories
                 .insert(folded, reference.id.clone())
                 .is_some()
             {
-                return Err("Sprite directories must be unique, including case".into());
+                return Err("Orbit directories must be unique, including case".into());
             }
             let directory = root.join("orbits").join(&reference.directory);
             secure_directory(&directory)?;
@@ -402,7 +407,7 @@ impl ProfileConfig {
                 || config.orbit.name.trim().is_empty()
             {
                 return Err(format!(
-                    "Invalid Sprite configuration: {}",
+                    "Invalid Orbit configuration: {}",
                     directory.display()
                 ));
             }
@@ -411,7 +416,7 @@ impl ProfileConfig {
                 .insert(reference.id.clone(), config.orbit)
                 .is_some()
             {
-                return Err("Duplicate Sprite id in config.toml".into());
+                return Err("Duplicate Orbit id in config.toml".into());
             }
             locations.insert(reference.id.clone(), reference.directory.clone());
             Self::ensure_layout(&directory)?;
@@ -422,7 +427,7 @@ impl ProfileConfig {
                 || !safe_component(directory)
                 || !all_directories.insert(directory.to_ascii_lowercase())
             {
-                return Err("Invalid or colliding stored Sprite location".into());
+                return Err("Invalid or colliding stored Orbit location".into());
             }
         }
         for (kind, values) in [
@@ -518,7 +523,7 @@ impl ProfileConfig {
         let directory = self
             .locations
             .get(id)
-            .ok_or("Sprite data directory is unavailable")?;
+            .ok_or("Orbit data directory is unavailable")?;
         let path = self.root.join("orbits").join(directory);
         secure_directory(&path)?;
         Ok(path)
@@ -608,10 +613,10 @@ impl ProfileConfig {
                 return Ok(candidate);
             }
         }
-        Err("Cannot allocate a Sprite data directory".into())
+        Err("Cannot allocate an Orbit data directory".into())
     }
 
-    fn check_external_edits(&self, sprite_id: Option<&str>) -> Result<(), String> {
+    fn check_external_edits(&self, orbit_id: Option<&str>) -> Result<(), String> {
         let disk: MasterConfig = read_toml(&self.root.join("config.toml"))?;
         validate_master(&disk)?;
         if serde_json::to_value(&disk).map_err(|e| e.to_string())?
@@ -619,7 +624,7 @@ impl ProfileConfig {
         {
             return Err("config.toml changed outside Solar. Restart Solar to reload it before saving settings.".into());
         }
-        if let Some(id) = sprite_id
+        if let Some(id) = orbit_id
             && let Some(previous) = self.profiles.get(id)
         {
             let disk: OrbitConfig = read_toml(&self.orbit_dir(id)?.join("config.toml"))?;
@@ -628,7 +633,7 @@ impl ProfileConfig {
                 || serde_json::to_value(&disk.orbit).map_err(|e| e.to_string())?
                     != serde_json::to_value(previous).map_err(|e| e.to_string())?
             {
-                return Err("This Sprite config.toml changed outside Solar. Restart Solar to reload it before saving.".into());
+                return Err("This Orbit config.toml changed outside Solar. Restart Solar to reload it before saving.".into());
             }
         }
         Ok(())
@@ -666,7 +671,7 @@ impl ProfileConfig {
                 let orbit: Orbit = serde_json::from_value(value).map_err(|e| e.to_string())?;
                 validate_orbit(&orbit)?;
                 if orbit.id != id {
-                    return Err("Sprite configuration id mismatch".into());
+                    return Err("Orbit configuration id mismatch".into());
                 }
                 let directory = updated.directory_for_new(&orbit)?;
                 let path = updated.root.join("orbits").join(&directory);
@@ -797,7 +802,7 @@ mod logging_tests {
                 .contains(key)
         );
         let master: MasterConfig = read_toml(&path).unwrap();
-        assert_eq!(master.version, 2);
+        assert_eq!(master.version, 3);
         assert!(!format!("{master:?}").contains(key));
         let db = rusqlite::Connection::open(root.path().join("solar.sqlite")).unwrap();
         let stored: bool = db

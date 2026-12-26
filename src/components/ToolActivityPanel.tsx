@@ -103,9 +103,9 @@ export function ToolApprovalCard({ approval, name, servers, host = "this compute
     </div>
     {risky && <p className="command-review-host"><bdi>{name}</bdi> wants to run this once on <bdi>{host}</bdi>.</p>}
     {risky && !review
-      ? <p className="tool-failure" role="alert">Solar can’t display the full request safely. Deny it and ask the Sprite for a new proposal.</p>
+      ? <p className="tool-failure" role="alert">Solar can’t display the full request safely. Deny it and ask the Orbit for a new proposal.</p>
       : <ToolApprovalDetails name={approval.tool} args={approval.arguments} view={view} />}
-    {handoff && <p className="browser-instruction">Finish this step in the Sprite’s Chrome window on {host}, then choose Continue.</p>}
+    {handoff && <p className="browser-instruction">Finish this step in the Orbit’s Chrome window on {host}, then choose Continue.</p>}
     {risky && <p className="command-review-hint">Denying this command stops the run.</p>}
     <div className="button-row">
       <button type="button" className="button button-quiet" disabled={disabled} onClick={() => onResolve({ allow: false })}>
@@ -128,7 +128,7 @@ function ToolApprovalDetails({ name, args, view }: { name: string; args: unknown
   } : undefined;
   return <div className="tool-approval-details">
     {review
-      ? <p><strong>Why the Sprite is asking</strong><bdi>{review.reason}</bdi></p>
+      ? <p><strong>Why the Orbit is asking</strong><bdi>{review.reason}</bdi></p>
       : <p><strong>{view.title}</strong>{view.category === "shell" ? "" : <span>{view.summary}</span>}</p>}
     {view.command && <pre className="tool-command" aria-label="Command awaiting approval" tabIndex={0} dir="ltr"><code>{view.command}</code></pre>}
     {view.directory && <p className="tool-directory"><span>Working folder</span>{view.directory}</p>}
@@ -137,7 +137,7 @@ function ToolApprovalDetails({ name, args, view }: { name: string; args: unknown
     {view.secretRefs && <p className="tool-directory"><span>Vault references requested</span>{view.secretRefs.join(", ") || "Protected command"}</p>}
     {importReview && <section className="home-import-review" aria-label="Workspace links awaiting approval">
       <p>{importReview.notice}</p>
-      {importReview.links && <p><strong>Your approval is required for every request.</strong> These links give this Sprite access to the original items on your computer.</p>}
+      {importReview.links && <p><strong>Your approval is required for every request.</strong> These links give this Orbit access to the original items on your computer.</p>}
       <ul>{importReview.links?.map(link => <li key={link.destination}>
         <strong>{link.source}</strong><span>{link.directory ? "Folder" : "File"} · {link.writable ? "Edits allowed · changes originals" : "Reference only · ask before changes"}</span><small>{link.destination}</small>
       </li>)}</ul>

@@ -43,7 +43,7 @@ impl LocalHost {
         }
         let _ = journal;
         let device = relay.identity.public();
-        if device.role == Role::Sprite || sender.role == Role::Sprite || sender.id == device.id {
+        if device.role == Role::Orbit || sender.role == Role::Orbit || sender.id == device.id {
             return Ok(None);
         }
         companion_reply(request_id, payload)
@@ -81,7 +81,7 @@ fn companion_reply(request_id: &str, payload: Payload) -> Result<Option<Payload>
                 request_id: request_id.to_owned(),
                 host_name: "Solar Mobile".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
-                sprites: Vec::new(),
+                orbits: Vec::new(),
             }))
         }
         Payload::DiscoverTeams { expires_at } => {
@@ -95,8 +95,8 @@ fn companion_reply(request_id: &str, payload: Payload) -> Result<Option<Payload>
                 teams: Vec::new(),
             }))
         }
-        Payload::ForSprite { .. } | Payload::ForTeam { .. } => {
-            Err("This device is a chat companion and does not host Sprites.".into())
+        Payload::ForOrbit { .. } | Payload::ForTeam { .. } => {
+            Err("This device is a chat companion and does not host Orbits.".into())
         }
         _ => Ok(None),
     }
@@ -117,15 +117,13 @@ mod tests {
         .unwrap()
         .unwrap();
         let Payload::HostInventory {
-            request_id,
-            sprites,
-            ..
+            request_id, orbits, ..
         } = reply
         else {
             panic!("companion must return inventory");
         };
         assert_eq!(request_id, "request");
-        assert!(sprites.is_empty());
+        assert!(orbits.is_empty());
     }
 
     #[test]
@@ -135,7 +133,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let command = Payload::for_sprite("sprite".into(), Payload::Ping).unwrap();
+        let command = Payload::for_orbit("orbit".into(), Payload::Ping).unwrap();
         assert!(
             companion_reply("request", command)
                 .unwrap_err()
@@ -180,13 +178,13 @@ mod tests {
             .identity
             .seal(owner.public(), audience, &response)
             .unwrap();
-        let Payload::HostInventory { sprites, .. } = owner
+        let Payload::HostInventory { orbits, .. } = owner
             .open(&sealed, relay.identity.public(), audience)
             .unwrap()
         else {
             panic!("companion must reply with empty inventory");
         };
-        assert!(sprites.is_empty());
+        assert!(orbits.is_empty());
         assert!(host.updates().unwrap().is_none());
         host.publish_attention(|_, _| panic!("a companion cannot publish local agent events"))
             .unwrap();

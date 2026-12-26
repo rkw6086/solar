@@ -66,7 +66,7 @@ export function ThreadTasks({ conversationId, data, onOpenThread, bannerSlot }: 
   }
 
   const thread = data.conversations.find(item => item.id === conversationId);
-  const direct = thread && isDirectThread(thread, thread.leadSpriteId, thread.projectId);
+  const direct = thread && isDirectThread(thread, thread.leadOrbitId, thread.projectId);
   return <ThreadTasksPopover items={items} error={saveError || error} saving={saving}
     bannerSlot={bannerSlot} bannerGoal={bannerGoal}
     onSelectGoal={goalId => updateGoal(() => api("set_current_goal", { conversationId, goalId }))}
@@ -81,7 +81,7 @@ export function ThreadTasks({ conversationId, data, onOpenThread, bannerSlot }: 
       else setItems(null);
       setOpen(next);
     }}
-    ownerName={task => data.orbits.find(sprite => sprite.id === task.spriteId)?.name}
+    ownerName={task => data.orbits.find(orbit => orbit.id === task.orbitId)?.name}
     threadLink={id => {
       const linked = id !== conversationId && data.conversations.find(thread => thread.id === id);
       return linked ? () => onOpenThread(linked) : undefined;
@@ -122,7 +122,7 @@ function TaskRow({ task, tasks, owner, onOpen }: {
       {task.successCriteria && <><dt>Success criteria</dt><dd>{task.successCriteria}</dd></>}
       {Boolean(task.dependsOn?.length) && <><dt>Depends on</dt><dd>
         {task.dependsOn?.map(id => {
-          const dependency = tasks.find(item => item.id === id && item.spriteId === task.spriteId && item.goal?.id === task.goal?.id);
+          const dependency = tasks.find(item => item.id === id && item.orbitId === task.orbitId && item.goal?.id === task.goal?.id);
           return <div key={id}>{dependency ? `${dependency.title} · ${labels[dependency.status]}` : "Task unavailable"}</div>;
         })}
       </dd></>}
@@ -343,7 +343,7 @@ export function ThreadTasksPopover({ items, error, disabled = false, remote = fa
     {open && <section ref={panel} id={panelId} tabIndex={-1} className="thread-tasks-popover" role="dialog" aria-label="Goals and tasks"
       onPointerDown={event => event.stopPropagation()}>
       <div className="thread-tasks-heading"><h3>Goals &amp; tasks</h3>
-        {remote && <span className="remote-sprite-badge">Remote</span>}
+        {remote && <span className="remote-orbit-badge">Remote</span>}
         {actions.saving && <LoaderCircle size={14} className="spin" aria-label="Saving" />}
         <button type="button" className="icon-button" aria-label="Close tasks" onClick={() => close(restoreFocus)}><X size={15} /></button>
       </div>

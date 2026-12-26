@@ -12,7 +12,7 @@ import { VirtualMessages } from "./VirtualMessages";
 import { ToolApprovalCard } from "./ToolActivityPanel";
 import { attachmentSize, readAttachmentFile, validateAttachmentSelection } from "./chatAttachmentFiles";
 import { useRemoteChatPresence } from "./remoteNotifications";
-import { remoteUpdateEvent, type RemoteHistory, type RemoteSprite, type RemoteUpdate } from "./remoteSprites";
+import { remoteUpdateEvent, type RemoteHistory, type RemoteOrbit, type RemoteUpdate } from "./remoteOrbits";
 import { useChatScroll } from "./useChatScroll";
 import { TeamObjective } from "./TeamObjective";
 import { useTeamMentions } from "./TeamMentions";
@@ -21,11 +21,11 @@ import { useThreadRead } from "./threadUnread";
 import { ThreadTasksPopover } from "./ThreadTasks";
 import { useRemoteThreads } from "./remoteThreads";
 import { useMobileDialogHistory } from "./mobileNavigation";
-import { ContainerSettingsButton } from "./ContainerSpriteSettings";
+import { ContainerSettingsButton } from "./ContainerOrbitSettings";
 import { RemoteSecretsButton } from "./RemoteSecrets";
 import { BrowserTunnelButton } from "./BrowserTunnel";
 import { TerminalButton } from "./TerminalButton";
-import "./remoteSprites.css";
+import "./remoteOrbits.css";
 
 const MobileAttachment = lazy(() => import("./MobileAttachment").then(module => ({ default: module.MobileAttachment })));
 const noRecoveryIds = new Set<string>();
@@ -41,9 +41,9 @@ interface MobileChatOptions {
   renderDetails?: (tunnelEnabled?: boolean) => ReactNode;
   enterToSend: boolean;
 }
-export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId, onBack, onOpenDiffs, mobile }: {
-  sprite: RemoteSprite;
-  hostSprites: RemoteSprite[];
+export function RemoteChat({ orbit, hostOrbits, initialThreadId, navigationId, onBack, onOpenDiffs, mobile }: {
+  orbit: RemoteOrbit;
+  hostOrbits: RemoteOrbit[];
   initialThreadId?: string;
   navigationId?: number;
   mobile?: MobileChatOptions;
@@ -65,11 +65,11 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
       setBrowsing(false);
     }
   }, [desktop, initialThreadId, navigationId]);
-  const { threads, workingThreadIds, cursor, loading: threadsBusy, failure: threadError, load: loadThreads } = useRemoteThreads(sprite, browsing);
+  const { threads, workingThreadIds, cursor, loading: threadsBusy, failure: threadError, load: loadThreads } = useRemoteThreads(orbit, browsing);
   const closePicker = useMobileDialogHistory(browsing && !!mobile, () => setBrowsing(false));
   const thread = threads.find(item => item.id === selectedThread);
-  const isTeam = sprite.kind === "team";
-  const title = thread?.title || (selectedThread && mobile ? `${sprite.name} thread` : sprite.name);
+  const isTeam = orbit.kind === "team";
+  const title = thread?.title || (selectedThread && mobile ? `${orbit.name} thread` : orbit.name);
   const checklistItems = checklist?.threadId === selectedThread ? checklist?.items : undefined;
   const updateThreadState = useCallback((threadId: string | undefined, snapshot: RemoteHistory) => {
     const { checklistItems: items = noChecklistItems, checklistTruncated: truncated, terminalEnabled } = snapshot;
@@ -83,78 +83,78 @@ export function RemoteChat({ sprite, hostSprites, initialThreadId, navigationId,
   // Older hosts and shared Teams do not always return a main thread row.
   const pinned = threads.find(item => item.mainThread);
   const defaultThread: Conversation = {
-    id: isTeam ? sprite.spriteId : "", title: sprite.name, spriteIds: sprite.spriteIds ?? [sprite.spriteId],
-    leadSpriteId: sprite.spriteId, createdAt: "", mainThread: true,
+    id: isTeam ? orbit.orbitId : "", title: orbit.name, orbitIds: orbit.orbitIds ?? [orbit.orbitId],
+    leadOrbitId: orbit.orbitId, createdAt: "", mainThread: true,
   };
-  const teammates = (thread?.spriteIds ?? sprite.spriteIds ?? []).filter(id => id !== sprite.spriteId)
-    .map(id => hostSprites.find(member => member.spriteId === id)).filter(member => member !== undefined);
-  const team = isTeam && teammates.length ? teammates : [sprite, ...teammates];
+  const teammates = (thread?.orbitIds ?? orbit.orbitIds ?? []).filter(id => id !== orbit.orbitId)
+    .map(id => hostOrbits.find(member => member.orbitId === id)).filter(member => member !== undefined);
+  const team = isTeam && teammates.length ? teammates : [orbit, ...teammates];
 
   const restoredThread = useRef<string>(undefined);
   useEffect(() => {
-    if (!selectedThread || !sprite.online || threads.some(row => row.id === selectedThread)
+    if (!selectedThread || !orbit.online || threads.some(row => row.id === selectedThread)
       || restoredThread.current === selectedThread) return;
     restoredThread.current = selectedThread;
     void loadThreads();
-  }, [selectedThread, sprite.online, threads, loadThreads]);
+  }, [selectedThread, orbit.online, threads, loadThreads]);
 
   return <section className="chat-view remote-chat">
     <header className="chat-header">
-      <button type="button" className="icon-button" onClick={onBack} aria-label={mobile ? (selectedThread && !mobile.backToInbox ? `Back to ${sprite.name} main chat` : "Back to Sprite inbox") : "Back to Solar system"} title={mobile ? "Back" : "Back to Solar system"}>
+      <button type="button" className="icon-button" onClick={onBack} aria-label={mobile ? (selectedThread && !mobile.backToInbox ? `Back to ${orbit.name} main chat` : "Back to Orbit inbox") : "Back to Solar system"} title={mobile ? "Back" : "Back to Solar system"}>
         <ArrowLeft size={18} />
       </button>
       <div className="chat-team-avatar">
-        {team.slice(0, 3).map(member => <Planet key={member.spriteId} color={member.color} name={member.name}
-          identity={member.avatarSeed || member.spriteId} size={42} />)}
+        {team.slice(0, 3).map(member => <Planet key={member.orbitId} color={member.color} name={member.name}
+          identity={member.avatarSeed || member.orbitId} size={42} />)}
       </div>
       <div className="chat-heading">
-        <h2>{mobile?.onDetails ? <button type="button" className="mobile-chat-details" aria-label="View shared Sprite details"
+        <h2>{mobile?.onDetails ? <button type="button" className="mobile-chat-details" aria-label="View shared Orbit details"
           aria-haspopup="dialog" onClick={mobile.onDetails}><span>{title}</span><ChevronDown size={12} aria-hidden="true" /></button> : title}</h2>
-        <p>{mobile && "Remote · "}{team.length > 1 ? team.map(member => member.name).join(", ") : sprite.role || "Sprite"}
-          {sprite.relayName && ` · ${sprite.relayName}`}{sprite.hostName && ` · ${sprite.hostName}`}</p>
+        <p>{mobile && "Remote · "}{team.length > 1 ? team.map(member => member.name).join(", ") : orbit.role || "Orbit"}
+          {orbit.relayName && ` · ${orbit.relayName}`}{orbit.hostName && ` · ${orbit.hostName}`}</p>
       </div>
-      <span className="remote-sprite-badge" title={sprite.hostName || "Runs on a paired device"}>{sprite.container ? "Docker" : "Remote"}</span>
-      <ContainerSettingsButton sprite={sprite} mobile={!!mobile} />
-      {desktop && native && !isTeam && sprite.hostId && getCurrentWindow().label === "main" &&
-        <RemoteSecretsButton key={JSON.stringify([sprite.hostId, sprite.spriteId])} sprite={sprite} />}
-      {desktop && !isTeam && !sprite.container && sprite.hostId && native && getCurrentWindow().label === "main" &&
+      <span className="remote-orbit-badge" title={orbit.hostName || "Runs on a paired device"}>{orbit.container ? "Docker" : "Remote"}</span>
+      <ContainerSettingsButton orbit={orbit} mobile={!!mobile} />
+      {desktop && native && !isTeam && orbit.hostId && getCurrentWindow().label === "main" &&
+        <RemoteSecretsButton key={JSON.stringify([orbit.hostId, orbit.orbitId])} orbit={orbit} />}
+      {desktop && !isTeam && !orbit.container && orbit.hostId && native && getCurrentWindow().label === "main" &&
         <span className="remote-tunnel-slot" ref={setTunnelSlot} />}
-      {!isTeam && sprite.hostId && <TerminalButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
-        spriteId={sprite.spriteId} name={sprite.name} hostId={sprite.hostId} hostName={sprite.hostName} relayName={sprite.relayName}
+      {!isTeam && orbit.hostId && <TerminalButton key={JSON.stringify([orbit.hostId, orbit.orbitId])}
+        orbitId={orbit.orbitId} name={orbit.name} hostId={orbit.hostId} hostName={orbit.hostName} relayName={orbit.relayName}
         enabled={checklist?.threadId === selectedThread && checklist?.terminalEnabled === true}
-        online={sprite.online && mobile?.relayOnline !== false} mobile={!!mobile} />}
+        online={orbit.online && mobile?.relayOnline !== false} mobile={!!mobile} />}
       {onOpenDiffs && <button type="button" className="button button-quiet chat-threads-button"
         title="Review remote project changes" aria-label="Review remote project changes" onClick={onOpenDiffs}>
         <GitCompareArrows size={16} aria-hidden="true" /><span>Diffs</span>
       </button>}
       <ThreadTasksPopover key={selectedThread ?? "main"} items={checklistItems ?? null} disabled={!checklistItems} remote mobile={!!mobile}
         bannerSlot={goalSlot} truncated={checklist?.truncated}
-        ownerName={task => task.spriteId === sprite.spriteId ? sprite.name : hostSprites.find(member => member.spriteId === task.spriteId)?.name}
-        threadLink={id => id !== (selectedThread ?? pinned?.id) && sprite.online && !isTeam ? () => selectThread(id) : undefined} />
+        ownerName={task => task.orbitId === orbit.orbitId ? orbit.name : hostOrbits.find(member => member.orbitId === task.orbitId)?.name}
+        threadLink={id => id !== (selectedThread ?? pinned?.id) && orbit.online && !isTeam ? () => selectThread(id) : undefined} />
       <button type="button" className="button button-quiet chat-threads-button" aria-haspopup="dialog"
-        title="Browse threads" aria-label="Browse threads" disabled={!sprite.online} onClick={() => {
+        title="Browse threads" aria-label="Browse threads" disabled={!orbit.online} onClick={() => {
           setBrowsing(true);
           void loadThreads();
         }}><History size={16} /><span>Threads</span></button>
-      <span className={`connection-dot ${sprite.online ? "online" : ""}`} title={sprite.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
+      <span className={`connection-dot ${orbit.online ? "online" : ""}`} title={orbit.online ? "Host online" : mobile?.relayOnline === false ? "Relay offline" : "Host offline"} />
     </header>
     <div className="thread-goal-slot" ref={setGoalSlot} />
-    {isTeam && <TeamObjective objective={sprite.objective} />}
-    {browsing && <ThreadPicker remote={sprite} title={`${sprite.name}’s threads`}
+    {isTeam && <TeamObjective objective={orbit.objective} />}
+    {browsing && <ThreadPicker remote={orbit} title={`${orbit.name}’s threads`}
       threads={pinned ? threads : [defaultThread, ...threads.filter(row => row.id !== defaultThread.id)]}
       workingThreadIds={workingThreadIds} selectedId={selectedThread ?? pinned?.id ?? defaultThread.id} loading={threadsBusy} loadError={threadError}
-      onMore={sprite.online && cursor ? () => void loadThreads(cursor) : undefined}
-      onRetry={sprite.online ? () => void loadThreads() : undefined} onClose={() => closePicker()}
+      onMore={orbit.online && cursor ? () => void loadThreads(cursor) : undefined}
+      onRetry={orbit.online ? () => void loadThreads() : undefined} onClose={() => closePicker()}
       onOpen={row => closePicker(() => selectThread(row.mainThread ? undefined : row.id))} />}
-    <RemoteConversation key={selectedThread || "main"} sprite={sprite} hostSprites={hostSprites} requestedThread={selectedThread}
+    <RemoteConversation key={selectedThread || "main"} orbit={orbit} hostOrbits={hostOrbits} requestedThread={selectedThread}
       enterToSend={mobile?.enterToSend ?? true} mobile={!!mobile} relayOffline={mobile?.relayOnline === false}
       tunnelSlot={tunnelSlot} renderDetails={mobile?.renderDetails} onThreadState={updateThreadState} />
   </section>;
 }
 
-function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend, mobile, relayOffline, tunnelSlot, renderDetails, onThreadState }: {
-  sprite: RemoteSprite;
-  hostSprites: RemoteSprite[];
+function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, mobile, relayOffline, tunnelSlot, renderDetails, onThreadState }: {
+  orbit: RemoteOrbit;
+  hostOrbits: RemoteOrbit[];
   requestedThread?: string;
   enterToSend: boolean;
   mobile: boolean;
@@ -179,7 +179,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
   const { pane, content, following, paneProps, pauseFollow } = useChatScroll(
-    JSON.stringify([sprite.hostId, sprite.spriteId, requestedThread ?? ""]));
+    JSON.stringify([orbit.hostId, orbit.orbitId, requestedThread ?? ""]));
   const input = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const readingEnabled = useRef(false);
@@ -192,23 +192,23 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   const command = useRef(false);
   const acting = useRef(false);
   const downloadInProgress = useRef(new Set<string>());
-  const target = useMemo(() => ({ hostId: sprite.hostId, spriteId: sprite.spriteId }), [sprite.hostId, sprite.spriteId]);
-  const author = useMemo(() => ({ id: sprite.spriteId, name: sprite.name, color: sprite.color, avatarSeed: sprite.avatarSeed }),
-    [sprite.spriteId, sprite.name, sprite.color, sprite.avatarSeed]);
-  const authors = useMemo(() => [author, ...hostSprites.filter(item => item.spriteId !== author.id)
-    .map(item => ({ id: item.spriteId, name: item.name, color: item.color, avatarSeed: item.avatarSeed }))], [author, hostSprites]);
-  const isTeam = sprite.kind === "team";
-  const members = isTeam ? sprite.spriteIds ?? [] : [sprite.spriteId];
-  const mentions = useTeamMentions(input, isTeam && sprite.online ? authors.filter(member => members.includes(member.id)) : [], value => {
+  const target = useMemo(() => ({ hostId: orbit.hostId, orbitId: orbit.orbitId }), [orbit.hostId, orbit.orbitId]);
+  const author = useMemo(() => ({ id: orbit.orbitId, name: orbit.name, color: orbit.color, avatarSeed: orbit.avatarSeed }),
+    [orbit.orbitId, orbit.name, orbit.color, orbit.avatarSeed]);
+  const authors = useMemo(() => [author, ...hostOrbits.filter(item => item.orbitId !== author.id)
+    .map(item => ({ id: item.orbitId, name: item.name, color: item.color, avatarSeed: item.avatarSeed }))], [author, hostOrbits]);
+  const isTeam = orbit.kind === "team";
+  const members = isTeam ? orbit.orbitIds ?? [] : [orbit.orbitId];
+  const mentions = useTeamMentions(input, isTeam && orbit.online ? authors.filter(member => members.includes(member.id)) : [], value => {
     setDraftPresent(Boolean(value.trim()));
     setSendFailed(false);
   });
-  const ownerName = (id: string) => isTeam ? authors.find(member => member.id === id)?.name ?? "Sprite" : sprite.name;
+  const ownerName = (id: string) => isTeam ? authors.find(member => member.id === id)?.name ?? "Orbit" : orbit.name;
   const currentId = snapshot?.conversationId || requestedThread;
-  useRemoteChatPresence(sprite.hostId, currentId);
-  const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.spriteId)) || [];
+  useRemoteChatPresence(orbit.hostId, currentId);
+  const tasks = snapshot?.tasks.filter(task => task.conversationId === currentId && members.includes(task.orbitId)) || [];
   const approvals = snapshot?.approvals.filter(approval => tasks.some(task => task.id === approval.taskId)) || [];
-  const tunnelEnabled = !isTeam && !sprite.container && snapshot?.tunnelEnabled === true;
+  const tunnelEnabled = !isTeam && !orbit.container && snapshot?.tunnelEnabled === true;
   useThreadRead({ ...target, conversationId: snapshot?.conversationId, messages: snapshot?.messages, tasks, approvals, pane });
   const activeRuns = tasks.filter(activeTask);
   const queuedCount = activeRuns.filter(task => task.status === "queued").length;
@@ -217,7 +217,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     task.canResume && task.userMessageId && (task.status === "cancelled" || task.status === "interrupted")
       && (!latest || task.createdAt > latest.createdAt) ? task : latest, undefined);
   const recoveryPaused = sending || working || (!sendFailed && (draftPresent || queuedFiles.length > 0));
-  const recovery = sprite.online && !recoveryPaused && !activeRuns.length && latestStopped
+  const recovery = orbit.online && !recoveryPaused && !activeRuns.length && latestStopped
     && !retiredResumes.has(latestStopped.id) && !tasks.some(task => task.resumedFromTaskId === latestStopped.id)
     ? latestStopped : undefined;
 
@@ -280,12 +280,12 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }, [refresh]);
 
   useEffect(() => {
-    if (!sprite.online) return;
+    if (!orbit.online) return;
     readingEnabled.current = true;
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void listen<RemoteUpdate>(remoteUpdateEvent, ({ payload }) => {
-      if (document.visibilityState === "visible" && payload.hostId === target.hostId && (!payload.spriteId || payload.spriteId === target.spriteId)) scheduleRefresh();
+      if (document.visibilityState === "visible" && payload.hostId === target.hostId && (!payload.orbitId || payload.orbitId === target.orbitId)) scheduleRefresh();
     }).then(unlisten => {
       if (disposed) unlisten();
       else unsubscribe = unlisten;
@@ -305,7 +305,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       document.removeEventListener("visibilitychange", visible);
       unsubscribe?.();
     };
-  }, [scheduleRefresh, sprite.online, target]);
+  }, [scheduleRefresh, orbit.online, target]);
 
   const messages = useMemo(() => {
     const latest = snapshot?.messages || [];
@@ -339,7 +339,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   async function send() {
     const draft = input.current?.value ?? "";
     const text = draft.trim();
-    if (command.current || !sprite.online || !currentId || (!text && !queuedFiles.length)) return;
+    if (command.current || !orbit.online || !currentId || (!text && !queuedFiles.length)) return;
     const recipient = mentions.targetFor(draft);
     command.current = true;
     const previousRecoveries = knownRecoveryIds(tasks, currentId, noRecoveryIds);
@@ -350,17 +350,17 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
     try {
       const attachments = await Promise.all(queuedFiles.map(readAttachmentFile));
       const receipt = await api<{ submission?: SendMessageReceipt }>("relay_remote_send", {
-        ...target, conversationId: currentId, text, files: attachments, ...(recipient && { recipientSpriteId: recipient.id }),
+        ...target, conversationId: currentId, text, files: attachments, ...(recipient && { recipientOrbitId: recipient.id }),
       });
       if (receipt?.submission?.taskId) previousRecoveries.delete(receipt.submission.taskId);
       if (previousRecoveries.size) setRetiredResumes(items => new Set([...items, ...previousRecoveries]));
       if (receipt?.submission?.delivery === "steered") setDeliveryNotice(isTeam ? "The current responder will use your guidance on its next turn."
-        : "Accepted for the current run. The Sprite will use your message on its next turn.");
+        : "Accepted for the current run. The Orbit will use your message on its next turn.");
       else if (receipt?.submission?.delivery === "queued") setDeliveryNotice(recipient
         ? `Queued for ${recipient.name}’s reply when they’re available.` : isTeam ? "Queued for a separate run when the Team can reply."
-        : "Queued for a separate run when the Sprite is available.");
+        : "Queued for a separate run when the Orbit is available.");
       else if (receipt?.submission?.delivery === "started" && isTeam) setDeliveryNotice(recipient
-        ? `${recipient.name} is starting a reply.` : "A Team Sprite is starting a reply.");
+        ? `${recipient.name} is starting a reply.` : "A Team Orbit is starting a reply.");
       else if (receipt?.submission?.delivery === "started" && activeRuns.length) setDeliveryNotice("Started a new run for your message.");
       if (input.current?.value.trim() === text) { input.current.value = ""; setDraftPresent(false); mentions.reset(); }
       setQueuedFiles([]);
@@ -374,7 +374,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }
 
   async function act(operation: () => Promise<unknown>, resumeId?: string) {
-    if (acting.current || !sprite.online) return;
+    if (acting.current || !orbit.online) return;
     const previousRecoveries = resumeId && currentId
       ? knownRecoveryIds(tasks, currentId, noRecoveryIds) : undefined;
     acting.current = true;
@@ -407,7 +407,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
   }
 
   const download = useCallback(async (attachment: ChatAttachment, conversationId: string) => {
-    if (!sprite.online || downloadInProgress.current.has(attachment.id) || (mobile && downloadInProgress.current.size > 0)) return;
+    if (!orbit.online || downloadInProgress.current.has(attachment.id) || (mobile && downloadInProgress.current.size > 0)) return;
     downloadInProgress.current.add(attachment.id);
     setError("");
     try {
@@ -420,29 +420,29 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       } else await api("relay_remote_attachment", args);
     } catch (failure) { setError(errorText(failure)); }
     finally { downloadInProgress.current.delete(attachment.id); if (mobile) setReadingFile(false); }
-  }, [mobile, sprite.online, target]);
+  }, [mobile, orbit.online, target]);
 
   return <>
     {renderDetails?.(!snapshot && !readError ? undefined : tunnelEnabled && !relayOffline && !readError)}
-    {!mobile && !!tunnelSlot && tunnelEnabled && createPortal(<BrowserTunnelButton key={JSON.stringify([sprite.hostId, sprite.spriteId])}
-      sprite={sprite} online={sprite.online && !readError} />, tunnelSlot)}
+    {!mobile && !!tunnelSlot && tunnelEnabled && createPortal(<BrowserTunnelButton key={JSON.stringify([orbit.hostId, orbit.orbitId])}
+      orbit={orbit} online={orbit.online && !readError} />, tunnelSlot)}
     {nextBefore && <div className="remote-history-control">
-      <button type="button" className="button button-quiet button-small" disabled={readingEarlier || !sprite.online} onClick={() => void loadEarlier()}>
+      <button type="button" className="button button-quiet button-small" disabled={readingEarlier || !orbit.online} onClick={() => void loadEarlier()}>
         {readingEarlier ? "Loading…" : "Load earlier messages"}
       </button>
     </div>}
     <div className="chat-messages" ref={pane} {...paneProps} role="log" aria-label="Remote chat messages" aria-live="polite"
       aria-relevant="additions text" tabIndex={0}>
       <div ref={content} className="chat-message-content">
-        {!snapshot && sprite.online && !readError && <div className="thinking-indicator" role="status">
+        {!snapshot && orbit.online && !readError && <div className="thinking-indicator" role="status">
           <LoaderCircle size={14} className="spin" /> <span>Loading remote chat…</span>
         </div>}
-        {snapshot && !messages.length && sprite.online && <div className="chat-welcome">
+        {snapshot && !messages.length && orbit.online && <div className="chat-welcome">
           <div className="chat-welcome-planet">
-            <Planet color={sprite.color} name={sprite.name} identity={sprite.avatarSeed || sprite.spriteId} size={128} />
+            <Planet color={orbit.color} name={orbit.name} identity={orbit.avatarSeed || orbit.orbitId} size={128} />
           </div>
-          <h3>Say hello to {sprite.name}</h3>
-          <p>{isTeam ? "Share the goal and an available Sprite will reply. Use @ to choose who replies."
+          <h3>Say hello to {orbit.name}</h3>
+          <p>{isTeam ? "Share the goal and an available Orbit will reply. Use @ to choose who replies."
             : "Start with a question, a task, or something you’re thinking about."}</p>
           <div className="suggestion-chips">
             {["What can you help me with?", "Help me plan my next steps"].map(suggestion => <button
@@ -459,7 +459,7 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         <VirtualMessages preservePrepend messages={messages} keys={keys} scrollPane={pane} following={following} orbits={authors}
           onError={setError} tasks={noLocalTasks} conversationId={currentId || ""} noticeTaskIds={noRecoveryIds}
           dismissedRecoveryIds={noRecoveryIds} recoveryPaused loaded={Boolean(snapshot)} onRemoteAttachment={download}
-          remoteAttachmentDisabled={!sprite.online || readingFile} />
+          remoteAttachmentDisabled={!orbit.online || readingFile} />
         {recovery && <div className="system-message earlier-run-notice">
           {recovery.status === "cancelled" ? "Earlier stopped run" : "Earlier interrupted run"}
           {Number.isFinite(Date.parse(recovery.createdAt)) && <time dateTime={recovery.createdAt}> · {new Date(recovery.createdAt).toLocaleString()}</time>}
@@ -470,13 +470,13 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
           <LoaderCircle size={14} className="spin" />
           <span>
             {running && `${[...new Set(activeRuns.filter(task => task.status !== "queued")
-              .map(task => ownerName(task.spriteId)))].join(", ")} ${approvals.length ? "waiting for your approval" : "working"}`}
+              .map(task => ownerName(task.orbitId)))].join(", ")} ${approvals.length ? "waiting for your approval" : "working"}`}
             {queuedCount > 0 && `${running ? " · " : ""}${queuedCount} ${queuedCount === 1 ? "run" : "runs"} queued`}
           </span>
         </div>}
         {approvals.map(approval => <ToolApprovalCard key={approval.id} approval={approval}
-          name={ownerName(approval.spriteId)} host={sprite.hostName || "the Sprite’s computer"}
-          disabled={working || !sprite.online || relayOffline}
+          name={ownerName(approval.orbitId)} host={orbit.hostName || "the Orbit’s computer"}
+          disabled={working || !orbit.online || relayOffline}
           onResolve={decision => void act(() => api("relay_remote_approval", { ...target, approvalId: approval.id, ...decision }))} />)}
       </div>
     </div>
@@ -486,16 +486,16 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
       {(error || readError) && <div className="inline-error" role="alert">
         {error || readError}<button type="button" aria-label="Dismiss error" onClick={() => { setError(""); setReadError(""); }}>×</button>
       </div>}
-      {!sprite.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message."
-        : isTeam ? "The Team’s computer is offline." : "This Sprite’s computer is offline."}</div>}
-      {snapshot?.providerConnected === false && sprite.online && <div className="connection-hint" role="status">
-        {isTeam ? "Connect a model for an enabled Sprite on the Team’s computer." : sprite.container
-          ? "Open Sprite settings to set up this container’s AI connection."
-          : "This Sprite needs a model connection on its computer."}
+      {!orbit.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message."
+        : isTeam ? "The Team’s computer is offline." : "This Orbit’s computer is offline."}</div>}
+      {snapshot?.providerConnected === false && orbit.online && <div className="connection-hint" role="status">
+        {isTeam ? "Connect a model for an enabled Orbit on the Team’s computer." : orbit.container
+          ? "Open Orbit settings to set up this container’s AI connection."
+          : "This Orbit needs a model connection on its computer."}
       </div>}
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <input ref={files} className="chat-attachment-input" type="file" multiple aria-label="Choose files to attach"
-          disabled={!sprite.online || sending} onChange={event => {
+          disabled={!orbit.online || sending} onChange={event => {
           const added = [...(event.target.files || [])];
           event.target.value = "";
           try {
@@ -516,13 +516,13 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
               }} aria-label={`Remove ${file.name}`} title="Remove attachment"><X size={13} /></button>
           </div>)}
         </div>}
-        <textarea ref={input} rows={3} enterKeyHint={enterToSend ? "send" : "enter"} placeholder={`Message ${sprite.name}…`} aria-label={`Message ${sprite.name}`}
+        <textarea ref={input} rows={3} enterKeyHint={enterToSend ? "send" : "enter"} placeholder={`Message ${orbit.name}…`} aria-label={`Message ${orbit.name}`}
           {...mentions.inputProps}
           onChange={event => {
             setDraftPresent(Boolean(event.target.value.trim()));
             setSendFailed(false);
             mentions.update(event.currentTarget);
-          }} disabled={!sprite.online} onKeyDown={event => {
+          }} disabled={!orbit.online} onKeyDown={event => {
             if (mentions.onKeyDown(event)) return;
             if (enterToSend && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
           }} onSelect={event => mentions.update(event.currentTarget)} onBlur={mentions.dismiss} />
@@ -530,18 +530,18 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         {mentions.recipient && <span className="team-mention-recipient">Reply requested from {mentions.recipient.name}</span>}
         <div className="composer-actions">
           <div className="button-row">
-            <button type="button" className="composer-tool" disabled={!sprite.online || sending} aria-label="Attach images or files"
+            <button type="button" className="composer-tool" disabled={!orbit.online || sending} aria-label="Attach images or files"
               title="Attach images, PDFs, text, or code · Up to 8 files, 10 MB each" onClick={() => files.current?.click()}>
               <Paperclip size={17} /><span>Attach files</span>
             </button>
           </div>
           <div className="composer-send-controls">
-            {activeRuns.length > 0 && <button type="button" className="stop-button" disabled={working || !sprite.online} onClick={stopRuns}
+            {activeRuns.length > 0 && <button type="button" className="stop-button" disabled={working || !orbit.online} onClick={stopRuns}
               aria-label="Stop active and queued work in this thread" title="Stop active and queued work in this thread">
               <Square size={13} />
             </button>}
             <button type="submit" className={`send-button${activeRuns.length ? " send-busy" : ""}`} aria-label="Send remote message" title="Send message"
-              disabled={!sprite.online || !currentId || sending || (!draftPresent && !queuedFiles.length)}>
+              disabled={!orbit.online || !currentId || sending || (!draftPresent && !queuedFiles.length)}>
               {sending ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={19} />}
               {activeRuns.length > 0 && <span>Send</span>}
             </button>
@@ -549,8 +549,8 @@ function RemoteConversation({ sprite, hostSprites, requestedThread, enterToSend,
         </div>
       </form>
       <p className={deliveryNotice ? "composer-delivery-hint" : "composer-caption"} role="status">
-        {deliveryNotice || (isTeam ? "An available Sprite replies. Type @ to choose a teammate."
-          : "Tools run on the Sprite’s computer. Its approval preferences still apply.")}
+        {deliveryNotice || (isTeam ? "An available Orbit replies. Type @ to choose a teammate."
+          : "Tools run on the Orbit’s computer. Its approval preferences still apply.")}
       </p>
     </div>
   </>;

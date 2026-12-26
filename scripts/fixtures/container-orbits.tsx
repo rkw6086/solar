@@ -8,11 +8,11 @@ const local: Orbit = {
   model: "local-model", providerId: "desktop-provider", autonomy: "workspace",
   personality: "", instructions: "", toolGrants: [], projectIds: [],
 };
-const desktop = { spriteId: local.id, name: local.name, role: local.role, color: "#9b91dc", online: true,
+const desktop = { orbitId: local.id, name: local.name, role: local.role, color: "#9b91dc", online: true,
   hostId: "home/laptop", relayName: "Home Relay", hostName: "Laptop" };
 const container = { ...desktop, hostId: "work/worker", hostName: "Worker", relayName: "Work Relay",
   container: true, configurable: true, version: "1.0.9", color: "#80ac93" };
-const team = { ...desktop, spriteId: "team", name: "Research team", kind: "team", spriteIds: [desktop.spriteId] };
+const team = { ...desktop, orbitId: "team", name: "Research team", kind: "team", orbitIds: [desktop.orbitId] };
 const first = { revision: "revision-1", name: "Atlas", role: local.role, personality: "Patient", tasks: "Research",
   instructions: "Check sources.", autonomy: "ask", busyMessageMode: "queue", color: container.color, avatarSeed: "worker-avatar",
   providerKind: "openai", baseUrl: "https://api.example.test/v1", model: "worker-model", connected: true };
@@ -66,14 +66,14 @@ async function verify() {
         case "get_remote_attention": return [];
         case "get_update_state": return { status: "idle", channel: "development", currentVersion: "1.0.9", restartRequired: false };
         case "kubernetes_contexts": return { contexts: [], current: null, image: null };
-        case "relay_remote_sprites": return [desktop, container, team];
+        case "relay_remote_orbits": return [desktop, container, team];
         case "relay_remote_threads": return { conversations: [] };
         case "relay_remote_history": return { conversationId: args.hostId + "-chat", messages: [], tasks: [], approvals: [] };
-        case "relay_remote_sprite_settings": return current;
-        case "relay_remote_save_sprite_settings": {
+        case "relay_remote_orbit_settings": return current;
+        case "relay_remote_save_orbit_settings": {
           const { apiKey, clearApiKey, ...settings } = args.settings as Arguments;
           saves.push(args.settings as Arguments);
-          if (settings.revision !== current.revision) throw new Error("This Sprite changed on another device or restarted.");
+          if (settings.revision !== current.revision) throw new Error("This Orbit changed on another device or restarted.");
           current = { ...current, ...settings, connected: !clearApiKey && Boolean(apiKey || current.connected),
             revision: "revision-" + (saves.length + 1) };
           return current;
@@ -87,31 +87,31 @@ async function verify() {
   flushSync(() => root.render(<App />));
 
   const planets = () => [...document.querySelectorAll<HTMLButtonElement>(".solar-system-orbit")];
-  await until(() => planets().length === 3 && planets().every(el => el.style.transform), "Missing local or remote Sprite or unexpected Team planet");
+  await until(() => planets().length === 3 && planets().every(el => el.style.transform), "Missing local or remote Orbit or unexpected Team planet");
   const tracks = [...document.querySelectorAll<HTMLElement>(".solar-system-track")];
   expect(tracks.length === 3 && new Set(tracks.map(track => track.style.width)).size === 3
-    && new Set(planets().map(el => el.style.transform)).size === 3, "Same-ID Sprites shared a track or a positioning reference");
+    && new Set(planets().map(el => el.style.transform)).size === 3, "Same-ID Orbits shared a track or a positioning reference");
   expect(button("Chat with Atlas, Researcher") && !planets().some(el => el.textContent.includes(team.name)),
-    "A remote entry replaced the local Sprite or a Team was drawn as a Sprite");
-  async function open(sprite: typeof desktop) {
+    "A remote entry replaced the local Orbit or a Team was drawn as an Orbit");
+  async function open(orbit: typeof desktop) {
     const start = requests.length;
-    click(await until(() => button("Chat with Atlas, Researcher · " + sprite.relayName), "Missing planet for " + sprite.relayName));
+    click(await until(() => button("Chat with Atlas, Researcher · " + orbit.relayName), "Missing planet for " + orbit.relayName));
     const history = await until(() => requests.slice(start).find(call => call.command === "relay_remote_history"),
       "Selecting a remote planet did not request chat history");
-    expect(history.args.hostId === sprite.hostId && history.args.spriteId === sprite.spriteId
-      && document.querySelector(".remote-chat .chat-heading")?.textContent.includes(sprite.relayName),
+    expect(history.args.hostId === orbit.hostId && history.args.orbitId === orbit.orbitId
+      && document.querySelector(".remote-chat .chat-heading")?.textContent.includes(orbit.relayName),
     "The planet opened a different host's conversation");
   }
   await open(desktop);
   expect(!document.querySelector(".container-settings-button"), "An ordinary desktop share exposed Docker settings");
   click(button("Back to Solar system"));
   await open(container);
-  expect(document.querySelector(".remote-chat .remote-sprite-badge")?.textContent === "Docker", "Docker host was not identified");
+  expect(document.querySelector(".remote-chat .remote-orbit-badge")?.textContent === "Docker", "Docker host was not identified");
   click(button("Settings for Atlas"));
   const form = await until(() => document.querySelector<HTMLFormElement>(".container-config fieldset")?.closest("form"),
     "The container profile did not open");
   const press = (name: string) => click(button(name, form));
-  const saved = () => until(() => form.querySelector(".form-footer [role=status]")?.textContent.includes("Saved on Sprite"),
+  const saved = () => until(() => form.querySelector(".form-footer [role=status]")?.textContent.includes("Saved on Orbit"),
     "The settings save did not complete");
   expect(field("Role").value === local.role && field("Instructions").value === first.instructions, "Profile fields did not load");
   edit("Role", "Reviewer");
@@ -138,7 +138,7 @@ async function verify() {
   expect(saves.length === 2 && replacement.revision === "revision-2" && replacement.role === "Reviewer"
     && replacement.providerKind === "litellm" && replacement.baseUrl === "https://gateway.example.test/v1"
     && replacement.busyMessageMode === "steer" && replacement.model === "worker-only-model" && replacement.apiKey === "fixture-replacement"
-    && replacement.clearApiKey === false && field("API key").value === "", "The per-Sprite connection was saved incorrectly");
+    && replacement.clearApiKey === false && field("API key").value === "", "The per-Orbit connection was saved incorrectly");
 
   // Another paired device updates the same container while this editor is open.
   current = { ...current, revision: "elsewhere", model: "updated-on-another-device" };
@@ -153,13 +153,13 @@ async function verify() {
   press("AI connection");
   expect(field("Model ID").value === current.model && field("API key").value === "", "Reload retained outdated credentials or model");
   press("Cancel");
-  click(button("Your Sprites"));
-  const cards = [...document.querySelectorAll(".remote-sprite-card")];
+  click(button("Your Orbits"));
+  const cards = [...document.querySelectorAll(".remote-orbit-card")];
   expect(cards.length === 2 && cards.every(card =>
     Boolean(card.querySelector(".container-settings-button")) === card.textContent.includes(container.relayName)),
-    "Sprite cards exposed the wrong host's settings");
-  const settingsCalls = requests.filter(call => ["relay_remote_sprite_settings", "relay_remote_save_sprite_settings"].includes(call.command));
-  expect(settingsCalls.length === 5 && settingsCalls.every(({ args }) => args.hostId === container.hostId && args.spriteId === container.spriteId)
+    "Orbit cards exposed the wrong host's settings");
+  const settingsCalls = requests.filter(call => ["relay_remote_orbit_settings", "relay_remote_save_orbit_settings"].includes(call.command));
+  expect(settingsCalls.length === 5 && settingsCalls.every(({ args }) => args.hostId === container.hostId && args.orbitId === container.orbitId)
     && !requests.some(({ command }) => ["save_provider", "save_orbit", "open_main_thread"].includes(command)),
     "Container changes escaped their host or affected the desktop");
   root.unmount();
