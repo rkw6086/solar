@@ -1,14 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod auth;
 mod relay;
 mod tools;
 
 use anyhow::Result;
+use auth::{Auth, enforce_auth_policy, load_auth, local_dev_enabled};
 use axum::{
     Json, Router,
     body::Body,
     extract::State,
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode, header::WWW_AUTHENTICATE},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -23,6 +25,7 @@ use tools::SolarMcp;
 struct App {
     agent: AgentRelay,
     mcp: StreamableHttpService<SolarMcp, LocalSessionManager>,
+    auth: Auth,
 }
 
 #[tokio::main]
@@ -35,6 +38,11 @@ async fn main() -> Result<()> {
         Some("serve") | None => {}
         _ => anyhow::bail!("Unknown Solar Relay MCP command"),
     }
+    let listen: SocketAddr = std::env::var("SOLAR_RELAY_MCP_LISTEN")
+        .unwrap_or_else(|_| "0.0.0.0:8081".into())
+        .parse()?;
+    let auth = load_auth()?;
+    enforce_auth_policy(listen, &auth, local_dev_enabled())?;
     let data = data_dir();
     std::fs::create_dir_all(&data)?;
     let agent = AgentRelay::new(data, allow_http());
@@ -70,14 +78,7 @@ async fn main() -> Result<()> {
             config
         },
     );
-    let listen: SocketAddr = std::env::var("SOLAR_RELAY_MCP_LISTEN")
-        .unwrap_or_else(|_| "0.0.0.0:8081".into())
-        .parse()?;
-    let app = Router::new()
-        .route("/healthz", get(health))
-        .route("/mcp/pairing", get(pairing))
-        .fallback(mcp_or_pair)
-        .with_state(App { agent, mcp });
+    let app = router(App { agent, mcp, auth });
     eprintln!("Solar Relay MCP listening on {listen}");
     let listener = tokio::net::TcpListener::bind(listen).await?;
     axum::serve(listener, app)
@@ -86,18 +87,32 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn router(app: App) -> Router {
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/mcp/pairing", get(pairing))
+        .fallback(mcp_or_pair)
+        .with_state(app)
+}
+
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
-async fn pairing(State(app): State<App>) -> impl IntoResponse {
-    Json(app.agent.pairing().await)
+async fn pairing(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !app.auth.authorize(&headers) {
+        return unauthorized();
+    }
+    Json(app.agent.pairing().await).into_response()
 }
 
 async fn mcp_or_pair(State(mut app): State<App>, request: Request<Body>) -> Response {
     let path = request.uri().path();
     if path != "/mcp" && !path.starts_with("/mcp/") {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if !app.auth.authorize(request.headers()) {
+        return unauthorized();
     }
     let pairing = app.agent.pairing().await;
     if !pairing.paired {
@@ -117,6 +132,15 @@ async fn mcp_or_pair(State(mut app): State<App>, request: Request<Body>) -> Resp
     }
 }
 
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(WWW_AUTHENTICATE, "Bearer")],
+        Json(serde_json::json!({ "error": "Unauthorized" })),
+    )
+        .into_response()
+}
+
 async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
@@ -127,6 +151,33 @@ mod tests {
     use axum::body::to_bytes;
     use solar_relay_protocol::{AgentGrant, Role, StandInPolicy};
     use tower::ServiceExt;
+
+    fn test_app(auth: Auth) -> Router {
+        let agent = AgentRelay::new(tempfile::tempdir().unwrap().keep(), true);
+        let mcp = StreamableHttpService::new(
+            {
+                let agent = agent.clone();
+                move || Ok(SolarMcp::new(agent.clone()))
+            },
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default(),
+        );
+        router(App { agent, mcp, auth })
+    }
+
+    async fn send(app: Router, uri: &str, authorization: Option<&str>) -> (StatusCode, Vec<u8>) {
+        let mut builder = Request::builder().uri(uri);
+        if let Some(authorization) = authorization {
+            builder = builder.header("authorization", authorization);
+        }
+        let response = app
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        (status, body.to_vec())
+    }
 
     #[test]
     fn agent_role_and_grant_helpers_stay_limited() {
@@ -151,30 +202,60 @@ mod tests {
 
     #[tokio::test]
     async fn unpaired_mcp_connect_returns_the_confirmation_code() {
-        let agent = AgentRelay::new(tempfile::tempdir().unwrap().keep(), true);
-        {
-            // Pairing has not started; the HTTP gate still refuses MCP traffic.
-        }
-        let mcp = StreamableHttpService::new(
-            {
-                let agent = agent.clone();
-                move || Ok(SolarMcp::new(agent.clone()))
-            },
-            Arc::new(LocalSessionManager::default()),
-            StreamableHttpServerConfig::default(),
-        );
-        let app = Router::new()
-            .route("/mcp/pairing", get(pairing))
-            .fallback(mcp_or_pair)
-            .with_state(App { agent, mcp });
-        let response = app
-            .oneshot(Request::builder().uri("/mcp").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let app = test_app(Auth::from_token(Some("correct-horse-battery".into())).unwrap());
+        let (status, body) = send(app, "/mcp", Some("Bearer correct-horse-battery")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["status"], "starting");
+    }
+
+    #[tokio::test]
+    async fn mcp_and_pairing_require_a_valid_bearer_token() {
+        let token = "correct-horse-battery";
+        let auth = Auth::from_token(Some(token.into())).unwrap();
+
+        for path in ["/mcp", "/mcp/pairing"] {
+            let (status, body) = send(test_app(auth.clone()), path, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} missing token");
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["error"], "Unauthorized");
+            assert!(value.get("pairingCode").is_none());
+
+            let (status, body) = send(
+                test_app(auth.clone()),
+                path,
+                Some("Bearer wrong-token-value"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} wrong token");
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(value.get("pairingCode").is_none());
+        }
+
+        let (status, body) = send(
+            test_app(auth.clone()),
+            "/mcp/pairing",
+            Some("Bearer correct-horse-battery"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["paired"], false);
+
+        let (status, _) = send(test_app(auth), "/mcp", Some("Bearer correct-horse-battery")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn healthz_stays_unauthenticated_and_omits_pairing_details() {
+        let app = test_app(Auth::from_token(Some("correct-horse-battery".into())).unwrap());
+        let (status, body) = send(app, "/healthz", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["status"], "ok");
+        assert!(value.get("pairingCode").is_none());
+        assert!(value.get("paired").is_none());
+        assert_eq!(value.as_object().unwrap().len(), 1);
     }
 
     #[test]

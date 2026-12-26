@@ -10,6 +10,8 @@ use tauri::{State, WebviewWindow};
 
 #[cfg(feature = "desktop")]
 use crate::engine::Engine;
+#[cfg(feature = "desktop")]
+use tauri::Manager;
 
 fn require_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
@@ -29,6 +31,11 @@ pub(crate) struct McpAgentView {
 }
 
 #[cfg(feature = "desktop")]
+fn desktop_engine(window: &WebviewWindow) -> std::sync::Arc<Engine> {
+    window.state::<std::sync::Arc<Engine>>().inner().clone()
+}
+
+#[cfg(feature = "desktop")]
 fn local_orbit(engine: &Engine, orbit_id: &str) -> bool {
     engine.orbit(orbit_id).is_ok()
 }
@@ -37,14 +44,16 @@ fn local_orbit(engine: &Engine, orbit_id: &str) -> bool {
 pub(crate) async fn standin_status(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
-    #[cfg(feature = "desktop")] engine: State<'_, std::sync::Arc<Engine>>,
     orbit_id: String,
     host_id: Option<String>,
 ) -> Result<StandInPolicy, String> {
     require_main(&window)?;
     #[cfg(feature = "desktop")]
-    if host_id.as_deref().is_none_or(|id| id.is_empty()) && local_orbit(&engine, &orbit_id) {
-        return crate::standin::policy(&engine, &orbit_id);
+    {
+        let engine = desktop_engine(&window);
+        if host_id.as_deref().is_none_or(|id| id.is_empty()) && local_orbit(&engine, &orbit_id) {
+            return crate::standin::policy(&engine, &orbit_id);
+        }
     }
     let host_id = host_id.ok_or("Choose the Orbit’s host.")?;
     let reply = remote
@@ -65,15 +74,17 @@ pub(crate) async fn standin_status(
 pub(crate) async fn standin_update(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
-    #[cfg(feature = "desktop")] engine: State<'_, std::sync::Arc<Engine>>,
     orbit_id: String,
     host_id: Option<String>,
     update: StandInUpdate,
 ) -> Result<StandInPolicy, String> {
     require_main(&window)?;
     #[cfg(feature = "desktop")]
-    if host_id.as_deref().is_none_or(|id| id.is_empty()) && local_orbit(&engine, &orbit_id) {
-        return crate::standin::apply_update(&engine, &orbit_id, &update);
+    {
+        let engine = desktop_engine(&window);
+        if host_id.as_deref().is_none_or(|id| id.is_empty()) && local_orbit(&engine, &orbit_id) {
+            return crate::standin::apply_update(&engine, &orbit_id, &update);
+        }
     }
     let host_id = host_id.ok_or("Choose the Orbit’s host.")?;
     let reply = remote
@@ -94,14 +105,16 @@ pub(crate) async fn standin_update(
 pub(crate) async fn standin_history(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
-    #[cfg(feature = "desktop")] engine: State<'_, std::sync::Arc<Engine>>,
     orbit_id: Option<String>,
     host_id: Option<String>,
 ) -> Result<Vec<StandInDecision>, String> {
     require_main(&window)?;
     #[cfg(feature = "desktop")]
-    if host_id.as_deref().is_none_or(|id| id.is_empty()) {
-        return crate::standin::history(&engine, orbit_id.as_deref());
+    {
+        let engine = desktop_engine(&window);
+        if host_id.as_deref().is_none_or(|id| id.is_empty()) {
+            return crate::standin::history(&engine, orbit_id.as_deref());
+        }
     }
     let host_id = host_id.ok_or("Choose the Orbit’s host.")?;
     let orbit = orbit_id.clone().unwrap_or_default();
@@ -126,7 +139,6 @@ pub(crate) async fn standin_history(
 pub(crate) async fn mcp_agents(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
-    #[cfg(feature = "desktop")] engine: State<'_, std::sync::Arc<Engine>>,
     relay_id: Option<String>,
 ) -> Result<Vec<McpAgentView>, String> {
     require_main(&window)?;
@@ -138,7 +150,7 @@ pub(crate) async fn mcp_agents(
         .await
         .map_err(|error| error.to_string())?;
     #[cfg(feature = "desktop")]
-    let grants = crate::standin::grants(&engine)?;
+    let grants = crate::standin::grants(&desktop_engine(&window))?;
     #[cfg(not(feature = "desktop"))]
     let grants: Vec<AgentGrant> = Vec::new();
     let mut agents = Vec::new();
@@ -168,14 +180,13 @@ pub(crate) async fn mcp_agents(
 pub(crate) async fn mcp_save_agent(
     window: WebviewWindow,
     remote: State<'_, RelayRemote>,
-    #[cfg(feature = "desktop")] engine: State<'_, std::sync::Arc<Engine>>,
     grant: AgentGrant,
     hosts: Option<Vec<(String, String)>>,
 ) -> Result<AgentGrant, String> {
     require_main(&window)?;
     grant.validate().map_err(str::to_owned)?;
     #[cfg(feature = "desktop")]
-    crate::standin::save_grant(&engine, &grant)?;
+    crate::standin::save_grant(&desktop_engine(&window), &grant)?;
     if let Some(hosts) = hosts {
         for (host_id, orbit_id) in hosts {
             if grant.orbit_ids.iter().any(|id| id == &orbit_id) {
@@ -200,7 +211,6 @@ pub(crate) async fn mcp_save_agent(
 pub(crate) async fn mcp_revoke_agent(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
-    #[cfg(feature = "desktop")] engine: State<'_, std::sync::Arc<Engine>>,
     device_id: String,
     relay_id: Option<String>,
 ) -> Result<(), String> {
@@ -230,9 +240,12 @@ pub(crate) async fn mcp_revoke_agent(
         .await
         .map_err(|error| error.to_string())?;
     #[cfg(feature = "desktop")]
-    if let Some(mut grant) = crate::standin::grant(&engine, &device_id)? {
-        grant.enabled = false;
-        crate::standin::save_grant(&engine, &grant)?;
+    {
+        let engine = desktop_engine(&window);
+        if let Some(mut grant) = crate::standin::grant(&engine, &device_id)? {
+            grant.enabled = false;
+            crate::standin::save_grant(&engine, &grant)?;
+        }
     }
     Ok(())
 }

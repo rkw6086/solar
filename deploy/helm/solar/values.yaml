@@ -33,6 +33,12 @@ mcp:
   port: 8081
   servicePort: 81
   webhookUrl: ""
+  # Host headers accepted by the MCP transport. When empty and ingress is
+  # enabled, the chart uses ingress.host.
+  allowedHosts: []
+  # Existing Secret that holds the Bearer token for /mcp and /mcp/pairing.
+  authTokenSecret: ""
+  authTokenKey: auth-token
   persistence:
     mountPath: /data
     existingClaim: ""

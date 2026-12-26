@@ -161,7 +161,7 @@ If rollout or pairing stops midway, use **Find Orbits** in the same context and 
 
 ### Deploy with Helm
 
-The generic chart starts one Relay and optionally one Orbit or MCP sidecar. They use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Orbit or MCP settings in an override file. [Helm chart](../deploy/helm/solar) Enable `mcp.enabled` to serve `/mcp` on the Relay ingress.
+The generic chart starts one Relay and optionally one Orbit or MCP sidecar. They use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Orbit or MCP settings in an override file. [Helm chart](../deploy/helm/solar) Enable `mcp.enabled` to serve `/mcp` on the Relay ingress. When MCP is enabled, set `mcp.authTokenSecret` to an existing Secret whose `mcp.authTokenKey` (default `auth-token`) holds the Bearer token for `/mcp` and `/mcp/pairing`. If `mcp.allowedHosts` is empty and ingress is enabled, the chart sets `SOLAR_RELAY_MCP_ALLOWED_HOSTS` to `ingress.host`.
 
 ```yaml
 relay:
@@ -198,7 +198,7 @@ helm upgrade --install solar ./deploy/helm/solar \
 
 `ingress.annotations` accepts your controller's annotations. For a URL subpath, set both `ingress.path` and the same prefix in `relay.publicUrl`, and configure the proxy to strip the prefix before forwarding. Prefer a dedicated HTTPS hostname. The proxy must accept request bodies of 24 MiB. `relay.servicePort` and `relay.port` set the service and container ports. Change `persistence.mountPath` and the corresponding `dataDirectory` together to choose a different mount and private data subdirectory. Set `persistence.existingClaim` to reuse an existing PVC. Single-writer Relay storage is retained on Helm uninstall.
 
-To pair, pipe `kubectl -n solar exec deploy/solar-relay -- solar-relay claim-link` into an owner client on an operator-controlled system. The Orbit's pairing commands are `kubectl -n solar exec deploy/solar-orbit -- solar-orbit init --role orbit` and `kubectl -n solar exec -i deploy/solar-orbit -- solar-orbit trust -`. Reference existing Secrets through `orbit.apiKeySecret`, `orbit.trustSecret`, and `orbit.mcpConfigSecret`. Their default data keys are `api-key`, `trust.json`, and `mcp.json`. Keep secret contents out of override files.
+To pair, pipe `kubectl -n solar exec deploy/solar-relay -- solar-relay claim-link` into an owner client on an operator-controlled system. The Orbit's pairing commands are `kubectl -n solar exec deploy/solar-orbit -- solar-orbit init --role orbit` and `kubectl -n solar exec -i deploy/solar-orbit -- solar-orbit trust -`. Reference existing Secrets through `orbit.apiKeySecret`, `orbit.trustSecret`, `orbit.mcpConfigSecret`, and `mcp.authTokenSecret`. Their default data keys are `api-key`, `trust.json`, `mcp.json`, and `auth-token`. Keep secret contents out of override files.
 
 For more Orbits, install a separate release per Orbit with `relay.enabled: false`, `orbit.enabled: true`, and `orbit.relayUrl` set to the existing Relay. Each release gets its own PVC and device identity.
 
