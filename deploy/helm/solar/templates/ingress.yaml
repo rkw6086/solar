@@ -29,7 +29,7 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
-          {{- if .Values.mcp.enabled }}
+          {{- if and .Values.mcp.enabled .Values.mcp.ingress.enabled }}
           - path: /mcp
             pathType: Prefix
             backend:

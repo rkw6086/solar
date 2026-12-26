@@ -47,7 +47,11 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(&data)?;
     let agent = AgentRelay::new(data, allow_http());
     let url = relay_url()?;
-    agent.ensure_paired(&url).await?;
+    agent.restore_pairing_state(&url).await?;
+    let pairing_agent = agent.clone();
+    tokio::spawn(async move {
+        pairing_agent.run_pairing(&url).await;
+    });
     tokio::spawn(notify_timeouts(
         agent.clone(),
         std::env::var("SOLAR_RELAY_MCP_WEBHOOK_URL").ok(),

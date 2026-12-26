@@ -150,7 +150,7 @@ spec:
 {{- fail "mcp.authTokenSecret is required when mcp.enabled" }}
 {{- end }}
 {{- $allowedHosts := .Values.mcp.allowedHosts }}
-{{- if and (not $allowedHosts) .Values.ingress.enabled .Values.ingress.host }}
+{{- if and (not $allowedHosts) .Values.ingress.enabled .Values.mcp.ingress.enabled .Values.ingress.host }}
 {{- $allowedHosts = list .Values.ingress.host }}
 {{- end }}
 ---

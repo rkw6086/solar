@@ -161,7 +161,7 @@ If rollout or pairing stops midway, use **Find Orbits** in the same context and 
 
 ### Deploy with Helm
 
-The generic chart starts one Relay and optionally one Orbit or MCP sidecar. They use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Orbit or MCP settings in an override file. [Helm chart](../deploy/helm/solar) Enable `mcp.enabled` to serve `/mcp` on the Relay ingress. When MCP is enabled, set `mcp.authTokenSecret` to an existing Secret whose `mcp.authTokenKey` (default `auth-token`) holds the Bearer token for `/mcp` and `/mcp/pairing`. If `mcp.allowedHosts` is empty and ingress is enabled, the chart sets `SOLAR_RELAY_MCP_ALLOWED_HOSTS` to `ingress.host`.
+The generic chart starts one Relay and optionally one Orbit or MCP sidecar. They use single-writer persistent storage, an unprivileged runtime, and a private writable data directory. Set the ingress, images, storage, and optional Orbit or MCP settings in an override file. [Helm chart](../deploy/helm/solar) Enable `mcp.enabled` to run the sidecar. `/mcp` is published on the Relay ingress when `mcp.ingress.enabled` is true, which is the default. Set `mcp.ingress.enabled` to `false` to keep the sidecar on its ClusterIP Service only. When MCP is enabled, set `mcp.authTokenSecret` to an existing Secret whose `mcp.authTokenKey` (default `auth-token`) holds the Bearer token for `/mcp` and `/mcp/pairing`. If `mcp.allowedHosts` is empty and MCP ingress is enabled, the chart sets `SOLAR_RELAY_MCP_ALLOWED_HOSTS` to `ingress.host`.
 
 ```yaml
 relay:
@@ -181,6 +181,14 @@ orbit:
   apiKeySecret: solar-model-key
   persistence:
     existingClaim: research-orbit-data
+
+mcp:
+  enabled: true
+  image: ghcr.io/rkw6086/solar-mcp:beta
+  imagePullPolicy: Always
+  authTokenSecret: solar-mcp-auth
+  ingress:
+    enabled: true
 
 ingress:
   enabled: true
@@ -209,7 +217,8 @@ The container workflow builds for Linux amd64 and arm64. Main publishes a moving
 ```sh
 SOLAR_RELAY_IMAGE=ghcr.io/rkw6086/solar-relay:beta \
 SOLAR_ORBIT_IMAGE=ghcr.io/rkw6086/solar-orbit:beta \
-  docker compose --profile orbit pull
+SOLAR_RELAY_MCP_IMAGE=ghcr.io/rkw6086/solar-mcp:beta \
+  docker compose --profile orbit --profile mcp pull
 
 helm show values oci://ghcr.io/rkw6086/charts/solar --version CHART_VERSION
 ```
