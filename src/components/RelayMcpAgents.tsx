@@ -128,7 +128,7 @@ export function RelayMcpAgents({ orbits, relayId }: { orbits: Orbit[]; relayId?:
   ];
   return <section className="relay-pairing" aria-labelledby="mcp-agents-heading">
     <h2 id="mcp-agents-heading">MCP agents</h2>
-    <p>An MCP agent pairs like a device, then only sees the Orbits you select. Revoking it leaves your desktop and phone connected. New MCP clients must match a confirmation code here before they receive a token.</p>
+    <p>An MCP agent pairs like a device, then only sees the Orbits you select. Revoking it leaves your desktop and phone connected. Pair the agent first. After that, each new MCP client shows its own confirmation code here and must be approved separately before it receives a token.</p>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {requests.length > 0 && <div className="relay-request-list">
       <h3>MCP client approvals</h3>

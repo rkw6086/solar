@@ -506,6 +506,25 @@ impl AgentRelay {
         inner.pairing_id = None;
     }
 
+    #[cfg(test)]
+    pub async fn mark_paired_for_test(&self) {
+        let mut inner = self.inner.write().await;
+        inner.paired = true;
+        inner.pairing_code = None;
+    }
+
+    #[cfg(test)]
+    pub async fn mark_unpaired_for_test(&self) {
+        self.mark_unpaired().await;
+    }
+
+    #[cfg(test)]
+    pub async fn set_pairing_code_for_test(&self, code: &str) {
+        let mut inner = self.inner.write().await;
+        inner.paired = false;
+        inner.pairing_code = Some(code.to_owned());
+    }
+
     async fn poll_mailbox(&self, oauth: &crate::oauth::Oauth) -> Result<()> {
         let (relay, _, roster) = self.session().await?;
         let _guard = self.inbox.lock().await;
@@ -529,6 +548,8 @@ impl AgentRelay {
             return Ok(());
         };
         if !sender.role.is_user() {
+            // Drop mail from Orbit/agent devices, but ack it so it cannot pin the inbox.
+            let _ = relay.ack(&message.id).await;
             return Ok(());
         }
         let payload = match relay.identity.open(message, sender, &relay.audience) {
@@ -973,5 +994,139 @@ mod tests {
         let connected = wait_for_status(&restarted, "connected").await;
         assert!(connected.paired);
         restarted_task.abort();
+    }
+
+    #[derive(Clone)]
+    struct MailboxMock {
+        inner: Arc<Mutex<MailboxMockState>>,
+    }
+
+    struct MailboxMockState {
+        roster: Roster,
+        inbox: Vec<Envelope>,
+        acked: Vec<String>,
+    }
+
+    async fn mailbox_members(State(mock): State<MailboxMock>) -> Json<Roster> {
+        Json(mock.inner.lock().unwrap().roster.clone())
+    }
+
+    async fn mailbox_inbox(State(mock): State<MailboxMock>) -> Json<solar_relay_protocol::Inbox> {
+        Json(solar_relay_protocol::Inbox {
+            messages: mock.inner.lock().unwrap().inbox.clone(),
+        })
+    }
+
+    async fn mailbox_ack(
+        State(mock): State<MailboxMock>,
+        Json(ack): Json<solar_relay_protocol::Ack>,
+    ) -> StatusCode {
+        mock.inner.lock().unwrap().acked.extend(ack.ids);
+        StatusCode::NO_CONTENT
+    }
+
+    #[tokio::test]
+    async fn mailbox_acks_and_ignores_non_user_oauth_messages() {
+        let owner = Identity::generate(Role::Owner);
+        let orbit = Identity::generate(Role::Orbit);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let audience = format!("http://{}", listener.local_addr().unwrap());
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().to_path_buf();
+        let agent_identity = identity(&data, Role::Agent).unwrap();
+        let roster = Roster {
+            owner: owner.public().clone(),
+            members: vec![
+                owner
+                    .membership(agent_identity.public().clone(), true, 1, &audience)
+                    .unwrap(),
+                owner
+                    .membership(orbit.public().clone(), true, 1, &audience)
+                    .unwrap(),
+            ],
+        };
+        pin_trust(
+            &data,
+            &Trust {
+                audience: audience.clone(),
+                owner: owner.public().clone(),
+            },
+            true,
+        )
+        .unwrap();
+
+        let oauth_dir = tempfile::tempdir().unwrap();
+        let oauth =
+            crate::oauth::Oauth::open(oauth_dir.path().to_path_buf(), "https://mcp.example".into())
+                .unwrap();
+        let registered = oauth
+            .register(crate::oauth::RegisterRequest {
+                redirect_uris: vec!["https://client.example/callback".into()],
+                client_name: Some("Grok Bot".into()),
+                token_endpoint_auth_method: Some("none".into()),
+                grant_types: None,
+                response_types: None,
+            })
+            .await
+            .unwrap();
+        let started = oauth
+            .start_session(crate::oauth::AuthorizeRequest {
+                client_id: registered.client_id,
+                redirect_uri: "https://client.example/callback".into(),
+                state: "xyz".into(),
+                challenge: crate::oauth::challenge_s256(&"v".repeat(43)),
+            })
+            .await
+            .unwrap();
+        let pending = oauth.pending_approvals().await;
+        let envelope = orbit
+            .seal(
+                agent_identity.public(),
+                &audience,
+                &Payload::McpOauthDecision {
+                    request_id: pending[0].request_id.clone(),
+                    allow: true,
+                    code: started.confirmation_code.clone(),
+                    expires_at: chrono::Utc::now().timestamp() + 60,
+                },
+            )
+            .unwrap();
+        let message_id = envelope.id.clone();
+        let mock = MailboxMock {
+            inner: Arc::new(Mutex::new(MailboxMockState {
+                roster,
+                inbox: vec![envelope],
+                acked: Vec::new(),
+            })),
+        };
+        let app = Router::new()
+            .route("/v2/members", get(mailbox_members))
+            .route("/v1/members", get(mailbox_members))
+            .route("/v1/inbox", get(mailbox_inbox))
+            .route("/v1/ack", post(mailbox_ack))
+            .with_state(mock.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let agent = AgentRelay::new(data, true);
+        {
+            let mut inner = agent.inner.write().await;
+            inner.paired = true;
+            inner.trust = Some(Trust {
+                audience: audience.clone(),
+                owner: owner.public().clone(),
+            });
+        }
+        agent.poll_mailbox(&oauth).await.unwrap();
+        let state = mock.inner.lock().unwrap();
+        assert!(state.acked.iter().any(|id| id == &message_id));
+        drop(state);
+        assert_eq!(
+            oauth.session_view(&started.session_token).await.status,
+            "pending"
+        );
+        assert!(oauth.grants().await.is_empty());
+        server.abort();
     }
 }
