@@ -1333,7 +1333,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5535,20 +5535,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fae7019994ae0fe4ada40b732f798f3ff26f0f04facb1477f1bf37eb4f18a2d3"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "chrono",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap 2.14.2",
  "oauth2",
+ "pastey",
  "pin-project-lite",
+ "rand 0.10.3",
  "reqwest",
+ "rmcp-macros",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "rmcp-macros"
+version = "3.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7e66877136e969d5a2d561ee5841b17717a0619aebd64abb47a2a2f46e34683"
+dependencies = [
+ "darling 0.24.1",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -5798,6 +5823,7 @@ version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
+ "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive 1.2.3",
@@ -6383,6 +6409,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "solar-orbit"
+version = "1.0.9"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "solar",
+ "solar-providers",
+ "solar-relay-client",
+ "solar-relay-protocol",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "solar-providers"
 version = "1.0.9"
 dependencies = [
@@ -6464,6 +6511,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "solar-relay-mcp"
+version = "1.0.9"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "reqwest",
+ "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "solar-relay-client",
+ "solar-relay-protocol",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "solar-relay-protocol"
 version = "1.0.9"
 dependencies = [
@@ -6478,27 +6544,6 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
-]
-
-[[package]]
-name = "solar-orbit"
-version = "1.0.9"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "clap",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "solar",
- "solar-providers",
- "solar-relay-client",
- "solar-relay-protocol",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -6595,6 +6640,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0ba424237a9a5db2f6071f193319e2b6a32f7f3961debb2fbbfe67067abce3f"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

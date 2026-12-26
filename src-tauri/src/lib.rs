@@ -52,6 +52,8 @@ mod project_observation;
 mod relay_connections;
 #[cfg(feature = "desktop")]
 mod relay_host;
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
+mod relay_mcp;
 #[cfg(all(feature = "relay-mobile", not(feature = "desktop")))]
 mod relay_mobile;
 #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
@@ -101,6 +103,8 @@ mod sharing;
 mod skill_rewrite;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod skills;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod standin;
 #[cfg(any(feature = "desktop", test))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod storage_root;

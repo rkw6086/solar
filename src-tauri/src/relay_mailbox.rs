@@ -702,7 +702,11 @@ impl Session {
             | Payload::DiscoverTeams { .. }
             | Payload::ForOrbit { .. }
             | Payload::ForTeam { .. }
-                if sender.role != Role::Orbit =>
+            | Payload::StandIn { .. }
+            | Payload::AgentApprovals { .. }
+            | Payload::AgentGrant { .. }
+            | Payload::StandInHistory { .. }
+                if sender.role.is_user() || sender.role.is_agent() =>
             {
                 let relay = &self.connection.relay;
                 let durable = match &payload {
@@ -766,7 +770,7 @@ impl Session {
                     return Ok(reply);
                 }
             }
-            snapshot @ Payload::HostSnapshot { expires_at, .. } if sender.role != Role::Orbit => {
+            snapshot @ Payload::HostSnapshot { expires_at, .. } if sender.role.is_user() => {
                 let now = chrono::Utc::now().timestamp();
                 if expires_at > now
                     && expires_at <= now + DISCOVERY_TTL_SECS + 10
@@ -783,7 +787,7 @@ impl Session {
                     self.settle_initial_peer(notify, &sender.id);
                 }
             }
-            Payload::HostActivity { orbit_ids } if sender.role != Role::Orbit => {
+            Payload::HostActivity { orbit_ids } if sender.role.is_user() => {
                 if orbit_ids.is_empty() {
                     if let Ok(mut probes) = self.probes.lock() {
                         probes.remove(&sender.id);
@@ -808,7 +812,7 @@ impl Session {
                 items,
                 approval_ids,
                 sampled_at,
-            } => {
+            } if sender.role.is_user() || sender.role.is_orbit() => {
                 self.notify_attention(sender, items, approval_ids, sampled_at);
             }
             Payload::State {
@@ -858,7 +862,7 @@ impl Session {
     ) -> anyhow::Result<()> {
         self.require_current().map_err(anyhow::Error::msg)?;
         let recipients = peers(roster, &self.connection.relay.identity.public().id)
-            .filter(|peer| peer.role != Role::Orbit)
+            .filter(|peer| peer.role.is_user())
             .collect::<Vec<_>>();
         if recipients.is_empty() {
             return Ok(());
@@ -1076,7 +1080,7 @@ impl Session {
             return;
         };
         let recipients = peers(roster, &self.connection.relay.identity.public().id)
-            .filter(|peer| peer.role != Role::Orbit)
+            .filter(|peer| peer.role.is_user())
             .cloned()
             .collect::<Vec<_>>();
         let session = self.clone();
@@ -1127,7 +1131,7 @@ impl Session {
             let snapshot = Arc::new(snapshot.clone());
             let desktops = peers
                 .iter()
-                .filter(|peer| peer.role != Role::Orbit)
+                .filter(|peer| peer.role.is_user())
                 .cloned()
                 .collect::<Vec<_>>();
             let total = desktops.len();
@@ -1176,7 +1180,7 @@ impl Session {
                             Err(_) => false,
                         };
                         session.settle_initial_peer(&notify, &peer.id);
-                        if responded && peer.role != Role::Orbit {
+                        if responded && peer.role.is_user() {
                             session.read_teams(&notify, &peer).await;
                         }
                         responded
@@ -1207,6 +1211,7 @@ impl Session {
         };
         let now = Instant::now();
         for peer in peers(roster, &self.connection.relay.identity.public().id)
+            .filter(|peer| !peer.role.is_agent())
             .filter(|peer| probes.get(&peer.id).is_none_or(|next| *next <= now))
             .take(8)
             .cloned()
@@ -1226,7 +1231,7 @@ impl Session {
                     if session
                         .record_inventory(&notify, &peer, reply, now, false)
                         .await
-                        && peer.role != Role::Orbit
+                        && peer.role.is_user()
                     {
                         session.read_teams(&notify, &peer).await;
                     }
@@ -1342,7 +1347,7 @@ impl Session {
             }
             | Payload::HostSnapshot {
                 host_name, orbits, ..
-            } if peer.role != Role::Orbit => {
+            } if peer.role.is_user() => {
                 let host_name = display_text(&host_name, 80, "Solar desktop");
                 orbits
                     .into_iter()
@@ -1417,7 +1422,7 @@ impl Session {
 }
 
 fn discovery_request(peer: &PublicDevice, now: i64) -> Payload {
-    if peer.role == Role::Orbit {
+    if peer.role.is_orbit() {
         Payload::Status {
             conversation_id: None,
             before: None,

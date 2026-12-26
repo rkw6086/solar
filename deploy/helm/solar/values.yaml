@@ -24,6 +24,24 @@ relay:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 512Mi}
 
+mcp:
+  enabled: false
+  image: solar-relay-mcp:local
+  imagePullPolicy: IfNotPresent
+  relayUrl: ""
+  dataDirectory: /data/state
+  port: 8081
+  servicePort: 81
+  webhookUrl: ""
+  persistence:
+    mountPath: /data
+    existingClaim: ""
+    storageClassName: null
+    size: 1Gi
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+
 orbit:
   enabled: false
   image: solar-orbit:local

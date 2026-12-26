@@ -330,8 +330,8 @@ impl Worker {
         let mut queued_bytes = 0;
         for envelope in inbox.messages {
             ids.push(envelope.id.clone());
-            let Some(sender) =
-                active_device(&roster, &envelope.from).filter(|peer| is_client(peer.role))
+            let Some(sender) = active_device(&roster, &envelope.from)
+                .filter(|peer| is_client(peer.role) || peer.role.is_agent())
             else {
                 // Queue delivery must not make an untrusted or revoked identity
                 // a source of executable commands.
@@ -346,7 +346,11 @@ impl Worker {
                     &envelope.id,
                     "The Orbit received this request but could not confirm its result. Check the current conversation or task state before retrying.",
                 )),
-                Receipt::New => match self.handle(&envelope, payload).await {
+                Receipt::New => match if sender.role.is_agent() {
+                    self.handle_agent(sender, &envelope, payload).await
+                } else {
+                    self.handle(&envelope, payload).await
+                } {
                     Ok(result) => result,
                     Err(error) => Some(error_response(&envelope.id, &error.to_string())),
                 },
@@ -560,6 +564,181 @@ impl Worker {
         ))
     }
 
+    async fn handle_agent(
+        &mut self,
+        sender: &solar_relay_protocol::PublicDevice,
+        envelope: &Envelope,
+        payload: Payload,
+    ) -> Result<Option<Payload>> {
+        let engine = self.engine.clone();
+        if !solar_lib::standin::permits_orbit(&engine, &sender.id, &self.orbit.id)
+            .map_err(|error| anyhow!(error))?
+        {
+            bail!("This MCP agent cannot use that Orbit.");
+        }
+        match payload {
+            Payload::Ping => Ok(Some(Payload::Pong {
+                request_id: envelope.id.clone(),
+            })),
+            Payload::Discover { .. } => Ok(Some(self.state(
+                Some(envelope.id.clone()),
+                json!({
+                    "kind": "status",
+                    "orbitId": self.orbit.id,
+                    "role": self.orbit.role,
+                    "color": self.orbit.color,
+                    "avatarSeed": self.orbit.avatar_seed,
+                }),
+            ))),
+            Payload::AgentApprovals { orbit_id } => {
+                if orbit_id.as_deref().is_some_and(|id| id != self.orbit.id) {
+                    bail!("This MCP agent cannot use that Orbit.");
+                }
+                let approvals = solar_lib::standin::pending_approvals(
+                    &engine,
+                    &sender.id,
+                    Some(&self.orbit.id),
+                )
+                .map_err(|error| anyhow!(error))?;
+                Ok(Some(self.state(
+                    Some(envelope.id.clone()),
+                    json!({"kind":"agentApprovals","approvals": approvals}),
+                )))
+            }
+            Payload::StandInHistory { orbit_id } => {
+                if orbit_id.as_deref().is_some_and(|id| id != self.orbit.id) {
+                    bail!("This MCP agent cannot use that Orbit.");
+                }
+                let items = solar_lib::standin::history(&engine, Some(&self.orbit.id))
+                    .map_err(|error| anyhow!(error))?;
+                Ok(Some(self.state(
+                    Some(envelope.id.clone()),
+                    json!({"kind":"standInHistory","items": items}),
+                )))
+            }
+            Payload::Chat {
+                text,
+                conversation_id,
+                attachments,
+                attachment_transfers,
+                ..
+            } => {
+                ensure!(
+                    !self.orbit.model.is_empty(),
+                    "Open this Orbit’s settings to choose its AI connection and model before starting a chat."
+                );
+                let thread = solar_lib::standin::agent_thread(&engine, &sender.id, &self.orbit.id)
+                    .map_err(|error| anyhow!(error))?;
+                if conversation_id.as_deref().is_some_and(|id| id != thread.id) {
+                    bail!("That conversation does not belong to this MCP agent.");
+                }
+                let uploads = self.uploads(&envelope.from, attachments, &attachment_transfers)?;
+                let ids = if uploads.is_empty() {
+                    Vec::new()
+                } else {
+                    self.engine
+                        .stage_chat_files(&thread.id, uploads)
+                        .map_err(as_error)?
+                        .into_iter()
+                        .map(|attachment| attachment.id)
+                        .collect()
+                };
+                let submission = self
+                    .engine
+                    .submit_chat_message_to(&thread.id, text, ids, None)
+                    .map_err(as_error)?;
+                if !attachment_transfers.is_empty() {
+                    let _ = self
+                        .journal
+                        .delete_files(&envelope.from, &attachment_transfers);
+                }
+                Ok(Some(self.state(
+                    Some(envelope.id.clone()),
+                    json!({
+                        "kind": "chatAccepted",
+                        "conversationId": thread.id,
+                        "submission": submission,
+                    }),
+                )))
+            }
+            Payload::Status {
+                conversation_id,
+                before,
+                limit,
+            } => {
+                let thread = solar_lib::standin::agent_thread(&engine, &sender.id, &self.orbit.id)
+                    .map_err(|error| anyhow!(error))?;
+                if conversation_id.as_deref().is_some_and(|id| id != thread.id) {
+                    bail!("That conversation does not belong to this MCP agent.");
+                }
+                self.handle(
+                    envelope,
+                    Payload::Status {
+                        conversation_id: Some(thread.id),
+                        before,
+                        limit,
+                    },
+                )
+                .await
+            }
+            Payload::Threads { .. } => {
+                let thread = solar_lib::standin::agent_thread(&engine, &sender.id, &self.orbit.id)
+                    .map_err(|error| anyhow!(error))?;
+                Ok(Some(self.state(
+                    Some(envelope.id.clone()),
+                    json!({
+                        "kind": "threads",
+                        "conversations": [thread],
+                        "nextCursor": null,
+                        "activeConversations": [],
+                    }),
+                )))
+            }
+            Payload::Approval {
+                approval_id,
+                allow,
+                reviewed_command,
+                reason,
+            } => {
+                let approval = self
+                    .bootstrap()?
+                    .approvals
+                    .into_iter()
+                    .find(|approval| approval.id == approval_id)
+                    .context("This approval is no longer pending")?;
+                let reason = solar_lib::standin::require_stand_in(
+                    &engine,
+                    sender,
+                    &approval,
+                    reason.as_deref(),
+                )
+                .map_err(|error| anyhow!(error))?;
+                self.engine
+                    .resolve_reviewed_approval(&approval_id, allow, reviewed_command || allow)
+                    .map_err(as_error)?;
+                solar_lib::standin::record_decision(&engine, sender, &approval, allow, &reason)
+                    .map_err(|error| anyhow!(error))?;
+                Ok(Some(self.state(
+                    Some(envelope.id.clone()),
+                    json!({"kind":"approvalResolved","approvalId":approval_id,"standIn": true}),
+                )))
+            }
+            Payload::Secret { .. }
+            | Payload::ContainerSettings { .. }
+            | Payload::StandIn { .. }
+            | Payload::AgentGrant { .. }
+            | Payload::OrbitResources { .. }
+            | Payload::ProjectDiff { .. }
+            | Payload::RoutineThreads { .. }
+            | Payload::Terminal { .. }
+            | Payload::OpenTunnel { .. }
+            | Payload::Action { .. } => {
+                bail!("This MCP agent is not allowed to perform that action.")
+            }
+            _ => bail!("This MCP agent is not allowed to perform that action."),
+        }
+    }
+
     async fn handle(&mut self, envelope: &Envelope, payload: Payload) -> Result<Option<Payload>> {
         let id = &envelope.id;
         let reply = match payload {
@@ -638,6 +817,60 @@ impl Worker {
                 expires_at,
                 update,
             } => self.handle_settings(id, &orbit_id, expires_at, update)?,
+            Payload::StandIn {
+                orbit_id,
+                expires_at,
+                update,
+            } => {
+                ensure!(orbit_id == self.orbit.id, "Stand-in belongs to this Orbit");
+                ensure!(
+                    expires_at > chrono::Utc::now().timestamp()
+                        && expires_at <= chrono::Utc::now().timestamp() + 5 * 60,
+                    "Stand-in request expired"
+                );
+                let policy = if let Some(update) = update {
+                    solar_lib::standin::apply_update(&self.engine, &orbit_id, &update)
+                        .map_err(|error| anyhow!(error))?
+                } else {
+                    solar_lib::standin::policy(&self.engine, &orbit_id)
+                        .map_err(|error| anyhow!(error))?
+                };
+                self.state(Some(id.clone()), json!({"kind":"standIn","policy": policy}))
+            }
+            Payload::AgentGrant {
+                device_id,
+                expires_at,
+                update,
+            } => {
+                ensure!(
+                    expires_at > chrono::Utc::now().timestamp()
+                        && expires_at <= chrono::Utc::now().timestamp() + 5 * 60,
+                    "MCP agent grant expired"
+                );
+                let grant = if let Some(update) = update {
+                    solar_lib::standin::save_grant(&self.engine, &update)
+                        .map_err(|error| anyhow!(error))?
+                } else {
+                    solar_lib::standin::grant(&self.engine, &device_id)
+                        .map_err(|error| anyhow!(error))?
+                        .context("That MCP agent is not configured on this host.")?
+                };
+                self.state(
+                    Some(id.clone()),
+                    json!({"kind":"agentGrant","grant": grant}),
+                )
+            }
+            Payload::StandInHistory { orbit_id } => {
+                let items = solar_lib::standin::history(
+                    &self.engine,
+                    orbit_id.as_deref().or(Some(self.orbit.id.as_str())),
+                )
+                .map_err(|error| anyhow!(error))?;
+                self.state(
+                    Some(id.clone()),
+                    json!({"kind":"standInHistory","items": items}),
+                )
+            }
             Payload::Threads { before, limit } => {
                 self.thread_page(id, None, before.as_deref(), limit)?
             }
@@ -755,6 +988,7 @@ impl Worker {
                 approval_id,
                 allow,
                 reviewed_command,
+                reason: _,
             } => {
                 ensure!(
                     self.bootstrap()?

@@ -275,7 +275,7 @@ impl RelayRemote {
         Ok((route, stream, keys))
     }
 
-    async fn request(
+    pub(crate) async fn request(
         &self,
         host_id: &str,
         orbit_id: &str,
@@ -1007,6 +1007,7 @@ pub(crate) async fn relay_remote_approval(
                 approval_id,
                 allow,
                 reviewed_command: reviewed_command.unwrap_or_default(),
+                reason: None,
             },
         )
         .await?;

@@ -7,6 +7,7 @@ import { MobileNotificationSettings } from "./MobileNotificationSettings";
 import { AndroidVpnProvider } from "./AndroidVpn";
 import { MobileOrbitResources } from "./MobileOrbitResources";
 import { RelayPairingPanel, type PairingStatus } from "./RelayPairingPanel";
+import { RelayMcpAgents } from "./RelayMcpAgents";
 import { RemoteChat } from "./RemoteChat";
 import { useThreadActivity } from "./threadUnread";
 import { useRemoteNotifications } from "./remoteNotifications";
@@ -79,6 +80,7 @@ function MobileSettings({ preferences, change, onStatus, preferenceError }: {
     <div className="mobile-body mobile-settings">
       <div className="mobile-title"><h1>Settings</h1><p>Your Relay connection and how chat feels on this device.</p></div>
       <RelayPairingPanel mobile onStatusChange={onStatus} />
+      <RelayMcpAgents orbits={[]} />
       <section className="mobile-settings-card" aria-labelledby="mobile-chat-settings"><h2 id="mobile-chat-settings">Chat preferences</h2>
         <label className="mobile-setting"><span><strong>Larger message text</strong><small>Make conversations easier to read.</small></span>
           <input type="checkbox" role="switch" checked={preferences.largerText} onChange={e => change({ ...preferences, largerText: e.target.checked })} /></label>

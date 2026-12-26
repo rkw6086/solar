@@ -372,6 +372,7 @@ async fn perform(
                         approval_id,
                         allow: matches!(decision, Decision::Allow),
                         reviewed_command: reviewed_command && matches!(decision, Decision::Allow),
+                        reason: None,
                     },
                     None,
                 ),

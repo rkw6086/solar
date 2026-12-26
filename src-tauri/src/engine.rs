@@ -857,6 +857,36 @@ impl Engine {
         self.create_conversation_with_routine(orbit_ids, lead_orbit_id, title, project_id, None)
     }
 
+    /// Always opens a fresh direct thread so an MCP agent cannot reuse the owner's main chat.
+    pub fn create_agent_thread(&self, orbit_id: &str) -> Result<Conversation, String> {
+        self.ensure_running()?;
+        let _lock = self
+            .conversation_creation
+            .lock()
+            .map_err(|_| "Conversation lock unavailable")?;
+        self.validate_conversation_members(&[orbit_id.to_owned()], orbit_id, None)?;
+        let conversation = Conversation {
+            latest_assistant_at: None,
+            id: id(),
+            title: "MCP agent".into(),
+            objective: String::new(),
+            orbit_ids: vec![orbit_id.to_owned()],
+            lead_orbit_id: orbit_id.to_owned(),
+            project_id: None,
+            created_at: now(),
+            main_thread: false,
+            parent_conversation_id: None,
+            parent_item_id: None,
+            delegation_ancestry: Vec::new(),
+            routine_id: None,
+            routine_run: false,
+        };
+        self.store
+            .put("conversations", &conversation.id, &conversation)?;
+        self.changed();
+        Ok(conversation)
+    }
+
     pub fn create_team(
         &self,
         orbit_ids: Vec<String>,

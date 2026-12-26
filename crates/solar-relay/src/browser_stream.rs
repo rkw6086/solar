@@ -115,7 +115,7 @@ impl Streams {
 fn revision(db: &Connection, id: &str) -> Result<u64> {
     let device = store::active_member(db, id)?.ok_or(RelayError::Forbidden)?;
     match device.role {
-        Role::Orbit => Err(RelayError::Forbidden),
+        Role::Orbit | Role::Agent => Err(RelayError::Forbidden),
         Role::Owner => Ok(0),
         Role::Client => Ok(store::member_certificate(db, id)?
             .ok_or(RelayError::Forbidden)?

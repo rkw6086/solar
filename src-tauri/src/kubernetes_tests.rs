@@ -66,7 +66,7 @@ fn enforce_names_and_reject_non_orbit_or_malformed_enrollment_keys() {
     ] {
         assert!(!label(name, 52));
     }
-    for role in [Role::Owner, Role::Client, Role::Orbit] {
+    for role in [Role::Owner, Role::Client, Role::Orbit, Role::Agent] {
         let identity = Identity::generate(role);
         let bytes = serde_json::to_vec(identity.public()).unwrap();
         assert_eq!(orbit_key(&bytes).is_ok(), role == Role::Orbit);

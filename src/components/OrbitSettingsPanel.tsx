@@ -6,6 +6,7 @@ import type { Bootstrap, Orbit } from "../types";
 import { Modal } from "./Modal";
 import { Planet } from "./Planet";
 import { OrbitRelaySharing } from "./OrbitRelaySharing";
+import { OrbitStandInSettings } from "./OrbitStandInSettings";
 import { ShellAccessSettings } from "./ShellAccessSettings";
 import { generateOrbitAvatarSeed } from "./orbitIdentity";
 import { OrbitForm } from "./Forms";
@@ -193,6 +194,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
       </dl>
       <button type="button" className="button button-primary" disabled={avatarBusy} onClick={() => setEditing(true)}><Settings2 size={16} />Edit Orbit</button>
       {native && <OrbitRelaySharing orbitId={orbit.id} onConnections={onConnections} />}
+      {native && <OrbitStandInSettings orbitId={orbit.id} name={orbit.name} />}
       {native && data.orbits.some(item => item.id === orbit.id) &&
         <ShellAccessSettings key={orbit.id} orbit={orbit} />}
       <div className="orbit-settings-data">

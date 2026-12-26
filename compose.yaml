@@ -53,7 +53,39 @@ services:
       - client_data:/data
     restart: "no"
 
+  mcp:
+    image: ${SOLAR_RELAY_MCP_IMAGE:-solar-relay-mcp:local}
+    build:
+      context: .
+      target: mcp
+    profiles: [mcp]
+    environment:
+      SOLAR_RELAY_MCP_LISTEN: 0.0.0.0:8081
+      SOLAR_RELAY_MCP_RELAY_URL: ${SOLAR_RELAY_PUBLIC_URL:-http://relay:8080}
+      SOLAR_RELAY_MCP_DATA_DIR: /data
+      SOLAR_RELAY_MCP_ALLOW_HTTP: ${SOLAR_ORBIT_ALLOW_HTTP:-true}
+      SOLAR_RELAY_MCP_WEBHOOK_URL: ${SOLAR_RELAY_MCP_WEBHOOK_URL:-}
+    ports:
+      - "${SOLAR_RELAY_MCP_BIND_ADDRESS:-127.0.0.1}:${SOLAR_RELAY_MCP_HOST_PORT:-8081}:8081"
+    volumes:
+      - mcp_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, "http://127.0.0.1:8081/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
 volumes:
   relay_data:
   orbit_data:
   client_data:
+  mcp_data:

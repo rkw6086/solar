@@ -43,7 +43,7 @@ impl LocalHost {
         }
         let _ = journal;
         let device = relay.identity.public();
-        if device.role == Role::Orbit || sender.role == Role::Orbit || sender.id == device.id {
+        if !device.role.is_user() || !sender.role.is_user() || sender.id == device.id {
             return Ok(None);
         }
         companion_reply(request_id, payload)

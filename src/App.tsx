@@ -41,6 +41,7 @@ import { useAppVersion } from "./useAppVersion";
 import { ProviderActions, useProviderLogins } from "./components/ProviderActions";
 import { McpConnectionCard } from "./components/McpConnectionCard";
 import { RelayPairingPanel } from "./components/RelayPairingPanel";
+import { RelayMcpAgents } from "./components/RelayMcpAgents";
 import { RelaySyncControls } from "./components/RelaySyncControls";
 import { useUpdates } from "./components/useUpdates";
 import { UpdateDialog, UpdatesPanel } from "./components/UpdatesPanel";
@@ -1122,6 +1123,7 @@ export function App() {
                   </button>
                 </PageHeading>
                 <RelayPairingPanel />
+                <RelayMcpAgents orbits={data.orbits} />
                 <KubernetesOrbits upgrades={orbitUpgrades} watched={data.settings.orbitClusters ?? []}
                   onSave={async orbitClusters => { await action("save_settings", { settings: { ...data.settings, orbitClusters } }); }} />
                 <hr className="connections-divider" aria-hidden="true" />

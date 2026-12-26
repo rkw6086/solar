@@ -378,6 +378,128 @@ impl std::fmt::Debug for TunnelKeys {
     }
 }
 
+/// Default stand-in wait before an authorized agent may answer an approval.
+pub const STAND_IN_TIMEOUT_SECS: u64 = 15 * 60;
+pub const STAND_IN_TIMEOUT_MIN_SECS: u64 = 60;
+pub const STAND_IN_TIMEOUT_MAX_SECS: u64 = 24 * 60 * 60;
+pub const MAX_STAND_IN_REASON_BYTES: usize = 500;
+
+/// Per-Orbit stand-in policy stored on the host that runs the Orbit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInPolicy {
+    pub orbit_id: String,
+    #[serde(default)]
+    pub enabled: bool,
+    /// When true, authorized agents may answer immediately instead of waiting.
+    #[serde(default)]
+    pub away: bool,
+    #[serde(default = "default_stand_in_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_stand_in_timeout() -> u64 {
+    STAND_IN_TIMEOUT_SECS
+}
+
+impl Default for StandInPolicy {
+    fn default() -> Self {
+        Self {
+            orbit_id: String::new(),
+            enabled: false,
+            away: false,
+            timeout_secs: STAND_IN_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl StandInPolicy {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.orbit_id.is_empty()
+            || self.orbit_id.len() > 128
+            || self.orbit_id.chars().any(char::is_control)
+        {
+            return Err("Choose a valid Orbit for stand-in.");
+        }
+        if !(STAND_IN_TIMEOUT_MIN_SECS..=STAND_IN_TIMEOUT_MAX_SECS).contains(&self.timeout_secs) {
+            return Err("Stand-in timeout must be between 1 minute and 24 hours.");
+        }
+        Ok(())
+    }
+}
+
+/// Partial owner update. Omitted fields keep their stored values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+/// Host-side grant listing which Orbits one MCP agent may use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentGrant {
+    pub device_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub orbit_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl AgentGrant {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.device_id.is_empty()
+            || self.device_id.len() > 128
+            || self.device_id.chars().any(char::is_control)
+        {
+            return Err("Choose a valid MCP agent.");
+        }
+        if self.name.trim().is_empty()
+            || self.name.len() > 80
+            || self.name.chars().any(char::is_control)
+        {
+            return Err("Enter an MCP agent name on one line, up to 80 bytes.");
+        }
+        if self.orbit_ids.len() > 128
+            || self
+                .orbit_ids
+                .iter()
+                .any(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+        {
+            return Err("Choose valid Orbits for this MCP agent.");
+        }
+        Ok(())
+    }
+
+    pub fn permits_orbit(&self, orbit_id: &str) -> bool {
+        self.enabled && self.orbit_ids.iter().any(|id| id == orbit_id)
+    }
+}
+
+/// One recorded stand-in approval or denial.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInDecision {
+    pub id: String,
+    pub approval_id: String,
+    pub orbit_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub allow: bool,
+    pub reason: String,
+    pub decided_at: String,
+}
+
 /// Endpoint-to-endpoint message. Serialize this only inside an encrypted envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -554,10 +676,37 @@ pub enum Payload {
         /// Omit false so older hosts still accept ordinary approvals and denials.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reviewed_command: bool,
+        /// Required for stand-in agent decisions. User devices omit this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Action {
         task_id: String,
         action: TaskAction,
+    },
+    /// Read or update per-Orbit stand-in policy. Direct worker and ForOrbit only.
+    StandIn {
+        orbit_id: String,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<StandInUpdate>,
+    },
+    /// List pending approvals visible to an MCP agent, with stand-in eligibility.
+    AgentApprovals {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orbit_id: Option<String>,
+    },
+    /// Owner/client grant of Orbits to one paired MCP agent.
+    AgentGrant {
+        device_id: String,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<AgentGrant>,
+    },
+    /// Recent stand-in decisions for Solar history.
+    StandInHistory {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orbit_id: Option<String>,
     },
 }
 
@@ -595,6 +744,9 @@ impl Payload {
                 | Self::FilePart { .. }
                 | Self::Approval { .. }
                 | Self::Action { .. }
+                | Self::StandIn { .. }
+                | Self::AgentApprovals { .. }
+                | Self::StandInHistory { .. }
         )
     }
 
@@ -619,6 +771,9 @@ impl Payload {
                     | Self::OpenTunnel { .. }
                     | Self::Terminal { .. }
                     | Self::ProjectDiff { .. }
+                    | Self::StandIn { .. }
+                    | Self::AgentApprovals { .. }
+                    | Self::StandInHistory { .. }
             )
         {
             return Err(Error::InvalidPayload);
@@ -662,6 +817,7 @@ fn legacy_approvals_never_imply_a_reviewed_command() {
             request,
             Payload::Approval {
                 reviewed_command: false,
+                reason: None,
                 ..
             }
         ));
@@ -671,6 +827,7 @@ fn legacy_approvals_never_imply_a_reviewed_command() {
         approval_id: "fixture".into(),
         allow: true,
         reviewed_command: true,
+        reason: None,
     };
     for routed in [
         request.clone(),
