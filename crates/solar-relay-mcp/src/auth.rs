@@ -62,15 +62,20 @@ pub fn local_dev_enabled() -> bool {
         .is_some_and(|value| matches!(value.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
-pub fn enforce_auth_policy(listen: SocketAddr, auth: &Auth, local_dev: bool) -> Result<()> {
-    if auth.required() {
+pub fn enforce_auth_policy(
+    listen: SocketAddr,
+    auth: &Auth,
+    oauth_enabled: bool,
+    local_dev: bool,
+) -> Result<()> {
+    if auth.required() || oauth_enabled {
         return Ok(());
     }
     if local_dev && listen.ip().is_loopback() {
         return Ok(());
     }
     bail!(
-        "Set SOLAR_RELAY_MCP_AUTH_TOKEN or SOLAR_RELAY_MCP_AUTH_TOKEN_FILE. Unauthenticated /mcp is allowed only with SOLAR_RELAY_MCP_LOCAL_DEV=true on a loopback listen address."
+        "Set SOLAR_RELAY_MCP_PUBLIC_URL for OAuth, or SOLAR_RELAY_MCP_AUTH_TOKEN / SOLAR_RELAY_MCP_AUTH_TOKEN_FILE. Unauthenticated /mcp is allowed only with SOLAR_RELAY_MCP_LOCAL_DEV=true on a loopback listen address."
     );
 }
 
@@ -131,13 +136,14 @@ mod tests {
         let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 8081));
         let loopback_v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, 8081));
 
-        assert!(enforce_auth_policy(public, &authenticated, false).is_ok());
-        assert!(enforce_auth_policy(loopback, &authenticated, false).is_ok());
-        assert!(enforce_auth_policy(public, &unauthenticated, false).is_err());
-        assert!(enforce_auth_policy(loopback, &unauthenticated, false).is_err());
-        assert!(enforce_auth_policy(public, &unauthenticated, true).is_err());
-        assert!(enforce_auth_policy(loopback, &unauthenticated, true).is_ok());
-        assert!(enforce_auth_policy(loopback_v6, &unauthenticated, true).is_ok());
+        assert!(enforce_auth_policy(public, &authenticated, false, false).is_ok());
+        assert!(enforce_auth_policy(loopback, &authenticated, false, false).is_ok());
+        assert!(enforce_auth_policy(public, &unauthenticated, false, false).is_err());
+        assert!(enforce_auth_policy(loopback, &unauthenticated, false, false).is_err());
+        assert!(enforce_auth_policy(public, &unauthenticated, false, true).is_err());
+        assert!(enforce_auth_policy(loopback, &unauthenticated, false, true).is_ok());
+        assert!(enforce_auth_policy(loopback_v6, &unauthenticated, false, true).is_ok());
+        assert!(enforce_auth_policy(public, &unauthenticated, true, false).is_ok());
     }
 
     #[test]

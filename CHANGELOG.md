@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Add standard MCP OAuth 2.1 to Solar Relay MCP, with PKCE, Dynamic Client Registration, and a Solar confirmation-code approval on desktop and phone before any client receives a token.
 - Require a Bearer token on Solar Relay MCP `/mcp` and `/mcp/pairing`, refuse to start without that token except in explicit loopback development, and publish the sidecar image with matching Helm host, pull-secret, and auth settings.
 - Keep MCP agent and stand-in commands compiling on Android and iOS by using one command signature on desktop and mobile.
 - Pair a Solar Relay MCP sidecar as a limited agent. Choose which Orbits it can use, keep end-to-end encryption on the sidecar, and revoke the agent without disconnecting desktop or phone devices.

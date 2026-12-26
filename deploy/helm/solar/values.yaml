@@ -33,14 +33,19 @@ mcp:
   port: 8081
   servicePort: 81
   webhookUrl: ""
+  # Public origin for MCP OAuth discovery, for example https://solar.example.net.
+  # When empty and MCP ingress is enabled, the chart derives this from
+  # ingress.host and ingress.tls.enabled.
+  publicUrl: ""
   # Host headers accepted by the MCP transport. When empty and MCP ingress is
   # enabled, the chart uses ingress.host.
   allowedHosts: []
   ingress:
-    # Publish /mcp on the Relay ingress. Set false to keep the sidecar
-    # reachable only through its ClusterIP Service.
+    # Publish /mcp, OAuth, and discovery paths on the Relay ingress. Set false
+    # to keep the sidecar reachable only through its ClusterIP Service.
     enabled: true
-  # Existing Secret that holds the Bearer token for /mcp and /mcp/pairing.
+  # Optional existing Secret with a static Bearer token for headless clients.
+  # Leave empty when OAuth is enabled through publicUrl or MCP ingress.
   authTokenSecret: ""
   authTokenKey: auth-token
   persistence:
