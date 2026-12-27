@@ -6342,7 +6342,7 @@ dependencies = [
 
 [[package]]
 name = "solar"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6399,7 +6399,7 @@ dependencies = [
 
 [[package]]
 name = "solar-agent-core"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -6410,7 +6410,7 @@ dependencies = [
 
 [[package]]
 name = "solar-orbit"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6431,7 +6431,7 @@ dependencies = [
 
 [[package]]
 name = "solar-providers"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6467,7 +6467,7 @@ dependencies = [
 
 [[package]]
 name = "solar-relay"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6491,7 +6491,7 @@ dependencies = [
 
 [[package]]
 name = "solar-relay-client"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6512,7 +6512,7 @@ dependencies = [
 
 [[package]]
 name = "solar-relay-mcp"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6536,7 +6536,7 @@ dependencies = [
 
 [[package]]
 name = "solar-relay-protocol"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -6553,7 +6553,7 @@ dependencies = [
 
 [[package]]
 name = "solar-tools"
-version = "1.0.9"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "cap-std",
