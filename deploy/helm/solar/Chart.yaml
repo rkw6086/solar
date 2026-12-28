@@ -3,4 +3,4 @@ name: solar
 description: Encrypted Solar Relay and optional headless Orbit
 type: application
 version: 0.1.0
-appVersion: "1.0.9"
+appVersion: "2.0.0"

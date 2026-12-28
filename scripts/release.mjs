@@ -11,6 +11,7 @@ const localPackages = [
   'solar-providers',
   'solar-relay',
   'solar-relay-client',
+  'solar-relay-mcp',
   'solar-relay-protocol',
   'solar-orbit',
   'solar-tools',
