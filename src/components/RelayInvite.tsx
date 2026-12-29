@@ -98,6 +98,7 @@ export function RelayApprovalInbox({ relayId, client, onBusy, approved, onApprov
   const [actionError, setActionError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [acting, setActing] = useState("");
+  const [pendingContinue, setPendingContinue] = useState<RelayDeviceRequest>();
   const mounted = useRef(false);
   const inProgress = useRef(false);
   const revision = useRef(0);
@@ -119,18 +120,23 @@ export function RelayApprovalInbox({ relayId, client, onBusy, approved, onApprov
     void poll(); return () => { active = false; clearTimeout(timer); };
   }, [attempt, relayId]);
 
-  async function decide(request: RelayDeviceRequest, allow: boolean) {
+  async function decide(request: RelayDeviceRequest, allow: boolean, continueUnknown = false) {
     if (inProgress.current) return;
     revision.current++; inProgress.current = true;
     onBusy(true); setActing(request.id); setActionError(""); setDeclined(false);
     try {
-      await invoke("relay_approve_pairing", { id: request.id, allow, code: request.code, relayId });
+      await invoke("relay_approve_pairing", { id: request.id, allow, code: request.code, relayId, continueUnknown });
       if (mounted.current) {
         setRequests(items => items?.filter(item => item.id !== request.id) ?? []);
         if (allow) onApproved(request); else setDeclined(true);
       }
     } catch (reason) {
-      if (mounted.current) { setActionError(showError(reason)); setAttempt(value => value + 1); }
+      if (mounted.current) {
+        const message = showError(reason);
+        setActionError(message);
+        setPendingContinue(allow && message.includes("could not confirm that every device") ? request : undefined);
+        setAttempt(value => value + 1);
+      }
     } finally {
       inProgress.current = false;
       if (mounted.current) { onBusy(false); setActing(""); }
@@ -154,6 +160,10 @@ export function RelayApprovalInbox({ relayId, client, onBusy, approved, onApprov
     {approved && approved.expiresAt > Date.now() / 1000 && <div className="relay-request" role="status"><p>Device approved. If asked, enter this code on the other device.</p>
       <code className="relay-comparison">{approved.code}</code></div>}
     {declined && <p role="status">Pairing request declined.</p>}
-    {actionError && <div className="inline-error" role="alert">{actionError}</div>}
+    {actionError && <div className="inline-error" role="alert">{actionError}
+      {pendingContinue &&
+        <button type="button" className="button button-quiet button-small" disabled={!!acting}
+          onClick={() => void decide(pendingContinue, true, true)}>Continue anyway</button>}
+    </div>}
   </div>;
 }

@@ -123,11 +123,13 @@ pub(crate) async fn kubernetes_upgrade_orbit(
 pub(crate) async fn kubernetes_deploy_orbit(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    remote: State<'_, crate::relay_remote::RelayRemote>,
     context: String,
     namespace: String,
     name: String,
     relay_id: String,
     uid: Option<String>,
+    continue_unknown: Option<bool>,
 ) -> Result<OrbitWorkload, String> {
     main_window(&window)?;
     let target = target_image().ok_or(UNAVAILABLE)?;
@@ -144,6 +146,9 @@ pub(crate) async fn kubernetes_deploy_orbit(
         .into_iter()
         .find(|c| c.trust.audience == relay_id && c.relay.identity.public() == &c.trust.owner)
         .ok_or("Choose a Relay owned by this desktop to enroll a new Orbit.")?;
+    remote
+        .refuse_prerename_membership(&relay_id, Role::Orbit, continue_unknown.unwrap_or(false))
+        .await?;
     // Check reachability and signed owner identity before creating resources.
     owner_roster(&owner).await?;
     cluster.deploy(&name, &target, &owner, uid.as_deref()).await

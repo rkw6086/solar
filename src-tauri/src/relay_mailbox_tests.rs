@@ -11,7 +11,7 @@ use crate::{
 };
 use solar_relay_client::{Relay, Trust};
 use solar_relay_protocol::{
-    DISCOVERY_TTL_SECS, HostedOrbit, Identity, Payload, PublicDevice, ResourceKind, Role,
+    DISCOVERY_TTL_SECS, HostedOrbit, Identity, Payload, PublicDevice, ResourceKind, Role, Roster,
 };
 use std::{
     cell::Cell,
@@ -894,4 +894,151 @@ async fn concurrent_calls_wait_for_the_in_flight_dialect_probe() {
     );
     first_call.abort();
     second_call.abort();
+}
+
+async fn offline_session_with_owner() -> (tempfile::TempDir, Arc<Session>, Identity) {
+    let root = tempfile::tempdir().unwrap();
+    let audience = "https://127.0.0.1:9";
+    let client = Identity::generate(Role::Client);
+    let host = Identity::generate(Role::Owner);
+    let trust = Trust {
+        audience: audience.into(),
+        owner: host.public().clone(),
+    };
+    let connection = RelayConnections::new(root.path().join("pairing"))
+        .fixture_connection(
+            Relay::new(client, audience.into(), None, false).unwrap(),
+            trust,
+        )
+        .await;
+    let (session, _) = Session::open(connection).unwrap();
+    (root, session, host)
+}
+
+async fn install_owner_roster(session: &Session, host: &Identity) {
+    let audience = session.connection.trust.audience.clone();
+    let member = session.connection.relay.identity.public().clone();
+    let membership = host.membership(member, true, 1, &audience).unwrap();
+    session
+        .set_roster_for_test(Roster {
+            owner: host.public().clone(),
+            members: vec![membership],
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn cancelled_dialect_probe_does_not_hang_later_history_requests() {
+    let (_root, session, host) = offline_session().await;
+    session.hold_dialect_probe(5_000);
+    let first = session.clone();
+    let peer = host.clone();
+    let probing = tokio::spawn(async move {
+        first
+            .call(
+                &peer,
+                Payload::Status {
+                    conversation_id: None,
+                    before: None,
+                    limit: Some(1),
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    probing.abort();
+    session.hold_dialect_probe(0);
+    let started = std::time::Instant::now();
+    let later = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            &host,
+            Payload::Status {
+                conversation_id: None,
+                before: None,
+                limit: Some(1),
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert!(
+        later.is_ok(),
+        "a cancelled dialect probe left later history requests waiting forever"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn unknown_or_offline_devices_warn_instead_of_blocking_agent_approval() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    install_owner_roster(&session, &host).await;
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Warn
+    );
+}
+
+#[tokio::test]
+async fn remembered_prerename_host_still_blocks_after_it_goes_offline() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    install_owner_roster(&session, &host).await;
+    session.note_dialect_for_test(&host.public().id, true);
+    session.peer_dialect_clear_for_test();
+    assert!(session.remembered_prerename_host_for_test(&host.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Block
+    );
+    session.note_dialect_for_test(&host.public().id, false);
+    assert!(!session.remembered_prerename_host_for_test(&host.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Clear
+    );
+}
+
+#[tokio::test]
+async fn revoked_prerename_host_does_not_block_and_drops_stored_evidence() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    let revoked = Identity::generate(Role::Client);
+    let audience = session.connection.trust.audience.clone();
+    let active = host
+        .membership(
+            session.connection.relay.identity.public().clone(),
+            true,
+            1,
+            &audience,
+        )
+        .unwrap();
+    let inactive = host
+        .membership(revoked.public().clone(), false, 1, &audience)
+        .unwrap();
+    session
+        .set_roster_for_test(Roster {
+            owner: host.public().clone(),
+            members: vec![active, inactive],
+        })
+        .await;
+    session.note_dialect_for_test(&revoked.public().id, true);
+    session.note_dialect_for_test(&host.public().id, false);
+    assert!(session.remembered_prerename_host_for_test(&revoked.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Clear
+    );
+    assert!(!session.remembered_prerename_host_for_test(&revoked.public().id));
+}
+
+#[tokio::test]
+async fn sprite_traffic_records_prerename_evidence_before_approval() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    install_owner_roster(&session, &host).await;
+    session.note_dialect_for_test(&host.public().id, true);
+    assert!(session.remembered_prerename_host_for_test(&host.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Block
+    );
 }

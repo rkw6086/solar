@@ -178,6 +178,8 @@ function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, m
   const [retiredResumes, setRetiredResumes] = useState(() => new Set<string>());
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
+  const readErrorRef = useRef("");
+  readErrorRef.current = readError;
   const { pane, content, following, paneProps, pauseFollow } = useChatScroll(
     JSON.stringify([orbit.hostId, orbit.orbitId, requestedThread ?? ""]));
   const input = useRef<HTMLTextAreaElement>(null);
@@ -264,7 +266,7 @@ function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, m
   }, [onThreadState, requestedThread, target]);
 
   const scheduleRefresh = useCallback((delay = 250) => {
-    if (!readingEnabled.current) return;
+    if (!readingEnabled.current || readErrorRef.current) return;
     if (read.current || olderReading.current) {
       refreshNeeded.current = true;
       return;
@@ -285,12 +287,12 @@ function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, m
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void listen<RemoteUpdate>(remoteUpdateEvent, ({ payload }) => {
-      if (document.visibilityState === "visible" && payload.hostId === target.hostId && (!payload.orbitId || payload.orbitId === target.orbitId)) scheduleRefresh();
+      if (document.visibilityState === "visible" && !readErrorRef.current && payload.hostId === target.hostId && (!payload.orbitId || payload.orbitId === target.orbitId)) scheduleRefresh();
     }).then(unlisten => {
       if (disposed) unlisten();
       else unsubscribe = unlisten;
     }).catch(() => {});
-    const visible = () => { if (document.visibilityState === "visible") scheduleRefresh(); };
+    const visible = () => { if (document.visibilityState === "visible" && !readErrorRef.current) scheduleRefresh(); };
     const interval = setInterval(visible, 8000);
     document.addEventListener("visibilitychange", visible);
     scheduleRefresh(0);
@@ -484,7 +486,9 @@ function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, m
     <div className="composer-region">
       {readingFile && <p className="thinking-indicator" role="status"><LoaderCircle size={14} className="spin" /> Loading attachment…</p>}
       {(error || readError) && <div className="inline-error" role="alert">
-        {error || readError}<button type="button" aria-label="Dismiss error" onClick={() => { setError(""); setReadError(""); }}>×</button>
+        {error || readError}
+        {readError && !snapshot && <button type="button" className="button button-quiet button-small" onClick={() => { setReadError(""); void refresh(); }}>Retry history</button>}
+        <button type="button" aria-label="Dismiss error" onClick={() => { setError(""); setReadError(""); }}>×</button>
       </div>}
       {!orbit.online && <div className="connection-hint" role="status">{relayOffline ? "Relay offline. Reconnect this device to send a message."
         : isTeam ? "The Team’s computer is offline." : "This Orbit’s computer is offline."}</div>}

@@ -40,6 +40,7 @@ async function test() {
   let contexts: string[] = [];
   const scans: any[] = [], mutations: any[] = [];
   let active = old;
+  let warnOnce = false;
   Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
     async invoke(command: string, args: any) {
       switch (command) {
@@ -48,7 +49,11 @@ async function test() {
         case "kubernetes_upgrade_orbit":
           mutations.push(args); return active = { ...old, image, upgradeAvailable: false, versionDiffers: false };
         case "kubernetes_deploy_orbit":
-          mutations.push(args); return { ...active, uid: "created", namespace: args.namespace, name: args.name };
+          mutations.push(args);
+          if (warnOnce && !args.continueUnknown) {
+            throw "Solar could not confirm that every device on this Relay has been updated. An older host would lose access if you approve this membership. Continue only if every desktop on this Relay is already updated.";
+          }
+          return { ...active, uid: "created", namespace: args.namespace, name: args.name };
         case "relay_connections": return [owner, { ...owner, id: "client", role: "client", name: "Guest" }];
         default: return null;
       }
@@ -104,6 +109,17 @@ async function test() {
     "Selected Relay, context or deployment changed");
   await click("Stop checking work · new-space at startup");
   assert(!named("Stop checking work · new-space at startup"), "Startup scope could not be removed");
+  warnOnce = true;
+  window.confirm = () => true;
+  await click("New Orbit");
+  fill("Deployment name", "continue-orbit");
+  fill("Existing namespace", "warn-space");
+  await click("Deploy Orbit");
+  await wait(() => document.querySelector(".kube-success"), "Continued deployment failed");
+  assert(mutations.length === 4 && mutations[2].continueUnknown !== true && mutations[3].continueUnknown === true,
+    "Continued deploy did not retry with explicit confirmation");
+  await wait(() => named("Stop checking work · warn-space at startup"),
+    "Continued deploy did not keep the watch-this-cluster choice");
   root.unmount();
 }
 void test().then(() => { document.body.dataset.testResult = "passed"; }, error => { document.body.dataset.testResult = String(error); });

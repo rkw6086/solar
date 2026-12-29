@@ -57,6 +57,7 @@ use tokio::sync::RwLock;
 
 const REQUEST_WAIT: Duration = Duration::from_secs(32);
 const POLL_INTERVAL: Duration = Duration::from_millis(1600);
+pub(crate) const PRERENAME_UNKNOWN_WARNING: &str = "Solar could not confirm that every device on this Relay has been updated. An older host would lose access if you approve this membership. Continue only if every desktop on this Relay is already updated.";
 
 #[derive(Clone, Default)]
 pub(crate) struct RelayRemote(Arc<RemoteInner>);
@@ -160,6 +161,42 @@ impl RelayRemote {
             Some(id) => sessions.get(id).cloned(),
             None => sessions.values().next().cloned(),
         }
+    }
+
+    /// Pre-rename desktops cannot deserialize Role::Agent or Role::Orbit
+    /// membership records, including revoked ones that remain in the roster.
+    pub(crate) async fn refuse_prerename_membership(
+        &self,
+        relay_id: &str,
+        role: Role,
+        continue_unknown: bool,
+    ) -> Result<(), String> {
+        if !matches!(role, Role::Agent | Role::Orbit) {
+            return Ok(());
+        }
+        let running = self.wait_for_session(relay_id).await?;
+        match running.session.assess_prerename_hosts().await? {
+            mailbox::PrerenameGuard::Clear => Ok(()),
+            mailbox::PrerenameGuard::Block => Err(
+                "Update the pre-rename Solar host on this Relay before approving an MCP agent or container Orbit. Older hosts cannot read those membership records."
+                    .into(),
+            ),
+            mailbox::PrerenameGuard::Warn if continue_unknown => Ok(()),
+            mailbox::PrerenameGuard::Warn => Err(PRERENAME_UNKNOWN_WARNING.into()),
+        }
+    }
+
+    async fn wait_for_session(&self, relay_id: &str) -> Result<Arc<RunningRelay>, String> {
+        for _ in 0..25 {
+            if let Some(running) = self.0.sessions.read().await.get(relay_id).cloned() {
+                return Ok(running);
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        Err(
+            "Solar could not open this Relay session to check for a pre-rename host. Reopen Solar and try again."
+                .into(),
+        )
     }
 
     #[cfg(any(feature = "desktop", target_os = "android"))]
@@ -1238,6 +1275,84 @@ mod companion_contract_tests {
             name: name.into(),
             data: BASE64_URL_SAFE_NO_PAD.encode(bytes),
         }
+    }
+
+    #[tokio::test]
+    async fn missing_relay_session_does_not_claim_a_prerename_host_exists() {
+        let remote = RelayRemote::default();
+        let error = remote
+            .refuse_prerename_membership("https://relay.example", Role::Agent, false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("could not open this Relay session"));
+        assert!(!error.contains("Update the pre-rename Solar host"));
+    }
+
+    #[test]
+    fn prerename_history_and_chat_replies_deserialize_after_sprite_decode() {
+        let history = solar_relay_protocol::Payload::State {
+            request_id: Some("status".into()),
+            name: "Nova".into(),
+            version: "1.0.9".into(),
+            details: serde_json::json!({
+                "kind": "status",
+                "spriteId": "nova",
+                "conversationId": "dm",
+                "messages": [{
+                    "id": "m1",
+                    "conversationId": "dm",
+                    "spriteId": "nova",
+                    "role": "assistant",
+                    "content": "Hello from the old host",
+                    "createdAt": "2026-12-01T00:00:00Z"
+                }],
+                "tasks": [{
+                    "id": "t1",
+                    "conversationId": "dm",
+                    "spriteId": "nova",
+                    "status": "completed",
+                    "summary": "Work",
+                    "error": null,
+                    "createdAt": "2026-12-01T00:00:00Z"
+                }],
+                "approvals": [],
+                "checklistItems": [],
+                "providerConnected": true
+            }),
+        };
+        let client = solar_relay_protocol::Identity::generate(solar_relay_protocol::Role::Client);
+        let host = solar_relay_protocol::Identity::generate(solar_relay_protocol::Role::Owner);
+        let envelope = host
+            .seal_sprite(client.public(), "https://relay.example", &history)
+            .unwrap();
+        let (decoded, legacy) = client
+            .open_dialect(&envelope, host.public(), "https://relay.example")
+            .unwrap();
+        assert!(legacy);
+        let parsed: RemoteHistory = state_details(decoded, "status").unwrap();
+        assert_eq!(parsed.conversation_id, "dm");
+        assert_eq!(parsed.messages[0].content, "Hello from the old host");
+        assert_eq!(parsed.tasks[0].orbit_id, "nova");
+
+        let accepted = solar_relay_protocol::Payload::State {
+            request_id: Some("chat".into()),
+            name: "Nova".into(),
+            version: "1.0.9".into(),
+            details: serde_json::json!({
+                "kind": "chatAccepted",
+                "spriteId": "nova",
+                "conversationId": "dm",
+                "submission": { "taskId": "t2", "delivery": "started" }
+            }),
+        };
+        let envelope = host
+            .seal_sprite(client.public(), "https://relay.example", &accepted)
+            .unwrap();
+        let (decoded, _) = client
+            .open_dialect(&envelope, host.public(), "https://relay.example")
+            .unwrap();
+        let parsed: RemoteChat = state_details(decoded, "chatAccepted").unwrap();
+        assert_eq!(parsed.conversation_id, "dm");
     }
 
     #[test]
