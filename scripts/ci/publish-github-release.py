@@ -33,10 +33,12 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z
 MAX_ASSET_BYTES = 512 * 1024 * 1024
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STAGE = re.compile(r"beta-stage-([0-9a-f]{40}|[0-9a-f]{64})-[0-9a-f]{16}\Z")
+ANDROID_TAG = re.compile(r"android-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_MARKER = "<!-- solar-packages:v1 platforms=macos,windows,linux -->"
 MOBILE_MARKER = "<!-- solar-mobile:v1 platforms=android,ios-simulator -->"
 ANDROID_MARKER = "<!-- solar-mobile:v1 platforms=android -->"
+BRIDGE_MARKER = "<!-- solar-android-bridge:v1 -->"
 BETA_NAME = "Solar Beta"
 
 
@@ -202,8 +204,10 @@ class GitHub:
         raise PublishError("GitHub tag does not identify a bounded commit object.")
 
     def lease_tag(self, name, expected, target):
-        if name != "beta" and not STAGE.fullmatch(name):
-            raise PublishError("Only beta and its exact staging aliases can be changed.")
+        if name != "beta" and not STAGE.fullmatch(name) and not ANDROID_TAG.fullmatch(name):
+            raise PublishError("Only beta, its staging aliases, and Android sidecar tags can be changed.")
+        if ANDROID_TAG.fullmatch(name) and expected:
+            raise PublishError("Android sidecar tags are immutable.")
         if expected and not COMMIT.fullmatch(expected):
             raise PublishError("Invalid rolling tag lease.")
         if target and target != self.config.commit:
@@ -549,7 +553,8 @@ def mobile_inventory(release, channel):
     return has_beta_mobile or has_android
 
 
-def remote_healthy(client, release, allow_legacy=True, require_mobile=False, require_android=False):
+def remote_healthy(client, release, allow_legacy=True, require_mobile=False, require_android=False,
+                  require_bridge=False):
     identity = owned_identity(release)
     if identity is None or release.get("draft"):
         raise PublishError("Retention requires a published Solar-owned replacement.")
@@ -564,6 +569,9 @@ def remote_healthy(client, release, allow_legacy=True, require_mobile=False, req
         raise PublishError("Published beta is missing its mobile package inventory marker.")
     if require_android and (channel != "release" or not has_mobile):
         raise PublishError("Published stable release is missing its Android package inventory marker.")
+    if require_bridge and (channel != "release" or BRIDGE_MARKER not in (release.get("body") or "").splitlines()
+                           or has_mobile or android_name(tag) in assets):
+        raise PublishError("Published bridge release is missing its 2.0.0-compatible desktop inventory.")
     # Historical macOS-only releases remain valid retention targets. New
     # publication must always prove the complete four-platform-package set.
     markers = release.get("body", "").count(PACKAGE_MARKER)
@@ -627,7 +635,39 @@ def remote_healthy(client, release, allow_legacy=True, require_mobile=False, req
     return assets
 
 
-def release_body(config, notes):
+def android_sidecar_tag(version):
+    return "android-" + version
+
+
+def latest_owned_stable(client):
+    stable = [release for release in list_all(client, "/releases")
+              if owned_identity(release) and owned_identity(release)[0] == "release" and not release.get("draft")]
+    return max(stable, key=lambda release: version_key(release["tag_name"])) if stable else None
+
+
+def pre_android_stable(release):
+    if owned_identity(release) is None or owned_identity(release)[0] != "release" or release.get("draft"):
+        return False
+    body = release.get("body") or ""
+    assets = {asset.get("name") for asset in release.get("assets") or []}
+    identity = release["tag_name"]
+    expected = {*payload_names(identity), *update_names(identity), "SHA256SUMS"}
+    return (assets == expected and PACKAGE_MARKER in body.splitlines()
+            and UPDATE_MARKER.search(body) and BRIDGE_MARKER not in body.splitlines()
+            and ANDROID_MARKER not in body.splitlines()
+            and android_name(identity) not in assets)
+
+
+def needs_android_bridge(client):
+    latest = latest_owned_stable(client)
+    if latest is None:
+        return False
+    assets = release_assets(client, latest)
+    latest = {**latest, "assets": list(assets.values())}
+    return pre_android_stable(latest)
+
+
+def release_body(config, notes, *, bridge=False):
     marker = (f"<!-- solar-beta:v1 commit={config.commit} -->" if config.channel == "beta"
               else f"<!-- solar-release:v1 tag={config.tag} commit={config.commit} -->")
     android_note = ("\n\n**Android ARM64** — Install the APK from Assets. Future APKs from this channel update in place. "
@@ -640,6 +680,19 @@ def release_body(config, notes):
                   "The iOS ZIP runs in the iOS Simulator on an Apple Silicon Mac. "
                   "If you run an older desktop beta, install the desktop package from Assets once to resume automatic updates.")
         inventory = PACKAGE_MARKER + "\n" + MOBILE_MARKER
+    elif bridge:
+        sidecar = android_sidecar_tag(config.version)
+        apk = android_name(config.version)
+        mobile = ("\n\n**Android ARM64** — This release keeps the previous desktop download layout so installed "
+                  "Solar 2.0.0 can update in place. The signed APK is published separately at "
+                  f"[Solar {config.version} Android](https://github.com/rkw6086/solar/releases/tag/{sidecar}) "
+                  f"as [`{apk}`](https://github.com/rkw6086/solar/releases/download/{sidecar}/{apk}). "
+                  "Verify it with that release's `SHA256SUMS`. Future stable APKs update in place. "
+                  "Older debug builds require a one-time reinstall and re-pairing. "
+                  "[Check Relay access before uninstalling]"
+                  f"(https://github.com/rkw6086/solar/blob/{config.commit}/docs/mobile.md#switching-from-an-android-debug-build). "
+                  "If Solar shows **Owner connected**, keep the app installed.")
+        inventory = PACKAGE_MARKER + "\n" + BRIDGE_MARKER
     else:
         mobile = (android_note + "\n\n"
                   "If you run an older desktop release, install the desktop package from Assets once to resume automatic updates.")
@@ -778,7 +831,10 @@ def retain_latest(client, current_full_id=None):
     latest = max(stable, key=lambda release: version_key(release["tag_name"])) if stable else None
     if latest is not None:
         remote_healthy(client, latest, allow_legacy=latest["id"] != current_full_id,
-                       require_android=latest["id"] == current_full_id)
+                       require_android=latest["id"] == current_full_id
+                       and ANDROID_MARKER in (latest.get("body") or "").splitlines(),
+                       require_bridge=latest["id"] == current_full_id
+                       and BRIDGE_MARKER in (latest.get("body") or "").splitlines())
     beta = client.request("GET", release_path("beta"), missing_ok=True)
     if beta is not None:
         remote_healthy(client, beta, allow_legacy=beta["id"] != current_full_id,
@@ -791,7 +847,10 @@ def retain_latest(client, current_full_id=None):
             if current is None or current.get("tag_name") != latest["tag_name"] or owned_identity(current) != owned_identity(latest):
                 raise PublishError("Retained stable release changed before cleanup; retention stopped.")
             remote_healthy(client, current, allow_legacy=current["id"] != current_full_id,
-                           require_android=current["id"] == current_full_id)
+                           require_android=current["id"] == current_full_id
+                           and ANDROID_MARKER in (current.get("body") or "").splitlines(),
+                           require_bridge=current["id"] == current_full_id
+                           and BRIDGE_MARKER in (current.get("body") or "").splitlines())
         if beta is not None:
             current_beta = client.request("GET", release_path("beta"), missing_ok=True)
             if current_beta is None or current_beta.get("id") != beta["id"] or owned_identity(current_beta) != owned_identity(beta):
@@ -851,7 +910,63 @@ def stable_notes(config, client):
     return notes
 
 
-def publish_stable(config, client, files, notes):
+def stable_files_without_android(config, files):
+    apk_name = android_name(config.version)
+    if apk_name not in files:
+        raise PublishError("Stable publication requires the signed Android APK.")
+    apk = files.pop(apk_name)
+    names = [name for name in files if name != "SHA256SUMS"]
+    checksum = config.directory / "SHA256SUMS"
+    checksum.write_text("".join(f"{files[name][1]}  {name}\n" for name in names), encoding="ascii")
+    files["SHA256SUMS"] = (checksum, file_digest(checksum))
+    return apk
+
+
+def publish_android_sidecar(config, client, apk):
+    tag = android_sidecar_tag(config.version)
+    directory = config.directory / "android-sidecar"
+    directory.mkdir(exist_ok=True)
+    apk_name = android_name(config.version)
+    destination = directory / apk_name
+    if not destination.exists():
+        destination.write_bytes(apk[0].read_bytes())
+    if file_digest(destination) != apk[1]:
+        raise PublishError("Android sidecar package changed while staging.")
+    checksum = directory / "SHA256SUMS"
+    checksum.write_text(f"{apk[1]}  {apk_name}\n", encoding="ascii")
+    files = {apk_name: (destination, apk[1]), "SHA256SUMS": (checksum, file_digest(checksum))}
+    body = (f"Signed Android ARM64 APK for Solar {config.version}.\n\n"
+            f"Install [`{apk_name}`](https://github.com/rkw6086/solar/releases/download/{tag}/{apk_name}) "
+            "and verify it with `SHA256SUMS`. This prerelease keeps the numbered stable release on the "
+            "desktop download layout accepted by Solar 2.0.0.\n\n"
+            f"Source commit: `{config.commit}`\n")
+    release = client.request("GET", release_path(tag), missing_ok=True)
+    if release is None:
+        release = client.request("POST", "/releases", body={
+            "tag_name": tag, "target_commitish": config.commit, "draft": True,
+            "prerelease": True, "name": f"Solar {config.version} Android", "body": body,
+        })
+    if (release.get("tag_name") != tag or release.get("target_commitish") != config.commit
+            or not release.get("prerelease") or release.get("draft") not in (True, False)):
+        raise PublishError("Existing Android sidecar release does not match this source; left unchanged.")
+    found = local_assets(client, release, files)
+    if not release.get("draft") and set(found) != set(files):
+        raise PublishError("Published Android sidecar is incomplete; it will not be overwritten.")
+    for name, (path, _) in files.items():
+        if name not in found:
+            client.request("POST", f"/releases/{release['id']}/assets?name=" + urllib.parse.quote(name, safe=""), upload=path)
+            found = local_assets(client, release, files)
+    local_assets(client, release, files, complete=True)
+    if release.get("draft"):
+        release = client.request("PATCH", f"/releases/{release['id']}", body={"draft": False, "prerelease": True})
+    if release.get("draft") or not release.get("prerelease") or release.get("tag_name") != tag:
+        raise PublishError("Android sidecar publication was not confirmed.")
+    local_assets(client, release, files, complete=True)
+    check_tag(client, tag, config.commit)
+    return release
+
+
+def publish_stable(config, client, files, notes, *, bridge=False):
     def check_latest():
         if any(owned_identity(release) and owned_identity(release)[0] == "release" and not release.get("draft")
                and version_key(release["tag_name"]) > version_key(config.version)
@@ -859,7 +974,7 @@ def publish_stable(config, client, files, notes):
             raise PublishError("A newer stable release is already published; stale publication stopped.")
     check_latest()
     check_tag(client, config.tag, config.commit)
-    body = release_body(config, notes)
+    body = release_body(config, notes, bridge=bridge)
     release = draft_with_files(config, client, config.tag, body, files)
     require_owned(release, "release", config.commit, config.tag)
     check_tag(client, config.tag, config.commit)
@@ -868,7 +983,7 @@ def publish_stable(config, client, files, notes):
         release = client.request("PATCH", f"/releases/{release['id']}", body={"draft": False})
     require_owned(release, "release", config.commit, config.tag)
     local_assets(client, release, files, complete=True)
-    remote_healthy(client, release, allow_legacy=False, require_android=True)
+    remote_healthy(client, release, allow_legacy=False, require_android=not bridge, require_bridge=bridge)
     check_latest()
     retain_latest(client, current_full_id=release["id"])
 
@@ -988,9 +1103,18 @@ def publish(config, client=None):
         notes = config.notes if config.channel == "beta" else stable_notes(config, client)
         if not notes or not notes.strip() or len(notes.encode("utf-8")) > 128 * 1024:
             raise PublishError("Nonempty bounded release notes are required.")
+        bridge = False
+        apk = None
+        if config.channel == "release":
+            bridge = needs_android_bridge(client)
+            if bridge:
+                apk = stable_files_without_android(config, files)
         files = create_update_files(config, files, notes)
         if config.channel == "beta":
             publish_beta(config, client, files, notes)
+        elif bridge:
+            publish_android_sidecar(config, client, apk)
+            publish_stable(config, client, files, notes, bridge=True)
         else:
             publish_stable(config, client, files, notes)
     except StaleBeta:

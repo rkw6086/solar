@@ -513,6 +513,80 @@ class PublishTests(unittest.TestCase):
         apk.write_bytes(raw)
         self.assertEqual(self.client.calls, [])
 
+    def published_pre_android_stable(self, tag='0.1.2', commit='b' * 40):
+        directory = self.directory / ('pre-android-' + tag)
+        directory.mkdir()
+        config = replace(self.config, directory=directory, tag=tag, version=tag, commit=commit, channel='release')
+        names = MODULE.payload_names(tag)
+        for name in names:
+            (directory / name).write_bytes(('pre-android ' + name).encode())
+        (directory / 'SHA256SUMS').write_text(''.join(
+            hashlib.sha256((directory / name).read_bytes()).hexdigest() + '  ' + name + '\n' for name in names))
+        files = {name: (directory / name, MODULE.file_digest(directory / name)) for name in (*names, 'SHA256SUMS')}
+        MODULE.create_update_files(config, files, '- A previously published stable.')
+        release = self.client.add_release(tag, commit)
+        release['body'] = MODULE.release_body(config, '- A previously published stable.').replace(
+            '\n' + MODULE.ANDROID_MARKER, '')
+        self.client.asset_lists[release['id']] = []
+        for path, _ in files.values():
+            self.client.store(path, release_id=release['id'])
+        return release
+
+    def solar_200_accepts_stable(self, release):
+        assets = list(self.client.asset_lists[release['id']])
+        body = release.get('body') or ''
+        tag = release['tag_name']
+        commit = release['target_commitish']
+        if (release.get('draft') or release.get('prerelease') or not MODULE.VERSION.fullmatch(tag)
+                or body.count(f'<!-- solar-release:v1 tag={tag} commit={commit} -->') != 1
+                or '<!-- solar-beta:' in body or '<!-- solar-beta-transition:' in body
+                or body.count('<!-- solar-mobile:') != 0
+                or len(assets) != 8):
+            return False
+        expected = {*MODULE.payload_names(tag), *MODULE.update_names(tag), 'SHA256SUMS'}
+        names = {asset['name'] for asset in assets}
+        marker = MODULE.manifest_marker(tag)
+        return (names == expected and body.count('<!-- solar-update:') == 1 and marker in body
+                and all(asset['browser_download_url'] for asset in assets))
+
+    def test_bridge_release_keeps_the_solar_200_desktop_inventory(self):
+        previous = self.published_pre_android_stable()
+        self.assertTrue(MODULE.needs_android_bridge(self.client))
+        self.publish()
+        release = self.client.release
+        sidecar = next(item for item in self.client.releases.values()
+                       if item['tag_name'] == MODULE.android_sidecar_tag(self.config.version))
+        self.assertTrue(self.solar_200_accepts_stable(release))
+        self.assertNotIn(MODULE.android_name(self.config.version), {asset['name'] for asset in self.client.stored})
+        self.assertNotIn('<!-- solar-mobile:', release['body'])
+        self.assertIn(MODULE.BRIDGE_MARKER, release['body'].splitlines())
+        self.assertIn(f'/releases/tag/{sidecar["tag_name"]}', release['body'])
+        self.assertIn(MODULE.android_name(self.config.version), release['body'])
+        self.assertTrue(sidecar['prerelease'])
+        self.assertFalse(sidecar['draft'])
+        self.assertEqual({asset['name'] for asset in self.client.asset_lists[sidecar['id']]},
+                         {MODULE.android_name(self.config.version), 'SHA256SUMS'})
+        self.assertNotIn(previous['id'], self.client.releases)
+        self.assertFalse(self.solar_200_accepts_stable({**release, 'body': release['body'] + '\n' + MODULE.ANDROID_MARKER}))
+        MODULE.remote_healthy(self.client, release, allow_legacy=False, require_bridge=True)
+
+    def test_release_after_the_bridge_publishes_the_apk_on_the_stable_assets(self):
+        self.published_pre_android_stable()
+        self.publish()
+        bridge = self.client.release
+        self.config = replace(self.config, version='0.1.4', tag='0.1.4')
+        self.client.config = self.config
+        self.client.tags['0.1.4'] = self.config.commit
+        self.make_files(self.config)
+        self.publish()
+        current = self.client.release
+        self.assertEqual(current['tag_name'], '0.1.4')
+        self.assertIn(MODULE.ANDROID_MARKER, current['body'].splitlines())
+        self.assertIn(MODULE.android_name('0.1.4'), {asset['name'] for asset in self.client.stored})
+        self.assertNotIn(bridge['id'], self.client.releases)
+        self.assertTrue(any(item['tag_name'] == MODULE.android_sidecar_tag('0.1.3')
+                            for item in self.client.releases.values()))
+
     def test_stable_android_release_requires_exact_signed_package_inventory(self):
         self.publish()
         release = self.client.release

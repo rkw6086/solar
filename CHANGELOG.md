@@ -5,7 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
-- Publish the signed Android ARM64 APK with official numbered GitHub releases, using the same signing key as Solar Beta so phones can switch channels in place. Stable releases fail closed if the Android build is missing. The iOS Simulator archive remains a beta download.
+- Keep the next numbered stable release on the Solar 2.0.0 desktop download layout so installed 2.0.0 builds can update in place. That bridge release still builds and signs the Android ARM64 APK and publishes it on a separate `android-VERSION` prerelease linked from the stable notes. Later stable releases attach the APK directly. The same signing key is used so phones can switch channels in place. Stable publication fails closed if the Android build is missing. The iOS Simulator archive remains a beta download.
 
 ## [2.0.0]
 
