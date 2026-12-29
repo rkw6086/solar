@@ -33,6 +33,7 @@ pub struct AgentRelay {
     sprite_hosts: Arc<Mutex<HashSet<String>>>,
     orbit_hosts: Arc<Mutex<HashSet<String>>>,
     dialect_probed: Arc<Mutex<HashSet<String>>>,
+    dialect_probe_wait: Arc<Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>>,
 }
 
 #[derive(Default)]
@@ -70,6 +71,7 @@ impl AgentRelay {
             sprite_hosts: Arc::new(Mutex::new(HashSet::new())),
             orbit_hosts: Arc::new(Mutex::new(HashSet::new())),
             dialect_probed: Arc::new(Mutex::new(HashSet::new())),
+            dialect_probe_wait: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -653,32 +655,61 @@ fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &
 }
 
 impl AgentRelay {
-    async fn ensure_dialect(&self, relay: &Relay, peer: &PublicDevice) {
+    async fn dialect_known(&self, peer_id: &str) -> bool {
+        self.sprite_hosts.lock().await.contains(peer_id)
+            || self.orbit_hosts.lock().await.contains(peer_id)
+    }
+
+    async fn ensure_dialect(&self, relay: &Relay, peer: &PublicDevice, request: &Payload) {
         if !peer.role.is_user()
-            || self.sprite_hosts.lock().await.contains(&peer.id)
-            || self.orbit_hosts.lock().await.contains(&peer.id)
+            || self.dialect_known(&peer.id).await
+            || matches!(
+                request,
+                Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
+            )
         {
             return;
         }
-        let first_probe = self.dialect_probed.lock().await.insert(peer.id.clone());
-        if !first_probe {
-            self.orbit_hosts.lock().await.insert(peer.id.clone());
-            return;
-        }
-        let probe = Payload::Discover {
-            expires_at: chrono::Utc::now().timestamp() + 30,
-        };
-        let probed = Box::pin(self.call_ready(relay, peer, probe)).await;
-        if probed.is_err()
-            || (!self.sprite_hosts.lock().await.contains(&peer.id)
-                && !self.orbit_hosts.lock().await.contains(&peer.id))
-        {
-            self.orbit_hosts.lock().await.insert(peer.id.clone());
+        loop {
+            if self.dialect_known(&peer.id).await {
+                return;
+            }
+            let first_probe = self.dialect_probed.lock().await.insert(peer.id.clone());
+            if first_probe {
+                let waiter = {
+                    let mut waiters = self.dialect_probe_wait.lock().await;
+                    waiters
+                        .entry(peer.id.clone())
+                        .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+                        .clone()
+                };
+                let probe = Payload::Discover {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                };
+                let probed = Box::pin(self.call_ready(relay, peer, probe)).await;
+                if probed.is_err() || !self.dialect_known(&peer.id).await {
+                    self.orbit_hosts.lock().await.insert(peer.id.clone());
+                }
+                waiter.notify_waiters();
+                return;
+            }
+            let waiter = {
+                let mut waiters = self.dialect_probe_wait.lock().await;
+                waiters
+                    .entry(peer.id.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+                    .clone()
+            };
+            let notified = waiter.notified();
+            if self.dialect_known(&peer.id).await {
+                return;
+            }
+            notified.await;
         }
     }
 
     async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
-        self.ensure_dialect(relay, peer).await;
+        self.ensure_dialect(relay, peer, &payload).await;
         self.call_ready(relay, peer, payload).await
     }
 
@@ -827,7 +858,7 @@ mod tests {
         routing::{get, post},
     };
     use solar_relay_client::load_identity;
-    use solar_relay_protocol::{Identity, PairingDiscovery, PairingResult, PairingStatus};
+    use solar_relay_protocol::{Identity, PairingDiscovery, PairingResult, PairingStatus, Role};
     use std::sync::Mutex;
     use std::time::Instant;
     use tokio::task::JoinHandle;
@@ -1245,5 +1276,100 @@ mod tests {
         );
         assert!(agent_call.unwrap().is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let owner = Identity::generate(Role::Owner);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let audience = format!("http://{}", listener.local_addr().unwrap());
+        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = posts.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = vec![0; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    if buf.starts_with(b"POST /v1/messages") {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    } else {
+                        let body = br#"{"messages":[]}"#;
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                    }
+                });
+            }
+        });
+        let relay =
+            Arc::new(Relay::new(Identity::generate(Role::Agent), audience, None, true).unwrap());
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(400),
+            agent.call(
+                relay.as_ref(),
+                owner.public(),
+                Payload::Discover {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                },
+            ),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let first = agent.clone();
+        let second = agent.clone();
+        let relay_first = relay.clone();
+        let relay_second = relay.clone();
+        let owner_peer = owner.public().clone();
+        let owner_again = owner_peer.clone();
+        let first_call = tokio::spawn(async move {
+            first
+                .call(
+                    relay_first.as_ref(),
+                    &owner_peer,
+                    Payload::Chat {
+                        text: "one".into(),
+                        conversation_id: None,
+                        recipient_orbit_id: None,
+                        attachments: vec![],
+                        attachment_transfers: vec![],
+                    },
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let second_call = tokio::spawn(async move {
+            second
+                .call(
+                    relay_second.as_ref(),
+                    &owner_again,
+                    Payload::Chat {
+                        text: "two".into(),
+                        conversation_id: None,
+                        recipient_orbit_id: None,
+                        attachments: vec![],
+                        attachment_transfers: vec![],
+                    },
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a concurrent MCP caller sent a request before the dialect probe finished"
+        );
+        first_call.abort();
+        second_call.abort();
+        server.abort();
     }
 }
