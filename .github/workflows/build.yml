@@ -118,10 +118,12 @@ jobs:
     needs: prepare
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.build == 'true' &&
-          github.repository == 'rkw6086/solar' && needs.prepare.outputs.channel == 'beta' }}
+          github.repository == 'rkw6086/solar' &&
+          (needs.prepare.outputs.channel == 'beta' || needs.prepare.outputs.channel == 'release') }}
     uses: ./.github/workflows/mobile-builds.yml
     with:
       source-sha: ${{ needs.prepare.outputs.sha }}
+      channel: ${{ needs.prepare.outputs.channel }}
     secrets:
       SOLAR_ANDROID_BETA_KEYSTORE: ${{ secrets.SOLAR_ANDROID_BETA_KEYSTORE }}
       SOLAR_ANDROID_BETA_PASSWORD: ${{ secrets.SOLAR_ANDROID_BETA_PASSWORD }}
@@ -160,7 +162,7 @@ jobs:
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.packages.result == 'success' &&
           github.repository == 'rkw6086/solar' && github.event_name != 'pull_request' &&
           needs.prepare.outputs.build == 'true' && needs.prepare.outputs.channel != 'ci' &&
-          (needs.prepare.outputs.channel != 'beta' || needs.mobile.result == 'success') }}
+          needs.mobile.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -212,6 +214,8 @@ jobs:
           if [[ "$SOLAR_BUILD_CHANNEL" == beta ]]; then
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-relay-android-beta --dir "$SOLAR_RELEASE_DIR/android"
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-relay-ios-simulator --dir "$SOLAR_RELEASE_DIR/ios-simulator"
+          elif [[ "$SOLAR_BUILD_CHANNEL" == release ]]; then
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name solar-relay-android --dir "$SOLAR_RELEASE_DIR/android"
           fi
       - name: Verify and combine platform packages
         run: python3 scripts/ci/collect-release-packages.py

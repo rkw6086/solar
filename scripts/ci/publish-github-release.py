@@ -24,7 +24,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from release_packages import PackageError, mobile_names, package_names, payload_names, update_names, parse_checksums, regular_file
+from release_packages import (PackageError, android_name, mobile_names, package_names, payload_names,
+                              update_names, parse_checksums, regular_file)
 from signed_updates import (MAX_MANIFEST, MAX_SIGNATURE, UPDATE_MARKER, UpdateError,
                             create_update_files, manifest_marker, validate_manifest)
 
@@ -35,6 +36,7 @@ STAGE = re.compile(r"beta-stage-([0-9a-f]{40}|[0-9a-f]{64})-[0-9a-f]{16}\Z")
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_MARKER = "<!-- solar-packages:v1 platforms=macos,windows,linux -->"
 MOBILE_MARKER = "<!-- solar-mobile:v1 platforms=android,ios-simulator -->"
+ANDROID_MARKER = "<!-- solar-mobile:v1 platforms=android -->"
 BETA_NAME = "Solar Beta"
 
 
@@ -398,6 +400,8 @@ def release_files(config):
     names = payload_names(identity)
     if config.channel == "beta":
         names = (*names, *mobile_names(identity))
+    elif config.channel == "release":
+        names = (*names, android_name(identity))
     paths = [config.directory / name for name in (*names, "SHA256SUMS")]
     try:
         for path in paths:
@@ -533,13 +537,19 @@ def local_assets(client, release, files, complete=False):
 
 def mobile_inventory(release, channel):
     body = release.get("body", "")
+    lines = body.splitlines()
     count = body.count("<!-- solar-mobile:")
-    if count and (count != 1 or channel != "beta" or MOBILE_MARKER not in body.splitlines()):
+    has_beta_mobile = MOBILE_MARKER in lines
+    has_android = ANDROID_MARKER in lines
+    if count and (count != 1 or has_beta_mobile == has_android
+                  or (has_beta_mobile and channel != "beta")
+                  or (has_android and channel != "release")
+                  or not (has_beta_mobile or has_android)):
         raise PublishError("Published mobile package inventory marker is invalid.")
-    return count == 1
+    return has_beta_mobile or has_android
 
 
-def remote_healthy(client, release, allow_legacy=True, require_mobile=False):
+def remote_healthy(client, release, allow_legacy=True, require_mobile=False, require_android=False):
     identity = owned_identity(release)
     if identity is None or release.get("draft"):
         raise PublishError("Retention requires a published Solar-owned replacement.")
@@ -550,8 +560,10 @@ def remote_healthy(client, release, allow_legacy=True, require_mobile=False):
     names = package_names(artifact_identity)
     assets = release_assets(client, release)
     has_mobile = mobile_inventory(release, channel)
-    if require_mobile and not has_mobile:
+    if require_mobile and (channel != "beta" or not has_mobile):
         raise PublishError("Published beta is missing its mobile package inventory marker.")
+    if require_android and (channel != "release" or not has_mobile):
+        raise PublishError("Published stable release is missing its Android package inventory marker.")
     # Historical macOS-only releases remain valid retention targets. New
     # publication must always prove the complete four-platform-package set.
     markers = release.get("body", "").count(PACKAGE_MARKER)
@@ -573,7 +585,7 @@ def remote_healthy(client, release, allow_legacy=True, require_mobile=False):
     elif update_markers != [update_names(artifact_identity)]:
         raise PublishError("Published update inventory marker differs from its release.")
     if has_mobile:
-        expected.update(mobile_names(artifact_identity))
+        expected.update(mobile_names(artifact_identity) if channel == "beta" else (android_name(artifact_identity),))
     if set(assets) != expected | {"SHA256SUMS"}:
         raise PublishError("Published replacement does not have its exact package inventory.")
     checksum = assets["SHA256SUMS"]
@@ -618,15 +630,20 @@ def remote_healthy(client, release, allow_legacy=True, require_mobile=False):
 def release_body(config, notes):
     marker = (f"<!-- solar-beta:v1 commit={config.commit} -->" if config.channel == "beta"
               else f"<!-- solar-release:v1 tag={config.tag} commit={config.commit} -->")
-    mobile = ("\n\n**Android ARM64** — Install the APK from Assets. Future APKs from this channel update in place. "
-              "Older debug builds require a one-time reinstall and re-pairing. "
-              "[Check Relay access before uninstalling]"
-              f"(https://github.com/rkw6086/solar/blob/{config.commit}/docs/mobile.md#switching-from-an-android-debug-build). "
-              "If Solar shows **Owner connected**, keep the app installed.\n\n"
-              "The iOS ZIP runs in the iOS Simulator on an Apple Silicon Mac. "
-              "If you run an older desktop beta, install the desktop package from Assets once to resume automatic updates."
-              if config.channel == "beta" else "")
-    inventory = PACKAGE_MARKER + ("\n" + MOBILE_MARKER if config.channel == "beta" else "")
+    android_note = ("\n\n**Android ARM64** — Install the APK from Assets. Future APKs from this channel update in place. "
+                    "Older debug builds require a one-time reinstall and re-pairing. "
+                    "[Check Relay access before uninstalling]"
+                    f"(https://github.com/rkw6086/solar/blob/{config.commit}/docs/mobile.md#switching-from-an-android-debug-build). "
+                    "If Solar shows **Owner connected**, keep the app installed.")
+    if config.channel == "beta":
+        mobile = (android_note + "\n\n"
+                  "The iOS ZIP runs in the iOS Simulator on an Apple Silicon Mac. "
+                  "If you run an older desktop beta, install the desktop package from Assets once to resume automatic updates.")
+        inventory = PACKAGE_MARKER + "\n" + MOBILE_MARKER
+    else:
+        mobile = (android_note + "\n\n"
+                  "If you run an older desktop release, install the desktop package from Assets once to resume automatic updates.")
+        inventory = PACKAGE_MARKER + "\n" + ANDROID_MARKER
     return (notes.strip() + "\n\nDownload the installer for your platform below. The macOS DMG is signed and notarized. "
             "Windows and Linux are previews with [platform limitations](https://github.com/rkw6086/solar/blob/main/docs/desktop-builds.md). "
             "The Windows installer is unsigned. Verify your download with SHA256SUMS." + mobile + "\n\n"
@@ -669,7 +686,7 @@ def delete_owned_release(client, release, before_delete=None):
     artifact_identity = "beta_" + commit if channel == "beta" else release["tag_name"]
     allowed = {"SHA256SUMS", *payload_names(artifact_identity), *update_names(artifact_identity)}
     if mobile_inventory(current, channel):
-        allowed.update(mobile_names(artifact_identity))
+        allowed.update(mobile_names(artifact_identity) if channel == "beta" else (android_name(artifact_identity),))
     if not set(release_assets(client, current)) <= allowed:
         raise PublishError("Release has unrecognized attachments; retention stopped.")
     before_tag = client.request("GET", tag_path(release["tag_name"]), missing_ok=True)
@@ -760,7 +777,8 @@ def retain_latest(client, current_full_id=None):
               and owned_identity(release)[0] == "release" and not release.get("draft")]
     latest = max(stable, key=lambda release: version_key(release["tag_name"])) if stable else None
     if latest is not None:
-        remote_healthy(client, latest, allow_legacy=latest["id"] != current_full_id)
+        remote_healthy(client, latest, allow_legacy=latest["id"] != current_full_id,
+                       require_android=latest["id"] == current_full_id)
     beta = client.request("GET", release_path("beta"), missing_ok=True)
     if beta is not None:
         remote_healthy(client, beta, allow_legacy=beta["id"] != current_full_id,
@@ -772,7 +790,8 @@ def retain_latest(client, current_full_id=None):
             current = client.request("GET", f"/releases/{latest['id']}", missing_ok=True)
             if current is None or current.get("tag_name") != latest["tag_name"] or owned_identity(current) != owned_identity(latest):
                 raise PublishError("Retained stable release changed before cleanup; retention stopped.")
-            remote_healthy(client, current, allow_legacy=current["id"] != current_full_id)
+            remote_healthy(client, current, allow_legacy=current["id"] != current_full_id,
+                           require_android=current["id"] == current_full_id)
         if beta is not None:
             current_beta = client.request("GET", release_path("beta"), missing_ok=True)
             if current_beta is None or current_beta.get("id") != beta["id"] or owned_identity(current_beta) != owned_identity(beta):
@@ -849,7 +868,7 @@ def publish_stable(config, client, files, notes):
         release = client.request("PATCH", f"/releases/{release['id']}", body={"draft": False})
     require_owned(release, "release", config.commit, config.tag)
     local_assets(client, release, files, complete=True)
-    remote_healthy(client, release, allow_legacy=False)
+    remote_healthy(client, release, allow_legacy=False, require_android=True)
     check_latest()
     retain_latest(client, current_full_id=release["id"])
 

@@ -14,6 +14,7 @@ const MAX_NOTES: usize = 128 * 1024;
 const MAX_SIGNATURE: usize = 4096;
 const DESKTOP_PACKAGE_MARKER: &str = "<!-- solar-packages:v1 platforms=macos,windows,linux -->";
 const MOBILE_MARKER: &str = "<!-- solar-mobile:v1 platforms=android,ios-simulator -->";
+const ANDROID_MARKER: &str = "<!-- solar-mobile:v1 platforms=android -->";
 const PLATFORMS: [(&str, &str); 4] = [
     ("darwin-aarch64", "aarch64.app.tar.gz"),
     ("windows-x86_64", "x64-setup.exe"),
@@ -221,13 +222,16 @@ pub(crate) fn validate_release(
         return Err("The release source marker is missing or inconsistent.".into());
     }
     let payloads = payload_names(&identity);
+    let android_payload = format!("Solar_{identity}_android-arm64.apk");
     let mobile_payloads = [
-        format!("Solar_{identity}_android-arm64.apk"),
+        android_payload.clone(),
         format!("Solar_{identity}_ios-simulator.zip"),
     ];
     let (json_name, signature_name) = manifest_names(&identity);
-    let has_mobile = release.assets.len() == 10;
-    let has_signed_updates = matches!(release.assets.len(), 8 | 10);
+    let has_beta_mobile = channel == "beta" && release.assets.len() == 10;
+    let has_android = channel == "release" && release.assets.len() == 9;
+    let has_mobile = has_beta_mobile || has_android;
+    let has_signed_updates = matches!(release.assets.len(), 8 | 9 | 10);
     let mut expected: HashSet<&str> = HashSet::new();
     match release.assets.len() {
         2 => {
@@ -236,7 +240,7 @@ pub(crate) fn validate_release(
         5 => {
             expected.extend(payloads[..4].iter().map(String::as_str));
         }
-        8 | 10 => {
+        8 | 9 | 10 => {
             expected.extend(payloads.iter().map(String::as_str));
             expected.insert(&json_name);
             expected.insert(&signature_name);
@@ -244,15 +248,22 @@ pub(crate) fn validate_release(
         _ => return Err("The release download inventory is incomplete.".into()),
     }
     if body.matches("<!-- solar-mobile:").count() != usize::from(has_mobile)
-        || (has_mobile
-            && (channel != "beta"
-                || !body.lines().any(|line| line == MOBILE_MARKER)
+        || (has_beta_mobile
+            && (!body.lines().any(|line| line == MOBILE_MARKER)
                 || body.matches(DESKTOP_PACKAGE_MARKER).count() != 1))
+        || (has_android
+            && (!body.lines().any(|line| line == ANDROID_MARKER)
+                || body.matches(DESKTOP_PACKAGE_MARKER).count() != 1))
+        || (release.assets.len() == 9 && channel != "release")
+        || (release.assets.len() == 10 && channel != "beta")
     {
         return Err("The release mobile download inventory is inconsistent.".into());
     }
-    if has_mobile {
+    if has_beta_mobile {
         expected.extend(mobile_payloads.iter().map(String::as_str));
+    }
+    if has_android {
+        expected.insert(&android_payload);
     }
     expected.insert("SHA256SUMS");
     let updater_marker =
@@ -330,7 +341,7 @@ pub(crate) fn validate_manifest(
         return Err("The signed update metadata differs from its release.".into());
     }
     strict_version(&manifest.version)?;
-    if !matches!(release.assets.len(), 8 | 10) {
+    if !matches!(release.assets.len(), 8 | 9 | 10) {
         return Err("This release does not provide signed in-app updates.".into());
     }
     if manifest.platforms.len() != PLATFORMS.len()
@@ -477,6 +488,24 @@ mod tests {
             .push_str(&format!("\n{DESKTOP_PACKAGE_MARKER}\n{MOBILE_MARKER}"));
     }
 
+    fn add_android_download(manifest: &Manifest, release: &mut GithubRelease) {
+        let identity = &manifest.artifact_identity;
+        let name = format!("Solar_{identity}_android-arm64.apk");
+        release.assets.push(ReleaseAsset {
+            id: release.assets.len() as u64 + 1,
+            browser_download_url: format!("{DOWNLOADS}/{}/{name}", release.tag_name),
+            name,
+            size: 512,
+            state: "uploaded".into(),
+            digest: Some(format!("sha256:{}", "b".repeat(64))),
+        });
+        release
+            .body
+            .as_mut()
+            .unwrap()
+            .push_str(&format!("\n{DESKTOP_PACKAGE_MARKER}\n{ANDROID_MARKER}"));
+    }
+
     #[test]
     fn stable_updates_require_a_greater_numeric_version() {
         assert!(is_newer("release", "1.2.0", "", "1.10.0", "").unwrap());
@@ -594,6 +623,33 @@ mod tests {
         let (stable_manifest, mut stable) = fixture("release");
         add_mobile_downloads(&stable_manifest, &mut stable);
         assert!(validate_release(&stable, "release").is_err());
+    }
+
+    #[test]
+    fn android_stable_downloads_preserve_the_four_signed_desktop_updates() {
+        let (manifest, mut release) = fixture("release");
+        add_android_download(&manifest, &mut release);
+        for (platform, _) in PLATFORMS {
+            assert_eq!(
+                validate_manifest(&manifest, &release, "release", platform).unwrap(),
+                manifest.platforms[platform]
+            );
+        }
+        assert!(validate_manifest(&manifest, &release, "release", "android-arm64").is_err());
+
+        let mut missing = release.clone();
+        missing.assets.pop();
+        assert!(validate_release(&missing, "release").is_err());
+
+        let mut unmarked = release.clone();
+        unmarked.body = unmarked.body.map(|body| body.replace(ANDROID_MARKER, ""));
+        assert!(validate_release(&unmarked, "release").is_err());
+
+        let mut beta_marker = release.clone();
+        beta_marker.body = beta_marker
+            .body
+            .map(|body| body.replace(ANDROID_MARKER, MOBILE_MARKER));
+        assert!(validate_release(&beta_marker, "release").is_err());
     }
 
     #[test]

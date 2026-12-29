@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release_packages import PackageError, mobile_names, payload_names
+from release_packages import PackageError, android_name, mobile_names, payload_names
 
 SPEC = importlib.util.spec_from_file_location("collect_release_packages", Path(__file__).with_name("collect-release-packages.py"))
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -30,7 +30,11 @@ class CollectionTests(unittest.TestCase):
         self.groups = (("macos", "aarch64-apple-darwin", True, (self.names[0], self.names[4])),
                        ("windows", "x86_64-pc-windows-msvc", False, self.names[1:2]),
                        ("linux", "x86_64-unknown-linux-gnu", False, self.names[2:4]))
-        if self.env["SOLAR_BUILD_CHANNEL"] == "beta":
+        if self.env["SOLAR_BUILD_CHANNEL"] == "release":
+            android = android_name(identity)
+            self.names += (android,)
+            self.groups += (("android", "aarch64-linux-android", True, (android,)),)
+        elif self.env["SOLAR_BUILD_CHANNEL"] == "beta":
             android, ios = mobile_names(identity)
             self.names += (android, ios)
             self.groups += (("android", "aarch64-linux-android", True, (android,)),
@@ -53,9 +57,11 @@ class CollectionTests(unittest.TestCase):
     def test_complete_release_and_idempotent_retry(self):
         self.assertEqual(MODULE.collect(self.env), self.names)
         self.assertEqual(MODULE.collect(self.env), self.names)
-        self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 5)
+        self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 6)
         for name in self.names:
             self.assertTrue((self.root / name).is_file())
+        self.assertTrue((self.root / android_name(self.env["SOLAR_RELEASE_VERSION"])).is_file())
+        self.assertFalse((self.root / f"Solar_{self.env['SOLAR_RELEASE_VERSION']}_ios-simulator.zip").exists())
 
     def test_beta_identity(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -70,6 +76,18 @@ class CollectionTests(unittest.TestCase):
                 self.assertTrue((self.root / name).is_file())
             with self.assertRaises(PackageError):
                 MODULE.collect({**self.env, "SOLAR_BETA_ID": "b" * 40})
+
+    def test_release_rejects_missing_or_mismatched_android_build(self):
+        metadata = self.root / "android" / "BUILD-INFO.json"
+        info = json.loads(metadata.read_text())
+        metadata.write_text(json.dumps({**info, "source": "b" * 40}))
+        with self.assertRaisesRegex(PackageError, "metadata does not match"):
+            MODULE.collect(self.env)
+        metadata.write_text(json.dumps(info))
+        (self.root / "android" / android_name(self.env["SOLAR_RELEASE_VERSION"])).unlink()
+        with self.assertRaisesRegex(PackageError, "inventory differs"):
+            MODULE.collect(self.env)
+        self.assertFalse((self.root / "SHA256SUMS").exists())
 
     def test_beta_rejects_missing_or_mismatched_mobile_build(self):
         with tempfile.TemporaryDirectory() as directory:

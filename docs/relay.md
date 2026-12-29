@@ -119,7 +119,7 @@ Each delivery can carry up to 16 encrypted messages within the existing byte lim
 
 ### Build the phone app
 
-The lightweight phone app pairs with Relay and chats with remote Orbits. See the [Android beta and iOS Simulator build guide](mobile.md) for SDK setup, installable APKs, and the unsigned Simulator validation workflow. The pairing QR contains an HTTPS Relay address with the owner’s fingerprint or the first-owner setup token.
+The lightweight phone app pairs with Relay and chats with remote Orbits. See the [Android and iOS Simulator build guide](mobile.md) for SDK setup, installable APKs, and the unsigned Simulator validation workflow. The pairing QR contains an HTTPS Relay address with the owner’s fingerprint or the first-owner setup token.
 
 ## Pair and use an Orbit with the CLI
 

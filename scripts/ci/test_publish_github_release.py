@@ -84,6 +84,7 @@ class FakeGitHub:
                    'body': (MODULE.release_body(config, '- Test release.')
                             .replace('\n' + MODULE.PACKAGE_MARKER, '')
                             .replace('\n' + MODULE.MOBILE_MARKER, '')
+                            .replace('\n' + MODULE.ANDROID_MARKER, '')
                             .replace('\n' + MODULE.manifest_marker('beta_' + commit if channel == 'beta' else tag), ''))}
         self.next_release += 1
         self.releases[release['id']] = release
@@ -234,6 +235,8 @@ class PublishTests(unittest.TestCase):
         names = MODULE.payload_names(identity)
         if config.channel == 'beta':
             names += MODULE.mobile_names(identity)
+        elif config.channel == 'release':
+            names += (MODULE.android_name(identity),)
         self.packages = [self.directory / name for name in names]
         self.dmg = self.packages[0]
         for index, path in enumerate(self.packages):
@@ -284,11 +287,15 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(url, 'https://github.com/rkw6086/solar/releases/tag/0.1.3')
         self.assertFalse(self.client.release['draft'])
         self.assertIn('- Signed macOS release.', self.client.release['body'])
-        self.assertNotIn('docs/mobile.md#switching-from-an-android-debug-build', self.client.release['body'])
+        self.assertIn(MODULE.ANDROID_MARKER, self.client.release['body'].splitlines())
+        self.assertNotIn(MODULE.MOBILE_MARKER, self.client.release['body'])
+        self.assertNotIn('iOS Simulator', self.client.release['body'])
+        self.assertIn('docs/mobile.md#switching-from-an-android-debug-build', self.client.release['body'])
         self.assertEqual(set(a['name'] for a in self.client.stored), {path.name for path in self.packages} | {'SHA256SUMS', *MODULE.update_names(self.config.version)})
-        self.assertEqual([call[0] for call in self.mutations()], ['POST'] * 9 + ['PATCH'])
+        self.assertIn(MODULE.android_name(self.config.version), {a['name'] for a in self.client.stored})
+        self.assertEqual([call[0] for call in self.mutations()], ['POST'] * 10 + ['PATCH'])
         publication = self.client.events.index(('PATCH', '/releases/10'))
-        self.assertEqual(sum(kind == 'download' for kind, _ in self.client.events[:publication]), 8)
+        self.assertEqual(sum(kind == 'download' for kind, _ in self.client.events[:publication]), 9)
 
     def test_bad_local_checksum_never_calls_server(self):
         self.sums.write_text('0' * 64 + '  ' + self.dmg.name + '\n')
@@ -303,7 +310,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.client.calls, [])
 
     def test_corrupt_linux_package_never_calls_server(self):
-        self.packages[-1].write_bytes(b'corrupt AppImage')
+        next(path for path in self.packages if path.name.endswith('.AppImage')).write_bytes(b'corrupt AppImage')
         with self.assertRaisesRegex(MODULE.PublishError, 'SHA256SUMS'):
             self.publish()
         self.assertEqual(self.client.calls, [])
@@ -358,18 +365,18 @@ class PublishTests(unittest.TestCase):
         self.client.release = self.client.generated_release()
         self.client.store(self.dmg)
         self.publish()
-        self.assertEqual(len(self.client.stored), 8)
-        self.assertEqual(sum('/assets?' in path for _, path in self.mutations()), 7)
+        self.assertEqual(len(self.client.stored), 9)
+        self.assertEqual(sum('/assets?' in path for _, path in self.mutations()), 8)
 
     def test_lost_upload_response_resumes_existing_bytes(self):
         self.client.fail_upload_after_save = self.sums.name
         with self.assertRaises(MODULE.PublishError):
             self.publish()
         self.assertTrue(self.client.release['draft'])
-        self.assertEqual(len(self.client.stored), 6)
+        self.assertEqual(len(self.client.stored), 7)
         self.publish()
         self.assertFalse(self.client.release['draft'])
-        self.assertEqual(len(self.client.stored), 8)
+        self.assertEqual(len(self.client.stored), 9)
 
     def test_foreign_draft_remains_untouched(self):
         self.client.release = self.client.generated_release()
@@ -493,6 +500,39 @@ class PublishTests(unittest.TestCase):
                           assets['SHA256SUMS']['payload'].splitlines())
         delete = self.client.events.index(('DELETE', f"/releases/{old['id']}"))
         self.assertGreater(sum(kind == 'download' for kind, _ in self.client.events[:delete]), 1)
+
+    def test_missing_or_corrupt_android_package_is_rejected_before_remote_writes(self):
+        apk = self.directory / MODULE.android_name(self.config.version)
+        raw = apk.read_bytes()
+        apk.unlink()
+        with self.assertRaisesRegex(MODULE.PublishError, 'package file'):
+            self.publish()
+        apk.write_bytes(b'corrupt android package')
+        with self.assertRaisesRegex(MODULE.PublishError, 'SHA256SUMS'):
+            self.publish()
+        apk.write_bytes(raw)
+        self.assertEqual(self.client.calls, [])
+
+    def test_stable_android_release_requires_exact_signed_package_inventory(self):
+        self.publish()
+        release = self.client.release
+        original = release['body']
+        MODULE.remote_healthy(self.client, release, allow_legacy=False, require_android=True)
+        for changed in (
+            original.replace(MODULE.PACKAGE_MARKER + '\n', ''),
+            original.replace(MODULE.ANDROID_MARKER + '\n', ''),
+            original.replace(MODULE.ANDROID_MARKER + '\n', MODULE.MOBILE_MARKER + '\n'),
+            original + '\n' + MODULE.ANDROID_MARKER,
+        ):
+            with self.subTest(body=changed):
+                release['body'] = changed
+                with self.assertRaises(MODULE.PublishError):
+                    MODULE.remote_healthy(self.client, release, require_android=True)
+        release['body'] = original
+        missing = next(asset for asset in self.client.stored if asset['name'] == MODULE.android_name(self.config.version))
+        self.client.stored.remove(missing)
+        with self.assertRaisesRegex(MODULE.PublishError, 'exact package inventory'):
+            MODULE.remote_healthy(self.client, release, require_android=True)
 
     def test_missing_or_corrupt_mobile_package_is_rejected_before_remote_writes(self):
         self.beta()

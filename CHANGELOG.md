@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Publish the signed Android ARM64 APK with official numbered GitHub releases, using the same signing key as Solar Beta so phones can switch channels in place. Stable releases fail closed if the Android build is missing. The iOS Simulator archive remains a beta download.
+
 ## [2.0.0]
 
 - Require Solar Relay MCP to be paired before OAuth sign-in, give every OAuth client its own confirmation-code approval, expire unused dynamic client registrations, prune finished sign-in sessions, acknowledge ignored mailbox messages, and allow native-app redirect URI schemes.
