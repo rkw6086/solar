@@ -741,25 +741,39 @@ impl Session {
                 checked_at: Instant::now(),
             });
         }
-        let members = {
+        let (members, revoked) = {
             let roster = self.roster.read().await;
             roster
                 .as_ref()
                 .map(|verified| {
-                    verified
+                    let active: HashSet<String> = peers(
+                        &verified.roster,
+                        &self.connection.relay.identity.public().id,
+                    )
+                    .filter(|peer| peer.role.is_user())
+                    .map(|peer| peer.id.clone())
+                    .collect();
+                    let revoked = verified
                         .roster
                         .members
                         .iter()
-                        .map(|member| member.device.clone())
-                        .chain(std::iter::once(verified.roster.owner.clone()))
-                        .filter(|peer| {
-                            peer.role.is_user()
-                                && peer.id != self.connection.relay.identity.public().id
-                        })
-                        .collect::<Vec<_>>()
+                        .filter(|member| !active.contains(&member.device.id))
+                        .map(|member| member.device.id.clone())
+                        .collect::<Vec<_>>();
+                    let members = peers(
+                        &verified.roster,
+                        &self.connection.relay.identity.public().id,
+                    )
+                    .filter(|peer| peer.role.is_user())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                    (members, revoked)
                 })
                 .unwrap_or_default()
         };
+        for peer_id in revoked {
+            self.forget_prerename_host(&peer_id);
+        }
         let mut unknown = false;
         for peer in members {
             if let Some(version) = self.host_version(&peer.id) {
@@ -775,14 +789,16 @@ impl Session {
             if self.confirmed_updated_host(&peer.id) {
                 continue;
             }
-            let now = chrono::Utc::now().timestamp();
+            // Reuse the normal dialect probe so a slow pre-rename host can still
+            // be recognized from Discover, without waiting past that probe.
             let _ = self
-                .call(
+                .ensure_dialect(
                     &peer,
-                    Payload::Discover {
-                        expires_at: now + DISCOVERY_TTL_SECS,
+                    &Payload::Status {
+                        conversation_id: None,
+                        before: None,
+                        limit: Some(1),
                     },
-                    Duration::from_secs(4),
                 )
                 .await;
             if let Some(version) = self.host_version(&peer.id) {
@@ -811,7 +827,6 @@ impl Session {
         self.remembered_prerename_host(peer_id)
     }
 
-    #[cfg(test)]
     #[cfg(test)]
     pub(super) async fn set_roster_for_test(&self, roster: solar_relay_protocol::Roster) {
         *self.roster.write().await = Some(VerifiedRoster {

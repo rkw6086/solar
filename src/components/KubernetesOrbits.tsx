@@ -167,11 +167,7 @@ function ClusterPanel({ discovery, upgrades, watched, onSave }: Props & { discov
     if (!selected.namespace || !deployment || (deploying && !owner)) return;
     setError("");
     setBusy(deploying ? "Waiting for the rollout and Relay pairing…" : "Waiting for the new Orbit to be ready…");
-    try {
-      const args = { context: selected.context, namespace: selected.namespace, name: deployment };
-      const updated = review.operation === "upgrade"
-        ? await api<Workload>("kubernetes_upgrade_orbit", { ...args, uid: review.item.uid, image: review.item.image })
-        : await api<Workload>("kubernetes_deploy_orbit", { ...args, relayId: owner!.id, uid: target?.uid ?? null });
+    const finish = async (updated: Workload) => {
       setRows(previous => [updated, ...(previous ?? []).filter(row => row.uid !== updated.uid)]);
       setMessage(deploying
         ? `${updated.name} is paired. Open its Orbit settings to connect a model.`
@@ -181,19 +177,22 @@ function ClusterPanel({ discovery, upgrades, watched, onSave }: Props & { discov
       if (deploying && watch && !alreadyWatched(selected)) {
         await onSave([...watched, { context: selected.context, namespace: selected.namespace }]);
       }
+    };
+    try {
+      const args = { context: selected.context, namespace: selected.namespace, name: deployment };
+      const updated = review.operation === "upgrade"
+        ? await api<Workload>("kubernetes_upgrade_orbit", { ...args, uid: review.item.uid, image: review.item.image })
+        : await api<Workload>("kubernetes_deploy_orbit", { ...args, relayId: owner!.id, uid: target?.uid ?? null });
+      await finish(updated);
     } catch (failure) {
       const message = errorText(failure);
       if (deploying && message.includes("could not confirm that every device")
         && window.confirm(`${message}\n\nContinue anyway?`)) {
         try {
-          const updated = await api<Workload>("kubernetes_deploy_orbit", {
+          await finish(await api<Workload>("kubernetes_deploy_orbit", {
             context: selected.context, namespace: selected.namespace, name: deployment,
             relayId: owner!.id, uid: target?.uid ?? null, continueUnknown: true,
-          });
-          setRows(previous => [updated, ...(previous ?? []).filter(row => row.uid !== updated.uid)]);
-          setMessage(`${updated.name} is paired. Open its Orbit settings to connect a model.`);
-          setReview(undefined);
-          setName("");
+          }));
           return;
         } catch (retryFailure) { setError(errorText(retryFailure)); return; }
       }

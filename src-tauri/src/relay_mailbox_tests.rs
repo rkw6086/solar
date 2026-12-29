@@ -998,3 +998,47 @@ async fn remembered_prerename_host_still_blocks_after_it_goes_offline() {
         super::mailbox::PrerenameGuard::Clear
     );
 }
+
+#[tokio::test]
+async fn revoked_prerename_host_does_not_block_and_drops_stored_evidence() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    let revoked = Identity::generate(Role::Client);
+    let audience = session.connection.trust.audience.clone();
+    let active = host
+        .membership(
+            session.connection.relay.identity.public().clone(),
+            true,
+            1,
+            &audience,
+        )
+        .unwrap();
+    let inactive = host
+        .membership(revoked.public().clone(), false, 1, &audience)
+        .unwrap();
+    session
+        .set_roster_for_test(Roster {
+            owner: host.public().clone(),
+            members: vec![active, inactive],
+        })
+        .await;
+    session.note_dialect_for_test(&revoked.public().id, true);
+    session.note_dialect_for_test(&host.public().id, false);
+    assert!(session.remembered_prerename_host_for_test(&revoked.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Clear
+    );
+    assert!(!session.remembered_prerename_host_for_test(&revoked.public().id));
+}
+
+#[tokio::test]
+async fn sprite_traffic_records_prerename_evidence_before_approval() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    install_owner_roster(&session, &host).await;
+    session.note_dialect_for_test(&host.public().id, true);
+    assert!(session.remembered_prerename_host_for_test(&host.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Block
+    );
+}
