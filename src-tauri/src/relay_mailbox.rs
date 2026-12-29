@@ -121,6 +121,8 @@ pub(super) struct Session {
     attention_notify: OnceLock<AttentionNotify>,
     published_approval_ids: Mutex<Option<Vec<String>>>,
     attention_approvals: Mutex<HashMap<String, (i64, Vec<String>)>>,
+    /// Peers that still speak the pre-rename Sprite wire dialect.
+    sprite_peers: Mutex<HashSet<String>>,
 }
 
 impl Session {
@@ -155,6 +157,7 @@ impl Session {
                 attention_notify: OnceLock::new(),
                 published_approval_ids: Mutex::new(None),
                 attention_approvals: Mutex::new(HashMap::new()),
+                sprite_peers: Mutex::new(HashSet::new()),
             }),
             journal,
         ))
@@ -460,12 +463,26 @@ impl Session {
         self.post(&envelope).await
     }
 
+    fn remember_sprite_peer(&self, peer_id: &str) {
+        if let Ok(mut peers) = self.sprite_peers.lock() {
+            peers.insert(peer_id.to_owned());
+        }
+    }
+
+    fn speaks_sprite(&self, peer_id: &str) -> bool {
+        self.sprite_peers
+            .lock()
+            .is_ok_and(|peers| peers.contains(peer_id))
+    }
+
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
         let relay = &self.connection.relay;
-        relay
-            .identity
-            .seal(peer, &relay.audience, payload)
-            .map_err(|error| error.to_string())
+        let sealed = if self.speaks_sprite(&peer.id) {
+            relay.identity.seal_sprite(peer, &relay.audience, payload)
+        } else {
+            relay.identity.seal(peer, &relay.audience, payload)
+        };
+        sealed.map_err(|error| error.to_string())
     }
 
     async fn post(&self, envelope: &Envelope) -> Result<(), String> {
@@ -568,13 +585,21 @@ impl Session {
             let sender = active_device(&roster, &envelope.from)
                 .filter(|peer| peer.id != relay.identity.public().id);
             if let Some(sender) = sender
-                && let Ok(payload) = relay.identity.open(&envelope, sender, &relay.audience)
-                && let Some(reply) = self
+                && let Ok((payload, sprite_dialect)) =
+                    relay
+                        .identity
+                        .open_dialect(&envelope, sender, &relay.audience)
+            {
+                if sprite_dialect {
+                    self.remember_sprite_peer(&sender.id);
+                }
+                if let Some(reply) = self
                     .receive(notify, host, journal, &envelope, sender, payload)
                     .await?
-            {
-                reply_bytes += reply.ciphertext.len();
-                read_replies.push(reply);
+                {
+                    reply_bytes += reply.ciphertext.len();
+                    read_replies.push(reply);
+                }
             }
             ack_ids.push(envelope.id);
             // A small request can produce a large attachment. Flush the

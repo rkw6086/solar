@@ -5,7 +5,7 @@ use serde_json::Value;
 #[path = "legacy_tool_data.rs"]
 mod tool_data;
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     let version = |db: &Connection| {
@@ -14,7 +14,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     };
     match version(db)? {
         VERSION => return Ok(()),
-        0..=2 => {}
+        0..=3 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     let tx = db
@@ -23,7 +23,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     // Another instance may have completed the upgrade while SQLite was granting our write lock.
     match version(&tx)? {
         VERSION => return tx.commit().map_err(|e| e.to_string()),
-        0..=2 => {}
+        0..=3 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     rename_column(&tx, "model_contexts", "sprite_id", "orbit_id")?;
@@ -42,7 +42,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
             "documents",
             "data",
             "kind",
-            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs')",
+            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs','relay_sharing')",
         ),
         ("messages", "data", "'messages'", "1"),
         (
@@ -204,6 +204,7 @@ fn migrate_owner(kind: &str, value: &mut Value) -> Result<bool, String> {
         "shared_folders" => &[("spriteIds", "orbitIds"), ("allSprites", "allOrbits")],
         "skills" => &[("spriteIds", "orbitIds")],
         "tasks" | "routines" | "messages" | "model_inputs" => &[("spriteId", "orbitId")],
+        "relay_sharing" => &[("sprites", "orbits")],
         _ => return Ok(false),
     };
     let mut changed = rename_fields(kind, value, keys)?;
@@ -394,7 +395,7 @@ trigger = "interval"
                 private
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                3
+                4
             );
             let values: (String, String, String) = private
                 .query_row(

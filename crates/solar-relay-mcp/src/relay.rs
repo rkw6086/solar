@@ -10,6 +10,7 @@ use solar_relay_protocol::{
     Envelope, PairingRequest, PairingStatus, Payload, PublicDevice, Role, Roster, pairing_code,
 };
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -28,6 +29,8 @@ pub struct AgentRelay {
     allow_http: bool,
     inner: Arc<RwLock<Inner>>,
     inbox: Arc<Mutex<()>>,
+    /// Hosts that still speak the pre-rename Sprite wire dialect.
+    sprite_hosts: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Default)]
@@ -62,6 +65,7 @@ impl AgentRelay {
             allow_http,
             inner: Arc::new(RwLock::new(Inner::default())),
             inbox: Arc::new(Mutex::new(())),
+            sprite_hosts: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -640,7 +644,14 @@ fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &
 
 impl AgentRelay {
     async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
-        let envelope = relay.identity.seal(peer, &relay.audience, &payload)?;
+        let sprite = self.sprite_hosts.lock().await.contains(&peer.id);
+        let envelope = if sprite {
+            relay
+                .identity
+                .seal_sprite(peer, &relay.audience, &payload)?
+        } else {
+            relay.identity.seal(peer, &relay.audience, &payload)?
+        };
         relay.post("/v1/messages", &envelope).await?;
         let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
         loop {
@@ -650,11 +661,16 @@ impl AgentRelay {
                 if message.from != peer.id {
                     continue;
                 }
-                if let Ok(reply) = relay.identity.open(&message, peer, &relay.audience)
-                    && reply.response_to() == Some(envelope.id.as_str())
+                if let Ok((reply, sprite_dialect)) =
+                    relay.identity.open_dialect(&message, peer, &relay.audience)
                 {
-                    let _ = relay.ack(&message.id).await;
-                    return Ok(reply);
+                    if sprite_dialect {
+                        self.sprite_hosts.lock().await.insert(peer.id.clone());
+                    }
+                    if reply.response_to() == Some(envelope.id.as_str()) {
+                        let _ = relay.ack(&message.id).await;
+                        return Ok(reply);
+                    }
                 }
                 let _ = relay.ack(&message.id).await;
             }

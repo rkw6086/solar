@@ -5,6 +5,9 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Keep renamed Solar phones and desktops able to list and use Orbits on a pre-rename Sprite host. Orbit names stay canonical; the Sprite wire dialect is transitional compatibility and does not change pairing or envelope signatures.
+- Restore Sprite-era Relay sharing grants when opening an upgraded profile so previously shared companions stay on the shared Orbit list.
+
 ## [2.0.0]
 
 - Require Solar Relay MCP to be paired before OAuth sign-in, give every OAuth client its own confirmation-code approval, expire unused dynamic client registrations, prune finished sign-in sessions, acknowledge ignored mailbox messages, and allow native-app redirect URI schemes.

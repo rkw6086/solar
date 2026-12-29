@@ -36,6 +36,8 @@ pub use payload::{
     TerminalAction, TerminalDirectory, TunnelKeys,
 };
 
+/// Transitional Sprite wire compatibility. Remove after Sprite-era hosts are gone.
+mod legacy_sprite;
 mod pairing;
 mod payload;
 mod secrets;
@@ -305,10 +307,30 @@ impl Identity {
         audience: &str,
         payload: &Payload,
     ) -> Result<Envelope, Error> {
+        self.seal_dialect(to, audience, payload, false)
+    }
+
+    /// Encrypts a payload for a peer that still speaks the pre-rename Sprite dialect.
+    /// Signatures and encryption are the same as [`Self::seal`].
+    pub fn seal_sprite(
+        &self,
+        to: &PublicDevice,
+        audience: &str,
+        payload: &Payload,
+    ) -> Result<Envelope, Error> {
+        self.seal_dialect(to, audience, payload, true)
+    }
+
+    fn seal_dialect(
+        &self,
+        to: &PublicDevice,
+        audience: &str,
+        payload: &Payload,
+        sprite_dialect: bool,
+    ) -> Result<Envelope, Error> {
         to.verifying_key()?;
         let recipient = to.encryption_recipient()?;
-        let plaintext =
-            Zeroizing::new(serde_json::to_vec(payload).map_err(|_| Error::InvalidPayload)?);
+        let plaintext = Zeroizing::new(legacy_sprite::encode_payload(payload, sprite_dialect)?);
         if plaintext.len() > MAX_ENCODED_CIPHERTEXT_BYTES * 3 / 4 {
             return Err(Error::EnvelopeTooLarge);
         }
@@ -332,6 +354,18 @@ impl Identity {
         from: &PublicDevice,
         audience: &str,
     ) -> Result<Payload, Error> {
+        self.open_dialect(envelope, from, audience)
+            .map(|(payload, _)| payload)
+    }
+
+    /// Opens an envelope and reports whether the sender used the transitional
+    /// Sprite dialect. Verification and decryption are unchanged.
+    pub fn open_dialect(
+        &self,
+        envelope: &Envelope,
+        from: &PublicDevice,
+        audience: &str,
+    ) -> Result<(Payload, bool), Error> {
         if self.public.id != envelope.to {
             return Err(Error::WrongRecipient);
         }
@@ -342,7 +376,7 @@ impl Identity {
         let plaintext = Zeroizing::new(
             age::decrypt(&self.encryption_secret, &ciphertext).map_err(|_| Error::Decryption)?,
         );
-        serde_json::from_slice(&plaintext).map_err(|_| Error::InvalidPayload)
+        legacy_sprite::decode_payload(&plaintext)
     }
 
     fn sign(&self, input: &[u8]) -> String {
