@@ -11,7 +11,7 @@ import re
 import shutil
 import tempfile
 
-from release_packages import MAX_CHECKSUM_BYTES, PackageError, mobile_names, payload_names, parse_checksums, regular_file
+from release_packages import MAX_CHECKSUM_BYTES, PackageError, android_name, mobile_names, payload_names, parse_checksums, regular_file
 
 
 def digest(path):
@@ -51,7 +51,11 @@ def collect(env):
         ("windows", "x86_64-pc-windows-msvc", False, names[1:2]),
         ("linux", "x86_64-unknown-linux-gnu", False, names[2:4]),
     )
-    if channel == "beta":
+    if channel == "release":
+        android = android_name(identity)
+        names += (android,)
+        groups += (("android", "aarch64-linux-android", True, (android,)),)
+    elif channel == "beta":
         android, ios = mobile_names(identity)
         names += (android, ios)
         groups += (

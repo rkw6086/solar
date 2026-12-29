@@ -27,8 +27,12 @@ def payload_names(identity):
     return (*package_names(identity), f"Solar_{identity}_aarch64.app.tar.gz")
 
 
+def android_name(identity):
+    return f"Solar_{identity}_android-arm64.apk"
+
+
 def mobile_names(identity):
-    return (f"Solar_{identity}_android-arm64.apk", f"Solar_{identity}_ios-simulator.zip")
+    return (android_name(identity), f"Solar_{identity}_ios-simulator.zip")
 
 
 def update_names(identity):

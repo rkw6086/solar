@@ -14,15 +14,19 @@ The signed Mac release target is Apple Silicon macOS 14.2+. Native builds use Gi
 
 Stable and beta publication share one queue. A new push leaves an active publication alone so it can finish replacing the downloads. Each build pins its source commit before signing. A staged replacement is downloaded and verified before the previous release is removed. Exactly one owned stable release and one rolling `beta` release are retained; numbered source tags remain immutable. Missing or unrecognized release data fails closed rather than deleting it.
 
-The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Releases also include the signed-and-stapled Mac app in `Solar_IDENTITY_aarch64.app.tar.gz` for in-app updates, plus `Solar_Update_IDENTITY.json` and its `.sig` signature. A combined `SHA256SUMS` covers all installers, the Mac update archive, and both metadata files. The publisher checks platform build metadata, signatures, and every checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
+The signed DMG is `Solar_VERSION_aarch64.dmg` for stable releases and `Solar_beta_FULL_COMMIT_aarch64.dmg` for beta. Windows uses `x64-setup.exe`; Linux uses `amd64.deb` and `x86_64.AppImage`. Releases also include the signed-and-stapled Mac app in `Solar_IDENTITY_aarch64.app.tar.gz` for in-app updates, plus `Solar_Update_IDENTITY.json` and its `.sig` signature. After the Android bridge release, stable releases also include `Solar_VERSION_android-arm64.apk`. A combined `SHA256SUMS` covers the files on that release, including the Android APK when it is attached. The publisher checks platform build metadata, signatures, and every checksum before replacing the prior release. About Solar shows the packaged version; beta also shows its source commit. Both channels use the same app identifier and `~/.solar` data.
 
-Solar Beta includes a signed Android ARM64 APK and an Apple Silicon iOS Simulator archive under **Assets**. The release's `SHA256SUMS` includes both files. Android betas use a persistent signing key so updates preserve app data. If you have an older debug build, [check Relay access before reinstalling](mobile.md#switching-from-an-android-debug-build). The iOS archive runs in Simulator, and physical devices require a signed build.
+The first numbered stable published while the current stable still has the Solar 2.0.0 eight-file desktop layout is the Android bridge. It keeps that eight-file layout and the same release markers so installed 2.0.0 builds can update in place. The bridge still builds and signs `Solar_VERSION_android-arm64.apk`, then publishes it on a separate prerelease tagged `android-VERSION`. That prerelease is not GitHub's latest release, is ignored by the desktop updater and the numbered tagging script, and is left in place by stable retention. The bridge notes link to the APK and its `SHA256SUMS`. Later numbered stables attach the APK to the stable release itself. No version number is hardcoded; the publisher decides from the current stable inventory and the bridge marker.
+
+Solar Beta includes the signed Android ARM64 APK and an Apple Silicon iOS Simulator archive. Published Android APKs use a persistent signing key so updates preserve app data and phones can move between stable and beta. If you have an older debug build, [check Relay access before reinstalling](mobile.md#switching-from-an-android-debug-build). The iOS archive runs in Simulator, stays on the beta channel, and physical devices require a signed build.
 
 ## In-app updates
 
 Solar's updater stays on the installed channel: tagged releases notify only for a higher Semantic Version tag, and beta releases notify only when the published beta has a different source commit. A rebuild of the same beta commit does not create another update notification. Development builds do not replace themselves with public releases.
 
 If your installed desktop beta reports an invalid release inventory after mobile assets are added, install the new desktop beta package manually once. Updated desktop betas accept both beta layouts and keep verifying the signed desktop update payloads.
+
+Installed Solar 2.0.0 desktop builds can update to the Android bridge release because that release keeps the eight-file layout and markers 2.0.0 already accepts. The bridge updater accepts both that layout and later stable releases that also include the Android APK. The updater still requires an exact known inventory; unexpected extra files remain rejected.
 
 The release publisher signs every updater payload and the complete update manifest with the dedicated Solar update key. The manifest binds its channel, version, source commit, publication date, exact payload URLs, sizes, and hashes. The app verifies this signature before reading the update information, then verifies the downloaded payload again before installing. Tauri signatures also bind the application version to prevent relabeling an older signed payload as a newer one.
 
@@ -79,6 +83,7 @@ Wait for the entire **Build Solar** run to pass. Download the DMG and `SHA256SUM
 
 ```sh
 grep 'aarch64.dmg$' SHA256SUMS | shasum -a 256 -c
+grep 'android-arm64.apk$' SHA256SUMS | shasum -a 256 -c
 ```
 
 Mount the image on a Mac, install Solar, and check launch, screen sharing, Accessibility permissions, popup chats, and widget motion. Signing and notarization do not replace functional testing. Confirm the beta points to the intended source, the stable release is unchanged during a beta update, superseded downloads are gone, and only the two intended channels remain.

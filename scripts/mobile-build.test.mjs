@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, verifyAndroidBeta, verifyAndroidScanner, verifyAndroidVpn, verifyAndroidWidgets } from "./mobile-build.mjs";
+import { androidDeliveryManifest, androidSdkConfiguration, androidVersionCode, mobileArtifact, publishedMobileChannel, verifyAndroidBeta, verifyAndroidScanner, verifyAndroidVpn, verifyAndroidWidgets } from "./mobile-build.mjs";
 
 test("the signed APK must retain each QR scanner registrar's public no-argument constructor", () => {
   const found = { status: 0, stdout: ".method public constructor <init>()V\n    .registers 1\n.end method\n" };
@@ -24,7 +24,7 @@ test("the signed APK must retain each QR scanner registrar's public no-argument 
     ({ status: 0, stdout: ".method private constructor <init>()V" })), /QR scanner constructor/);
 });
 
-test("Android release codes increase across beta runs without changing the desktop version", () => {
+test("Android release codes increase across published runs without changing the desktop version", () => {
   const code = androidVersionCode("71");
   assert.ok(code > 1_000_009);
   assert.equal(androidVersionCode("71"), code);
@@ -34,17 +34,18 @@ test("Android release codes increase across beta runs without changing the deskt
   }
 });
 
-test("published Android betas require one known signer, the installed app ID and release mode", () => {
+test("published Android APKs require one known signer, the installed app ID, version name and release mode", () => {
   const cert = "Signer #1 certificate SHA-256 digest: 98a639ba7d89b9dad53ec9cf8d29f9142ca965300214450a1ed6b2d4ee2a5642\n";
   const code = androidVersionCode("72");
   const info = `package: name='net.solar.orbits' versionCode='${code}' versionName='1.0.9'\n`;
-  verifyAndroidBeta(cert, info, code);
+  verifyAndroidBeta(cert, info, code, "1.0.9");
   for (const wrong of ["", cert.replace("98a6", "1234"), cert + cert.replace("#1", "#2")]) {
-    assert.throws(() => verifyAndroidBeta(wrong, info, code), /certificate/);
+    assert.throws(() => verifyAndroidBeta(wrong, info, code, "1.0.9"), /certificate/);
   }
-  assert.throws(() => verifyAndroidBeta(cert, info.replace("orbits", "orbits.beta"), code), /package ID/);
-  assert.throws(() => verifyAndroidBeta(cert, info, code + 1), /version code/);
-  assert.throws(() => verifyAndroidBeta(cert, info + "application-debuggable\n", code), /release mode/);
+  assert.throws(() => verifyAndroidBeta(cert, info.replace("orbits", "orbits.beta"), code, "1.0.9"), /package ID/);
+  assert.throws(() => verifyAndroidBeta(cert, info, code + 1, "1.0.9"), /version code/);
+  assert.throws(() => verifyAndroidBeta(cert, info.replace("1.0.9", "1.0.8"), code, "1.0.9"), /version name/);
+  assert.throws(() => verifyAndroidBeta(cert, info + "application-debuggable\n", code, "1.0.9"), /release mode/);
 });
 
 test("Android initialization pins only SDK fields and preserves generated project settings", () => {
@@ -157,4 +158,15 @@ test("release mobile archives identify the same source and target as desktop pac
   assert.throws(() => mobileArtifact("ios", "1.0.9", { ...beta, arch: "x64" }), /ARM64/);
   assert.throws(() => mobileArtifact("android", "1.0.9", { ...beta, source: "" }), /source commit/);
   assert.deepEqual(mobileArtifact("android", "1.0.9", {}), { name: "Solar-Relay-beta-1.0.9-arm64.apk" });
+  const stable = mobileArtifact("android", "2.0.0", { channel: "release", source, arch: "x64" });
+  assert.deepEqual(stable, {
+    name: "Solar_2.0.0_android-arm64.apk",
+    info: { version: "2.0.0", source, channel: "release", target: "aarch64-linux-android", signed: true,
+      packages: ["Solar_2.0.0_android-arm64.apk"] },
+  });
+  assert.equal(publishedMobileChannel("release"), true);
+  assert.equal(publishedMobileChannel("beta"), true);
+  assert.equal(publishedMobileChannel("ci"), false);
+  assert.throws(() => mobileArtifact("ios", "2.0.0", { channel: "release", source, arch: "arm64" }), /iOS Simulator/);
+  assert.throws(() => mobileArtifact("android", "2.0.0", { channel: "release", source: "", arch: "x64" }), /source commit/);
 });

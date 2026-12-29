@@ -44,12 +44,14 @@ Each Orbit blinks at its own pace. A focused face means Solar recently saw it wo
 
 Widget status follows the phone’s Relay connection. For updates while the app is in the background, enable background delivery in Android notification settings inside Solar. The launcher controls available sizes and animation playback. Widgets never show message text.
 
-## Download a beta
+## Download Solar for Android or the iOS Simulator
 
-Download the APK or Simulator archive from [Solar Beta → Assets](https://github.com/rkw6086/solar/releases/tag/beta). The release's `SHA256SUMS` covers both files.
+After the Android bridge release, numbered GitHub releases include the Android ARM64 APK. Download it from the current [numbered GitHub release](https://github.com/rkw6086/solar/releases/latest) and verify it with that release's `SHA256SUMS`. The APK is named `Solar_VERSION_android-arm64.apk`. The bridge release itself keeps the previous desktop assets and links to the signed APK on the separate `android-VERSION` prerelease.
 
-- **Android ARM64 APK**. Open the downloaded APK and tap **Install** or **Update**. Published betas now use the same signing key and app ID, so later updates keep your pairings and settings. If you have an older debug build, read the steps below first.
-- **iOS Simulator archive** contains an unsigned `.app` for the iOS Simulator on an Apple Silicon Mac. Installing on a physical iPhone or iPad requires a signed device build.
+Beta downloads remain on [Solar Beta → Assets](https://github.com/rkw6086/solar/releases/tag/beta). That release's `SHA256SUMS` covers the beta APK and the Simulator archive.
+
+- **Android ARM64 APK**. Open the downloaded APK and tap **Install** or **Update**. Published stable and beta APKs use the same signing key and app ID, so you can move between those channels in place and keep pairings and settings. Android still requires the newer APK to have a higher version code. If you have an older debug build, read the steps below first.
+- **iOS Simulator archive** is published only with Solar Beta. It contains an unsigned `.app` for the iOS Simulator on an Apple Silicon Mac. Installing on a physical iPhone or iPad requires a signed device build.
 
 ## Switching from an Android debug build
 
@@ -60,7 +62,7 @@ Earlier betas used temporary signing keys. Android requires a one-time reinstall
 3. Once those checks pass, uninstall the old debug build and install the APK from **Solar Beta → Assets**. Open **Settings → Solar Relay → Scan pairing QR**. Scan the other device's QR code, compare the full codes and approve. Repeat with **Add another Relay** as needed.
 4. Re-enable notifications and chat preferences. Open **Chats** with the Orbit hosts online to see shared conversations.
 
-For subsequent updates, install the newer release APK over the existing app. If an update fails, keep the installed app and check that the APK came from **Solar Beta → Assets**.
+For subsequent updates, install the newer signed APK over the existing app. If an update fails, keep the installed app and check that the APK came from the current numbered release or **Solar Beta → Assets**.
 
 ## Build locally
 
@@ -79,7 +81,7 @@ rustup target add aarch64-linux-android
 corepack pnpm mobile:android
 ```
 
-The command creates the ignored Android project when needed, applies the pinned SDK settings, and writes one ARM64 APK and `SHA256SUMS` under `artifacts/mobile/android/`. Local builds use the development machine's debug key. Use a separate test device or emulator to avoid a signing conflict with the published beta.
+The command creates the ignored Android project when needed, applies the pinned SDK settings, and writes one ARM64 APK and `SHA256SUMS` under `artifacts/mobile/android/`. Local builds use the development machine's debug key. Use a separate test device or emulator to avoid a signing conflict with the published stable or beta APK.
 
 To install with an already authorized Android device connected, run `adb install -r` with the APK path printed by the build:
 
@@ -123,10 +125,10 @@ The wrapper always enables only `relay-mobile` with default Cargo features disab
 
 ## CI builds
 
-Every validated push to `main` starts the mobile build jobs for Solar Beta. Running **Build Solar Relay mobile** directly produces a debug-signed Android development APK and an unsigned iOS Simulator archive. These Actions artifacts expire after seven days. Use the APK from **Solar Beta → Assets** to update your phone.
+Every validated push to `main` starts the mobile build jobs for Solar Beta, including the iOS Simulator archive. A numbered version tag starts the Android job for that stable release and does not build or publish the Simulator archive. Running **Build Solar Relay mobile** directly produces a debug-signed Android development APK and an unsigned iOS Simulator archive. These Actions artifacts expire after seven days. Use the APK from the current numbered release or **Solar Beta → Assets** to update your phone.
 
-Only **Build Solar** on `main` publishes signed betas. The Android job builds a release APK with application ID `net.solar.orbits` and version code `10000000 + GITHUB_RUN_NUMBER`. Preserve the workflow's run sequence or raise the offset if the workflow is replaced. A separate signing step uses the repository secrets `SOLAR_ANDROID_BETA_KEYSTORE` (base64 PKCS#12, alias `solar-beta`) and `SOLAR_ANDROID_BETA_PASSWORD` (same password for the store and key). Back up both securely. The job verifies the certificate fingerprint, application ID, release mode and version code before uploading.
+**Build Solar** publishes signed Android APKs for beta builds on `main` and for numbered version tags. Pull requests do not receive the Android signing secrets. The Android job builds a release APK with application ID `net.solar.orbits` and version code `10000000 + GITHUB_RUN_NUMBER`. The stable APK reports the tagged version name. Preserve the workflow's run sequence or raise the offset if the workflow is replaced. A separate signing step uses the repository secrets `SOLAR_ANDROID_BETA_KEYSTORE` (base64 PKCS#12, alias `solar-beta`) and `SOLAR_ANDROID_BETA_PASSWORD` (same password for the store and key). Those existing secrets remain the published signing identity for both channels; rotating them would force every installed phone to uninstall. Back up both securely. The job verifies the certificate fingerprint, application ID, version name, release mode and version code before uploading. A stable release does not publish if that Android job fails. The bridge release publishes the APK on the `android-VERSION` prerelease; later stables attach it to the numbered release.
 
-In GitHub, open **Actions**, select the **Build Solar** run for your commit (or the manually triggered mobile run), and find **Artifacts** on the run summary. Download `solar-relay-android-beta` for the APK or `solar-relay-ios-simulator` for the Simulator archive, then unzip the download. A newer push supersedes the previous mobile beta build; manually started builds are not cancelled by that policy.
+In GitHub, open **Actions**, select the **Build Solar** run for your commit (or the manually triggered mobile run), and find **Artifacts** on the run summary. Download `solar-relay-android` for a stable APK, `solar-relay-android-beta` for a beta APK, or `solar-relay-ios-simulator` for the Simulator archive, then unzip the download. A newer push supersedes the previous mobile beta build; manually started builds are not cancelled by that policy.
 
 Generated Android/Xcode projects and local artifacts remain ignored. Re-running the wrapper uses the locked Tauri CLI and the same mobile Cargo feature selection.

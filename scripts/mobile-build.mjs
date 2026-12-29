@@ -10,7 +10,7 @@ const android = join(root, "src-tauri/gen/android");
 const apple = join(root, "src-tauri/gen/apple");
 
 // The current CLI template targets an SDK newer than the stable SDK used by
-// these beta builds. Keep generated projects reproducible rather than editing
+// these published builds. Keep generated projects reproducible rather than editing
 // ignored Gradle files by hand after each `tauri android init`.
 export function androidSdkConfiguration(source, sdk = 36) {
   if (!Number.isInteger(sdk) || sdk < 24 || sdk > 99) throw new Error("Use a valid Android SDK level.");
@@ -177,15 +177,26 @@ function products(directory, suffix) {
   });
 }
 
+export function publishedMobileChannel(channel) {
+  return channel === "beta" || channel === "release";
+}
+
 export function mobileArtifact(platform, version, { channel, source, arch }) {
   const isAndroid = platform === "android";
-  if (channel !== "beta") {
+  if (!publishedMobileChannel(channel)) {
     return { name: isAndroid ? `Solar-Relay-beta-${version}-arm64.apk` : `Solar-Relay-simulator-${version}.zip` };
   }
-  if (!/^[0-9a-f]{40}$/.test(source ?? "") || /^0+$/.test(source) || (!isAndroid && arch !== "arm64")) {
-    throw new Error("Mobile beta publication requires a verified source commit and an ARM64 build.");
+  if (channel === "release" && !isAndroid) {
+    throw new Error("Stable publication does not include an iOS Simulator archive.");
   }
-  const name = `Solar_beta_${source}_${isAndroid ? "android-arm64.apk" : "ios-simulator.zip"}`;
+  if (!/^[0-9a-f]{40}$/.test(source ?? "") || /^0+$/.test(source) || (!isAndroid && arch !== "arm64")) {
+    throw new Error("Mobile publication requires a verified source commit and an ARM64 build.");
+  }
+  if (channel === "release" && !/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(version ?? "")) {
+    throw new Error("Stable Android publication requires a numbered release version.");
+  }
+  const identity = channel === "beta" ? `beta_${source}` : version;
+  const name = `Solar_${identity}_${isAndroid ? "android-arm64.apk" : "ios-simulator.zip"}`;
   return {
     name,
     info: { version, source, channel, target: isAndroid ? "aarch64-linux-android" : "aarch64-apple-ios-sim",
@@ -205,22 +216,23 @@ const betaSigner = "98a639ba7d89b9dad53ec9cf8d29f9142ca965300214450a1ed6b2d4ee2a
 
 export function androidVersionCode(runNumber) {
   // The caller is always Build Solar. Retries reuse its run number, while
-  // each new beta advances even when the desktop version stays the same.
+  // each new published APK advances even when the desktop version stays the same.
+  // Beta and stable share this workflow sequence so channel switches can update in place.
   const code = 10_000_000 + Number(runNumber);
   if (!/^[1-9]\d*$/.test(runNumber ?? "") || !Number.isSafeInteger(code) || code > 2_100_000_000) {
-    throw new Error("Android beta builds require a valid GitHub run number.");
+    throw new Error("Published Android builds require a valid GitHub run number.");
   }
   return code;
 }
 
-export function verifyAndroidBeta(certs, badging, versionCode) {
+export function verifyAndroidBeta(certs, badging, versionCode, versionName) {
   const signers = [...certs.matchAll(/^Signer #\d+ certificate SHA-256 digest: (\S+)$/gm)];
   if (signers.length !== 1 || signers[0][1] !== betaSigner) {
-    throw new Error("The Android beta signing certificate changed.");
+    throw new Error("The Android signing certificate changed.");
   }
-  if (!badging.startsWith(`package: name='net.solar.orbits' versionCode='${versionCode}' `) ||
+  if (!badging.startsWith(`package: name='net.solar.orbits' versionCode='${versionCode}' versionName='${versionName}'`) ||
       /^application-debuggable/m.test(badging)) {
-    throw new Error("The Android beta package ID, version code or release mode is incorrect.");
+    throw new Error("The Android package ID, version name, version code or release mode is incorrect.");
   }
 }
 
@@ -284,16 +296,16 @@ function signAndroidBeta(signer, unsigned, apk) {
   const password = process.env.SOLAR_ANDROID_BETA_PASSWORD;
   delete process.env.SOLAR_ANDROID_BETA_KEYSTORE;
   delete process.env.SOLAR_ANDROID_BETA_PASSWORD;
-  if (!keystore || !password) throw new Error("Missing Android beta signing credentials.");
+  if (!keystore || !password) throw new Error("Missing Android signing credentials.");
   const temporary = mkdtempSync(join(tmpdir(), "solar-sign-"));
   try {
-    const path = join(temporary, "beta.p12");
+    const path = join(temporary, "release.p12");
     writeFileSync(path, Buffer.from(keystore, "base64"), { mode: 0o600, flag: "wx" });
     const result = spawnSync(signer, [
       "sign", "--ks", path, "--ks-key-alias", "solar-beta", "--ks-pass", "stdin",
       "--v4-signing-enabled", "false", "--out", apk, unsigned,
     ], { input: password + "\n" });
-    if (result.status !== 0) throw new Error("Android beta signing failed.");
+    if (result.status !== 0) throw new Error("Android signing failed.");
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -305,12 +317,17 @@ export function main(mode = process.argv[2]) {
   }
   const platform = mode.includes("android") ? "android" : "ios";
   const signing = mode === "sign-android";
-  if (signing && process.env.SOLAR_BUILD_CHANNEL !== "beta") throw new Error("Only beta APKs can be signed.");
+  if (signing && !publishedMobileChannel(process.env.SOLAR_BUILD_CHANNEL)) {
+    throw new Error("Only published beta or stable APKs can be signed.");
+  }
   if (!signing) initialize(platform);
   if (mode.startsWith("init-")) return;
   if (mode === "ios-device") {
     tauri(["ios", "dev", "--open", "--host", "--features", "relay-mobile", "--", "--no-default-features"]);
     return;
+  }
+  if (platform !== "android" && process.env.SOLAR_BUILD_CHANNEL === "release") {
+    throw new Error("Stable publication does not include an iOS Simulator archive.");
   }
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
   const artifact = mobileArtifact(platform, version, {
@@ -321,29 +338,29 @@ export function main(mode = process.argv[2]) {
   const output = join(root, "artifacts/mobile", platform);
   mkdirSync(output, { recursive: true });
   if (platform === "android") {
-    const beta = process.env.SOLAR_BUILD_CHANNEL === "beta";
-    const versionCode = beta ? androidVersionCode(process.env.GITHUB_RUN_NUMBER) : undefined;
+    const published = publishedMobileChannel(process.env.SOLAR_BUILD_CHANNEL);
+    const versionCode = published ? androidVersionCode(process.env.GITHUB_RUN_NUMBER) : undefined;
     if (!signing) {
-      const variant = beta ? ["--config", JSON.stringify({ bundle: { android: { versionCode } } })] : ["--debug"];
+      const variant = published ? ["--config", JSON.stringify({ bundle: { android: { versionCode } } })] : ["--debug"];
       tauri(["android", "build", "--ci", ...variant, "--apk", "--target", "aarch64", "--features", "relay-mobile", "--", "--no-default-features"]);
       // Only the dedicated signing step has access to the keystore.
-      if (beta) return;
+      if (published) return;
     }
-    const candidates = products(join(android, "app/build/outputs/apk"), beta ? "-unsigned.apk" : ".apk")
-      .filter(path => basename(dirname(path)) === (beta ? "release" : "debug") && !path.includes("androidTest"));
+    const candidates = products(join(android, "app/build/outputs/apk"), published ? "-unsigned.apk" : ".apk")
+      .filter(path => basename(dirname(path)) === (published ? "release" : "debug") && !path.includes("androidTest"));
     if (candidates.length !== 1) throw new Error(`Expected one Android APK, found ${candidates.length}.`);
     const apk = join(output, artifact.name);
     const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
-    if (!sdk) throw new Error("Set ANDROID_HOME before verifying the beta APK.");
+    if (!sdk) throw new Error("Set ANDROID_HOME before verifying the Android APK.");
     const tools = join(sdk, "build-tools/36.0.0");
     const signer = join(tools, "apksigner");
     const analyzer = join(sdk, "cmdline-tools/latest/bin/apkanalyzer");
-    if (beta) {
+    if (published) {
       signAndroidBeta(signer, candidates[0], apk);
       const certs = spawnSync(signer, ["verify", "--print-certs", apk], { encoding: "utf8" });
       const badging = spawnSync(join(tools, "aapt2"), ["dump", "badging", apk], { encoding: "utf8" });
-      if (certs.status !== 0 || badging.status !== 0) throw new Error("Cannot verify signed Android beta.");
-      verifyAndroidBeta(certs.stdout, badging.stdout, versionCode);
+      if (certs.status !== 0 || badging.status !== 0) throw new Error("Cannot verify signed Android APK.");
+      verifyAndroidBeta(certs.stdout, badging.stdout, versionCode, version);
       verifyAndroidScanner(analyzer, apk);
     } else {
       copyFileSync(candidates[0], apk);
@@ -351,19 +368,19 @@ export function main(mode = process.argv[2]) {
     }
     const manifest = spawnSync(analyzer, ["manifest", "print", apk], { encoding: "utf8" });
     if (manifest.status !== 0 || !["android.permission.INTERNET", "android.permission.CAMERA", ...deliveryPermissions].every(permission => manifest.stdout.includes(`android:name="${permission}"`))) {
-      throw new Error("The beta APK is missing Internet, camera, or notification permissions.");
+      throw new Error("The Android APK is missing Internet, camera, or notification permissions.");
     }
     const resources = spawnSync(join(tools, "aapt2"), ["dump", "resources", "--no-values", apk], {
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
     });
     if (resources.status !== 0 || !["mipmap/ic_launcher_foreground", "drawable/ic_orbit_alert"].every(icon => resources.stdout.includes(icon))) {
-      throw new Error("The beta APK is missing the launcher or Orbit alert icon.");
+      throw new Error("The Android APK is missing the launcher or Orbit alert icon.");
     }
     verifyAndroidWidgets(analyzer, apk, manifest.stdout, resources.stdout);
     verifyAndroidVpn(analyzer, apk, manifest.stdout);
     recordArtifact(apk, artifact.info);
-    console.log(`Installable Android beta: ${apk}`);
+    console.log(`Installable Android APK: ${apk}`);
   } else {
     const target = process.arch === "arm64" ? "aarch64-sim" : "x86_64";
     tauri(["ios", "build", "--ci", "--debug", "--no-sign", "--target", target, "--features", "relay-mobile", "--", "--no-default-features"], {

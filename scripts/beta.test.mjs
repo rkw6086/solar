@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { previousBeta, betaNeedsBuild, completePackageInventory, taggedReleaseNotes, packageNames, mobileNames,
-  updateNames, updateMarker, PACKAGE_MARKER, MOBILE_MARKER } from './ci/release-channels.mjs';
+  androidName, updateNames, updateMarker, PACKAGE_MARKER, MOBILE_MARKER, ANDROID_MARKER } from './ci/release-channels.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -76,6 +76,24 @@ test('numbered releases retain the existing desktop inventory', () => {
   release.body += '\n' + MOBILE_MARKER;
   release.assets.push(...mobileNames(identity).map(name => ({ name, size: 1234 })));
   assert.equal(completePackageInventory(release, identity), false);
+});
+
+test('numbered releases accept the exact marked Android APK without the Simulator archive', () => {
+  const identity = '2.0.1';
+  const release = {
+    body: `${PACKAGE_MARKER}\n${ANDROID_MARKER}\n${updateMarker(identity)}`,
+    assets: [...packageNames(identity), `Solar_${identity}_aarch64.app.tar.gz`, androidName(identity),
+      ...updateNames(identity), 'SHA256SUMS'].map(name => ({ name, size: 1234 })),
+  };
+  assert.equal(completePackageInventory(release, identity), true);
+  for (const invalid of [
+    { ...release, body: release.body.replace(ANDROID_MARKER, '') },
+    { ...release, body: release.body.replace(ANDROID_MARKER, MOBILE_MARKER) },
+    { ...release, assets: release.assets.filter(asset => asset.name !== androidName(identity)) },
+    { ...release, assets: [...release.assets, { name: `Solar_${identity}_ios-simulator.zip`, size: 1234 }] },
+  ]) {
+    assert.equal(completePackageInventory(invalid, identity), false);
+  }
 });
 
 test('notes include every commit after the highest reachable numbered tag', () => {
