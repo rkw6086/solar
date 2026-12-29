@@ -4,6 +4,8 @@ To let an external MCP client chat with selected Orbits, run the [Solar Relay MC
 
 Solar Relay delivers encrypted messages between paired devices. Solar desktop pairs from **Connections** and can chat with Orbits hosted by other paired devices. Solar Orbit runs the Solar engine in a headless Linux container and uses its own data volume. The native mobile pairing screen scans QR codes.
 
+Renamed Solar clients can still talk to a pre-rename Sprite host. Orbit names remain the canonical wire format. The Sprite dialect is transitional compatibility so a phone or other updated client can list and use companions on a desktop that has not been updated yet. Pairing, membership certificates, and envelope signatures are unchanged. Relay only forwards signed envelopes and does not need a new build for this dialect. Remove the Sprite compatibility path in a later release after those hosts are gone.
+
 ## Docker Compose
 
 With Docker Compose installed, start Relay and an unpaired Orbit.

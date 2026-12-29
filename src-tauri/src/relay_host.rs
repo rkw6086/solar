@@ -1658,6 +1658,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discovery_lists_sprite_era_shared_orbits_after_upgrade() {
+        use crate::relay_sharing::set_orbit_sharing;
+        use rusqlite::{Connection, params};
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().join("engine")).unwrap();
+        for id in ["nova", "halo", "atlas"] {
+            engine.save_orbit(orbit(id)).unwrap();
+        }
+        let relay = Relay::new(
+            Identity::generate(Role::Owner),
+            "https://relay.example".into(),
+            None,
+            false,
+        )
+        .unwrap();
+        set_orbit_sharing(&engine, &relay.audience, false, "nova", true).unwrap();
+        drop(engine);
+
+        let db = Connection::open(root.path().join("engine/solar.sqlite")).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE documents SET data=?1 WHERE kind='relay_sharing' AND id=?2",
+                params![
+                    serde_json::json!({"sprites":["nova","halo","atlas"],"teams":[]}).to_string(),
+                    relay.audience
+                ],
+            )
+            .unwrap(),
+            1
+        );
+        db.execute_batch("PRAGMA user_version=3;").unwrap();
+        drop(db);
+
+        let engine = Engine::open(root.path().join("engine")).unwrap();
+        let host = RelayHost::new(engine).session_host(&relay.audience, false);
+        let peer = Identity::generate(Role::Client);
+        let mut journal = Journal::open(&root.path().join("mailbox.sqlite3")).unwrap();
+        let Payload::HostInventory { orbits, .. } = host
+            .handle(
+                &relay,
+                peer.public(),
+                "request",
+                Payload::Discover {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                },
+                &mut journal,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected an inventory");
+        };
+        assert_eq!(
+            orbits
+                .iter()
+                .map(|orbit| orbit.id.as_str())
+                .collect::<Vec<_>>(),
+            ["atlas", "halo", "nova"]
+        );
+    }
+
+    #[tokio::test]
     async fn conversations_tasks_and_approvals_cannot_cross_selected_orbit() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().to_owned()).unwrap();

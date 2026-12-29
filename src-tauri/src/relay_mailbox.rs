@@ -9,6 +9,7 @@ use solar_relay_client::{
 };
 use solar_relay_protocol::{
     DISCOVERY_TTL_SECS, Envelope, HostedOrbit, Payload, PublicDevice, RelayAttention, Role, Roster,
+    canonical_orbit_signal, unsupported_by_sprite_host,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -102,6 +103,12 @@ struct InitialDiscovery {
     total: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerDialect {
+    Orbit,
+    Sprite,
+}
+
 pub(super) struct Session {
     pub(super) connection: ConnectedRelay,
     _inbox_lock: File,
@@ -121,6 +128,16 @@ pub(super) struct Session {
     attention_notify: OnceLock<AttentionNotify>,
     published_approval_ids: Mutex<Option<Vec<String>>>,
     attention_approvals: Mutex<HashMap<String, (i64, Vec<String>)>>,
+    /// Peers whose Relay dialect has been observed this session.
+    peer_dialect: Mutex<HashMap<String, PeerDialect>>,
+    /// User hosts already probed for a Sprite-era dialect this session.
+    dialect_probed: Mutex<HashSet<String>>,
+    /// Waiters for an in-flight dialect probe, keyed by peer id.
+    dialect_probe_wait: Mutex<HashMap<String, Arc<Wake>>>,
+    #[cfg(test)]
+    posted: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    probe_hold_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Session {
@@ -155,6 +172,13 @@ impl Session {
                 attention_notify: OnceLock::new(),
                 published_approval_ids: Mutex::new(None),
                 attention_approvals: Mutex::new(HashMap::new()),
+                peer_dialect: Mutex::new(HashMap::new()),
+                dialect_probed: Mutex::new(HashSet::new()),
+                dialect_probe_wait: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                posted: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                probe_hold_ms: std::sync::atomic::AtomicU64::new(0),
             }),
             journal,
         ))
@@ -388,6 +412,15 @@ impl Session {
         if let Ok(mut probes) = self.probes.lock() {
             probes.clear();
         }
+        if let Ok(mut dialect) = self.peer_dialect.lock() {
+            dialect.clear();
+        }
+        if let Ok(mut probed) = self.dialect_probed.lock() {
+            probed.clear();
+        }
+        if let Ok(mut waiters) = self.dialect_probe_wait.lock() {
+            waiters.clear();
+        }
         if let Ok(mut initial) = self.initial_discovery.lock() {
             *initial = InitialDiscovery::default();
         }
@@ -418,6 +451,23 @@ impl Session {
         wait: Duration,
         interactive: bool,
     ) -> Result<Payload, String> {
+        self.ensure_dialect(to, &request).await;
+        self.call_ready(to, request, wait, interactive).await
+    }
+
+    async fn call_ready(
+        &self,
+        to: &PublicDevice,
+        request: Payload,
+        wait: Duration,
+        interactive: bool,
+    ) -> Result<Payload, String> {
+        if self.speaks_sprite(&to.id) && unsupported_by_sprite_host(&request) {
+            return Err(
+                "This host is still on a pre-rename Solar version and cannot use that feature."
+                    .into(),
+            );
+        }
         let envelope = self.seal(to, &request)?;
         // An update can contain a write-only credential. Drop the plaintext
         // request immediately, before waiting for the encrypted reply.
@@ -460,15 +510,134 @@ impl Session {
         self.post(&envelope).await
     }
 
+    fn note_dialect(&self, peer_id: &str, payload: &Payload, sprite_dialect: bool) {
+        let observed = if sprite_dialect {
+            Some(PeerDialect::Sprite)
+        } else if canonical_orbit_signal(payload) {
+            Some(PeerDialect::Orbit)
+        } else {
+            None
+        };
+        if let (Some(observed), Ok(mut dialect)) = (observed, self.peer_dialect.lock()) {
+            dialect.insert(peer_id.to_owned(), observed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn posted_count(&self) -> usize {
+        self.posted.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(super) fn hold_dialect_probe(&self, millis: u64) {
+        self.probe_hold_ms.store(millis, Ordering::SeqCst);
+    }
+
+    pub(super) fn dialect_known(&self, peer_id: &str) -> bool {
+        self.peer_dialect
+            .lock()
+            .is_ok_and(|dialect| dialect.contains_key(peer_id))
+    }
+
+    fn speaks_sprite(&self, peer_id: &str) -> bool {
+        self.peer_dialect
+            .lock()
+            .is_ok_and(|dialect| dialect.get(peer_id) == Some(&PeerDialect::Sprite))
+    }
+
+    async fn ensure_dialect(&self, peer: &PublicDevice, request: &Payload) {
+        // Only a paired desktop host can still be speaking the Sprite dialect.
+        // Headless Orbit workers and MCP agents never used that wire format.
+        // Discover, DiscoverTeams, and Ping are themselves dialect probes.
+        if !peer.role.is_user()
+            || self.dialect_known(&peer.id)
+            || matches!(
+                request,
+                Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
+            )
+        {
+            return;
+        }
+        loop {
+            if self.dialect_known(&peer.id) {
+                return;
+            }
+            if self.mark_dialect_probed(&peer.id) {
+                let waiter = self.probe_waiter(&peer.id);
+                #[cfg(test)]
+                {
+                    let hold = self.probe_hold_ms.load(Ordering::SeqCst);
+                    if hold > 0 {
+                        tokio::time::sleep(Duration::from_millis(hold)).await;
+                    }
+                }
+                // Probe through the ready path so this cannot recurse into ensure_dialect.
+                let now = chrono::Utc::now().timestamp();
+                let probed = self
+                    .call_ready(
+                        peer,
+                        Payload::Discover {
+                            expires_at: now + DISCOVERY_TTL_SECS,
+                        },
+                        Duration::from_secs(18),
+                        false,
+                    )
+                    .await;
+                if probed.is_err() || !self.dialect_known(&peer.id) {
+                    self.fallback_canonical_dialect(&peer.id);
+                }
+                waiter.notify_waiters();
+                return;
+            }
+            let waiter = self.probe_waiter(&peer.id);
+            let notified = waiter.notified();
+            if self.dialect_known(&peer.id) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn probe_waiter(&self, peer_id: &str) -> Arc<Wake> {
+        self.dialect_probe_wait
+            .lock()
+            .ok()
+            .map(|mut waiters| {
+                waiters
+                    .entry(peer_id.to_owned())
+                    .or_insert_with(|| Arc::new(Wake::new()))
+                    .clone()
+            })
+            .unwrap_or_else(|| Arc::new(Wake::new()))
+    }
+
+    fn mark_dialect_probed(&self, peer_id: &str) -> bool {
+        self.dialect_probed
+            .lock()
+            .is_ok_and(|mut probed| probed.insert(peer_id.to_owned()))
+    }
+
+    fn fallback_canonical_dialect(&self, peer_id: &str) {
+        if let Ok(mut dialect) = self.peer_dialect.lock() {
+            dialect
+                .entry(peer_id.to_owned())
+                .or_insert(PeerDialect::Orbit);
+        }
+    }
+
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
         let relay = &self.connection.relay;
-        relay
-            .identity
-            .seal(peer, &relay.audience, payload)
-            .map_err(|error| error.to_string())
+        let sealed = if self.speaks_sprite(&peer.id) {
+            relay.identity.seal_sprite(peer, &relay.audience, payload)
+        } else {
+            relay.identity.seal(peer, &relay.audience, payload)
+        };
+        sealed.map_err(|error| error.to_string())
     }
 
     async fn post(&self, envelope: &Envelope) -> Result<(), String> {
+        #[cfg(test)]
+        self.posted.fetch_add(1, Ordering::SeqCst);
         self.require_current()?;
         let relay = &self.connection.relay;
         // Retransmit the same envelope UUID after a lost response. Relay deduplicates it.
@@ -568,13 +737,19 @@ impl Session {
             let sender = active_device(&roster, &envelope.from)
                 .filter(|peer| peer.id != relay.identity.public().id);
             if let Some(sender) = sender
-                && let Ok(payload) = relay.identity.open(&envelope, sender, &relay.audience)
-                && let Some(reply) = self
+                && let Ok((payload, sprite_dialect)) =
+                    relay
+                        .identity
+                        .open_dialect(&envelope, sender, &relay.audience)
+            {
+                self.note_dialect(&sender.id, &payload, sprite_dialect);
+                if let Some(reply) = self
                     .receive(notify, host, journal, &envelope, sender, payload)
                     .await?
-            {
-                reply_bytes += reply.ciphertext.len();
-                read_replies.push(reply);
+                {
+                    reply_bytes += reply.ciphertext.len();
+                    read_replies.push(reply);
+                }
             }
             ack_ids.push(envelope.id);
             // A small request can produce a large attachment. Flush the
@@ -760,19 +935,17 @@ impl Session {
                 };
                 let reply = match reply {
                     Some(reply) => Some(
-                        relay
-                            .identity
-                            .seal(sender, &relay.audience, &reply)
+                        self.seal(sender, &reply)
                             .or_else(|_| {
-                                relay.identity.seal(
+                                self.seal(
                                     sender,
-                                    &relay.audience,
                                     &request_error(
                                         &envelope.id,
                                         "The reply is too large. Request a smaller history page.",
                                     ),
                                 )
-                            })?,
+                            })
+                            .map_err(anyhow::Error::msg)?,
                     ),
                     None => None,
                 };

@@ -10,6 +10,7 @@ use solar_relay_protocol::{
     Envelope, PairingRequest, PairingStatus, Payload, PublicDevice, Role, Roster, pairing_code,
 };
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -28,6 +29,11 @@ pub struct AgentRelay {
     allow_http: bool,
     inner: Arc<RwLock<Inner>>,
     inbox: Arc<Mutex<()>>,
+    /// Hosts that still speak the pre-rename Sprite wire dialect.
+    sprite_hosts: Arc<Mutex<HashSet<String>>>,
+    orbit_hosts: Arc<Mutex<HashSet<String>>>,
+    dialect_probed: Arc<Mutex<HashSet<String>>>,
+    dialect_probe_wait: Arc<Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>>,
 }
 
 #[derive(Default)]
@@ -62,6 +68,10 @@ impl AgentRelay {
             allow_http,
             inner: Arc::new(RwLock::new(Inner::default())),
             inbox: Arc::new(Mutex::new(())),
+            sprite_hosts: Arc::new(Mutex::new(HashSet::new())),
+            orbit_hosts: Arc::new(Mutex::new(HashSet::new())),
+            dialect_probed: Arc::new(Mutex::new(HashSet::new())),
+            dialect_probe_wait: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -611,7 +621,13 @@ impl AgentRelay {
             _ => None,
         };
         if let Some(reply) = reply {
-            let envelope = relay.identity.seal(sender, &relay.audience, &reply)?;
+            let envelope = if self.sprite_hosts.lock().await.contains(&sender.id) {
+                relay
+                    .identity
+                    .seal_sprite(sender, &relay.audience, &reply)?
+            } else {
+                relay.identity.seal(sender, &relay.audience, &reply)?
+            };
             relay.post("/v1/messages", &envelope).await?;
         }
         let _ = relay.ack(&message.id).await;
@@ -639,8 +655,81 @@ fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &
 }
 
 impl AgentRelay {
+    async fn dialect_known(&self, peer_id: &str) -> bool {
+        self.sprite_hosts.lock().await.contains(peer_id)
+            || self.orbit_hosts.lock().await.contains(peer_id)
+    }
+
+    async fn ensure_dialect(&self, relay: &Relay, peer: &PublicDevice, request: &Payload) {
+        if !peer.role.is_user()
+            || self.dialect_known(&peer.id).await
+            || matches!(
+                request,
+                Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
+            )
+        {
+            return;
+        }
+        loop {
+            if self.dialect_known(&peer.id).await {
+                return;
+            }
+            let first_probe = self.dialect_probed.lock().await.insert(peer.id.clone());
+            if first_probe {
+                let waiter = {
+                    let mut waiters = self.dialect_probe_wait.lock().await;
+                    waiters
+                        .entry(peer.id.clone())
+                        .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+                        .clone()
+                };
+                let probe = Payload::Discover {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                };
+                let probed = Box::pin(self.call_ready(relay, peer, probe)).await;
+                if probed.is_err() || !self.dialect_known(&peer.id).await {
+                    self.orbit_hosts.lock().await.insert(peer.id.clone());
+                }
+                waiter.notify_waiters();
+                return;
+            }
+            let waiter = {
+                let mut waiters = self.dialect_probe_wait.lock().await;
+                waiters
+                    .entry(peer.id.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+                    .clone()
+            };
+            let notified = waiter.notified();
+            if self.dialect_known(&peer.id).await {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
-        let envelope = relay.identity.seal(peer, &relay.audience, &payload)?;
+        self.ensure_dialect(relay, peer, &payload).await;
+        self.call_ready(relay, peer, payload).await
+    }
+
+    async fn call_ready(
+        &self,
+        relay: &Relay,
+        peer: &PublicDevice,
+        payload: Payload,
+    ) -> Result<Payload> {
+        let sprite = self.sprite_hosts.lock().await.contains(&peer.id);
+        if sprite && solar_relay_protocol::unsupported_by_sprite_host(&payload) {
+            bail!("This host is still on a pre-rename Solar version and cannot use that feature.");
+        }
+        let envelope = if sprite {
+            relay
+                .identity
+                .seal_sprite(peer, &relay.audience, &payload)?
+        } else {
+            relay.identity.seal(peer, &relay.audience, &payload)?
+        };
         relay.post("/v1/messages", &envelope).await?;
         let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
         loop {
@@ -650,11 +739,20 @@ impl AgentRelay {
                 if message.from != peer.id {
                     continue;
                 }
-                if let Ok(reply) = relay.identity.open(&message, peer, &relay.audience)
-                    && reply.response_to() == Some(envelope.id.as_str())
+                if let Ok((reply, sprite_dialect)) =
+                    relay.identity.open_dialect(&message, peer, &relay.audience)
                 {
-                    let _ = relay.ack(&message.id).await;
-                    return Ok(reply);
+                    if sprite_dialect {
+                        self.sprite_hosts.lock().await.insert(peer.id.clone());
+                        self.orbit_hosts.lock().await.remove(&peer.id);
+                    } else if solar_relay_protocol::canonical_orbit_signal(&reply) {
+                        self.orbit_hosts.lock().await.insert(peer.id.clone());
+                        self.sprite_hosts.lock().await.remove(&peer.id);
+                    }
+                    if reply.response_to() == Some(envelope.id.as_str()) {
+                        let _ = relay.ack(&message.id).await;
+                        return Ok(reply);
+                    }
                 }
                 let _ = relay.ack(&message.id).await;
             }
@@ -760,8 +858,9 @@ mod tests {
         routing::{get, post},
     };
     use solar_relay_client::load_identity;
-    use solar_relay_protocol::{Identity, PairingDiscovery, PairingResult, PairingStatus};
+    use solar_relay_protocol::{Identity, PairingDiscovery, PairingResult, PairingStatus, Role};
     use std::sync::Mutex;
+    use std::time::Instant;
     use tokio::task::JoinHandle;
 
     #[derive(Clone)]
@@ -1127,6 +1226,150 @@ mod tests {
             "pending"
         );
         assert!(oauth.grants().await.is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_calls_to_orbit_and_agent_peers_do_not_probe_discover() {
+        let agent = AgentRelay::new(tempfile::tempdir().unwrap().keep(), true);
+        let identity = Identity::generate(Role::Agent);
+        let relay = Relay::new(identity, "http://127.0.0.1:9".into(), None, true).unwrap();
+
+        let orbit = Identity::generate(Role::Orbit);
+        let started = Instant::now();
+        let orbit_call = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            agent.call(
+                &relay,
+                orbit.public(),
+                Payload::Status {
+                    conversation_id: None,
+                    before: None,
+                    limit: Some(1),
+                },
+            ),
+        )
+        .await;
+        assert!(
+            orbit_call.is_ok(),
+            "Orbit-role MCP call recursed or hung in dialect probing"
+        );
+        assert!(orbit_call.unwrap().is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let sidecar = Identity::generate(Role::Agent);
+        let started = Instant::now();
+        let agent_call = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            agent.call(
+                &relay,
+                sidecar.public(),
+                Payload::McpOauthApprovals {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                },
+            ),
+        )
+        .await;
+        assert!(
+            agent_call.is_ok(),
+            "Agent-role MCP call probed Discover and waited for a reply the sidecar ignores"
+        );
+        assert!(agent_call.unwrap().is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let owner = Identity::generate(Role::Owner);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let audience = format!("http://{}", listener.local_addr().unwrap());
+        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = posts.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = vec![0; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    if buf.starts_with(b"POST /v1/messages") {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    } else {
+                        let body = br#"{"messages":[]}"#;
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                    }
+                });
+            }
+        });
+        let relay =
+            Arc::new(Relay::new(Identity::generate(Role::Agent), audience, None, true).unwrap());
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(400),
+            agent.call(
+                relay.as_ref(),
+                owner.public(),
+                Payload::Discover {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                },
+            ),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let first = agent.clone();
+        let second = agent.clone();
+        let relay_first = relay.clone();
+        let relay_second = relay.clone();
+        let owner_peer = owner.public().clone();
+        let owner_again = owner_peer.clone();
+        let first_call = tokio::spawn(async move {
+            first
+                .call(
+                    relay_first.as_ref(),
+                    &owner_peer,
+                    Payload::Chat {
+                        text: "one".into(),
+                        conversation_id: None,
+                        recipient_orbit_id: None,
+                        attachments: vec![],
+                        attachment_transfers: vec![],
+                    },
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let second_call = tokio::spawn(async move {
+            second
+                .call(
+                    relay_second.as_ref(),
+                    &owner_again,
+                    Payload::Chat {
+                        text: "two".into(),
+                        conversation_id: None,
+                        recipient_orbit_id: None,
+                        attachments: vec![],
+                        attachment_transfers: vec![],
+                    },
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a concurrent MCP caller sent a request before the dialect probe finished"
+        );
+        first_call.abort();
+        second_call.abort();
         server.abort();
     }
 }
