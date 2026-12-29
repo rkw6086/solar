@@ -266,7 +266,7 @@ function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, m
   }, [onThreadState, requestedThread, target]);
 
   const scheduleRefresh = useCallback((delay = 250) => {
-    if (!readingEnabled.current) return;
+    if (!readingEnabled.current || readErrorRef.current) return;
     if (read.current || olderReading.current) {
       refreshNeeded.current = true;
       return;
@@ -287,7 +287,7 @@ function RemoteConversation({ orbit, hostOrbits, requestedThread, enterToSend, m
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void listen<RemoteUpdate>(remoteUpdateEvent, ({ payload }) => {
-      if (document.visibilityState === "visible" && payload.hostId === target.hostId && (!payload.orbitId || payload.orbitId === target.orbitId)) scheduleRefresh();
+      if (document.visibilityState === "visible" && !readErrorRef.current && payload.hostId === target.hostId && (!payload.orbitId || payload.orbitId === target.orbitId)) scheduleRefresh();
     }).then(unlisten => {
       if (disposed) unlisten();
       else unsubscribe = unlisten;

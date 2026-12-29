@@ -152,6 +152,8 @@ pub(super) struct Session {
     attention_approvals: Mutex<HashMap<String, (i64, Vec<String>)>>,
     /// Peers whose Relay dialect has been observed this session.
     peer_dialect: Mutex<HashMap<String, PeerDialect>>,
+    /// Devices with positive evidence of a pre-rename host, kept across restarts.
+    prerename_hosts: Mutex<HashSet<String>>,
     /// User hosts already probed for a Sprite-era dialect this session.
     dialect_probed: Mutex<HashSet<String>>,
     /// Waiters for an in-flight dialect probe, keyed by peer id.
@@ -174,6 +176,7 @@ impl Session {
             .map_err(|_| "Another Solar instance is using this Relay inbox.")?;
         let journal = Journal::open(&connection.data.join("mailbox.sqlite3"))
             .map_err(|_| "Solar could not open the private Relay inbox.")?;
+        let prerename_hosts = load_prerename_hosts(&connection.data);
         Ok((
             Arc::new(Self {
                 #[cfg(target_os = "android")]
@@ -195,6 +198,7 @@ impl Session {
                 published_approval_ids: Mutex::new(None),
                 attention_approvals: Mutex::new(HashMap::new()),
                 peer_dialect: Mutex::new(HashMap::new()),
+                prerename_hosts: Mutex::new(prerename_hosts),
                 dialect_probed: Mutex::new(HashSet::new()),
                 dialect_probe_wait: Mutex::new(HashMap::new()),
                 #[cfg(test)]
@@ -543,6 +547,11 @@ impl Session {
         if let (Some(observed), Ok(mut dialect)) = (observed, self.peer_dialect.lock()) {
             dialect.insert(peer_id.to_owned(), observed);
         }
+        match observed {
+            Some(PeerDialect::Sprite) => self.remember_prerename_host(peer_id),
+            Some(PeerDialect::Orbit) => self.forget_prerename_host(peer_id),
+            None => {}
+        }
     }
 
     #[cfg(test)]
@@ -664,72 +673,177 @@ impl Session {
         }
     }
 
-    pub(super) fn prerename_host_observed(&self) -> bool {
-        if self
-            .peer_dialect
-            .lock()
-            .is_ok_and(|dialect| dialect.values().any(|value| *value == PeerDialect::Sprite))
-        {
-            return true;
-        }
-        self.inventory.lock().is_ok_and(|inventory| {
-            inventory
-                .values()
-                .any(|host| prerename_version(&host.version))
-        })
+    fn prerename_path(&self) -> std::path::PathBuf {
+        self.connection.data.join("prerename-hosts.json")
     }
 
-    pub(super) async fn confirm_prerename_hosts(&self) -> bool {
-        if self.prerename_host_observed() {
-            return true;
+    fn remember_prerename_host(&self, peer_id: &str) {
+        if let Ok(mut hosts) = self.prerename_hosts.lock()
+            && hosts.insert(peer_id.to_owned())
+        {
+            save_prerename_hosts(&self.prerename_path(), &hosts);
         }
+    }
+
+    fn forget_prerename_host(&self, peer_id: &str) {
+        if let Ok(mut hosts) = self.prerename_hosts.lock()
+            && hosts.remove(peer_id)
+        {
+            save_prerename_hosts(&self.prerename_path(), &hosts);
+        }
+    }
+
+    fn remembered_prerename_host(&self, peer_id: &str) -> bool {
+        self.prerename_hosts
+            .lock()
+            .is_ok_and(|hosts| hosts.contains(peer_id))
+    }
+
+    fn host_version(&self, peer_id: &str) -> Option<String> {
+        self.inventory
+            .lock()
+            .ok()
+            .and_then(|inventory| inventory.get(peer_id).map(|host| host.version.clone()))
+            .filter(|version| !version.is_empty())
+    }
+
+    fn positive_prerename_evidence(&self, peer_id: &str) -> bool {
+        self.remembered_prerename_host(peer_id)
+            || self.speaks_sprite(peer_id)
+            || self
+                .host_version(peer_id)
+                .is_some_and(|version| prerename_version(&version))
+    }
+
+    fn confirmed_updated_host(&self, peer_id: &str) -> bool {
+        if self.positive_prerename_evidence(peer_id) {
+            return false;
+        }
+        (self.dialect_known(peer_id) && !self.speaks_sprite(peer_id))
+            || self
+                .host_version(peer_id)
+                .is_some_and(|version| !prerename_version(&version) && version != "unknown")
+    }
+
+    pub(super) async fn assess_prerename_hosts(&self) -> Result<PrerenameGuard, String> {
         if self.roster.read().await.is_none() {
-            let Ok(roster) = self
+            let roster = self
                 .connection
                 .relay
                 .roster(&self.connection.data, &self.connection.trust)
                 .await
-            else {
-                return true;
-            };
+                .map_err(|_| {
+                    "Solar could not read this Relay’s device list to check for a pre-rename host."
+                        .to_owned()
+                })?;
             *self.roster.write().await = Some(VerifiedRoster {
                 roster: Arc::new(roster),
                 checked_at: Instant::now(),
             });
         }
-        let peers = {
+        let members = {
             let roster = self.roster.read().await;
             roster
                 .as_ref()
                 .map(|verified| {
-                    peers(
-                        &verified.roster,
-                        &self.connection.relay.identity.public().id,
-                    )
-                    .filter(|peer| peer.role.is_user())
-                    .cloned()
-                    .collect::<Vec<_>>()
+                    verified
+                        .roster
+                        .members
+                        .iter()
+                        .map(|member| member.device.clone())
+                        .chain(std::iter::once(verified.roster.owner.clone()))
+                        .filter(|peer| {
+                            peer.role.is_user()
+                                && peer.id != self.connection.relay.identity.public().id
+                        })
+                        .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
         };
-        for peer in peers {
-            if !self.dialect_known(&peer.id) {
-                let now = chrono::Utc::now().timestamp();
-                let _ = self
-                    .call(
-                        &peer,
-                        Payload::Discover {
-                            expires_at: now + DISCOVERY_TTL_SECS,
-                        },
-                        Duration::from_secs(18),
-                    )
-                    .await;
+        let mut unknown = false;
+        for peer in members {
+            if let Some(version) = self.host_version(&peer.id) {
+                if prerename_version(&version) {
+                    self.remember_prerename_host(&peer.id);
+                } else if version != "unknown" {
+                    self.forget_prerename_host(&peer.id);
+                }
             }
-            if self.speaks_sprite(&peer.id) || !self.dialect_known(&peer.id) {
-                return true;
+            if self.positive_prerename_evidence(&peer.id) {
+                return Ok(PrerenameGuard::Block);
+            }
+            if self.confirmed_updated_host(&peer.id) {
+                continue;
+            }
+            let now = chrono::Utc::now().timestamp();
+            let _ = self
+                .call(
+                    &peer,
+                    Payload::Discover {
+                        expires_at: now + DISCOVERY_TTL_SECS,
+                    },
+                    Duration::from_secs(4),
+                )
+                .await;
+            if let Some(version) = self.host_version(&peer.id) {
+                if prerename_version(&version) {
+                    self.remember_prerename_host(&peer.id);
+                } else if version != "unknown" {
+                    self.forget_prerename_host(&peer.id);
+                }
+            }
+            if self.positive_prerename_evidence(&peer.id) {
+                return Ok(PrerenameGuard::Block);
+            }
+            if !self.confirmed_updated_host(&peer.id) {
+                unknown = true;
             }
         }
-        self.prerename_host_observed()
+        Ok(if unknown {
+            PrerenameGuard::Warn
+        } else {
+            PrerenameGuard::Clear
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn remembered_prerename_host_for_test(&self, peer_id: &str) -> bool {
+        self.remembered_prerename_host(peer_id)
+    }
+
+    #[cfg(test)]
+    #[cfg(test)]
+    pub(super) async fn set_roster_for_test(&self, roster: solar_relay_protocol::Roster) {
+        *self.roster.write().await = Some(VerifiedRoster {
+            roster: Arc::new(roster),
+            checked_at: Instant::now(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn peer_dialect_clear_for_test(&self) {
+        if let Ok(mut dialect) = self.peer_dialect.lock() {
+            dialect.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_dialect_for_test(&self, peer_id: &str, sprite: bool) {
+        if let Ok(mut dialect) = self.peer_dialect.lock() {
+            dialect.insert(
+                peer_id.to_owned(),
+                if sprite {
+                    PeerDialect::Sprite
+                } else {
+                    PeerDialect::Orbit
+                },
+            );
+        }
+        if sprite {
+            self.remember_prerename_host(peer_id);
+        } else {
+            self.forget_prerename_host(peer_id);
+        }
     }
 
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
@@ -1649,6 +1763,11 @@ impl Session {
             } if peer.role.is_user() => {
                 let host_name = display_text(&host_name, 80, "Solar desktop");
                 let version = display_text(&version, 80, "unknown");
+                if prerename_version(&version) {
+                    self.remember_prerename_host(&peer.id);
+                } else if version != "unknown" {
+                    self.forget_prerename_host(&peer.id);
+                }
                 orbits
                     .into_iter()
                     .take(MAX_ORBITS_PER_HOST)
@@ -1728,6 +1847,26 @@ impl Session {
             notify(&peer.id, None);
         }
         true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PrerenameGuard {
+    Clear,
+    Block,
+    Warn,
+}
+
+fn load_prerename_hosts(data: &std::path::Path) -> HashSet<String> {
+    std::fs::read(data.join("prerename-hosts.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_prerename_hosts(path: &std::path::Path, hosts: &HashSet<String>) {
+    if let Ok(bytes) = serde_json::to_vec(hosts) {
+        let _ = std::fs::write(path, bytes);
     }
 }
 

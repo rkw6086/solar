@@ -182,7 +182,22 @@ function ClusterPanel({ discovery, upgrades, watched, onSave }: Props & { discov
         await onSave([...watched, { context: selected.context, namespace: selected.namespace }]);
       }
     } catch (failure) {
-      setError(errorText(failure));
+      const message = errorText(failure);
+      if (deploying && message.includes("could not confirm that every device")
+        && window.confirm(`${message}\n\nContinue anyway?`)) {
+        try {
+          const updated = await api<Workload>("kubernetes_deploy_orbit", {
+            context: selected.context, namespace: selected.namespace, name: deployment,
+            relayId: owner!.id, uid: target?.uid ?? null, continueUnknown: true,
+          });
+          setRows(previous => [updated, ...(previous ?? []).filter(row => row.uid !== updated.uid)]);
+          setMessage(`${updated.name} is paired. Open its Orbit settings to connect a model.`);
+          setReview(undefined);
+          setName("");
+          return;
+        } catch (retryFailure) { setError(errorText(retryFailure)); return; }
+      }
+      setError(message);
     } finally { setBusy(""); }
   }
 

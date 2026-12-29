@@ -1005,19 +1005,24 @@ pub(crate) async fn relay_approve_pairing(
     allow: bool,
     code: String,
     relay_id: Option<String>,
+    continue_unknown: Option<bool>,
 ) -> Result<(), String> {
     require_main(&window)?;
     let mut storage = connections.open().await?;
     storage.select(relay_id.as_deref())?;
     if allow {
-        let (_, _, relay) = paired_connection(&storage)?;
+        let (_, trust, relay) = paired_connection(&storage)?;
         if let Some(pending) = pending_requests(&relay)
             .await?
             .into_iter()
             .find(|item| item.id == id)
         {
             remote
-                .refuse_prerename_membership(relay_id.as_deref(), pending.device.role)
+                .refuse_prerename_membership(
+                    &trust.audience,
+                    pending.device.role,
+                    continue_unknown.unwrap_or(false),
+                )
                 .await?;
         }
     }

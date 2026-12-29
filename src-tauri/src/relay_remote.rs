@@ -57,6 +57,7 @@ use tokio::sync::RwLock;
 
 const REQUEST_WAIT: Duration = Duration::from_secs(32);
 const POLL_INTERVAL: Duration = Duration::from_millis(1600);
+pub(crate) const PRERENAME_UNKNOWN_WARNING: &str = "Solar could not confirm that every device on this Relay has been updated. An older host would lose access if you approve this membership. Continue only if every desktop on this Relay is already updated.";
 
 #[derive(Clone, Default)]
 pub(crate) struct RelayRemote(Arc<RemoteInner>);
@@ -166,25 +167,36 @@ impl RelayRemote {
     /// membership records, including revoked ones that remain in the roster.
     pub(crate) async fn refuse_prerename_membership(
         &self,
-        relay_id: Option<&str>,
+        relay_id: &str,
         role: Role,
+        continue_unknown: bool,
     ) -> Result<(), String> {
         if !matches!(role, Role::Agent | Role::Orbit) {
             return Ok(());
         }
-        let Some(running) = self.selected_session(relay_id).await else {
-            return Err(
+        let running = self.wait_for_session(relay_id).await?;
+        match running.session.assess_prerename_hosts().await? {
+            mailbox::PrerenameGuard::Clear => Ok(()),
+            mailbox::PrerenameGuard::Block => Err(
                 "Update the pre-rename Solar host on this Relay before approving an MCP agent or container Orbit. Older hosts cannot read those membership records."
                     .into(),
-            );
-        };
-        if running.session.confirm_prerename_hosts().await {
-            return Err(
-                "Update the pre-rename Solar host on this Relay before approving an MCP agent or container Orbit. Older hosts cannot read those membership records."
-                    .into(),
-            );
+            ),
+            mailbox::PrerenameGuard::Warn if continue_unknown => Ok(()),
+            mailbox::PrerenameGuard::Warn => Err(PRERENAME_UNKNOWN_WARNING.into()),
         }
-        Ok(())
+    }
+
+    async fn wait_for_session(&self, relay_id: &str) -> Result<Arc<RunningRelay>, String> {
+        for _ in 0..25 {
+            if let Some(running) = self.0.sessions.read().await.get(relay_id).cloned() {
+                return Ok(running);
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        Err(
+            "Solar could not open this Relay session to check for a pre-rename host. Reopen Solar and try again."
+                .into(),
+        )
     }
 
     #[cfg(any(feature = "desktop", target_os = "android"))]
@@ -1263,6 +1275,17 @@ mod companion_contract_tests {
             name: name.into(),
             data: BASE64_URL_SAFE_NO_PAD.encode(bytes),
         }
+    }
+
+    #[tokio::test]
+    async fn missing_relay_session_does_not_claim_a_prerename_host_exists() {
+        let remote = RelayRemote::default();
+        let error = remote
+            .refuse_prerename_membership("https://relay.example", Role::Agent, false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("could not open this Relay session"));
+        assert!(!error.contains("Update the pre-rename Solar host"));
     }
 
     #[test]
