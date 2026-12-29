@@ -895,3 +895,46 @@ async fn concurrent_calls_wait_for_the_in_flight_dialect_probe() {
     first_call.abort();
     second_call.abort();
 }
+
+#[tokio::test]
+async fn cancelled_dialect_probe_does_not_hang_later_history_requests() {
+    let (_root, session, host) = offline_session().await;
+    session.hold_dialect_probe(5_000);
+    let first = session.clone();
+    let peer = host.clone();
+    let probing = tokio::spawn(async move {
+        first
+            .call(
+                &peer,
+                Payload::Status {
+                    conversation_id: None,
+                    before: None,
+                    limit: Some(1),
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    probing.abort();
+    session.hold_dialect_probe(0);
+    let started = std::time::Instant::now();
+    let later = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            &host,
+            Payload::Status {
+                conversation_id: None,
+                before: None,
+                limit: Some(1),
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert!(
+        later.is_ok(),
+        "a cancelled dialect probe left later history requests waiting forever"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+}

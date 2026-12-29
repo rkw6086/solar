@@ -83,12 +83,34 @@ impl Drop for PendingRequest<'_> {
     }
 }
 
+struct DialectProbe<'a> {
+    session: &'a Session,
+    peer_id: String,
+    waiter: Arc<Wake>,
+    finished: bool,
+}
+
+impl Drop for DialectProbe<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        // A cancelled history or thread request must not leave later callers
+        // waiting forever for a dialect probe that will never finish.
+        if !self.session.dialect_known(&self.peer_id) {
+            self.session.clear_dialect_probe(&self.peer_id);
+        }
+        self.waiter.notify_waiters();
+    }
+}
+
 struct Inventory {
     orbits: Vec<RemoteOrbit>,
     teams: Vec<RemoteOrbit>,
     teams_checked_at: Option<Instant>,
     checked_at: Instant,
     sampled_at: i64,
+    version: String,
 }
 
 struct VerifiedRoster {
@@ -451,7 +473,7 @@ impl Session {
         wait: Duration,
         interactive: bool,
     ) -> Result<Payload, String> {
-        self.ensure_dialect(to, &request).await;
+        self.ensure_dialect(to, &request).await?;
         self.call_ready(to, request, wait, interactive).await
     }
 
@@ -545,7 +567,7 @@ impl Session {
             .is_ok_and(|dialect| dialect.get(peer_id) == Some(&PeerDialect::Sprite))
     }
 
-    async fn ensure_dialect(&self, peer: &PublicDevice, request: &Payload) {
+    async fn ensure_dialect(&self, peer: &PublicDevice, request: &Payload) -> Result<(), String> {
         // Only a paired desktop host can still be speaking the Sprite dialect.
         // Headless Orbit workers and MCP agents never used that wire format.
         // Discover, DiscoverTeams, and Ping are themselves dialect probes.
@@ -556,14 +578,20 @@ impl Session {
                 Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
             )
         {
-            return;
+            return Ok(());
         }
         loop {
             if self.dialect_known(&peer.id) {
-                return;
+                return Ok(());
             }
             if self.mark_dialect_probed(&peer.id) {
                 let waiter = self.probe_waiter(&peer.id);
+                let mut probe = DialectProbe {
+                    session: self,
+                    peer_id: peer.id.clone(),
+                    waiter: waiter.clone(),
+                    finished: false,
+                };
                 #[cfg(test)]
                 {
                     let hold = self.probe_hold_ms.load(Ordering::SeqCst);
@@ -583,18 +611,31 @@ impl Session {
                         false,
                     )
                     .await;
-                if probed.is_err() || !self.dialect_known(&peer.id) {
-                    self.fallback_canonical_dialect(&peer.id);
-                }
+                probe.finished = true;
                 waiter.notify_waiters();
-                return;
+                if probed.is_err() || !self.dialect_known(&peer.id) {
+                    self.clear_dialect_probe(&peer.id);
+                    return Err(
+                        "Solar could not tell whether this host still uses the pre-rename Sprite protocol."
+                            .into(),
+                    );
+                }
+                return Ok(());
             }
             let waiter = self.probe_waiter(&peer.id);
             let notified = waiter.notified();
             if self.dialect_known(&peer.id) {
-                return;
+                return Ok(());
             }
-            notified.await;
+            if tokio::time::timeout(Duration::from_secs(20), notified)
+                .await
+                .is_err()
+            {
+                return Err(
+                    "Solar could not tell whether this host still uses the pre-rename Sprite protocol."
+                        .into(),
+                );
+            }
         }
     }
 
@@ -617,12 +658,78 @@ impl Session {
             .is_ok_and(|mut probed| probed.insert(peer_id.to_owned()))
     }
 
-    fn fallback_canonical_dialect(&self, peer_id: &str) {
-        if let Ok(mut dialect) = self.peer_dialect.lock() {
-            dialect
-                .entry(peer_id.to_owned())
-                .or_insert(PeerDialect::Orbit);
+    fn clear_dialect_probe(&self, peer_id: &str) {
+        if let Ok(mut probed) = self.dialect_probed.lock() {
+            probed.remove(peer_id);
         }
+    }
+
+    pub(super) fn prerename_host_observed(&self) -> bool {
+        if self
+            .peer_dialect
+            .lock()
+            .is_ok_and(|dialect| dialect.values().any(|value| *value == PeerDialect::Sprite))
+        {
+            return true;
+        }
+        self.inventory.lock().is_ok_and(|inventory| {
+            inventory
+                .values()
+                .any(|host| prerename_version(&host.version))
+        })
+    }
+
+    pub(super) async fn confirm_prerename_hosts(&self) -> bool {
+        if self.prerename_host_observed() {
+            return true;
+        }
+        if self.roster.read().await.is_none() {
+            let Ok(roster) = self
+                .connection
+                .relay
+                .roster(&self.connection.data, &self.connection.trust)
+                .await
+            else {
+                return true;
+            };
+            *self.roster.write().await = Some(VerifiedRoster {
+                roster: Arc::new(roster),
+                checked_at: Instant::now(),
+            });
+        }
+        let peers = {
+            let roster = self.roster.read().await;
+            roster
+                .as_ref()
+                .map(|verified| {
+                    peers(
+                        &verified.roster,
+                        &self.connection.relay.identity.public().id,
+                    )
+                    .filter(|peer| peer.role.is_user())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        for peer in peers {
+            if !self.dialect_known(&peer.id) {
+                let now = chrono::Utc::now().timestamp();
+                let _ = self
+                    .call(
+                        &peer,
+                        Payload::Discover {
+                            expires_at: now + DISCOVERY_TTL_SECS,
+                        },
+                        Duration::from_secs(18),
+                    )
+                    .await;
+            }
+            if self.speaks_sprite(&peer.id) || !self.dialect_known(&peer.id) {
+                return true;
+            }
+        }
+        self.prerename_host_observed()
     }
 
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
@@ -1529,16 +1636,28 @@ impl Session {
         let snapshot = matches!(&reply, Payload::HostSnapshot { .. });
         let orbits: Vec<RemoteOrbit> = match reply {
             Payload::HostInventory {
-                host_name, orbits, ..
+                host_name,
+                version,
+                orbits,
+                ..
             }
             | Payload::HostSnapshot {
-                host_name, orbits, ..
+                host_name,
+                version,
+                orbits,
+                ..
             } if peer.role.is_user() => {
                 let host_name = display_text(&host_name, 80, "Solar desktop");
+                let version = display_text(&version, 80, "unknown");
                 orbits
                     .into_iter()
                     .take(MAX_ORBITS_PER_HOST)
-                    .filter_map(|orbit| display_orbit(&peer.id, Some(&host_name), orbit))
+                    .filter_map(|orbit| {
+                        display_orbit(&peer.id, Some(&host_name), orbit).map(|mut orbit| {
+                            orbit.version = Some(version.clone());
+                            orbit
+                        })
+                    })
                     .collect()
             }
             Payload::State {
@@ -1576,6 +1695,10 @@ impl Session {
             }
             return !snapshot;
         }
+        let version = orbits
+            .iter()
+            .find_map(|orbit| orbit.version.clone())
+            .unwrap_or_default();
         let changed = inventory.get(&peer.id).is_none_or(|previous| {
             previous.orbits != orbits || previous.checked_at.elapsed() >= ACTIVE_FOR
         });
@@ -1598,6 +1721,7 @@ impl Session {
                 teams_checked_at,
                 checked_at: Instant::now(),
                 sampled_at,
+                version,
             },
         );
         if changed || force_notify {
@@ -1605,6 +1729,15 @@ impl Session {
         }
         true
     }
+}
+
+fn prerename_version(version: &str) -> bool {
+    version
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()
+        .and_then(|value| value.split('.').next())
+        .and_then(|major| major.parse::<u64>().ok())
+        .is_some_and(|major| major < 2)
 }
 
 fn discovery_request(peer: &PublicDevice, now: i64) -> Payload {

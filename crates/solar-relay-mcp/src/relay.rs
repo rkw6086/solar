@@ -660,7 +660,12 @@ impl AgentRelay {
             || self.orbit_hosts.lock().await.contains(peer_id)
     }
 
-    async fn ensure_dialect(&self, relay: &Relay, peer: &PublicDevice, request: &Payload) {
+    async fn ensure_dialect(
+        &self,
+        relay: &Relay,
+        peer: &PublicDevice,
+        request: &Payload,
+    ) -> Result<()> {
         if !peer.role.is_user()
             || self.dialect_known(&peer.id).await
             || matches!(
@@ -668,11 +673,11 @@ impl AgentRelay {
                 Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
             )
         {
-            return;
+            return Ok(());
         }
         loop {
             if self.dialect_known(&peer.id).await {
-                return;
+                return Ok(());
             }
             let first_probe = self.dialect_probed.lock().await.insert(peer.id.clone());
             if first_probe {
@@ -688,10 +693,14 @@ impl AgentRelay {
                 };
                 let probed = Box::pin(self.call_ready(relay, peer, probe)).await;
                 if probed.is_err() || !self.dialect_known(&peer.id).await {
-                    self.orbit_hosts.lock().await.insert(peer.id.clone());
+                    self.dialect_probed.lock().await.remove(&peer.id);
+                    waiter.notify_waiters();
+                    bail!(
+                        "Solar could not tell whether this host still uses the pre-rename Sprite protocol."
+                    );
                 }
                 waiter.notify_waiters();
-                return;
+                return Ok(());
             }
             let waiter = {
                 let mut waiters = self.dialect_probe_wait.lock().await;
@@ -702,14 +711,21 @@ impl AgentRelay {
             };
             let notified = waiter.notified();
             if self.dialect_known(&peer.id).await {
-                return;
+                return Ok(());
             }
-            notified.await;
+            if tokio::time::timeout(Duration::from_secs(20), notified)
+                .await
+                .is_err()
+            {
+                bail!(
+                    "Solar could not tell whether this host still uses the pre-rename Sprite protocol."
+                );
+            }
         }
     }
 
     async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
-        self.ensure_dialect(relay, peer, &payload).await;
+        self.ensure_dialect(relay, peer, &payload).await?;
         self.call_ready(relay, peer, payload).await
     }
 

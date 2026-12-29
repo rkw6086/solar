@@ -162,6 +162,31 @@ impl RelayRemote {
         }
     }
 
+    /// Pre-rename desktops cannot deserialize Role::Agent or Role::Orbit
+    /// membership records, including revoked ones that remain in the roster.
+    pub(crate) async fn refuse_prerename_membership(
+        &self,
+        relay_id: Option<&str>,
+        role: Role,
+    ) -> Result<(), String> {
+        if !matches!(role, Role::Agent | Role::Orbit) {
+            return Ok(());
+        }
+        let Some(running) = self.selected_session(relay_id).await else {
+            return Err(
+                "Update the pre-rename Solar host on this Relay before approving an MCP agent or container Orbit. Older hosts cannot read those membership records."
+                    .into(),
+            );
+        };
+        if running.session.confirm_prerename_hosts().await {
+            return Err(
+                "Update the pre-rename Solar host on this Relay before approving an MCP agent or container Orbit. Older hosts cannot read those membership records."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "desktop", target_os = "android"))]
     pub(crate) fn try_orbits(&self) -> Option<Vec<RemoteOrbit>> {
         let sessions = self.0.sessions.try_read().ok()?;
@@ -1238,6 +1263,73 @@ mod companion_contract_tests {
             name: name.into(),
             data: BASE64_URL_SAFE_NO_PAD.encode(bytes),
         }
+    }
+
+    #[test]
+    fn prerename_history_and_chat_replies_deserialize_after_sprite_decode() {
+        let history = solar_relay_protocol::Payload::State {
+            request_id: Some("status".into()),
+            name: "Nova".into(),
+            version: "1.0.9".into(),
+            details: serde_json::json!({
+                "kind": "status",
+                "spriteId": "nova",
+                "conversationId": "dm",
+                "messages": [{
+                    "id": "m1",
+                    "conversationId": "dm",
+                    "spriteId": "nova",
+                    "role": "assistant",
+                    "content": "Hello from the old host",
+                    "createdAt": "2026-12-01T00:00:00Z"
+                }],
+                "tasks": [{
+                    "id": "t1",
+                    "conversationId": "dm",
+                    "spriteId": "nova",
+                    "status": "completed",
+                    "summary": "Work",
+                    "error": null,
+                    "createdAt": "2026-12-01T00:00:00Z"
+                }],
+                "approvals": [],
+                "checklistItems": [],
+                "providerConnected": true
+            }),
+        };
+        let client = solar_relay_protocol::Identity::generate(solar_relay_protocol::Role::Client);
+        let host = solar_relay_protocol::Identity::generate(solar_relay_protocol::Role::Owner);
+        let envelope = host
+            .seal_sprite(client.public(), "https://relay.example", &history)
+            .unwrap();
+        let (decoded, legacy) = client
+            .open_dialect(&envelope, host.public(), "https://relay.example")
+            .unwrap();
+        assert!(legacy);
+        let parsed: RemoteHistory = state_details(decoded, "status").unwrap();
+        assert_eq!(parsed.conversation_id, "dm");
+        assert_eq!(parsed.messages[0].content, "Hello from the old host");
+        assert_eq!(parsed.tasks[0].orbit_id, "nova");
+
+        let accepted = solar_relay_protocol::Payload::State {
+            request_id: Some("chat".into()),
+            name: "Nova".into(),
+            version: "1.0.9".into(),
+            details: serde_json::json!({
+                "kind": "chatAccepted",
+                "spriteId": "nova",
+                "conversationId": "dm",
+                "submission": { "taskId": "t2", "delivery": "started" }
+            }),
+        };
+        let envelope = host
+            .seal_sprite(client.public(), "https://relay.example", &accepted)
+            .unwrap();
+        let (decoded, _) = client
+            .open_dialect(&envelope, host.public(), "https://relay.example")
+            .unwrap();
+        let parsed: RemoteChat = state_details(decoded, "chatAccepted").unwrap();
+        assert_eq!(parsed.conversation_id, "dm");
     }
 
     #[test]

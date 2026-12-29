@@ -1000,6 +1000,7 @@ pub(crate) async fn relay_pairing_requests(
 pub(crate) async fn relay_approve_pairing(
     window: WebviewWindow,
     connections: State<'_, RelayConnections>,
+    remote: State<'_, crate::relay_remote::RelayRemote>,
     id: String,
     allow: bool,
     code: String,
@@ -1008,6 +1009,18 @@ pub(crate) async fn relay_approve_pairing(
     require_main(&window)?;
     let mut storage = connections.open().await?;
     storage.select(relay_id.as_deref())?;
+    if allow {
+        let (_, _, relay) = paired_connection(&storage)?;
+        if let Some(pending) = pending_requests(&relay)
+            .await?
+            .into_iter()
+            .find(|item| item.id == id)
+        {
+            remote
+                .refuse_prerename_membership(relay_id.as_deref(), pending.device.role)
+                .await?;
+        }
+    }
     decide_pairing(&storage, &id, allow, &code).await
 }
 
