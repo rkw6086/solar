@@ -32,6 +32,7 @@ pub struct AgentRelay {
     /// Hosts that still speak the pre-rename Sprite wire dialect.
     sprite_hosts: Arc<Mutex<HashSet<String>>>,
     orbit_hosts: Arc<Mutex<HashSet<String>>>,
+    dialect_probed: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Default)]
@@ -68,6 +69,7 @@ impl AgentRelay {
             inbox: Arc::new(Mutex::new(())),
             sprite_hosts: Arc::new(Mutex::new(HashSet::new())),
             orbit_hosts: Arc::new(Mutex::new(HashSet::new())),
+            dialect_probed: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -651,30 +653,41 @@ fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &
 }
 
 impl AgentRelay {
-    async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
-        if !matches!(
-            payload,
-            Payload::Discover { .. }
-                | Payload::DiscoverTeams { .. }
-                | Payload::Ping
-                | Payload::Status { .. }
-        ) && !self.sprite_hosts.lock().await.contains(&peer.id)
-            && !self.orbit_hosts.lock().await.contains(&peer.id)
+    async fn ensure_dialect(&self, relay: &Relay, peer: &PublicDevice) {
+        if !peer.role.is_user()
+            || self.sprite_hosts.lock().await.contains(&peer.id)
+            || self.orbit_hosts.lock().await.contains(&peer.id)
         {
-            let now = chrono::Utc::now().timestamp();
-            let probe = if peer.role.is_orbit() {
-                Payload::Status {
-                    conversation_id: None,
-                    before: None,
-                    limit: Some(1),
-                }
-            } else {
-                Payload::Discover {
-                    expires_at: now + 30,
-                }
-            };
-            let _ = Box::pin(self.call(relay, peer, probe)).await;
+            return;
         }
+        let first_probe = self.dialect_probed.lock().await.insert(peer.id.clone());
+        if !first_probe {
+            self.orbit_hosts.lock().await.insert(peer.id.clone());
+            return;
+        }
+        let probe = Payload::Discover {
+            expires_at: chrono::Utc::now().timestamp() + 30,
+        };
+        let probed = Box::pin(self.call_ready(relay, peer, probe)).await;
+        if probed.is_err()
+            || (!self.sprite_hosts.lock().await.contains(&peer.id)
+                && !self.orbit_hosts.lock().await.contains(&peer.id))
+        {
+            self.orbit_hosts.lock().await.insert(peer.id.clone());
+        }
+    }
+
+    async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
+        self.ensure_dialect(relay, peer).await;
+        self.call_ready(relay, peer, payload).await
+    }
+
+    async fn call_ready(
+        &self,
+        relay: &Relay,
+        peer: &PublicDevice,
+        payload: Payload,
+    ) -> Result<Payload> {
         let sprite = self.sprite_hosts.lock().await.contains(&peer.id);
         if sprite && solar_relay_protocol::unsupported_by_sprite_host(&payload) {
             bail!("This host is still on a pre-rename Solar version and cannot use that feature.");
@@ -816,6 +829,7 @@ mod tests {
     use solar_relay_client::load_identity;
     use solar_relay_protocol::{Identity, PairingDiscovery, PairingResult, PairingStatus};
     use std::sync::Mutex;
+    use std::time::Instant;
     use tokio::task::JoinHandle;
 
     #[derive(Clone)]
@@ -1182,5 +1196,54 @@ mod tests {
         );
         assert!(oauth.grants().await.is_empty());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_calls_to_orbit_and_agent_peers_do_not_probe_discover() {
+        let agent = AgentRelay::new(tempfile::tempdir().unwrap().keep(), true);
+        let identity = Identity::generate(Role::Agent);
+        let relay = Relay::new(identity, "http://127.0.0.1:9".into(), None, true).unwrap();
+
+        let orbit = Identity::generate(Role::Orbit);
+        let started = Instant::now();
+        let orbit_call = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            agent.call(
+                &relay,
+                orbit.public(),
+                Payload::Status {
+                    conversation_id: None,
+                    before: None,
+                    limit: Some(1),
+                },
+            ),
+        )
+        .await;
+        assert!(
+            orbit_call.is_ok(),
+            "Orbit-role MCP call recursed or hung in dialect probing"
+        );
+        assert!(orbit_call.unwrap().is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let sidecar = Identity::generate(Role::Agent);
+        let started = Instant::now();
+        let agent_call = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            agent.call(
+                &relay,
+                sidecar.public(),
+                Payload::McpOauthApprovals {
+                    expires_at: chrono::Utc::now().timestamp() + 30,
+                },
+            ),
+        )
+        .await;
+        assert!(
+            agent_call.is_ok(),
+            "Agent-role MCP call probed Discover and waited for a reply the sidecar ignores"
+        );
+        assert!(agent_call.unwrap().is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 }

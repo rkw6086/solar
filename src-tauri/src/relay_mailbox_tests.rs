@@ -10,7 +10,9 @@ use crate::{
     test_support::add_assistant,
 };
 use solar_relay_client::{Relay, Trust};
-use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedOrbit, Payload, ResourceKind};
+use solar_relay_protocol::{
+    DISCOVERY_TTL_SECS, HostedOrbit, Identity, Payload, ResourceKind, Role,
+};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -737,4 +739,83 @@ async fn verify_secret_changes(
         assert!(get().await.is_empty());
     }
     writes.get()
+}
+
+#[tokio::test]
+async fn session_calls_to_orbit_and_agent_peers_do_not_probe_or_recurse() {
+    let root = tempfile::tempdir().unwrap();
+    let audience = "https://127.0.0.1:9";
+    let owner = Identity::generate(Role::Owner);
+    let trust = Trust {
+        audience: audience.into(),
+        owner: owner.public().clone(),
+    };
+    let connection = RelayConnections::new(root.path().join("pairing"))
+        .fixture_connection(
+            Relay::new(owner, audience.into(), None, false).unwrap(),
+            trust,
+        )
+        .await;
+    let (session, _) = Session::open(connection).unwrap();
+
+    let orbit = Identity::generate(Role::Orbit);
+    let started = std::time::Instant::now();
+    let orbit_call = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            orbit.public(),
+            Payload::Status {
+                conversation_id: None,
+                before: None,
+                limit: Some(1),
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert!(
+        orbit_call.is_ok(),
+        "Orbit-role Session::call recursed or hung in dialect probing"
+    );
+    assert!(orbit_call.unwrap().is_err());
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    let agent = Identity::generate(Role::Agent);
+    let started = std::time::Instant::now();
+    let agent_call = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            agent.public(),
+            Payload::McpOauthApprovals {
+                expires_at: chrono::Utc::now().timestamp() + 30,
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert!(
+        agent_call.is_ok(),
+        "Agent-role Session::call probed Discover and waited for a reply the sidecar ignores"
+    );
+    assert!(agent_call.unwrap().is_err());
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // A failed user-host probe must fall back to the canonical dialect and not
+    // probe again on the next call.
+    let host = Identity::generate(Role::Owner);
+    let first = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(host.public(), Payload::Ping, Duration::from_millis(250)),
+    )
+    .await;
+    assert!(first.is_ok());
+    assert!(session.dialect_known(&host.public().id));
+    let second_started = std::time::Instant::now();
+    let second = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(host.public(), Payload::Ping, Duration::from_millis(250)),
+    )
+    .await;
+    assert!(second.is_ok());
+    assert!(second_started.elapsed() < Duration::from_secs(3));
 }

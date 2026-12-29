@@ -130,6 +130,8 @@ pub(super) struct Session {
     attention_approvals: Mutex<HashMap<String, (i64, Vec<String>)>>,
     /// Peers whose Relay dialect has been observed this session.
     peer_dialect: Mutex<HashMap<String, PeerDialect>>,
+    /// User hosts already probed for a Sprite-era dialect this session.
+    dialect_probed: Mutex<HashSet<String>>,
 }
 
 impl Session {
@@ -165,6 +167,7 @@ impl Session {
                 published_approval_ids: Mutex::new(None),
                 attention_approvals: Mutex::new(HashMap::new()),
                 peer_dialect: Mutex::new(HashMap::new()),
+                dialect_probed: Mutex::new(HashSet::new()),
             }),
             journal,
         ))
@@ -401,6 +404,9 @@ impl Session {
         if let Ok(mut dialect) = self.peer_dialect.lock() {
             dialect.clear();
         }
+        if let Ok(mut probed) = self.dialect_probed.lock() {
+            probed.clear();
+        }
         if let Ok(mut initial) = self.initial_discovery.lock() {
             *initial = InitialDiscovery::default();
         }
@@ -431,7 +437,17 @@ impl Session {
         wait: Duration,
         interactive: bool,
     ) -> Result<Payload, String> {
-        self.ensure_dialect(to, &request).await?;
+        self.ensure_dialect(to).await;
+        self.call_ready(to, request, wait, interactive).await
+    }
+
+    async fn call_ready(
+        &self,
+        to: &PublicDevice,
+        request: Payload,
+        wait: Duration,
+        interactive: bool,
+    ) -> Result<Payload, String> {
         if self.speaks_sprite(&to.id) && unsupported_by_sprite_host(&request) {
             return Err(
                 "This host is still on a pre-rename Solar version and cannot use that feature."
@@ -493,7 +509,7 @@ impl Session {
         }
     }
 
-    fn dialect_known(&self, peer_id: &str) -> bool {
+    pub(super) fn dialect_known(&self, peer_id: &str) -> bool {
         self.peer_dialect
             .lock()
             .is_ok_and(|dialect| dialect.contains_key(peer_id))
@@ -505,29 +521,45 @@ impl Session {
             .is_ok_and(|dialect| dialect.get(peer_id) == Some(&PeerDialect::Sprite))
     }
 
-    async fn ensure_dialect(&self, peer: &PublicDevice, request: &Payload) -> Result<(), String> {
-        if matches!(
-            request,
-            Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
-        ) || self.dialect_known(&peer.id)
-        {
-            return Ok(());
+    async fn ensure_dialect(&self, peer: &PublicDevice) {
+        // Only a paired desktop host can still be speaking the Sprite dialect.
+        // Headless Orbit workers and MCP agents never used that wire format.
+        if !peer.role.is_user() || self.dialect_known(&peer.id) {
+            return;
         }
-        // Addressed work needs a dialect. Discovery is identical on Sprite and
-        // Orbit hosts, so a cold start, widget, or notification can learn it
-        // before the first chat, history, or resource request.
+        if !self.mark_dialect_probed(&peer.id) {
+            self.fallback_canonical_dialect(&peer.id);
+            return;
+        }
+        // Probe through the ready path so this cannot recurse into ensure_dialect.
         let now = chrono::Utc::now().timestamp();
-        let reply = Box::pin(self.call_inner(
-            peer,
-            discovery_request(peer, now),
-            Duration::from_secs(18),
-            false,
-        ))
-        .await?;
-        if !self.dialect_known(&peer.id) {
-            self.note_dialect(&peer.id, &reply, false);
+        let probed = self
+            .call_ready(
+                peer,
+                Payload::Discover {
+                    expires_at: now + DISCOVERY_TTL_SECS,
+                },
+                Duration::from_secs(18),
+                false,
+            )
+            .await;
+        if probed.is_err() || !self.dialect_known(&peer.id) {
+            self.fallback_canonical_dialect(&peer.id);
         }
-        Ok(())
+    }
+
+    fn mark_dialect_probed(&self, peer_id: &str) -> bool {
+        self.dialect_probed
+            .lock()
+            .is_ok_and(|mut probed| probed.insert(peer_id.to_owned()))
+    }
+
+    fn fallback_canonical_dialect(&self, peer_id: &str) {
+        if let Ok(mut dialect) = self.peer_dialect.lock() {
+            dialect
+                .entry(peer_id.to_owned())
+                .or_insert(PeerDialect::Orbit);
+        }
     }
 
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
