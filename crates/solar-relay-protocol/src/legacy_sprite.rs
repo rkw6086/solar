@@ -10,7 +10,7 @@
 use crate::{Error, Payload};
 use serde_json::{Map, Value};
 
-const KEYS: &[(&str, &str)] = &[
+const OWNER_KEYS: &[(&str, &str)] = &[
     ("spriteId", "orbitId"),
     ("spriteIds", "orbitIds"),
     ("leadSpriteId", "leadOrbitId"),
@@ -18,8 +18,10 @@ const KEYS: &[(&str, &str)] = &[
     ("assignedSpriteId", "assignedOrbitId"),
     ("allSprites", "allOrbits"),
     ("unsharedSpriteIds", "unsharedOrbitIds"),
-    ("sprites", "orbits"),
 ];
+
+/// User or tool-owned objects. Compatibility rewrites must not enter these.
+const SKIP_REWRITE: &[&str] = &["arguments", "input", "parameters"];
 
 /// Decode a payload, accepting either the canonical Orbit format or the
 /// transitional Sprite format. The boolean is true when the Sprite dialect was
@@ -30,7 +32,8 @@ pub fn decode_payload(bytes: &[u8]) -> Result<(Payload, bool), Error> {
         // Payload::State keeps details as unstructured JSON, so a Sprite-era
         // host can still decode while nested spriteId fields remain.
         let mut rewritten = original.clone();
-        rewrite(&mut rewritten, Direction::ToOrbit).map_err(|_| Error::InvalidPayload)?;
+        rewrite_canonical_details(&mut rewritten, Direction::ToOrbit)
+            .map_err(|_| Error::InvalidPayload)?;
         if rewritten != original {
             let payload = serde_json::from_value(rewritten).map_err(|_| Error::InvalidPayload)?;
             return Ok((payload, true));
@@ -38,7 +41,7 @@ pub fn decode_payload(bytes: &[u8]) -> Result<(Payload, bool), Error> {
         return Ok((payload, false));
     }
     let mut value = original;
-    rewrite(&mut value, Direction::ToOrbit).map_err(|_| Error::InvalidPayload)?;
+    rewrite_wire(&mut value, Direction::ToOrbit).map_err(|_| Error::InvalidPayload)?;
     let payload = serde_json::from_value(value).map_err(|_| Error::InvalidPayload)?;
     Ok((payload, true))
 }
@@ -50,8 +53,44 @@ pub fn encode_payload(payload: &Payload, sprite_dialect: bool) -> Result<Vec<u8>
         return serde_json::to_vec(payload).map_err(|_| Error::InvalidPayload);
     }
     let mut value = serde_json::to_value(payload).map_err(|_| Error::InvalidPayload)?;
-    rewrite(&mut value, Direction::ToSprite).map_err(|_| Error::InvalidPayload)?;
+    rewrite_wire(&mut value, Direction::ToSprite).map_err(|_| Error::InvalidPayload)?;
     serde_json::to_vec(&value).map_err(|_| Error::InvalidPayload)
+}
+
+/// Payloads introduced after the Sprite rename. A pre-rename host cannot decode
+/// them, so a renamed client should not send them to that host.
+pub fn unsupported_by_sprite_host(payload: &Payload) -> bool {
+    match payload {
+        Payload::StandIn { .. }
+        | Payload::AgentApprovals { .. }
+        | Payload::AgentGrant { .. }
+        | Payload::StandInHistory { .. }
+        | Payload::McpOauthApprovals { .. }
+        | Payload::McpOauthDecision { .. }
+        | Payload::McpOauthClients { .. }
+        | Payload::McpOauthRevoke { .. } => true,
+        Payload::ForOrbit { payload, .. } | Payload::ForTeam { payload, .. } => {
+            unsupported_by_sprite_host(payload)
+        }
+        _ => false,
+    }
+}
+
+/// True when a successfully decoded canonical payload is an unambiguous Orbit
+/// dialect signal. Shared types such as Ping or Discover are not enough.
+pub fn canonical_orbit_signal(payload: &Payload) -> bool {
+    match payload {
+        Payload::HostInventory { .. }
+        | Payload::HostSnapshot { .. }
+        | Payload::HostTeams { .. }
+        | Payload::HostActivity { .. }
+        | Payload::HostAttention { .. }
+        | Payload::ForOrbit { .. }
+        | Payload::OrbitResources { .. } => true,
+        Payload::State { details, .. } => details.get("orbitId").is_some(),
+        Payload::ForTeam { payload, .. } => canonical_orbit_signal(payload),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -60,41 +99,93 @@ enum Direction {
     ToSprite,
 }
 
-fn rewrite(value: &mut Value, direction: Direction) -> Result<(), &'static str> {
+fn rewrite_canonical_details(value: &mut Value, direction: Direction) -> Result<(), &'static str> {
+    let Some(map) = value.as_object_mut() else {
+        return Ok(());
+    };
+    if map.get("type").and_then(Value::as_str) == Some("state")
+        && let Some(details) = map.get_mut("details")
+    {
+        rewrite_details(details, direction)?;
+    }
+    Ok(())
+}
+
+fn rewrite_wire(value: &mut Value, direction: Direction) -> Result<(), &'static str> {
+    let Some(map) = value.as_object_mut() else {
+        return Ok(());
+    };
+    rewrite_token(map, "type", direction)?;
+    rename_owner_keys(map, direction)?;
+    rename_inventory_list(map, direction)?;
+    rename_attention_host(map, direction)?;
+    if let Some(payload) = map.get_mut("payload") {
+        rewrite_wire(payload, direction)?;
+    }
+    if map.get("type").and_then(Value::as_str) == Some("state")
+        && let Some(details) = map.get_mut("details")
+    {
+        rewrite_details(details, direction)?;
+    }
+    if let Some(teams) = map.get_mut("teams") {
+        rewrite_details(teams, direction)?;
+    }
+    if let Some(items) = map.get_mut("items") {
+        rewrite_details(items, direction)?;
+    }
+    Ok(())
+}
+
+fn rewrite_details(value: &mut Value, direction: Direction) -> Result<(), &'static str> {
     match value {
         Value::Array(items) => {
             for item in items {
-                rewrite(item, direction)?;
+                rewrite_details(item, direction)?;
             }
         }
-        Value::Object(map) => rewrite_object(map, direction)?,
+        Value::Object(map) => {
+            rewrite_token(map, "kind", direction)?;
+            rewrite_skill_scope(map, direction);
+            rename_owner_keys(map, direction)?;
+            for (key, child) in map.iter_mut() {
+                if SKIP_REWRITE.contains(&key.as_str()) {
+                    continue;
+                }
+                rewrite_details(child, direction)?;
+            }
+        }
         _ => {}
     }
     Ok(())
 }
 
-fn rewrite_object(map: &mut Map<String, Value>, direction: Direction) -> Result<(), &'static str> {
-    rewrite_token(map, "type", direction)?;
-    rewrite_token(map, "kind", direction)?;
-    if let Some(Value::String(scope)) = map.get_mut("scope") {
-        match direction {
-            Direction::ToOrbit if scope == "sprite" => *scope = "orbit".into(),
-            Direction::ToSprite if scope == "orbit" => *scope = "sprite".into(),
-            _ => {}
-        }
-    }
-    rename_attention_host(map, direction)?;
-    for &(sprite, orbit) in KEYS {
+fn rename_owner_keys(
+    map: &mut Map<String, Value>,
+    direction: Direction,
+) -> Result<(), &'static str> {
+    for &(sprite, orbit) in OWNER_KEYS {
         let (old, new) = match direction {
             Direction::ToOrbit => (sprite, orbit),
             Direction::ToSprite => (orbit, sprite),
         };
         rename_key(map, old, new)?;
     }
-    for child in map.values_mut() {
-        rewrite(child, direction)?;
-    }
     Ok(())
+}
+
+fn rename_inventory_list(
+    map: &mut Map<String, Value>,
+    direction: Direction,
+) -> Result<(), &'static str> {
+    let kind = map.get("type").and_then(Value::as_str);
+    if !matches!(kind, Some("hostInventory" | "hostSnapshot")) {
+        return Ok(());
+    }
+    let (old, new) = match direction {
+        Direction::ToOrbit => ("sprites", "orbits"),
+        Direction::ToSprite => ("orbits", "sprites"),
+    };
+    rename_key(map, old, new)
 }
 
 fn rewrite_token(
@@ -115,16 +206,43 @@ fn rewrite_token(
     Ok(())
 }
 
+fn rewrite_skill_scope(map: &mut Map<String, Value>, direction: Direction) {
+    let skill_like = map.contains_key("spriteIds")
+        || map.contains_key("orbitIds")
+        || map.contains_key("instructions");
+    if !skill_like {
+        return;
+    }
+    if let Some(Value::String(scope)) = map.get_mut("scope") {
+        match direction {
+            Direction::ToOrbit if scope == "sprite" => *scope = "orbit".into(),
+            Direction::ToSprite if scope == "orbit" => *scope = "sprite".into(),
+            _ => {}
+        }
+    }
+}
+
 fn rename_attention_host(
     map: &mut Map<String, Value>,
     direction: Direction,
 ) -> Result<(), &'static str> {
-    let (old, new) = match direction {
-        Direction::ToOrbit => ("sprite", "orbit"),
-        Direction::ToSprite => ("orbit", "sprite"),
+    if map.get("type").and_then(Value::as_str) != Some("hostAttention") {
+        return Ok(());
+    }
+    let Some(Value::Array(items)) = map.get_mut("items") else {
+        return Ok(());
     };
-    if map.get(old).is_some_and(Value::is_object) {
-        rename_key(map, old, new)?;
+    for item in items {
+        let Some(entry) = item.as_object_mut() else {
+            continue;
+        };
+        let (old, new) = match direction {
+            Direction::ToOrbit => ("sprite", "orbit"),
+            Direction::ToSprite => ("orbit", "sprite"),
+        };
+        if entry.get(old).is_some_and(Value::is_object) {
+            rename_key(entry, old, new)?;
+        }
     }
     Ok(())
 }
@@ -196,12 +314,11 @@ mod tests {
             orbits: vec![sprite("nova", "Nova")],
         };
         let encoded = encode_payload(&payload, false).unwrap();
-        let wire: Value = serde_json::from_slice(&encoded).unwrap();
-        assert!(wire.get("orbits").is_some());
-        assert!(wire.get("sprites").is_none());
+        let from_slice: Payload = serde_json::from_slice(&encoded).unwrap();
         let (decoded, legacy) = decode_payload(&encoded).unwrap();
         assert!(!legacy);
         assert_eq!(decoded, payload);
+        assert_eq!(decoded, from_slice);
     }
 
     #[test]
@@ -244,7 +361,11 @@ mod tests {
                     "spriteId": "nova",
                     "role": "assistant",
                     "content": "literal spriteId stays",
-                    "createdAt": "before"
+                    "createdAt": "before",
+                    "toolActivity": {
+                        "name": "memory_save",
+                        "arguments": {"sprites": ["keep-me"], "orbits": ["also-keep"]}
+                    }
                 }],
                 "tasks": [{"id":"t1","conversationId":"dm","spriteId":"nova","status":"running","summary":"Work","createdAt":"before"}],
                 "approvals": []
@@ -258,7 +379,47 @@ mod tests {
                 assert_eq!(details["orbitId"], "nova");
                 assert_eq!(details["messages"][0]["orbitId"], "nova");
                 assert_eq!(details["messages"][0]["content"], "literal spriteId stays");
+                assert_eq!(
+                    details["messages"][0]["toolActivity"]["arguments"]["sprites"],
+                    serde_json::json!(["keep-me"])
+                );
+                assert_eq!(
+                    details["messages"][0]["toolActivity"]["arguments"]["orbits"],
+                    serde_json::json!(["also-keep"])
+                );
                 assert!(details.get("spriteId").is_none());
+            }
+            other => panic!("unexpected payload {other:?}"),
+        }
+    }
+
+    #[test]
+    fn canonical_state_does_not_rewrite_tool_arguments_keyed_sprites_or_orbits() {
+        let payload = Payload::State {
+            request_id: Some("status".into()),
+            name: "Nova".into(),
+            version: "2.0.0".into(),
+            details: serde_json::json!({
+                "kind": "status",
+                "orbitId": "nova",
+                "messages": [{
+                    "id": "m1",
+                    "toolActivity": {
+                        "arguments": {"sprites": ["user"], "orbits": ["user"]}
+                    }
+                }]
+            }),
+        };
+        let encoded = encode_payload(&payload, false).unwrap();
+        let (decoded, legacy) = decode_payload(&encoded).unwrap();
+        assert!(!legacy);
+        assert_eq!(decoded, payload);
+        match decoded {
+            Payload::State { details, .. } => {
+                assert_eq!(
+                    details["messages"][0]["toolActivity"]["arguments"]["sprites"],
+                    serde_json::json!(["user"])
+                );
             }
             other => panic!("unexpected payload {other:?}"),
         }
@@ -340,5 +501,17 @@ mod tests {
             "orbits": [{"id":"nova","name":"Nova","role":"Research","color":"#aabbcc","avatarSeed":"nova"}]
         });
         assert!(decode_payload(&serde_json::to_vec(&wire).unwrap()).is_err());
+    }
+
+    #[test]
+    fn sprite_hosts_cannot_receive_post_rename_stand_in_payloads() {
+        assert!(unsupported_by_sprite_host(&Payload::StandIn {
+            orbit_id: "nova".into(),
+            expires_at: 1,
+            update: None,
+        }));
+        assert!(!unsupported_by_sprite_host(&Payload::Discover {
+            expires_at: 1
+        }));
     }
 }

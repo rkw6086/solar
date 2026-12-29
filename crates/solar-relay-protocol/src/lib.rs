@@ -23,6 +23,7 @@ use thiserror::Error;
 use uuid::{Uuid, Variant, Version};
 use zeroize::Zeroizing;
 
+pub use legacy_sprite::{canonical_orbit_signal, unsupported_by_sprite_host};
 pub use pairing::{
     PAIRING_REQUEST_TTL_SECS, PairingDiscovery, PairingLink, PairingRequest, PairingRequests,
     PairingResult, PairingStatus, PendingPairing, claim_link, owner_link, pairing_code,

@@ -9,6 +9,7 @@ use solar_relay_client::{
 };
 use solar_relay_protocol::{
     DISCOVERY_TTL_SECS, Envelope, HostedOrbit, Payload, PublicDevice, RelayAttention, Role, Roster,
+    canonical_orbit_signal, unsupported_by_sprite_host,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -102,6 +103,12 @@ struct InitialDiscovery {
     total: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerDialect {
+    Orbit,
+    Sprite,
+}
+
 pub(super) struct Session {
     pub(super) connection: ConnectedRelay,
     _inbox_lock: File,
@@ -121,8 +128,8 @@ pub(super) struct Session {
     attention_notify: OnceLock<AttentionNotify>,
     published_approval_ids: Mutex<Option<Vec<String>>>,
     attention_approvals: Mutex<HashMap<String, (i64, Vec<String>)>>,
-    /// Peers that still speak the pre-rename Sprite wire dialect.
-    sprite_peers: Mutex<HashSet<String>>,
+    /// Peers whose Relay dialect has been observed this session.
+    peer_dialect: Mutex<HashMap<String, PeerDialect>>,
 }
 
 impl Session {
@@ -157,7 +164,7 @@ impl Session {
                 attention_notify: OnceLock::new(),
                 published_approval_ids: Mutex::new(None),
                 attention_approvals: Mutex::new(HashMap::new()),
-                sprite_peers: Mutex::new(HashSet::new()),
+                peer_dialect: Mutex::new(HashMap::new()),
             }),
             journal,
         ))
@@ -391,6 +398,9 @@ impl Session {
         if let Ok(mut probes) = self.probes.lock() {
             probes.clear();
         }
+        if let Ok(mut dialect) = self.peer_dialect.lock() {
+            dialect.clear();
+        }
         if let Ok(mut initial) = self.initial_discovery.lock() {
             *initial = InitialDiscovery::default();
         }
@@ -421,6 +431,13 @@ impl Session {
         wait: Duration,
         interactive: bool,
     ) -> Result<Payload, String> {
+        self.ensure_dialect(to, &request).await?;
+        if self.speaks_sprite(&to.id) && unsupported_by_sprite_host(&request) {
+            return Err(
+                "This host is still on a pre-rename Solar version and cannot use that feature."
+                    .into(),
+            );
+        }
         let envelope = self.seal(to, &request)?;
         // An update can contain a write-only credential. Drop the plaintext
         // request immediately, before waiting for the encrypted reply.
@@ -463,16 +480,54 @@ impl Session {
         self.post(&envelope).await
     }
 
-    fn remember_sprite_peer(&self, peer_id: &str) {
-        if let Ok(mut peers) = self.sprite_peers.lock() {
-            peers.insert(peer_id.to_owned());
+    fn note_dialect(&self, peer_id: &str, payload: &Payload, sprite_dialect: bool) {
+        let observed = if sprite_dialect {
+            Some(PeerDialect::Sprite)
+        } else if canonical_orbit_signal(payload) {
+            Some(PeerDialect::Orbit)
+        } else {
+            None
+        };
+        if let (Some(observed), Ok(mut dialect)) = (observed, self.peer_dialect.lock()) {
+            dialect.insert(peer_id.to_owned(), observed);
         }
     }
 
-    fn speaks_sprite(&self, peer_id: &str) -> bool {
-        self.sprite_peers
+    fn dialect_known(&self, peer_id: &str) -> bool {
+        self.peer_dialect
             .lock()
-            .is_ok_and(|peers| peers.contains(peer_id))
+            .is_ok_and(|dialect| dialect.contains_key(peer_id))
+    }
+
+    fn speaks_sprite(&self, peer_id: &str) -> bool {
+        self.peer_dialect
+            .lock()
+            .is_ok_and(|dialect| dialect.get(peer_id) == Some(&PeerDialect::Sprite))
+    }
+
+    async fn ensure_dialect(&self, peer: &PublicDevice, request: &Payload) -> Result<(), String> {
+        if matches!(
+            request,
+            Payload::Discover { .. } | Payload::DiscoverTeams { .. } | Payload::Ping
+        ) || self.dialect_known(&peer.id)
+        {
+            return Ok(());
+        }
+        // Addressed work needs a dialect. Discovery is identical on Sprite and
+        // Orbit hosts, so a cold start, widget, or notification can learn it
+        // before the first chat, history, or resource request.
+        let now = chrono::Utc::now().timestamp();
+        let reply = Box::pin(self.call_inner(
+            peer,
+            discovery_request(peer, now),
+            Duration::from_secs(18),
+            false,
+        ))
+        .await?;
+        if !self.dialect_known(&peer.id) {
+            self.note_dialect(&peer.id, &reply, false);
+        }
+        Ok(())
     }
 
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
@@ -590,9 +645,7 @@ impl Session {
                         .identity
                         .open_dialect(&envelope, sender, &relay.audience)
             {
-                if sprite_dialect {
-                    self.remember_sprite_peer(&sender.id);
-                }
+                self.note_dialect(&sender.id, &payload, sprite_dialect);
                 if let Some(reply) = self
                     .receive(notify, host, journal, &envelope, sender, payload)
                     .await?
@@ -785,19 +838,17 @@ impl Session {
                 };
                 let reply = match reply {
                     Some(reply) => Some(
-                        relay
-                            .identity
-                            .seal(sender, &relay.audience, &reply)
+                        self.seal(sender, &reply)
                             .or_else(|_| {
-                                relay.identity.seal(
+                                self.seal(
                                     sender,
-                                    &relay.audience,
                                     &request_error(
                                         &envelope.id,
                                         "The reply is too large. Request a smaller history page.",
                                     ),
                                 )
-                            })?,
+                            })
+                            .map_err(anyhow::Error::msg)?,
                     ),
                     None => None,
                 };

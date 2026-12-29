@@ -498,4 +498,36 @@ trigger = "interval"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
+
+    #[test]
+    fn schema_four_upgrade_from_version_three_is_safe_and_idempotent() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open_profile(root.path()).unwrap();
+        store.put("orbits", "halo", &orbit("halo", "Halo")).unwrap();
+        drop(store);
+
+        let db = Connection::open(root.path().join("solar.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO documents(kind,id,data,updated_at) VALUES('relay_sharing','work',?1,'before')
+             ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
+            params![json!({"sprites":["halo"],"teams":[]}).to_string()],
+        )
+        .unwrap();
+        db.execute_batch("PRAGMA user_version=3;").unwrap();
+        drop(db);
+
+        for _ in 0..2 {
+            let store = Store::open_profile(root.path()).unwrap();
+            let grants: Value = store.get("relay_sharing", "work").unwrap().unwrap();
+            assert_eq!(grants["orbits"], json!(["halo"]));
+            assert!(grants.get("sprites").is_none());
+            drop(store);
+            let db = Connection::open(root.path().join("solar.sqlite")).unwrap();
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                4
+            );
+        }
+    }
 }

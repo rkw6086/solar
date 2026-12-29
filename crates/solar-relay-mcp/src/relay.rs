@@ -31,6 +31,7 @@ pub struct AgentRelay {
     inbox: Arc<Mutex<()>>,
     /// Hosts that still speak the pre-rename Sprite wire dialect.
     sprite_hosts: Arc<Mutex<HashSet<String>>>,
+    orbit_hosts: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ impl AgentRelay {
             inner: Arc::new(RwLock::new(Inner::default())),
             inbox: Arc::new(Mutex::new(())),
             sprite_hosts: Arc::new(Mutex::new(HashSet::new())),
+            orbit_hosts: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -615,7 +617,13 @@ impl AgentRelay {
             _ => None,
         };
         if let Some(reply) = reply {
-            let envelope = relay.identity.seal(sender, &relay.audience, &reply)?;
+            let envelope = if self.sprite_hosts.lock().await.contains(&sender.id) {
+                relay
+                    .identity
+                    .seal_sprite(sender, &relay.audience, &reply)?
+            } else {
+                relay.identity.seal(sender, &relay.audience, &reply)?
+            };
             relay.post("/v1/messages", &envelope).await?;
         }
         let _ = relay.ack(&message.id).await;
@@ -644,7 +652,33 @@ fn peers<'a>(roster: &'a Roster, me: &'a PublicDevice) -> impl Iterator<Item = &
 
 impl AgentRelay {
     async fn call(&self, relay: &Relay, peer: &PublicDevice, payload: Payload) -> Result<Payload> {
+        if !matches!(
+            payload,
+            Payload::Discover { .. }
+                | Payload::DiscoverTeams { .. }
+                | Payload::Ping
+                | Payload::Status { .. }
+        ) && !self.sprite_hosts.lock().await.contains(&peer.id)
+            && !self.orbit_hosts.lock().await.contains(&peer.id)
+        {
+            let now = chrono::Utc::now().timestamp();
+            let probe = if peer.role.is_orbit() {
+                Payload::Status {
+                    conversation_id: None,
+                    before: None,
+                    limit: Some(1),
+                }
+            } else {
+                Payload::Discover {
+                    expires_at: now + 30,
+                }
+            };
+            let _ = Box::pin(self.call(relay, peer, probe)).await;
+        }
         let sprite = self.sprite_hosts.lock().await.contains(&peer.id);
+        if sprite && solar_relay_protocol::unsupported_by_sprite_host(&payload) {
+            bail!("This host is still on a pre-rename Solar version and cannot use that feature.");
+        }
         let envelope = if sprite {
             relay
                 .identity
@@ -666,6 +700,10 @@ impl AgentRelay {
                 {
                     if sprite_dialect {
                         self.sprite_hosts.lock().await.insert(peer.id.clone());
+                        self.orbit_hosts.lock().await.remove(&peer.id);
+                    } else if solar_relay_protocol::canonical_orbit_signal(&reply) {
+                        self.orbit_hosts.lock().await.insert(peer.id.clone());
+                        self.sprite_hosts.lock().await.remove(&peer.id);
                     }
                     if reply.response_to() == Some(envelope.id.as_str()) {
                         let _ = relay.ack(&message.id).await;
