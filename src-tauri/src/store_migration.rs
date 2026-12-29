@@ -5,7 +5,7 @@ use serde_json::Value;
 #[path = "legacy_tool_data.rs"]
 mod tool_data;
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     let version = |db: &Connection| {
@@ -14,7 +14,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     };
     match version(db)? {
         VERSION => return Ok(()),
-        0..=2 => {}
+        0..=3 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     let tx = db
@@ -23,7 +23,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     // Another instance may have completed the upgrade while SQLite was granting our write lock.
     match version(&tx)? {
         VERSION => return tx.commit().map_err(|e| e.to_string()),
-        0..=2 => {}
+        0..=3 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     rename_column(&tx, "model_contexts", "sprite_id", "orbit_id")?;
@@ -42,7 +42,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
             "documents",
             "data",
             "kind",
-            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs')",
+            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs','relay_sharing')",
         ),
         ("messages", "data", "'messages'", "1"),
         (
@@ -204,6 +204,7 @@ fn migrate_owner(kind: &str, value: &mut Value) -> Result<bool, String> {
         "shared_folders" => &[("spriteIds", "orbitIds"), ("allSprites", "allOrbits")],
         "skills" => &[("spriteIds", "orbitIds")],
         "tasks" | "routines" | "messages" | "model_inputs" => &[("spriteId", "orbitId")],
+        "relay_sharing" => &[("sprites", "orbits")],
         _ => return Ok(false),
     };
     let mut changed = rename_fields(kind, value, keys)?;
@@ -394,7 +395,7 @@ trigger = "interval"
                 private
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                3
+                4
             );
             let values: (String, String, String) = private
                 .query_row(
@@ -496,5 +497,37 @@ trigger = "interval"
                 .contains("Conflicting")
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn schema_four_upgrade_from_version_three_is_safe_and_idempotent() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open_profile(root.path()).unwrap();
+        store.put("orbits", "halo", &orbit("halo", "Halo")).unwrap();
+        drop(store);
+
+        let db = Connection::open(root.path().join("solar.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO documents(kind,id,data,updated_at) VALUES('relay_sharing','work',?1,'before')
+             ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
+            params![json!({"sprites":["halo"],"teams":[]}).to_string()],
+        )
+        .unwrap();
+        db.execute_batch("PRAGMA user_version=3;").unwrap();
+        drop(db);
+
+        for _ in 0..2 {
+            let store = Store::open_profile(root.path()).unwrap();
+            let grants: Value = store.get("relay_sharing", "work").unwrap().unwrap();
+            assert_eq!(grants["orbits"], json!(["halo"]));
+            assert!(grants.get("sprites").is_none());
+            drop(store);
+            let db = Connection::open(root.path().join("solar.sqlite")).unwrap();
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                4
+            );
+        }
     }
 }

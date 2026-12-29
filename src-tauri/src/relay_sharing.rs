@@ -15,6 +15,8 @@ const SHARING: &str = "relay_sharing";
 
 #[derive(Default, Deserialize, Serialize)]
 struct RelaySharing {
+    // Transitional: Sprite-era grants stored the same IDs under `sprites`.
+    #[serde(alias = "sprites")]
     orbits: BTreeSet<String>,
     teams: BTreeSet<String>,
     // A new pairing, even with the same Relay URL, needs fresh local consent.
@@ -669,5 +671,58 @@ mod tests {
                 .unwrap()
                 .permits_team(&team)
         );
+    }
+
+    #[test]
+    fn sprite_era_relay_grants_survive_upgrade_and_keep_the_shared_orbits() {
+        use rusqlite::{Connection, params};
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().to_owned()).unwrap();
+        for id in ["nova", "halo", "atlas"] {
+            engine.save_orbit(orbit(id)).unwrap();
+        }
+        drop(engine);
+
+        let db = Connection::open(directory.path().join("solar.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO documents(kind,id,data,updated_at) VALUES('relay_sharing','work',?1,'before')
+             ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+            params![serde_json::json!({
+                "sprites": ["nova", "halo", "atlas"],
+                "teams": [],
+                "terminals": {},
+                "tunnels": {}
+            })
+            .to_string()],
+        )
+        .unwrap();
+        db.execute_batch("PRAGMA user_version=3;").unwrap();
+        drop(db);
+
+        let engine = Engine::open(directory.path().to_owned()).unwrap();
+        let state = engine.bootstrap().unwrap();
+        assert_eq!(
+            state
+                .orbits
+                .iter()
+                .map(|orbit| orbit.id.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["atlas", "halo", "nova"].into_iter().collect()
+        );
+        let scope = sharing_scope(&engine, "work", false).unwrap();
+        for id in ["nova", "halo", "atlas"] {
+            assert!(scope.permits_orbit(id), "{id} should stay shared");
+        }
+        let stored: serde_json::Value = engine.store.get("relay_sharing", "work").unwrap().unwrap();
+        let mut shared = stored["orbits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect::<Vec<_>>();
+        shared.sort_unstable();
+        assert_eq!(shared, ["atlas", "halo", "nova"]);
+        assert!(stored.get("sprites").is_none());
     }
 }

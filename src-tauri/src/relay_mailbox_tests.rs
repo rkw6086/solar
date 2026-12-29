@@ -10,7 +10,9 @@ use crate::{
     test_support::add_assistant,
 };
 use solar_relay_client::{Relay, Trust};
-use solar_relay_protocol::{DISCOVERY_TTL_SECS, HostedOrbit, Payload, ResourceKind};
+use solar_relay_protocol::{
+    DISCOVERY_TTL_SECS, HostedOrbit, Identity, Payload, PublicDevice, ResourceKind, Role,
+};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -737,4 +739,159 @@ async fn verify_secret_changes(
         assert!(get().await.is_empty());
     }
     writes.get()
+}
+
+#[tokio::test]
+async fn session_calls_to_orbit_and_agent_peers_do_not_probe_or_recurse() {
+    let root = tempfile::tempdir().unwrap();
+    let audience = "https://127.0.0.1:9";
+    let owner = Identity::generate(Role::Owner);
+    let trust = Trust {
+        audience: audience.into(),
+        owner: owner.public().clone(),
+    };
+    let connection = RelayConnections::new(root.path().join("pairing"))
+        .fixture_connection(
+            Relay::new(owner, audience.into(), None, false).unwrap(),
+            trust,
+        )
+        .await;
+    let (session, _) = Session::open(connection).unwrap();
+
+    let orbit = Identity::generate(Role::Orbit);
+    let started = std::time::Instant::now();
+    let orbit_call = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            orbit.public(),
+            Payload::Status {
+                conversation_id: None,
+                before: None,
+                limit: Some(1),
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert!(
+        orbit_call.is_ok(),
+        "Orbit-role Session::call recursed or hung in dialect probing"
+    );
+    assert!(orbit_call.unwrap().is_err());
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    let agent = Identity::generate(Role::Agent);
+    let started = std::time::Instant::now();
+    let agent_call = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            agent.public(),
+            Payload::McpOauthApprovals {
+                expires_at: chrono::Utc::now().timestamp() + 30,
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert!(
+        agent_call.is_ok(),
+        "Agent-role Session::call probed Discover and waited for a reply the sidecar ignores"
+    );
+    assert!(agent_call.unwrap().is_err());
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // Ping is itself a dialect-neutral request and must not trigger a probe.
+    let host = Identity::generate(Role::Owner);
+    let first = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(host.public(), Payload::Ping, Duration::from_millis(250)),
+    )
+    .await;
+    assert!(first.is_ok());
+    assert!(!session.dialect_known(&host.public().id));
+}
+
+async fn offline_session() -> (tempfile::TempDir, Arc<Session>, PublicDevice) {
+    let root = tempfile::tempdir().unwrap();
+    let audience = "https://127.0.0.1:9";
+    let owner = Identity::generate(Role::Client);
+    let host = Identity::generate(Role::Owner);
+    let trust = Trust {
+        audience: audience.into(),
+        owner: host.public().clone(),
+    };
+    let connection = RelayConnections::new(root.path().join("pairing"))
+        .fixture_connection(
+            Relay::new(owner, audience.into(), None, false).unwrap(),
+            trust,
+        )
+        .await;
+    let (session, _) = Session::open(connection).unwrap();
+    (root, session, host.public().clone())
+}
+
+#[tokio::test]
+async fn discover_call_sends_exactly_one_request() {
+    let (_root, session, host) = offline_session().await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.call(
+            &host,
+            Payload::Discover {
+                expires_at: chrono::Utc::now().timestamp() + 30,
+            },
+            Duration::from_millis(250),
+        ),
+    )
+    .await;
+    assert_eq!(session.posted_count(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_calls_wait_for_the_in_flight_dialect_probe() {
+    let (_root, session, host) = offline_session().await;
+    session.hold_dialect_probe(500);
+    let first = session.clone();
+    let second = session.clone();
+    let peer = host.clone();
+    let peer_again = host.clone();
+    let first_call = tokio::spawn(async move {
+        first
+            .call(
+                &peer,
+                Payload::Chat {
+                    text: "one".into(),
+                    conversation_id: None,
+                    recipient_orbit_id: None,
+                    attachments: vec![],
+                    attachment_transfers: vec![],
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let second_call = tokio::spawn(async move {
+        second
+            .call(
+                &peer_again,
+                Payload::Chat {
+                    text: "two".into(),
+                    conversation_id: None,
+                    recipient_orbit_id: None,
+                    attachments: vec![],
+                    attachment_transfers: vec![],
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        session.posted_count(),
+        0,
+        "a concurrent caller sent a request before the dialect probe finished"
+    );
+    first_call.abort();
+    second_call.abort();
 }

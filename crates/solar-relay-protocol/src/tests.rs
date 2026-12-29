@@ -740,3 +740,74 @@ fn agent_role_is_distinct_and_cannot_claim_or_delegate() {
         Some(Role::Agent)
     );
 }
+
+#[test]
+fn renamed_clients_can_read_and_reply_to_a_sprite_era_host_without_changing_signatures() {
+    let client = Identity::generate(Role::Client);
+    let host = Identity::generate(Role::Owner);
+    let request = client
+        .seal(host.public(), RELAY, &Payload::Discover { expires_at: 100 })
+        .unwrap();
+    assert!(request.verify(client.public(), RELAY).is_ok());
+
+    let inventory = Payload::HostInventory {
+        request_id: request.id.clone(),
+        host_name: "Studio Mac".into(),
+        version: "1.0.9".into(),
+        orbits: vec![
+            HostedOrbit {
+                id: "nova".into(),
+                name: "Nova".into(),
+                role: "Research".into(),
+                color: "#aabbcc".into(),
+                avatar_seed: "nova".into(),
+            },
+            HostedOrbit {
+                id: "halo".into(),
+                name: "Halo".into(),
+                role: "Notes".into(),
+                color: "#ccbbdd".into(),
+                avatar_seed: "halo".into(),
+            },
+            HostedOrbit {
+                id: "atlas".into(),
+                name: "Atlas".into(),
+                role: "Code".into(),
+                color: "#ddeeff".into(),
+                avatar_seed: "atlas".into(),
+            },
+        ],
+    };
+    let sprite_reply = host
+        .seal_sprite(client.public(), RELAY, &inventory)
+        .unwrap();
+    assert!(sprite_reply.verify(host.public(), RELAY).is_ok());
+    let (decoded, legacy) = client
+        .open_dialect(&sprite_reply, host.public(), RELAY)
+        .unwrap();
+    assert!(legacy);
+    assert_eq!(decoded, inventory);
+
+    let chat = Payload::for_orbit(
+        "nova".into(),
+        Payload::Chat {
+            text: "Hello from the phone".into(),
+            conversation_id: None,
+            recipient_orbit_id: None,
+            attachments: vec![],
+            attachment_transfers: vec![],
+        },
+    )
+    .unwrap();
+    let sprite_chat = client.seal_sprite(host.public(), RELAY, &chat).unwrap();
+    assert!(sprite_chat.verify(client.public(), RELAY).is_ok());
+    let (decoded, legacy) = host
+        .open_dialect(&sprite_chat, client.public(), RELAY)
+        .unwrap();
+    assert!(legacy);
+    assert_eq!(decoded, chat);
+
+    let mut tampered = sprite_reply.clone();
+    tampered.signature = request.signature.clone();
+    assert!(client.open(&tampered, host.public(), RELAY).is_err());
+}
