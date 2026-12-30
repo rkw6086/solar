@@ -156,7 +156,7 @@ function ContainerOrbitSettings({ orbit, close }: { orbit: RemoteOrbit; close: (
             <option value="workspace">Allow workspace actions</option>
             <option value="trusted">Trust this Orbit with routine actions</option>
           </select>
-          {draft.autonomy === "trusted" && <small>Ordinary shell commands run automatically. Commands flagged as risky always need your approval.</small>}
+          {draft.autonomy === "trusted" && <small>Tools run automatically, including permitted shell commands. Shell-access and sandbox settings still apply.</small>}
           </label>
         </> : <>
           <p>Only this Orbit uses this connection. All paired clients on this Relay can change it.</p>
