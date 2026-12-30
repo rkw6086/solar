@@ -1356,6 +1356,62 @@ mod companion_contract_tests {
     }
 
     #[test]
+    fn upgraded_host_history_with_sprite_aliases_loads_for_remote_clients() {
+        let history = solar_relay_protocol::Payload::State {
+            request_id: Some("status".into()),
+            name: "Nova".into(),
+            version: "2.0.0".into(),
+            details: serde_json::json!({
+                "kind": "status",
+                "orbitId": "nova",
+                "spriteId": "nova",
+                "conversationId": "dm",
+                "messages": [{
+                    "id": "m1",
+                    "conversationId": "dm",
+                    "spriteId": "nova",
+                    "role": "assistant",
+                    "content": "Hello after the host update",
+                    "createdAt": "2026-12-01T00:00:00Z"
+                }],
+                "tasks": [{
+                    "id": "t1",
+                    "conversationId": "dm",
+                    "spriteId": "nova",
+                    "status": "completed",
+                    "summary": "Work",
+                    "error": null,
+                    "createdAt": "2026-12-01T00:00:00Z"
+                }],
+                "approvals": [{
+                    "id": "a1",
+                    "taskId": "t1",
+                    "spriteId": "nova",
+                    "tool": "shell",
+                    "arguments": {"command": "ls"}
+                }],
+                "checklistItems": [],
+                "providerConnected": true
+            }),
+        };
+        let client = solar_relay_protocol::Identity::generate(solar_relay_protocol::Role::Client);
+        let host = solar_relay_protocol::Identity::generate(solar_relay_protocol::Role::Owner);
+        let envelope = host
+            .seal(client.public(), "https://relay.example", &history)
+            .unwrap();
+        let (decoded, legacy) = client
+            .open_dialect(&envelope, host.public(), "https://relay.example")
+            .unwrap();
+        assert!(!legacy);
+        let parsed: RemoteHistory = state_details(decoded, "status").unwrap();
+        assert_eq!(parsed.conversation_id, "dm");
+        assert_eq!(parsed.messages[0].content, "Hello after the host update");
+        assert_eq!(parsed.messages[0].orbit_id.as_deref(), Some("nova"));
+        assert_eq!(parsed.tasks[0].orbit_id, "nova");
+        assert_eq!(parsed.approvals[0].orbit_id, "nova");
+    }
+
+    #[test]
     fn companion_attachment_converts_only_the_requested_file_to_standard_base64() {
         let png = b"\x89PNG\r\n\x1a\nfixture";
         let result = attachment_data(file("photo.png", png)).unwrap();

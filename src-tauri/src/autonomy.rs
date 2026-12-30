@@ -21,6 +21,7 @@ const JOBS: &str = "task_jobs";
 struct Job {
     task_id: String,
     conversation_id: String,
+    #[serde(alias = "spriteId")]
     orbit_id: String,
     // Keep the original single-goal wire format for interrupted runs.
     #[serde(flatten)]

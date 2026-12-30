@@ -5,7 +5,7 @@ use serde_json::Value;
 #[path = "legacy_tool_data.rs"]
 mod tool_data;
 
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     let version = |db: &Connection| {
@@ -14,7 +14,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     };
     match version(db)? {
         VERSION => return Ok(()),
-        0..=3 => {}
+        0..=4 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     let tx = db
@@ -23,7 +23,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
     // Another instance may have completed the upgrade while SQLite was granting our write lock.
     match version(&tx)? {
         VERSION => return tx.commit().map_err(|e| e.to_string()),
-        0..=3 => {}
+        0..=4 => {}
         _ => return Err("This Solar database has an unsupported version".into()),
     }
     rename_column(&tx, "model_contexts", "sprite_id", "orbit_id")?;
@@ -42,7 +42,7 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<(), String> {
             "documents",
             "data",
             "kind",
-            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs','relay_sharing')",
+            "kind IN ('conversations','memories','tasks','routines','shared_folders','skills','project_denials','history','runs','relay_sharing','task_goal_focus','task_jobs')",
         ),
         ("messages", "data", "'messages'", "1"),
         (
@@ -203,8 +203,11 @@ fn migrate_owner(kind: &str, value: &mut Value) -> Result<bool, String> {
         "memories" => &[("spriteId", "orbitId"), ("spriteIds", "orbitIds")],
         "shared_folders" => &[("spriteIds", "orbitIds"), ("allSprites", "allOrbits")],
         "skills" => &[("spriteIds", "orbitIds")],
-        "tasks" | "routines" | "messages" | "model_inputs" => &[("spriteId", "orbitId")],
+        "tasks" | "routines" | "messages" | "model_inputs" | "task_jobs" => {
+            &[("spriteId", "orbitId")]
+        }
         "relay_sharing" => &[("sprites", "orbits")],
+        "task_goal_focus" => &[("sprite", "orbit")],
         _ => return Ok(false),
     };
     let mut changed = rename_fields(kind, value, keys)?;
@@ -395,7 +398,7 @@ trigger = "interval"
                 private
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                4
+                5
             );
             let values: (String, String, String) = private
                 .query_row(
@@ -478,9 +481,13 @@ trigger = "interval"
     fn old_ipc_owner_fields_cannot_turn_a_private_memory_into_a_system_memory() {
         let memory =
             json!({"id":"private","spriteId":"halo","content":"Private fact","createdAt":"now"});
-        assert!(serde_json::from_value::<Memory>(memory).is_err());
+        let memory: Memory = serde_json::from_value(memory).unwrap();
+        assert_eq!(memory.orbit_id.as_deref(), Some("halo"));
+        assert!(!memory.is_system());
         let folder = json!({"id":"share","name":"Share","directory":"/tmp","mountPath":"shared/tmp","spriteIds":["halo"]});
-        assert!(serde_json::from_value::<SharedFolder>(folder).is_err());
+        let folder: SharedFolder = serde_json::from_value(folder).unwrap();
+        assert_eq!(folder.orbit_ids, ["halo"]);
+        assert!(!folder.all_orbits);
     }
 
     #[test]
@@ -526,8 +533,52 @@ trigger = "interval"
             assert_eq!(
                 db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                4
+                5
             );
         }
+    }
+
+    #[test]
+    fn schema_five_rewrites_sprite_era_goal_focus_and_jobs_after_an_in_place_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open_profile(root.path()).unwrap();
+        store.put("orbits", "halo", &orbit("halo", "Halo")).unwrap();
+        drop(store);
+
+        let db = Connection::open(root.path().join("solar.sqlite")).unwrap();
+        let focus = json!({
+            "id": "goal-halo",
+            "sprite": "halo",
+            "origin": "7c2e1d0a-4b5f-4a19-9c8e-1234567890ab"
+        });
+        let job = json!({
+            "taskId": "run-halo",
+            "conversationId": "7c2e1d0a-4b5f-4a19-9c8e-1234567890ab",
+            "spriteId": "halo",
+            "id": "grant-halo",
+            "authorized": true,
+            "paused": false,
+            "attempts": {}
+        });
+        put(&db, "task_goal_focus", "dm-halo", &focus);
+        put(&db, "task_jobs", "run-halo", &job);
+        db.execute_batch("PRAGMA user_version=4;").unwrap();
+        drop(db);
+
+        let store = Store::open_profile(root.path()).unwrap();
+        let migrated_focus: Value = store.get("task_goal_focus", "dm-halo").unwrap().unwrap();
+        assert_eq!(migrated_focus["orbit"], "halo");
+        assert!(migrated_focus.get("sprite").is_none());
+        let migrated_job: Value = store.get("task_jobs", "run-halo").unwrap().unwrap();
+        assert_eq!(migrated_job["orbitId"], "halo");
+        assert!(migrated_job.get("spriteId").is_none());
+        drop(store);
+
+        let db = Connection::open(root.path().join("solar.sqlite")).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
     }
 }

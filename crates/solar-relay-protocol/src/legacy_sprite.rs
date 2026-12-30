@@ -33,6 +33,7 @@ const SKIP_REWRITE: &[&str] = &["arguments", "input", "parameters"];
 /// is true when the Sprite dialect was required.
 pub fn decode_payload(bytes: &[u8]) -> Result<(Payload, bool), Error> {
     let original: Value = serde_json::from_slice(bytes).map_err(|_| Error::InvalidPayload)?;
+    let legacy = sprite_dialect_required(&original);
     if let Ok(payload) = serde_json::from_value::<Payload>(original.clone()) {
         // Payload::State keeps details as unstructured JSON, so a Sprite-era
         // host can still decode while nested spriteId fields remain.
@@ -41,17 +42,16 @@ pub fn decode_payload(bytes: &[u8]) -> Result<(Payload, bool), Error> {
             .map_err(|_| Error::InvalidPayload)?;
         keep_unstructured_aliases(&mut rewritten);
         if rewritten != original {
-            let legacy = uses_sprite_names(&original);
             let payload = serde_json::from_value(rewritten).map_err(|_| Error::InvalidPayload)?;
             return Ok((payload, legacy));
         }
-        return Ok((payload, false));
+        return Ok((payload, legacy));
     }
     let mut value = original;
     rewrite_wire(&mut value, Direction::ToOrbit).map_err(|_| Error::InvalidPayload)?;
     keep_unstructured_aliases(&mut value);
     let payload = serde_json::from_value(value).map_err(|_| Error::InvalidPayload)?;
-    Ok((payload, true))
+    Ok((payload, legacy))
 }
 
 /// Encode a payload in the canonical Orbit format, or in the transitional
@@ -175,18 +175,20 @@ fn copy_alias(map: &mut Map<String, Value>, sprite: &str, orbit: &str) {
     }
 }
 
-fn uses_sprite_names(value: &Value) -> bool {
+fn sprite_dialect_required(value: &Value) -> bool {
     match value {
-        Value::Array(items) => items.iter().any(uses_sprite_names),
+        Value::Array(items) => items.iter().any(sprite_dialect_required),
         Value::Object(map) => {
             OWNER_KEYS
                 .iter()
-                .any(|(sprite, _)| map.contains_key(*sprite))
-                || map.contains_key("sprites")
+                .any(|(sprite, orbit)| map.contains_key(*sprite) && !map.contains_key(*orbit))
+                || (map.contains_key("sprites") && !map.contains_key("orbits"))
+                || (map.get("sprite").is_some_and(Value::is_object)
+                    && !map.get("orbit").is_some_and(Value::is_object))
                 || map.get("type").and_then(Value::as_str) == Some("forSprite")
                 || map.get("type").and_then(Value::as_str) == Some("spriteResources")
                 || map.iter().any(|(key, child)| {
-                    !SKIP_REWRITE.contains(&key.as_str()) && uses_sprite_names(child)
+                    !SKIP_REWRITE.contains(&key.as_str()) && sprite_dialect_required(child)
                 })
         }
         _ => false,
@@ -229,6 +231,7 @@ fn rewrite_details(value: &mut Value, direction: Direction) -> Result<(), &'stat
             rewrite_token(map, "kind", direction)?;
             rewrite_skill_scope(map, direction);
             rename_owner_keys(map, direction)?;
+            rename_nested_orbit(map, direction)?;
             for (key, child) in map.iter_mut() {
                 if SKIP_REWRITE.contains(&key.as_str()) {
                     continue;
@@ -318,13 +321,21 @@ fn rename_attention_host(
         let Some(entry) = item.as_object_mut() else {
             continue;
         };
-        let (old, new) = match direction {
-            Direction::ToOrbit => ("sprite", "orbit"),
-            Direction::ToSprite => ("orbit", "sprite"),
-        };
-        if entry.get(old).is_some_and(Value::is_object) {
-            rename_key(entry, old, new)?;
-        }
+        rename_nested_orbit(entry, direction)?;
+    }
+    Ok(())
+}
+
+fn rename_nested_orbit(
+    map: &mut Map<String, Value>,
+    direction: Direction,
+) -> Result<(), &'static str> {
+    let (old, new) = match direction {
+        Direction::ToOrbit => ("sprite", "orbit"),
+        Direction::ToSprite => ("orbit", "sprite"),
+    };
+    if map.get(old).is_some_and(Value::is_object) {
+        rename_key(map, old, new)?;
     }
     Ok(())
 }
@@ -792,6 +803,102 @@ mod tests {
             "payload": { "type": "status", "limit": 24 }
         });
         assert!(serde_json::from_value::<SpriteEraPayload>(dual).is_err());
+    }
+
+    #[test]
+    fn nested_sprite_objects_rewrite_on_decode_and_are_not_orbit_dialect() {
+        let attention = serde_json::json!({
+            "type": "hostAttention",
+            "items": [{
+                "id": "alert",
+                "sprite": {
+                    "id": "nova",
+                    "name": "Nova",
+                    "role": "Assistant",
+                    "color": "#aabbcc",
+                    "avatarSeed": "nova"
+                },
+                "conversationId": "dm",
+                "kind": "reply",
+                "title": "Done",
+                "createdAt": "now"
+            }],
+            "sampledAt": 1
+        });
+        let (payload, legacy) = decode_payload(&serde_json::to_vec(&attention).unwrap()).unwrap();
+        assert!(legacy);
+        match payload {
+            Payload::HostAttention { items, .. } => {
+                assert_eq!(items[0].orbit.id, "nova");
+            }
+            other => panic!("unexpected payload {other:?}"),
+        }
+
+        let details = serde_json::json!({
+            "type": "state",
+            "requestId": "status-1",
+            "name": "Nova",
+            "version": "1.0.9",
+            "details": {
+                "kind": "status",
+                "spriteId": "nova",
+                "conversationId": "dm",
+                "attention": {
+                    "sprite": {
+                        "id": "nova",
+                        "name": "Nova",
+                        "role": "Assistant",
+                        "color": "#aabbcc",
+                        "avatarSeed": "nova"
+                    }
+                }
+            }
+        });
+        let (payload, legacy) = decode_payload(&serde_json::to_vec(&details).unwrap()).unwrap();
+        assert!(legacy);
+        match payload {
+            Payload::State { details, .. } => {
+                assert_eq!(details["orbitId"], "nova");
+                assert_eq!(details["attention"]["orbit"]["id"], "nova");
+            }
+            other => panic!("unexpected payload {other:?}"),
+        }
+    }
+
+    #[test]
+    fn updated_host_state_with_sprite_aliases_is_orbit_dialect() {
+        let payload = Payload::State {
+            request_id: Some("status".into()),
+            name: "Nova".into(),
+            version: "2.0.0".into(),
+            details: serde_json::json!({
+                "kind": "status",
+                "orbitId": "nova",
+                "conversationId": "dm",
+                "messages": [],
+                "tasks": [],
+                "approvals": []
+            }),
+        };
+        let encoded = encode_payload(&payload, false).unwrap();
+        let wire: Value = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(wire["details"]["orbitId"], "nova");
+        assert_eq!(wire["details"]["spriteId"], "nova");
+        let (decoded, legacy) = decode_payload(&encoded).unwrap();
+        assert!(
+            !legacy,
+            "Orbit replies that also carry Sprite aliases stay Orbit dialect"
+        );
+        match decoded {
+            Payload::State {
+                details, version, ..
+            } => {
+                assert_eq!(version, "2.0.0");
+                assert_eq!(details["orbitId"], "nova");
+                assert_eq!(details["spriteId"], "nova");
+            }
+            other => panic!("unexpected payload {other:?}"),
+        }
     }
 
     #[test]

@@ -537,7 +537,9 @@ impl Session {
     }
 
     fn note_dialect(&self, peer_id: &str, payload: &Payload, sprite_dialect: bool) {
-        let observed = if sprite_dialect {
+        let observed = if payload_reports_updated_host(payload) {
+            Some(PeerDialect::Orbit)
+        } else if sprite_dialect {
             Some(PeerDialect::Sprite)
         } else if canonical_orbit_signal(payload) {
             Some(PeerDialect::Orbit)
@@ -859,6 +861,21 @@ impl Session {
         } else {
             self.forget_prerename_host(peer_id);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_reply_for_test(
+        &self,
+        peer_id: &str,
+        payload: &Payload,
+        sprite_dialect: bool,
+    ) {
+        self.note_dialect(peer_id, payload, sprite_dialect);
+    }
+
+    #[cfg(test)]
+    pub(super) fn speaks_sprite_for_test(&self, peer_id: &str) -> bool {
+        self.speaks_sprite(peer_id)
     }
 
     fn seal(&self, peer: &PublicDevice, payload: &Payload) -> Result<Envelope, String> {
@@ -1892,6 +1909,20 @@ fn prerename_version(version: &str) -> bool {
         .and_then(|value| value.split('.').next())
         .and_then(|major| major.parse::<u64>().ok())
         .is_some_and(|major| major < 2)
+}
+
+fn payload_reports_updated_host(payload: &Payload) -> bool {
+    match payload {
+        Payload::HostInventory { version, .. }
+        | Payload::HostSnapshot { version, .. }
+        | Payload::State { version, .. } => {
+            !version.is_empty() && version != "unknown" && !prerename_version(version)
+        }
+        Payload::ForOrbit { payload, .. } | Payload::ForTeam { payload, .. } => {
+            payload_reports_updated_host(payload)
+        }
+        _ => false,
+    }
 }
 
 fn discovery_request(peer: &PublicDevice, now: i64) -> Payload {

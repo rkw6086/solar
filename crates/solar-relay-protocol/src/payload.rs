@@ -296,7 +296,9 @@ pub struct HostedTeam {
     pub id: String,
     pub name: String,
     pub objective: String,
+    #[serde(alias = "spriteIds")]
     pub orbit_ids: Vec<String>,
+    #[serde(alias = "leadSpriteId")]
     pub lead_orbit_id: String,
 }
 
@@ -304,6 +306,7 @@ pub struct HostedTeam {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelayAttention {
     pub id: String,
+    #[serde(alias = "sprite")]
     pub orbit: HostedOrbit,
     pub conversation_id: String,
     pub kind: String,
@@ -388,6 +391,7 @@ pub const MAX_STAND_IN_REASON_BYTES: usize = 500;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StandInPolicy {
+    #[serde(alias = "spriteId")]
     pub orbit_id: String,
     #[serde(default)]
     pub enabled: bool,
@@ -446,7 +450,7 @@ pub struct StandInUpdate {
 pub struct AgentGrant {
     pub device_id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, alias = "spriteIds")]
     pub orbit_ids: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -492,6 +496,7 @@ impl AgentGrant {
 pub struct StandInDecision {
     pub id: String,
     pub approval_id: String,
+    #[serde(alias = "spriteId")]
     pub orbit_id: String,
     pub agent_id: String,
     pub agent_name: String,
@@ -516,6 +521,7 @@ pub enum Payload {
         request_id: String,
         host_name: String,
         version: String,
+        #[serde(alias = "sprites")]
         orbits: Vec<HostedOrbit>,
     },
     /// Independent discovery keeps existing Orbit clients compatible with new hosts.
@@ -531,11 +537,13 @@ pub enum Payload {
     HostSnapshot {
         host_name: String,
         version: String,
+        #[serde(alias = "sprites")]
         orbits: Vec<HostedOrbit>,
         expires_at: i64,
     },
     /// A host can ask connected clients to refresh the affected Orbits' views.
     HostActivity {
+        #[serde(alias = "spriteIds")]
         orbit_ids: Vec<String>,
     },
     HostAttention {
@@ -546,7 +554,9 @@ pub enum Payload {
         sampled_at: i64,
     },
     /// Address one of the multiple Orbits on a paired desktop host.
+    #[serde(alias = "forSprite")]
     ForOrbit {
+        #[serde(alias = "spriteId")]
         orbit_id: String,
         payload: Box<Payload>,
     },
@@ -562,7 +572,11 @@ pub enum Payload {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            alias = "recipientSpriteId"
+        )]
         recipient_orbit_id: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
@@ -598,24 +612,28 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u16>,
     },
+    #[serde(alias = "spriteResources")]
     OrbitResources {
         kind: ResourceKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
     Secret {
+        #[serde(alias = "spriteId")]
         orbit_id: String,
         expires_at: i64,
         action: SecretAction,
     },
     SecretResult {
         request_id: String,
+        #[serde(alias = "spriteId")]
         orbit_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<SecretCode>,
     },
     SecretValue {
         request_id: String,
+        #[serde(alias = "spriteId")]
         orbit_id: String,
         id: String,
         revision: String,
@@ -623,6 +641,7 @@ pub enum Payload {
     },
     /// Direct worker operation. It must never be routable inside ForOrbit or ForTeam.
     ContainerSettings {
+        #[serde(alias = "spriteId")]
         orbit_id: String,
         expires_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -687,6 +706,7 @@ pub enum Payload {
     },
     /// Read or update per-Orbit stand-in policy. Direct worker and ForOrbit only.
     StandIn {
+        #[serde(alias = "spriteId")]
         orbit_id: String,
         expires_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -695,6 +715,7 @@ pub enum Payload {
     /// List pending approvals visible to an MCP agent, with stand-in eligibility.
     AgentApprovals {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(alias = "spriteId")]
         orbit_id: Option<String>,
     },
     /// Owner/client grant of Orbits to one paired MCP agent.
@@ -706,7 +727,7 @@ pub enum Payload {
     },
     /// Recent stand-in decisions for Solar history.
     StandInHistory {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "spriteId")]
         orbit_id: Option<String>,
     },
     /// List pending MCP OAuth client approvals on a paired agent.

@@ -26,6 +26,7 @@ pub(crate) struct Skill {
     description: String,
     instructions: String,
     scope: SkillScope,
+    #[serde(alias = "spriteIds")]
     orbit_ids: Vec<String>,
     project_ids: Vec<String>,
     updated_at: String,
