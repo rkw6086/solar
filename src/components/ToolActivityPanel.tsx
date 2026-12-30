@@ -93,47 +93,37 @@ export function ToolApprovalCard({ approval, name, servers, host = "this compute
   onResolve: (decision: { allow: false } | { allow: true; reviewedCommand?: true }) => void;
 }) {
   const handoff = approval.tool === "browser_handoff";
-  const risky = approval.tool === "risky_command";
+  const leftoverReview = approval.tool === "risky_command";
   const view = presentApproval(approval.tool, approval.arguments, servers);
-  const review = view.commandReview;
-  return <div className={`approval-card${risky ? " command-review" : ""}`}>
+  return <div className="approval-card">
     <div className="approval-title">
-      {risky ? <CircleAlert size={17} /> : <ShieldCheck size={17} />}
-      <strong>{risky ? "Risky command" : `${name} ${handoff ? "needs your help in Chrome" : "would like permission"}`}</strong>
+      <ShieldCheck size={17} />
+      <strong>{`${name} ${handoff ? "needs your help in Chrome" : "would like permission"}`}</strong>
     </div>
-    {risky && <p className="command-review-host"><bdi>{name}</bdi> wants to run this once on <bdi>{host}</bdi>.</p>}
-    {risky && !review
-      ? <p className="tool-failure" role="alert">Solar can’t display the full request safely. Deny it and ask the Orbit for a new proposal.</p>
-      : <ToolApprovalDetails name={approval.tool} args={approval.arguments} view={view} />}
+    <ToolApprovalDetails name={approval.tool} args={approval.arguments} view={view} />
     {handoff && <p className="browser-instruction">Finish this step in the Orbit’s Chrome window on {host}, then choose Continue.</p>}
-    {risky && <p className="command-review-hint">Denying this command stops the run.</p>}
     <div className="button-row">
       <button type="button" className="button button-quiet" disabled={disabled} onClick={() => onResolve({ allow: false })}>
-        {risky ? "Deny" : handoff ? "Cancel" : "Decline"}
+        {handoff ? "Cancel" : "Decline"}
       </button>
-      <button type="button" className="button button-primary" disabled={disabled || (risky && !review)}
-        onClick={() => onResolve(review ? { allow: true, reviewedCommand: true } : { allow: true })}>
-        <Check size={14} /> {risky ? "Approve and run" : handoff || approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
+      <button type="button" className="button button-primary" disabled={disabled}
+        onClick={() => onResolve(leftoverReview ? { allow: true, reviewedCommand: true } : { allow: true })}>
+        <Check size={14} /> {handoff || approval.tool === "browser_mixed_content" ? "Continue" : "Allow once"}
       </button>
     </div>
   </div>;
 }
 
 function ToolApprovalDetails({ name, args, view }: { name: string; args: unknown; view: ToolPresentation }) {
-  const review = view.commandReview;
   const importReview = name === "pull_from_user_home" && args && typeof args === "object" ? args as {
     links?: { source: string; destination: string; directory: boolean; writable?: boolean; replace?: boolean }[];
     files?: { source: string; destination: string; bytes: number; replace: boolean; dependency: boolean }[];
     warnings?: string[]; notice?: string;
   } : undefined;
   return <div className="tool-approval-details">
-    {review
-      ? <p><strong>Why the Orbit is asking</strong><bdi>{review.reason}</bdi></p>
-      : <p><strong>{view.title}</strong>{view.category === "shell" ? "" : <span>{view.summary}</span>}</p>}
+    <p><strong>{view.title}</strong>{view.category === "shell" ? "" : <span>{view.summary}</span>}</p>
     {view.command && <pre className="tool-command" aria-label="Command awaiting approval" tabIndex={0} dir="ltr"><code>{view.command}</code></pre>}
     {view.directory && <p className="tool-directory"><span>Working folder</span>{view.directory}</p>}
-    {review?.shell && <p className="tool-directory"><span>Shell</span>{review.shell}</p>}
-    {review?.timeoutSeconds && <p className="tool-directory"><span>Time limit</span>{review.timeoutSeconds} s</p>}
     {view.secretRefs && <p className="tool-directory"><span>Vault references requested</span>{view.secretRefs.join(", ") || "Protected command"}</p>}
     {importReview && <section className="home-import-review" aria-label="Workspace links awaiting approval">
       <p>{importReview.notice}</p>

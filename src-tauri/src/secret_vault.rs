@@ -352,7 +352,26 @@ impl SecretVault {
     fn save(&self, draft: VaultDraft) -> Result<(VaultEntry, Vec<String>), String> {
         self.save_checked(draft, None, |_, _| Ok(()))
     }
+}
 
+#[cfg(test)]
+impl crate::engine::Engine {
+    pub(crate) fn save_test_text_secret(&self, name: &str, value: &str, orbit_id: &str) {
+        self.vault
+            .save(VaultDraft {
+                id: None,
+                name: name.into(),
+                kind: VaultKind::Text,
+                file_name: None,
+                orbit_ids: vec![orbit_id.into()],
+                value: Some(Zeroizing::new(value.into())),
+                data_base64: None,
+            })
+            .unwrap();
+    }
+}
+
+impl SecretVault {
     fn save_checked<T>(
         &self,
         mut draft: VaultDraft,

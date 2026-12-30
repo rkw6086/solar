@@ -103,7 +103,7 @@ enum Command {
         approval_id: String,
         #[arg(value_enum)]
         decision: Decision,
-        /// Confirm you reviewed the exact risky command and its arguments in status.
+        /// Compatibility flag for older hosts that required an explicit command review.
         #[arg(long)]
         reviewed_command: bool,
     },

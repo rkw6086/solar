@@ -212,7 +212,7 @@ export function OrbitForm({
                 <option value="workspace">Ask before shell, browser, and connected tools</option>
                 <option value="trusted">Trust this Orbit with routine actions</option>
               </select>
-              {orbit.autonomy === "trusted" && <small className="orbit-field-hint">Ordinary shell commands run automatically. Commands flagged as risky always need your approval.</small>}
+              {orbit.autonomy === "trusted" && <small className="orbit-field-hint">Tools run automatically, including permitted shell commands. Browser handoffs, mixed-content decisions, and persistent home-folder shortcuts still need your approval.</small>}
             </label>
             {data.projects.length > 0 && <fieldset className="project-checks"><legend>Allowed projects</legend>
               <p className="project-folder-note">Removing a checked project blocks access. Manage automatic access and blocks in Projects.</p>
