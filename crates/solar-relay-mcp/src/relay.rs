@@ -758,7 +758,10 @@ impl AgentRelay {
                 if let Ok((reply, sprite_dialect)) =
                     relay.identity.open_dialect(&message, peer, &relay.audience)
                 {
-                    if sprite_dialect {
+                    if reply_reports_updated_host(&reply) {
+                        self.orbit_hosts.lock().await.insert(peer.id.clone());
+                        self.sprite_hosts.lock().await.remove(&peer.id);
+                    } else if sprite_dialect {
                         self.sprite_hosts.lock().await.insert(peer.id.clone());
                         self.orbit_hosts.lock().await.remove(&peer.id);
                     } else if solar_relay_protocol::canonical_orbit_signal(&reply) {
@@ -807,6 +810,23 @@ pub async fn notify_timeouts(agent: AgentRelay, webhook: Option<String>) {
             }
         }
         tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+}
+
+fn reply_reports_updated_host(payload: &Payload) -> bool {
+    match payload {
+        Payload::HostInventory { version, .. }
+        | Payload::HostSnapshot { version, .. }
+        | Payload::State { version, .. } => version
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .next()
+            .and_then(|value| value.split('.').next())
+            .and_then(|major| major.parse::<u64>().ok())
+            .is_some_and(|major| major >= 2),
+        Payload::ForOrbit { payload, .. } | Payload::ForTeam { payload, .. } => {
+            reply_reports_updated_host(payload)
+        }
+        _ => false,
     }
 }
 

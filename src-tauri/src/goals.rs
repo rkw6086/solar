@@ -14,6 +14,8 @@ const NO_GOAL: &str =
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Focus {
     id: String,
+    // Sprite-era profiles stored the owner as `sprite`.
+    #[serde(alias = "sprite")]
     orbit: String,
     origin: String,
 }

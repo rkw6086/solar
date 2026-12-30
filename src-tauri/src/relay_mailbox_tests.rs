@@ -1042,3 +1042,43 @@ async fn sprite_traffic_records_prerename_evidence_before_approval() {
         super::mailbox::PrerenameGuard::Block
     );
 }
+
+#[tokio::test]
+async fn updated_host_clears_sprite_dialect_after_orbit_reply_or_version_two() {
+    let (_root, session, host) = offline_session_with_owner().await;
+    install_owner_roster(&session, &host).await;
+    session.note_dialect_for_test(&host.public().id, true);
+    assert!(session.remembered_prerename_host_for_test(&host.public().id));
+    assert!(session.speaks_sprite_for_test(&host.public().id));
+
+    session.observe_reply_for_test(
+        &host.public().id,
+        &Payload::HostInventory {
+            request_id: "discover".into(),
+            host_name: "Studio".into(),
+            version: "2.0.0".into(),
+            orbits: vec![],
+        },
+        false,
+    );
+    assert!(!session.remembered_prerename_host_for_test(&host.public().id));
+    assert!(!session.speaks_sprite_for_test(&host.public().id));
+    assert_eq!(
+        session.assess_prerename_hosts().await.unwrap(),
+        super::mailbox::PrerenameGuard::Clear
+    );
+
+    session.note_dialect_for_test(&host.public().id, true);
+    session.observe_reply_for_test(
+        &host.public().id,
+        &Payload::State {
+            request_id: Some("status".into()),
+            name: "Nova".into(),
+            version: "2.0.0".into(),
+            details: serde_json::json!({"kind":"status","orbitId":"nova"}),
+        },
+        true,
+    );
+    assert!(!session.remembered_prerename_host_for_test(&host.public().id));
+    assert!(!session.speaks_sprite_for_test(&host.public().id));
+}

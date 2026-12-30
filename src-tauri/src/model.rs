@@ -50,6 +50,7 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDenial {
     pub project_id: String,
+    #[serde(alias = "spriteId")]
     pub orbit_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) directory: Option<String>,
@@ -65,9 +66,9 @@ pub struct SharedFolder {
     pub name: String,
     pub directory: String,
     pub mount_path: String,
-    #[serde(default)]
+    #[serde(default, alias = "allSprites")]
     pub all_orbits: bool,
-    #[serde(default)]
+    #[serde(default, alias = "spriteIds")]
     pub orbit_ids: Vec<String>,
     #[serde(default)]
     pub writable: bool,
@@ -283,10 +284,11 @@ pub(crate) fn grouped_notifications<'a, T: Clone>(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Memory {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, alias = "spriteIds")]
     pub orbit_ids: Vec<String>,
     #[serde(default)]
     pub project_ids: Vec<String>,
+    #[serde(alias = "spriteId")]
     pub orbit_id: Option<String>,
     pub project_id: Option<String>,
     pub content: String,
@@ -326,6 +328,7 @@ pub struct Routine {
     pub title: String,
     #[serde(default)]
     pub cron: String,
+    #[serde(alias = "spriteId")]
     pub orbit_id: String,
     pub prompt: String,
     pub interval_minutes: u32,

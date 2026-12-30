@@ -1722,6 +1722,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_loads_after_an_in_place_upgrade_from_sprite_era_records() {
+        use crate::relay_sharing::set_orbit_sharing;
+        use rusqlite::{Connection, params};
+
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(root.path().join("engine")).unwrap();
+        engine.save_orbit(orbit("nova")).unwrap();
+        let thread = engine.open_main_thread("nova").unwrap();
+        engine
+            .message(
+                &thread.id,
+                Some("nova".into()),
+                "assistant",
+                "Hello from the Sprite-era host".into(),
+            )
+            .unwrap();
+        engine
+            .store
+            .put(
+                "task_goal_focus",
+                &thread.id,
+                &json!({
+                    "id": "goal-nova",
+                    "orbit": "nova",
+                    "origin": thread.id
+                }),
+            )
+            .unwrap();
+        let relay = Relay::new(
+            Identity::generate(Role::Owner),
+            "https://relay.example".into(),
+            None,
+            false,
+        )
+        .unwrap();
+        set_orbit_sharing(&engine, &relay.audience, false, "nova", true).unwrap();
+        drop(engine);
+
+        let main = Connection::open(root.path().join("engine/solar.sqlite")).unwrap();
+        main.execute(
+            "UPDATE documents SET data=json_remove(json_set(data,'$.spriteIds',json_extract(data,'$.orbitIds'),'$.leadSpriteId',json_extract(data,'$.leadOrbitId')),'$.orbitIds','$.leadOrbitId') WHERE kind='conversations'",
+            [],
+        )
+        .unwrap();
+        main.execute(
+            "UPDATE documents SET data=json_remove(json_set(data,'$.spriteId',json_extract(data,'$.orbitId')),'$.orbitId') WHERE kind='tasks'",
+            [],
+        )
+        .unwrap();
+        main.execute(
+            "UPDATE messages SET data=json_remove(json_set(data,'$.spriteId',json_extract(data,'$.orbitId')),'$.orbitId')",
+            [],
+        )
+        .unwrap();
+        main.execute(
+            "UPDATE documents SET data=?1 WHERE kind='task_goal_focus'",
+            params![
+                json!({
+                    "id": "goal-nova",
+                    "sprite": "nova",
+                    "origin": thread.id
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        main.execute_batch(
+            "ALTER TABLE model_contexts RENAME COLUMN orbit_id TO sprite_id;
+             PRAGMA user_version=2;",
+        )
+        .unwrap();
+        drop(main);
+        let private_path = root.path().join("engine/orbits/nova/orbit.sqlite");
+        if private_path.exists() {
+            let private = Connection::open(&private_path).unwrap();
+            private
+                .execute(
+                    "UPDATE messages SET data=json_remove(json_set(data,'$.spriteId',json_extract(data,'$.orbitId')),'$.orbitId')",
+                    [],
+                )
+                .unwrap();
+            let _ = private.execute_batch(
+                "ALTER TABLE model_contexts RENAME COLUMN orbit_id TO sprite_id;
+                 PRAGMA user_version=2;",
+            );
+            drop(private);
+        }
+
+        let engine = Engine::open(root.path().join("engine")).unwrap();
+        engine.get_thread_tasks(&thread.id).unwrap();
+        let host = RelayHost::new(engine).session_host(&relay.audience, false);
+        let peer = Identity::generate(Role::Client);
+        let mut journal = Journal::open(&root.path().join("mailbox.sqlite3")).unwrap();
+        let Payload::State { details, .. } = host
+            .handle(
+                &relay,
+                peer.public(),
+                "status",
+                Payload::for_orbit(
+                    "nova".into(),
+                    Payload::Status {
+                        conversation_id: None,
+                        before: None,
+                        limit: Some(24),
+                    },
+                )
+                .unwrap(),
+                &mut journal,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected history state");
+        };
+        assert_eq!(details["kind"], "status");
+        assert_eq!(details["orbitId"], "nova");
+        assert_eq!(
+            details["messages"][0]["content"],
+            "Hello from the Sprite-era host"
+        );
+        let stored: Value = Connection::open(root.path().join("engine/solar.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT data FROM documents WHERE kind='task_goal_focus'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .map(|data| serde_json::from_str(&data).unwrap())
+            .unwrap();
+        assert_eq!(stored["orbit"], "nova");
+        assert!(stored.get("sprite").is_none());
+    }
+
+    #[tokio::test]
     async fn conversations_tasks_and_approvals_cannot_cross_selected_orbit() {
         let root = tempfile::tempdir().unwrap();
         let engine = Engine::open(root.path().to_owned()).unwrap();
