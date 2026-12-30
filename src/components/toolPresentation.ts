@@ -10,7 +10,6 @@ export interface ToolPresentation {
   steps?: { title: string; status: string }[];
   command?: string;
   directory?: string;
-  commandReview?: { reason: string; shell?: string; timeoutSeconds?: number };
   output?: string;
   outcome?: string;
   failure?: string;
@@ -274,7 +273,7 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
     diffsPartial: diffs.length > 0 && (activity.diffsPartial === true || diffs.length < savedDiffs.length),
   };
   if (name === "shell_run" || name === "risky_command") {
-    const title = name === "risky_command" ? "Risky command" : "Shell command";
+    const title = "Shell command";
     const structured = !message.toolActivity && (typeof result.stdout === "string" || typeof result.stderr === "string");
     const stdout = string(result.stdout);
     const stderr = string(result.stderr);
@@ -430,30 +429,8 @@ export function presentTool(message: Message, servers: McpServer[] = []): ToolPr
   return base;
 }
 
-// An approval must display the entire proposed invocation. A transcript's
-// compact labels or console escape stripping can hide what would actually run.
-const commandFields = new Set(["command", "reason", "workingDirectory", "shell", "timeoutSeconds", "secrets"]);
-function reviewableText(value: unknown): value is string {
-  return typeof value === "string" && Boolean(value.trim()) &&
-    !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(value);
-}
-
 export function presentApproval(name: string, args: unknown, servers: McpServer[] = []): ToolPresentation {
-  const view = presentTool({ id: "approval", conversationId: "", role: "tool", content: "", createdAt: "", toolActivity: { callId: "approval", name, arguments: args, output: "", status: "running", truncated: false, diffs: [] } }, servers);
-  if (name !== "risky_command") return view;
-  const proposal = record(args);
-  const { command, reason, workingDirectory, shell, timeoutSeconds, secrets } = proposal;
-  if (Object.keys(proposal).some(key => !commandFields.has(key)) ||
-      !reviewableText(command) || !reviewableText(reason) ||
-      (workingDirectory !== undefined && !reviewableText(workingDirectory)) ||
-      (shell !== undefined && !reviewableText(shell)) ||
-      (timeoutSeconds !== undefined && (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 3600)) ||
-      (secrets != null && (!Array.isArray(secrets) || secrets.length > 8 ||
-        !secrets.every(item => typeof item === "string" && /^[A-Z][A-Z0-9_]{0,47}$/.test(item))))) {
-    return { ...view, command: undefined, directory: undefined };
-  }
-  return { ...view, command, directory: !workingDirectory || workingDirectory === "." ? "Orbit working folder" : workingDirectory,
-    commandReview: { reason, shell, timeoutSeconds } };
+  return presentTool({ id: "approval", conversationId: "", role: "tool", content: "", createdAt: "", toolActivity: { callId: "approval", name, arguments: args, output: "", status: "running", truncated: false, diffs: [] } }, servers);
 }
 
 export function diffLineKind(line: string): "add" | "remove" | "hunk" | "header" | "context" {

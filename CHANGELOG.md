@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Remove the separate risky-command review. Shell commands now use the Orbit’s normal approval mode, shell-access mode, and sandbox. Trusted mode no longer forces an extra confirmation, and a vault value that happens to match part of a command no longer blocks the request. Older clients and hosts can still exchange leftover `risky_command` approvals and the `reviewedCommand` field.
 - Keep renamed Solar phones and desktops able to open Orbits, load history, and send messages on an unmodified pre-rename Sprite host. Relay payloads accept Sprite names, Orbit names, or both. Unstructured history details keep both names. Typed requests to a pre-rename host still use only the old Sprite names, because that host rejects unknown Orbit fields. Pairing and envelope signatures are unchanged.
 - Stop remote history loading from retrying forever when a host reply cannot be read. The chat shows the error and a retry control.
 - Refuse to approve an MCP agent or enroll a container Orbit only when a device on that Relay has shown Sprite dialect or a version below 2.0. Remember that evidence if the old host later goes offline, and clear it after the host reports an update. If a device version is unknown or the device is unreachable, warn and let the user continue.

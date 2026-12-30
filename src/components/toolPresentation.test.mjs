@@ -226,7 +226,7 @@ test("approvals retain exact shell command and useful context without JSON", () 
   assert.equal(view.directory, "/code");
 });
 
-test("risky command reviews show the full proposal and let the user deny an incomplete one", async () => {
+test("leftover risky command approvals use the ordinary shell card", async () => {
   const args = {
     reason: "This rewrites <config>.",
     command: "printf  hello\n" + "echo example\n".repeat(70) + "echo done",
@@ -234,40 +234,29 @@ test("risky command reviews show the full proposal and let the user deny an inco
     timeoutSeconds: 75, secrets: ["TOKEN_1"],
   };
   const review = presentApproval("risky_command", args);
+  assert.equal(review.category, "shell");
+  assert.equal(review.title, "Shell command with secrets");
   assert.equal(review.command, args.command);
-  assert.equal(review.directory, args.workingDirectory);
-  assert.equal(review.commandReview.reason, args.reason);
-  for (const workingDirectory of [undefined, "."]) {
-    assert.equal(presentApproval("risky_command", { ...args, workingDirectory }).directory, "Orbit working folder");
-  }
-  for (const invalid of [{ command: "" }, { reason: "" }, { shell: 42 }, { timeoutSeconds: -1 },
-    { command: "echo hi\u202egit" }, { command: "\x1b]hidden\x07" }, { secrets: ["invisible reference"] }, { extra: true }]) {
-    assert.equal(presentApproval("risky_command", { ...args, ...invalid }).commandReview, undefined);
-  }
   await withToolPanels(({ ToolApprovalCard }, render) => {
     const card = (tool, data) => render(ToolApprovalCard, {
       approval: { tool, arguments: data }, name: "Nova", host: "Work Mac", onResolve() {},
     });
     const html = card("risky_command", args);
-    for (const field of ["Risky command", "Nova", "once on", "Work Mac", "This rewrites &lt;config&gt;.",
-      args.command, args.workingDirectory, args.shell, "75 s", "TOKEN_1", "Approve and run", "Deny"]) {
+    for (const field of ["Nova", "would like permission", args.command, "TOKEN_1", "Allow once", "Decline"]) {
       assert.ok(html.includes(field), field);
     }
-    assert.doesNotMatch(html, /<details|disabled|<config>/);
-    const invalid = card("risky_command", { command: "pwd" });
-    assert.match(invalid, /<button(?![^>]*disabled)[^>]*>Deny<\/button>/);
-    assert.match(invalid, /<button[^>]*disabled[^>]*>.*Approve and run<\/button>/);
+    assert.doesNotMatch(html, /Risky command|Approve and run|disabled/);
     const normal = card("shell_run", { command: "pwd" });
     assert.match(normal, /Allow once/);
     assert.doesNotMatch(normal, /Risky command|Approve and run/);
   });
 });
 
-test("risky command history uses ordinary shell output and vault protections", () => {
+test("leftover risky command history uses ordinary shell output and vault protections", () => {
   const command = { command: "pwd", reason: "Review the working folder" };
   const card = presentTool(message("risky_command", command, "/project", "running"));
   assert.equal(card.category, "shell");
-  assert.equal(card.title, "Risky command");
+  assert.equal(card.title, "Shell command");
   assert.equal(card.output, "/project");
   const secret = presentTool(message("risky_command", { ...command, secrets: ["KEY"] }, "hidden output"));
   assert.match(secret.output, /withheld/);

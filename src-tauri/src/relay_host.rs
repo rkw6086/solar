@@ -1789,8 +1789,8 @@ mod tests {
         host.approve(a, &approval.id, false, false).unwrap();
         assert!(!receive.await.unwrap());
 
-        // Legacy clients display a generic permission card without the command.
-        // A generic allow must leave this exact proposal pending for review.
+        // Older hosts may still publish a leftover command proposal. Current
+        // hosts resolve it with an ordinary allow or deny.
         for allow in [true, false] {
             let proposed = Approval {
                 id: format!("fixture-command-{allow}"),
@@ -1810,7 +1810,6 @@ mod tests {
                 .insert(proposed.id.clone(), (proposed.clone(), decision));
             assert!(host.approve(b, &proposed.id, true, true).is_err());
             assert!(host.approve(team, &proposed.id, true, true).is_err());
-            assert!(host.approve(a, &proposed.id, true, false).is_err());
             let Payload::State { details, .. } = host
                 .orbit_status(a, "review", Some(&conversation.id), None, Some(1))
                 .unwrap()
@@ -1818,7 +1817,7 @@ mod tests {
                 panic!("expected remote approval details");
             };
             assert_eq!(details["approvals"][0], json!(proposed));
-            host.approve(a, &proposed.id, allow, allow).unwrap();
+            host.approve(a, &proposed.id, allow, false).unwrap();
             assert_eq!(receive.await.unwrap(), allow);
             assert!(host.approve(a, &proposed.id, true, true).is_err());
         }

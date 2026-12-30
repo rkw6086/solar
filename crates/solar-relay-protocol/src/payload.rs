@@ -672,8 +672,9 @@ pub enum Payload {
     Approval {
         approval_id: String,
         allow: bool,
-        /// Only set when the client explicitly reviewed a proposed command.
-        /// Omit false so older hosts still accept ordinary approvals and denials.
+        /// Retained so older hosts and clients can still exchange approval
+        /// payloads. Current hosts ignore the flag and use the ordinary allow
+        /// or deny decision.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reviewed_command: bool,
         /// Required for stand-in agent decisions. User devices omit this field.

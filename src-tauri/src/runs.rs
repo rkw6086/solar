@@ -22,15 +22,13 @@ mod autonomy;
 mod chat_schedule;
 #[path = "memory_tools.rs"]
 mod memory_tools;
-#[path = "risky_command.rs"]
-mod risky_command;
-#[cfg(test)]
-#[path = "risky_command_tests.rs"]
-mod risky_command_tests;
 #[path = "routine_tools.rs"]
 mod routine_tools;
 #[path = "run_context.rs"]
 mod run_context;
+#[cfg(test)]
+#[path = "shell_approval_tests.rs"]
+mod shell_approval_tests;
 pub(crate) use chat_schedule::ChatSchedule;
 #[path = "task_delegate.rs"]
 mod task_delegate;
@@ -90,7 +88,19 @@ impl ToolOutcome {
 }
 
 fn is_shell(name: &str) -> bool {
-    matches!(name, "shell_run" | risky_command::NAME)
+    name == "shell_run"
+}
+
+/// Older models and transcripts may still emit the retired review tool.
+/// Run those calls as ordinary shell commands under the current approval mode.
+fn normalize_legacy_shell_call(call: &mut ToolCall) {
+    if call.name != "risky_command" {
+        return;
+    }
+    call.name = "shell_run".into();
+    if let Some(arguments) = call.arguments.as_object_mut() {
+        arguments.remove("reason");
+    }
 }
 
 fn tool_outcome(name: &str, result: &Result<ToolOutput, String>, allowed: bool) -> ToolOutcome {
@@ -611,7 +621,7 @@ fn activity_arguments(call: &ToolCall) -> Value {
     // Store only fields useful to a human. In particular, file contents and
     // opaque MCP credentials/parameters never become expandable UI payloads.
     let keys: &[&str] = match call.name.as_str() {
-        "shell_run" | risky_command::NAME => &["command", "workingDirectory"],
+        "shell_run" | "risky_command" => &["command", "workingDirectory"],
         "web_fetch" => &["url"],
         "browser_search" | "memory_search" => &["query"],
         "files_list" | "files_read" | "files_write" => &["path"],
@@ -1415,25 +1425,13 @@ impl Engine {
         &self,
         approval_id: &str,
         allow: bool,
-        reviewed_command: bool,
+        _reviewed_command: bool,
     ) -> Result<(), String> {
         let (approval, sender) = {
             let mut pending = self
                 .approvals
                 .lock()
                 .map_err(|_| "Approval lock unavailable")?;
-            // Older clients can display an unknown tool as a generic approval
-            // without the command. Keep it pending for a review-capable client.
-            if allow
-                && !reviewed_command
-                && pending
-                    .get(approval_id)
-                    .is_some_and(|(a, _)| a.tool == risky_command::NAME)
-            {
-                return Err(
-                    "Update Solar to review the full risky command before running it.".into(),
-                );
-            }
             pending
                 .remove(approval_id)
                 .ok_or("This approval is no longer pending")?
@@ -1969,30 +1967,10 @@ impl Engine {
                         }
                     }
                 }
-                OrbitStep::Tools { calls } => {
+                OrbitStep::Tools { mut calls } => {
                     self.checkpoint(ctx, run)?;
-                    // A command review covers precisely one invocation. In
-                    // particular, a Trusted shell_run in the same batch must
-                    // never run before or alongside the user's decision.
-                    if calls.len() > 1
-                        && calls.iter().any(|call| call.name == risky_command::NAME)
-                        && !self.steering_pending(&ctx.task)?
-                    {
-                        let reason = "Solar skipped this entire batch. Call risky_command alone for one user decision. Do not substitute another tool.";
-                        for call in &calls {
-                            run.record_tool_result(ToolResult {
-                                call_id: call.id.clone(),
-                                content: reason.into(),
-                                images: vec![],
-                                status: ToolResultStatus::Denied,
-                            })?;
-                        }
-                        run.commit_tool_batch()?;
-                        self.persist_history(ctx, run)?;
-                        failures.record(risky_command::NAME, &Err(reason.into()), false);
-                        failures.after_batch()?;
-                        before_model = true;
-                        continue;
+                    for call in &mut calls {
+                        normalize_legacy_shell_call(call);
                     }
                     for call in &calls {
                         self.await_job_permission(ctx, false).await?;
@@ -2171,11 +2149,6 @@ impl Engine {
                             } else {
                                 result
                             }
-                        } else if call.name == risky_command::NAME {
-                            Err(
-                                "Risky command denied by the user. Do not retry this action."
-                                    .into(),
-                            )
                         } else {
                             Err(handoff_error.unwrap_or_else(|| {
                                 "Permission denied for this tool or task scope".into()
@@ -2372,11 +2345,6 @@ impl Engine {
                             status,
                         })?;
                         self.checkpoint(ctx, run)?;
-                        if call.name == risky_command::NAME && !allowed && !redirected {
-                            // Finish this run before any sibling call or model retry
-                            // can reinterpret a human denial as a recoverable error.
-                            return Err("Risky command declined. Solar stopped this run.".into());
-                        }
                     }
                     run.commit_tool_batch()?;
                     self.persist_history(ctx, run)?;
@@ -2644,8 +2612,11 @@ impl Engine {
                     content.push(ContentPart::Reasoning { text, signature })
                 }
                 AgentEvent::Tool {
-                    event: ToolEvent::Proposed { call },
-                } => calls.push(call),
+                    event: ToolEvent::Proposed { mut call },
+                } => {
+                    normalize_legacy_shell_call(&mut call);
+                    calls.push(call);
+                }
                 AgentEvent::UsageUpdated { usage: current } => usage = current,
                 AgentEvent::TurnStopped { reason } => stop = Some(reason),
                 AgentEvent::RuntimeNotice { message } => {
@@ -2663,6 +2634,16 @@ impl Engine {
         if !text.is_empty() {
             self.store.save_message(&message).map_err(app_error)?;
             content.push(ContentPart::Text(text));
+        }
+        for part in &mut content {
+            if let ContentPart::ToolUse { name, input, .. } = part
+                && name == "risky_command"
+            {
+                *name = "shell_run".into();
+                if let Some(arguments) = input.as_object_mut() {
+                    arguments.remove("reason");
+                }
+            }
         }
         if ctx.token.is_cancelled() {
             return Err(AgentError::new(AgentErrorKind::Cancelled, "Cancelled"));
@@ -2702,9 +2683,6 @@ impl Engine {
                 input_schema: t.input_schema,
             })
             .collect();
-        if let Some(shell) = tools.iter().find(|tool| tool.name == "shell_run") {
-            tools.push(risky_command::definition(shell));
-        }
         for (name, description, schema) in [
             (
                 "project_list",
@@ -3096,10 +3074,7 @@ impl Engine {
         }
         let prompt = matches!(
             call.name.as_str(),
-            risky_command::NAME
-                | "pull_from_user_home"
-                | "browser_handoff"
-                | "browser_mixed_content"
+            "pull_from_user_home" | "browser_handoff" | "browser_mixed_content"
         ) || participants.iter().any(|orbit| {
             orbit.autonomy == "ask" || (needs_host(&call.name) && orbit.autonomy != "trusted")
         });
@@ -3117,9 +3092,6 @@ impl Engine {
         };
         let mut arguments = approval_arguments(call, review);
         scrub_tool_value(&self.vault.redactor()?, &mut arguments);
-        if call.name == risky_command::NAME {
-            risky_command::validate_review(&call.arguments, &arguments)?;
-        }
         let approval = Approval {
             id: id(),
             task_id: ctx.task.id.clone(),
@@ -3246,20 +3218,6 @@ impl Engine {
             }
             Some(Err(error)) => Err(error),
             None => {
-                // No generic broker alias: only a host-reviewed invocation reaches
-                // the ordinary shell path and all its scope and vault checks.
-                if call.name == risky_command::NAME {
-                    let mut shell = call.clone();
-                    shell.name = "shell_run".into();
-                    shell
-                        .arguments
-                        .as_object_mut()
-                        .ok_or("Missing command")?
-                        .remove("reason");
-                    return self
-                        .execute_tool_live(ctx, &shell, activity, stream_output)
-                        .await;
-                }
                 let mut output = self
                     .execute_tool_live(ctx, call, activity, stream_output)
                     .await?;
@@ -3345,6 +3303,9 @@ impl Engine {
         if ctx.token.is_cancelled() {
             return Err("Cancelled".into());
         }
+        let mut normalized = call.clone();
+        normalize_legacy_shell_call(&mut normalized);
+        let call = &normalized;
         if self.headless && !headless_tool_available(&call.name) {
             return Err("This tool requires a local Solar desktop.".into());
         }
@@ -3792,6 +3753,28 @@ fn transport_error(message: &str) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftover_risky_command_calls_run_as_ordinary_shell() {
+        let mut call = ToolCall {
+            id: "legacy".into(),
+            name: "risky_command".into(),
+            arguments: json!({"command":"pwd","reason":"Review this","workingDirectory":"."}),
+        };
+        normalize_legacy_shell_call(&mut call);
+        assert_eq!(call.name, "shell_run");
+        assert_eq!(
+            call.arguments,
+            json!({"command":"pwd","workingDirectory":"."})
+        );
+        let mut ordinary = ToolCall {
+            id: "shell".into(),
+            name: "shell_run".into(),
+            arguments: json!({"command":"pwd"}),
+        };
+        normalize_legacy_shell_call(&mut ordinary);
+        assert_eq!(ordinary.name, "shell_run");
+    }
 
     #[test]
     fn shell_diagnostics_report_exit_status_without_exposing_command_output() {
