@@ -5,6 +5,7 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Restore secrets vault access after a Sprite-era upgrade. Existing `vault/vault.sqlite` entries sealed with `spriteIds` are re-sealed on startup, leftover Sprite grant names still decrypt, and one unreadable vault row no longer blocks Orbit tools, routines, reviews, or secret management.
 - Load remote Orbit history after a desktop host is updated in place from a Sprite-era profile. Goal focus and interrupted jobs keep working, leftover Sprite field names are accepted, and a host that now reports version 2.0 or the Orbit dialect is no longer treated as a pre-rename peer.
 - Remove the separate risky-command review. Shell commands now use the Orbit’s normal approval mode, shell-access mode, and sandbox. Trusted mode no longer forces an extra confirmation, and a vault value that happens to match part of a command no longer blocks the request. Older clients and hosts can still exchange leftover `risky_command` approvals and the `reviewedCommand` field.
 - Keep renamed Solar phones and desktops able to open Orbits, load history, and send messages on an unmodified pre-rename Sprite host. Relay payloads accept Sprite names, Orbit names, or both. Unstructured history details keep both names. Typed requests to a pre-rename host still use only the old Sprite names, because that host rejects unknown Orbit fields. Pairing and envelope signatures are unchanged.
