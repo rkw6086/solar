@@ -44,6 +44,8 @@ pub(crate) struct VaultEntry {
     pub(crate) kind: VaultKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file_name: Option<String>,
+    // Sprite-era vault rows stored the same grants as `spriteIds`.
+    #[serde(alias = "spriteIds")]
     pub(crate) orbit_ids: Vec<String>,
 }
 
@@ -86,16 +88,7 @@ struct SealedEntry {
 
 impl SealedEntry {
     fn reveal(&self, key: &XChaCha20Poly1305) -> Result<Zeroizing<Vec<u8>>, String> {
-        let plaintext = key
-            .decrypt(
-                &XNonce::from(self.nonce),
-                Payload {
-                    aad: &associated_data(&self.entry)?,
-                    msg: &self.ciphertext,
-                },
-            )
-            .map_err(|_| INVALID_RECORD.to_owned())?;
-        Ok(Zeroizing::new(plaintext))
+        decrypt_entry(key, &self.nonce, &self.ciphertext, &self.entry)
     }
 }
 
@@ -172,38 +165,40 @@ impl SecretVault {
                      CREATE TABLE IF NOT EXISTS vault_entries (
                          id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, metadata TEXT NOT NULL,
                          nonce BLOB NOT NULL CHECK(length(nonce)=24), ciphertext BLOB NOT NULL
+                     ) STRICT;
+                     CREATE TABLE IF NOT EXISTS vault_quarantine (
+                         id TEXT PRIMARY KEY, name TEXT NOT NULL, metadata TEXT NOT NULL,
+                         nonce BLOB NOT NULL CHECK(length(nonce)=24), ciphertext BLOB NOT NULL,
+                         reason TEXT NOT NULL
                      ) STRICT;",
                 )
             })
             .map_err(|_| STORAGE_ERROR.to_owned())?;
-        Ok(Self {
+        let vault = Self {
             directory,
             database: Mutex::new(database),
             tool_gate: tokio::sync::RwLock::new(()),
             mutations: Mutex::new(()),
-        })
+        };
+        vault.migrate_legacy_entries()?;
+        Ok(vault)
     }
 
     fn metadata(&self) -> Result<Vec<(VaultEntry, [u8; 24])>, String> {
-        let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
-        let mut statement = database
-            .prepare("SELECT id,name,metadata,nonce FROM vault_entries ORDER BY name")
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, [u8; 24]>(3)?,
-                ))
-            })
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        rows.map(|row| {
-            let (id, name, metadata, nonce) = row.map_err(|_| STORAGE_ERROR.to_owned())?;
-            Ok((parse_entry(&id, &name, &metadata)?, nonce))
-        })
-        .collect()
+        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let rows = load_vault_rows(&database)?;
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut skipped = Vec::new();
+        for row in rows {
+            match parse_row_entry(&row) {
+                Ok(entry) => entries.push((entry, row.nonce)),
+                Err(_) => skipped.push(row),
+            }
+        }
+        if !skipped.is_empty() {
+            quarantine_rows(&mut database, &skipped, "invalid metadata")?;
+        }
+        Ok(entries)
     }
 
     pub(crate) fn list(&self) -> Result<Vec<VaultEntry>, String> {
@@ -526,28 +521,31 @@ impl SecretVault {
 
     pub(crate) fn redactor(&self) -> Result<VaultRedactor, String> {
         let database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
-        let mut statement = database
-            .prepare("SELECT id,name,metadata,nonce,ciphertext FROM vault_entries")
-            .map_err(|_| STORAGE_ERROR.to_owned())?;
-        let mut rows = statement.query([]).map_err(|_| STORAGE_ERROR.to_owned())?;
+        let rows = load_vault_rows(&database)?;
         let mut values = Vec::new();
-        if let Some(row) = rows.next().map_err(|_| STORAGE_ERROR.to_owned())? {
+        if !rows.is_empty() {
             let cipher = self.cipher(false)?;
-            let mut next = Some(row);
-            while let Some(row) = next {
-                let record = read_sealed_entry(row)?;
-                let bytes = record.reveal(&cipher)?;
-                if record.entry.kind == VaultKind::Otp {
-                    let seed =
-                        std::str::from_utf8(&bytes).map_err(|_| INVALID_RECORD.to_owned())?;
-                    values.extend(
-                        crate::otp::redactions(seed)
-                            .into_iter()
-                            .map(|code| Zeroizing::new(code.as_bytes().to_vec())),
-                    );
+            for row in rows {
+                match parse_row_entry(&row).and_then(|entry| {
+                    decrypt_entry(&cipher, &row.nonce, &row.ciphertext, &entry)
+                        .map(|bytes| (entry, bytes))
+                }) {
+                    Ok((entry, bytes)) => {
+                        if entry.kind == VaultKind::Otp {
+                            let Ok(seed) = std::str::from_utf8(&bytes) else {
+                                report_skipped_entry(&row.id, "unreadable entry");
+                                continue;
+                            };
+                            values.extend(
+                                crate::otp::redactions(seed)
+                                    .into_iter()
+                                    .map(|code| Zeroizing::new(code.as_bytes().to_vec())),
+                            );
+                        }
+                        values.push(bytes);
+                    }
+                    Err(_) => report_skipped_entry(&row.id, "unreadable entry"),
                 }
-                values.push(bytes);
-                next = rows.next().map_err(|_| STORAGE_ERROR.to_owned())?;
             }
         }
         // If one credential is a substring of another, scrub the longer one first.
@@ -722,6 +720,65 @@ fn associated_data(entry: &VaultEntry) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+// Sprite-era seals authenticated the same fields with `spriteIds` in the JSON AAD.
+// AAD is rebuilt from the deserialized entry, so accepting the alias is not enough.
+fn legacy_associated_data(entry: &VaultEntry) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LegacyVaultEntry<'a> {
+        id: &'a str,
+        name: &'a str,
+        kind: VaultKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file_name: Option<&'a str>,
+        sprite_ids: &'a [String],
+    }
+
+    let mut bytes = b"Solar secrets vault v1\0".to_vec();
+    serde_json::to_writer(
+        &mut bytes,
+        &LegacyVaultEntry {
+            id: &entry.id,
+            name: &entry.name,
+            kind: entry.kind,
+            file_name: entry.file_name.as_deref(),
+            sprite_ids: &entry.orbit_ids,
+        },
+    )
+    .map_err(|_| INVALID_RECORD.to_owned())?;
+    Ok(bytes)
+}
+
+fn decrypt_aad(
+    key: &XChaCha20Poly1305,
+    nonce: &[u8; 24],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let plaintext = key
+        .decrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                aad,
+                msg: ciphertext,
+            },
+        )
+        .map_err(|_| INVALID_RECORD.to_owned())?;
+    Ok(Zeroizing::new(plaintext))
+}
+
+fn decrypt_entry(
+    key: &XChaCha20Poly1305,
+    nonce: &[u8; 24],
+    ciphertext: &[u8],
+    entry: &VaultEntry,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    match decrypt_aad(key, nonce, ciphertext, &associated_data(entry)?) {
+        Ok(plaintext) => Ok(plaintext),
+        Err(_) => decrypt_aad(key, nonce, ciphertext, &legacy_associated_data(entry)?),
+    }
+}
+
 fn parse_entry(id: &str, name: &str, metadata: &str) -> Result<VaultEntry, String> {
     let entry: VaultEntry =
         serde_json::from_str(metadata).map_err(|_| INVALID_RECORD.to_owned())?;
@@ -729,6 +786,210 @@ fn parse_entry(id: &str, name: &str, metadata: &str) -> Result<VaultEntry, Strin
         return Err(INVALID_RECORD.into());
     }
     Ok(entry)
+}
+
+struct VaultRow {
+    id: String,
+    name: String,
+    metadata: String,
+    nonce: [u8; 24],
+    ciphertext: Vec<u8>,
+}
+
+fn parse_row_entry(row: &VaultRow) -> Result<VaultEntry, String> {
+    if row.ciphertext.len() > MAX_FILE + 16 {
+        return Err(INVALID_RECORD.into());
+    }
+    parse_entry(&row.id, &row.name, &row.metadata)
+}
+
+fn load_vault_rows(database: &Connection) -> Result<Vec<VaultRow>, String> {
+    let mut statement = database
+        .prepare("SELECT id,name,metadata,nonce,ciphertext FROM vault_entries ORDER BY name")
+        .map_err(|_| STORAGE_ERROR.to_owned())?;
+    let rows = statement
+        .query_map([], |row| {
+            let nonce: Vec<u8> = row.get(3)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                nonce,
+                row.get::<_, Vec<u8>>(4)?,
+            ))
+        })
+        .map_err(|_| STORAGE_ERROR.to_owned())?;
+    let mut loaded = Vec::new();
+    for row in rows {
+        let (id, name, metadata, nonce, ciphertext) = row.map_err(|_| STORAGE_ERROR.to_owned())?;
+        let Ok(nonce) = nonce.try_into() else {
+            report_skipped_entry(&id, "invalid metadata");
+            continue;
+        };
+        loaded.push(VaultRow {
+            id,
+            name,
+            metadata,
+            nonce,
+            ciphertext,
+        });
+    }
+    Ok(loaded)
+}
+
+fn report_skipped_entry(id: &str, reason: &str) {
+    eprintln!("Solar skipped an unreadable secrets vault entry {id}: {reason}");
+}
+
+fn quarantine_rows(
+    database: &mut Connection,
+    rows: &[VaultRow],
+    reason: &str,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let transaction = database
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORAGE_ERROR.to_owned())?;
+    for row in rows {
+        report_skipped_entry(&row.id, reason);
+        transaction
+            .execute(
+                "INSERT INTO vault_quarantine(id,name,metadata,nonce,ciphertext,reason)
+                 VALUES(?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,metadata=excluded.metadata,
+                    nonce=excluded.nonce,ciphertext=excluded.ciphertext,reason=excluded.reason",
+                params![
+                    row.id,
+                    row.name,
+                    row.metadata,
+                    row.nonce.as_slice(),
+                    row.ciphertext,
+                    reason
+                ],
+            )
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        transaction
+            .execute("DELETE FROM vault_entries WHERE id=?1", [&row.id])
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+    }
+    transaction.commit().map_err(|_| STORAGE_ERROR.to_owned())
+}
+
+fn canonical_metadata(entry: &VaultEntry) -> Result<String, String> {
+    serde_json::to_string(entry).map_err(|_| STORAGE_ERROR.to_owned())
+}
+
+impl SecretVault {
+    fn migrate_legacy_entries(&self) -> Result<(), String> {
+        let mut database = self.database.lock().map_err(|_| STORAGE_ERROR.to_owned())?;
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE_ERROR.to_owned())?;
+        let rows = load_vault_rows(&transaction)?;
+        if rows.is_empty() {
+            return transaction.commit().map_err(|_| STORAGE_ERROR.to_owned());
+        }
+
+        let cipher = match self.load_key()? {
+            Some(key) => Some(
+                XChaCha20Poly1305::new_from_slice(&key[..])
+                    .map_err(|_| STORAGE_ERROR.to_owned())?,
+            ),
+            None => None,
+        };
+
+        let mut quarantine = Vec::new();
+        let mut unread = Vec::new();
+        let mut readable = 0usize;
+        for row in rows {
+            let entry = match parse_row_entry(&row) {
+                Ok(entry) => entry,
+                Err(_) => {
+                    quarantine.push((row, "invalid metadata"));
+                    continue;
+                }
+            };
+            let canonical = canonical_metadata(&entry)?;
+            let Some(cipher) = cipher.as_ref() else {
+                continue;
+            };
+            let current_aad = associated_data(&entry)?;
+            if decrypt_aad(cipher, &row.nonce, &row.ciphertext, &current_aad).is_ok() {
+                readable += 1;
+                if row.metadata != canonical {
+                    transaction
+                        .execute(
+                            "UPDATE vault_entries SET metadata=?1 WHERE id=?2",
+                            params![canonical, row.id],
+                        )
+                        .map_err(|_| STORAGE_ERROR.to_owned())?;
+                }
+                continue;
+            }
+            let Ok(plaintext) = decrypt_aad(
+                cipher,
+                &row.nonce,
+                &row.ciphertext,
+                &legacy_associated_data(&entry)?,
+            ) else {
+                unread.push(row);
+                continue;
+            };
+            readable += 1;
+            let nonce = random_bytes::<24>()?;
+            let ciphertext = cipher
+                .encrypt(
+                    &XNonce::from(nonce),
+                    Payload {
+                        aad: &current_aad,
+                        msg: &plaintext,
+                    },
+                )
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+            transaction
+                .execute(
+                    "UPDATE vault_entries SET metadata=?1,nonce=?2,ciphertext=?3 WHERE id=?4",
+                    params![canonical, nonce.as_slice(), ciphertext, row.id],
+                )
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+        }
+        // A missing or replaced master key makes every row fail authentication.
+        // Keep those rows so a restored key can still recover them.
+        if readable > 0 {
+            for row in unread {
+                quarantine.push((row, "unreadable entry"));
+            }
+        } else {
+            for row in unread {
+                report_skipped_entry(&row.id, "unreadable entry");
+            }
+        }
+        for (row, reason) in &quarantine {
+            report_skipped_entry(&row.id, reason);
+            transaction
+                .execute(
+                    "INSERT INTO vault_quarantine(id,name,metadata,nonce,ciphertext,reason)
+                     VALUES(?1,?2,?3,?4,?5,?6)
+                     ON CONFLICT(id) DO UPDATE SET name=excluded.name,metadata=excluded.metadata,
+                        nonce=excluded.nonce,ciphertext=excluded.ciphertext,reason=excluded.reason",
+                    params![
+                        row.id,
+                        row.name,
+                        row.metadata,
+                        row.nonce.as_slice(),
+                        row.ciphertext,
+                        reason
+                    ],
+                )
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+            transaction
+                .execute("DELETE FROM vault_entries WHERE id=?1", [&row.id])
+                .map_err(|_| STORAGE_ERROR.to_owned())?;
+        }
+        transaction.commit().map_err(|_| STORAGE_ERROR.to_owned())
+    }
 }
 
 fn read_sealed_entry(row: &rusqlite::Row<'_>) -> Result<SealedEntry, String> {
@@ -1818,5 +2079,205 @@ mod tests {
         assert!(unfamiliar.is_dir());
         assert!(link.is_symlink());
         assert!(outside.is_dir());
+    }
+
+    fn stored_metadata(root: &Path, id: &str) -> String {
+        Connection::open(root.join(VAULT_DIRECTORY).join(VAULT_DATABASE))
+            .unwrap()
+            .query_row(
+                "SELECT metadata FROM vault_entries WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn rewrite_sprite_era_row(root: &Path, entry: &VaultEntry) {
+        let vault_dir = root.join(VAULT_DIRECTORY);
+        let key = std::fs::read(vault_dir.join(KEY_FILE)).unwrap();
+        let cipher = XChaCha20Poly1305::new_from_slice(&key).unwrap();
+        let db = Connection::open(vault_dir.join(VAULT_DATABASE)).unwrap();
+        let (metadata, nonce, ciphertext): (String, Vec<u8>, Vec<u8>) = db
+            .query_row(
+                "SELECT metadata,nonce,ciphertext FROM vault_entries WHERE id=?1",
+                [&entry.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        let parsed = parse_entry(&entry.id, &entry.name, &metadata).unwrap();
+        let nonce: [u8; 24] = nonce.try_into().unwrap();
+        let plaintext = decrypt_entry(&cipher, &nonce, &ciphertext, &parsed).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        let ids = value
+            .as_object_mut()
+            .unwrap()
+            .remove("orbitIds")
+            .expect("current vault metadata uses orbitIds");
+        value["spriteIds"] = ids;
+        assert!(
+            decrypt_aad(
+                &cipher,
+                &nonce,
+                &ciphertext,
+                &associated_data(&parsed).unwrap()
+            )
+            .is_ok()
+        );
+        let nonce = random_bytes::<24>().unwrap();
+        let legacy = legacy_associated_data(&parsed).unwrap();
+        assert_ne!(legacy, associated_data(&parsed).unwrap());
+        let ciphertext = cipher
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    aad: &legacy,
+                    msg: &plaintext,
+                },
+            )
+            .unwrap();
+        assert!(
+            decrypt_aad(
+                &cipher,
+                &nonce,
+                &ciphertext,
+                &associated_data(&parsed).unwrap()
+            )
+            .is_err()
+        );
+        db.execute(
+            "UPDATE vault_entries SET metadata=?1,nonce=?2,ciphertext=?3 WHERE id=?4",
+            params![value.to_string(), nonce.as_slice(), ciphertext, entry.id],
+        )
+        .unwrap();
+        assert!(stored_metadata(root, &entry.id).contains("spriteIds"));
+        assert!(!stored_metadata(root, &entry.id).contains("orbitIds"));
+    }
+
+    fn insert_corrupt_row(root: &Path) {
+        let db = Connection::open(root.join(VAULT_DIRECTORY).join(VAULT_DATABASE)).unwrap();
+        db.execute(
+            "INSERT INTO vault_entries(id,name,metadata,nonce,ciphertext) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "CORRUPT",
+                "{\"id\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"name\":\"CORRUPT\",\"kind\":\"text\",\"spriteIds\":[\"alpha\"],\"extra\":true}",
+                [7u8; 24].as_slice(),
+                b"not-a-valid-ciphertext".as_slice()
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sprite_era_vault_rows_migrate_and_keep_the_same_secret() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = SecretVault::open(root.path()).unwrap();
+        let secret = "synthetic-sprite-era-token";
+        let (entry, _) = vault
+            .save(text_secret("api_token", secret, &["alpha"]))
+            .unwrap();
+        drop(vault);
+        rewrite_sprite_era_row(root.path(), &entry);
+
+        let vault = SecretVault::open(root.path()).unwrap();
+        let listed = vault.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, entry.id);
+        assert_eq!(listed[0].orbit_ids, ["alpha"]);
+        let metadata = stored_metadata(root.path(), &entry.id);
+        assert!(metadata.contains("orbitIds"));
+        assert!(!metadata.contains("spriteIds"));
+        let resolved = vault
+            .resolve(&["alpha".into()], &["API_TOKEN".into()])
+            .unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::Text(value) if value.as_str() == secret)
+        );
+        let mut output = format!("token={secret}");
+        vault.redactor().unwrap().scrub(&mut output);
+        assert_eq!(output, "token=<redacted>");
+        drop(vault);
+
+        let vault = SecretVault::open(root.path()).unwrap();
+        assert_eq!(vault.list().unwrap()[0].orbit_ids, ["alpha"]);
+        assert_eq!(stored_metadata(root.path(), &entry.id), metadata);
+        let resolved = vault
+            .resolve(&["alpha".into()], &["API_TOKEN".into()])
+            .unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::Text(value) if value.as_str() == secret)
+        );
+    }
+
+    #[test]
+    fn mixed_and_corrupt_vault_rows_do_not_block_readable_secrets() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = SecretVault::open(root.path()).unwrap();
+        let (legacy, _) = vault
+            .save(text_secret(
+                "legacy_key",
+                "synthetic-legacy-value",
+                &["alpha"],
+            ))
+            .unwrap();
+        let (current, _) = vault
+            .save(text_secret(
+                "current_key",
+                "synthetic-current-value",
+                &["alpha"],
+            ))
+            .unwrap();
+        drop(vault);
+        rewrite_sprite_era_row(root.path(), &legacy);
+        insert_corrupt_row(root.path());
+
+        let vault = SecretVault::open(root.path()).unwrap();
+        let listed = vault.list().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|entry| entry.id == legacy.id));
+        assert!(listed.iter().any(|entry| entry.id == current.id));
+        assert!(
+            vault
+                .resolve(&["alpha".into()], &["LEGACY_KEY".into()])
+                .is_ok()
+        );
+        assert!(
+            vault
+                .resolve(&["alpha".into()], &["CURRENT_KEY".into()])
+                .is_ok()
+        );
+        let mut output = "synthetic-legacy-value synthetic-current-value".to_owned();
+        vault.redactor().unwrap().scrub(&mut output);
+        assert_eq!(output, "<redacted> <redacted>");
+        let quarantined: i64 = vault
+            .database
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM vault_quarantine", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(quarantined, 1);
+    }
+
+    #[test]
+    fn leftover_sprite_ids_still_reveal_before_the_row_is_rewritten() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = SecretVault::open(root.path()).unwrap();
+        let secret = "synthetic-partial-upgrade";
+        let (entry, _) = vault
+            .save(text_secret("partial", secret, &["beta"]))
+            .unwrap();
+        rewrite_sprite_era_row(root.path(), &entry);
+        assert_eq!(vault.list().unwrap()[0].orbit_ids, ["beta"]);
+        let resolved = vault
+            .resolve(&["beta".into()], &["PARTIAL".into()])
+            .unwrap();
+        assert!(
+            matches!(&resolved[0].secret, VaultSecret::Text(value) if value.as_str() == secret)
+        );
+        let mut output = secret.to_owned();
+        vault.redactor().unwrap().scrub(&mut output);
+        assert_eq!(output, "<redacted>");
     }
 }
