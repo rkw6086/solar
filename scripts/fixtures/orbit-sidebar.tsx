@@ -33,7 +33,7 @@ async function check() {
   await until(() => button("Chat with Orbit 01"), "Orbit list did not load");
   expect(!button("Your Orbits"), "Your Orbits page is still in the sidebar");
   expect(document.querySelector(".sidebar-chat-heading")?.textContent === "Orbits", "Sidebar section was not renamed to Orbits");
-  expect(button("+ Orbit"), "Missing + Orbit");
+  expect(button("New Orbit"), "Missing New Orbit");
   expect(document.querySelectorAll(".sidebar-orbit-row").length === 22, "Long Orbit list did not render every row");
   const scroller = document.querySelector<HTMLElement>(".sidebar-scroll");
   expect(scroller && scroller.scrollHeight > scroller.clientHeight, "Sidebar did not scroll with 20+ Orbits");
@@ -41,7 +41,7 @@ async function check() {
   click(button("Actions for Orbit 02"));
   const items = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim());
   expect(["Edit Orbit", "Threads", "Export profile", "Pause", "Remove"].every(label => items.includes(label)), `Orbit menu missing actions: ${items.join(", ")}`);
-  click(button("+ Orbit"));
+  click(button("New Orbit"));
   await until(() => button("Create Orbit") && button("Import an Orbit profile"), "Create sheet did not open");
   click(button("Create Orbit"));
   await until(() => document.querySelector('[role="dialog"]')?.textContent?.includes("Create Orbit"), "Create Orbit form did not open");

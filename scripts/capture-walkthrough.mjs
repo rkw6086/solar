@@ -197,13 +197,13 @@ for (const [index, step] of steps.entries()) {
 await load(page.call, populated, "quiet", "dark");
 await clickText(page.call, "Solar system");
 await shot(page.call, "09-home-dark.png");
-await waitFor(page.call, `Boolean(document.querySelector('[aria-label="Chat with Polaris"]') && document.querySelector('[aria-label="+ Orbit"]'))`, "sidebar Orbits");
+await waitFor(page.call, `Boolean(document.querySelector('[aria-label="Chat with Polaris"]') && document.querySelector('[aria-label="New Orbit"]'))`, "sidebar Orbits");
 await shot(page.call, "10-sidebar-orbits-dark.png");
 await evaluate(page.call, `document.querySelector('[aria-label="Actions for Polaris"]')?.click()`);
 await waitFor(page.call, `Boolean(document.querySelector('[role="menu"]'))`, "Orbit menu");
 await shot(page.call, "10-orbit-menu-dark.png");
 await evaluate(page.call, `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-await clickText(page.call, "+ Orbit");
+await clickText(page.call, "New Orbit");
 await waitFor(page.call, `Boolean([...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Import an Orbit profile")))`, "create sheet");
 await shot(page.call, "11-orbit-create-sheet-dark.png");
 await clickText(page.call, "Create Orbit");
@@ -300,7 +300,7 @@ await shot(page.call, "40-notifications-dark.png");
 await load(page.call, empty, "quiet", "dark");
 await clickText(page.call, "Solar system");
 await shot(page.call, "41-empty-home-dark.png");
-await waitFor(page.call, `Boolean(document.querySelector('[aria-label="+ Orbit"]'))`, "empty sidebar Orbits");
+await waitFor(page.call, `Boolean(document.querySelector('[aria-label="New Orbit"]'))`, "empty sidebar Orbits");
 await shot(page.call, "42-empty-orbits-dark.png");
 await clickText(page.call, "Projects");
 await shot(page.call, "43-empty-projects-dark.png");
@@ -344,7 +344,7 @@ await evaluate(page.call, `document.querySelector('[aria-label="Actions for Pola
 await waitFor(page.call, `Boolean(document.querySelector('[role="menu"]'))`, "phone Orbit menu");
 await shot(page.call, "54-phone-orbit-menu-dark.png");
 await evaluate(page.call, `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-await clickText(page.call, "+ Orbit");
+await clickText(page.call, "New Orbit");
 await waitFor(page.call, `Boolean([...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Import an Orbit profile")))`, "phone create sheet");
 await shot(page.call, "54-phone-create-sheet-dark.png");
 

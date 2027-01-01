@@ -9,7 +9,8 @@ Files: `01`–`08`.
 - Sound effects on or off
 - Skip opening, on the birth screen
 - Back, Continue, Do this later, and Skip setup
-- Welcome, team, desktop, connection, Orbit, workspace, and ready steps
+- Welcome, how Orbits help each other, desktop, connection, Orbit, workspace, and ready steps
+- Copy says an Orbit can ask another Orbit for help; rename and shape them from the sidebar
 - Shape this Orbit, model choice, desktop companion, chime, motion, and sound controls on the ready step
 - Open Solar
 
@@ -18,7 +19,7 @@ Files: `01`–`08`.
 File: `09-home-dark.png`. Empty: `41-empty-home-dark.png`. Phone: `53-phone-home-dark.png`.
 
 - Orbit planets; choose one to open its chat
-- Create an Orbit, or Create your first Orbit when the system is empty
+- New Orbit, or Create your first Orbit when the system is empty
 - Sidebar: Solar system, Projects, Secrets, Memory, Skills, Routines, Orbits, Connections, Settings, About
 
 ## Orbits sidebar
@@ -30,7 +31,7 @@ Files: `10-sidebar-orbits-dark.png`, `10-orbit-menu-dark.png`, `10-orbits-scroll
 - Hover `…` or right-click: Edit Orbit, Threads, Export profile, Pause or Enable, Remove
 - Remove asks for confirmation
 - Find an Orbit
-- `+ Orbit` under the last row: Create Orbit, or Import an Orbit profile
+- `New Orbit` under the last row, with a plus icon: Create Orbit, or Import an Orbit profile
 - Create and edit: avatar, Suggest a name, Surprise me, Name, Personality, Tasks, Model, Cancel, Create Orbit or Save Orbit
 - Edit also has Role, permission level, and allowed projects
 - The list scrolls with the rest of the sidebar; Connections, Settings, and About stay pinned
@@ -132,7 +133,7 @@ Files: `41`–`48`, error `49-error-dark.png`.
 Files: `55-mobile-companion-inbox-dark.png`, `56-mobile-companion-chat-dark.png`, `57-mobile-companion-settings-dark.png`.
 
 - Orbits inbox, search, refresh, settings
-- `+ Orbit` notes that new Orbits are created on the paired computer
+- `New Orbit` notes that new Orbits are created on the paired computer
 - Direct Orbit chats only; team chats stay hidden
 - Remote chat: back, Tasks, Threads, composer, Attach files
 - Companion settings: Relay connection, Add a device, MCP agents, Appearance

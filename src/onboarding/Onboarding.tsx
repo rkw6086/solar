@@ -192,20 +192,20 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate,
           <span className="onboarding-eyebrow">{setupStep ? "MAKE YOURSELF AT HOME" : step === "ready" ? "YOUR UNIVERSE IS READY" : "WELCOME TO SOLAR"} <span>0{index}</span></span>
           <h1 ref={heading} tabIndex={-1}>{title}</h1>
           {step === "welcome" && <>
-            <p className="onboarding-lead">Build a team of thoughtful specialists.<br />Give each a place in your day.</p>
-            <p>Each Orbit has a name, a personality, and one or two things it does especially well. Talk to one on its own, or bring a few together.</p>
+            <p className="onboarding-lead">Build a set of thoughtful specialists.<br />Give each a place in your day.</p>
+            <p>Each Orbit has a name, a personality, and one or two things it does especially well. Talk to one on its own. An Orbit can also ask another Orbit for help.</p>
             <div className="onboarding-note"><Heart size={17} /><span>More than a role. A teammate you make your own.</span></div>
-            <Later>Rename and shape them any time from the <strong>Orbits</strong> list.</Later>
+            <Later>Rename and shape them any time from the sidebar.</Later>
           </>}
           {step === "team" && <>
             <p className="onboarding-lead">Different perspectives.<br />One shared direction.</p>
-            <p>Choose a lead for a group conversation. It can ask the other Orbits for help and bring their work back to you.</p>
+            <p>An Orbit can ask another Orbit for help and bring the work back to you. Each conversation stays with the Orbit you opened.</p>
             <ul className="onboarding-feature-list">
               <li><LockKeyhole size={17} /><span><strong>Private by default.</strong> Each Orbit has its own workspace and memory.</span></li>
               <li><Folder size={17} /><span><strong>Shared when you choose.</strong> Give selected Orbits access to a project.</span></li>
               <li><ShieldCheck size={17} /><span><strong>You choose when they ask.</strong> All tools are available; approvals and project access stay in your control.</span></li>
             </ul>
-            <Later>Groups live in <strong>Conversations</strong>. Permissions live in each Orbit’s profile.</Later>
+            <Later>Permissions live in each Orbit’s profile.</Later>
           </>}
           {step === "desktop" && <>
             <p className="onboarding-lead">Close the launcher.<br />Keep your team nearby.</p>
@@ -251,10 +251,10 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate,
           {step === "team" && <div className="onboarding-team-demo">
             <div className="onboarding-demo-question"><MessageCircle size={16} />“Help me make this launch a good one.”</div>
             <div className="onboarding-team-members">
-              {[["Plan", "Your lead"], ["Research", "Evidence"], ["Review", "Quality"]].map(([name, role], position) => <div className={`onboarding-team-member member-${position}`} key={name}><Layers3 size={32} /><strong>{name}</strong><small>{role}</small></div>)}
+              {[["Plan", "The ask"], ["Research", "Evidence"], ["Review", "Quality"]].map(([name, role], position) => <div className={`onboarding-team-member member-${position}`} key={name}><Layers3 size={32} /><strong>{name}</strong><small>{role}</small></div>)}
             </div>
             <div className="onboarding-demo-result"><Layers3 size={17} /><span>A clear plan, checked from a few angles.</span><Check size={15} /></div>
-            <span className="onboarding-demo-caption">An illustration of how your team works together</span>
+            <span className="onboarding-demo-caption">An illustration of Orbits helping each other</span>
           </div>}
           {step === "desktop" && <div className={`onboarding-desktop-demo ${desktopDemoExpanded ? "expanded" : ""}`}>
             <div className="onboarding-desktop-menu"><span /><span /><span /><i>YOUR DESKTOP</i></div>

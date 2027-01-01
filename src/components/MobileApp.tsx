@@ -235,9 +235,9 @@ function Directory({ route, preferences, connection, notices }: {
                 {query.trim() ? "Try another Orbit, Relay or computer name." : connected ? "Share an Orbit with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
             {connected && !query.trim() && <MobileAttention orbits={orbits} notices={notices} />}
             <ChatList title="Orbits" entries={direct} selected={selected} connected={connected} />
-            {paired && <button type="button" className="mobile-orbit mobile-orbit-add" aria-label="+ Orbit" onClick={() => openMobile(settings)}>
+            {paired && <button type="button" className="mobile-orbit mobile-orbit-add" aria-label="New Orbit" onClick={() => openMobile(settings)}>
               <span className="mobile-team-avatar" aria-hidden="true"><Plus size={21} /></span>
-              <span className="mobile-orbit-info"><strong>+ Orbit</strong><small>Create Orbits on the paired computer</small></span>
+              <span className="mobile-orbit-info"><strong>New Orbit</strong><small>Create Orbits on the paired computer</small></span>
               <ChevronRight size={16} aria-hidden="true" />
             </button>}
           </>}

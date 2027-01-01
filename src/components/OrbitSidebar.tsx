@@ -131,9 +131,9 @@ export function OrbitSidebar({
       })}
     </nav>
     {needle && !visibleOrbits.length && !visibleRemote.length && <p className="sidebar-chat-empty">No Orbits match “{query.trim()}”.</p>}
-    <button type="button" className="sidebar-chat sidebar-chat-add" aria-label="+ Orbit" onClick={onCreate}>
+    <button type="button" className="sidebar-chat sidebar-chat-add" aria-label="New Orbit" onClick={onCreate}>
       <Plus size={16} />
-      <span className="sidebar-chat-name">+ Orbit</span>
+      <span className="sidebar-chat-name">New Orbit</span>
     </button>
     {menu && (menuOrbit || menuRemote) && createPortal(<div ref={menuRef} className="sidebar-orbit-menu" role="menu"
       style={{ left: Math.min(menu.x, window.innerWidth - 188), top: Math.min(menu.y, window.innerHeight - 220) }}>

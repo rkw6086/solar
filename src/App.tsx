@@ -1213,7 +1213,7 @@ export function App() {
         </div>
       )}
       {dialog?.kind === "orbit-create" && (
-        <Modal title="+ Orbit" subtitle="Create a new Orbit, or import a saved profile." onClose={() => setDialog(null)}>
+        <Modal title="New Orbit" subtitle="Create a new Orbit, or import a saved profile." onClose={() => setDialog(null)}>
           <div className="form-body orbit-create-choices">
             <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "orbit" })}>
               <Plus size={16} />Create Orbit
