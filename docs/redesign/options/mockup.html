@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Solar design options</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    button, input, textarea, select { font: inherit; }
+    button { border: 0; background: none; color: inherit; cursor: default; }
+
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      font-size: var(--ui);
+      line-height: 1.45;
+    }
+
+    /* Quiet: Linear / Raycast. Neutral, compact, one amber accent. */
+    body[data-dir="quiet"][data-theme="dark"] {
+      --font: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      --bg: #0f1114; --side: #12151a; --surface: #171a1f; --hover: #1e2228;
+      --line: #2a2f36; --text: #eceae6; --muted: #8b9198; --soft: #b4b8be;
+      --accent: #d4a05a; --on: #1c160e; --chip: #3a3124;
+      --ui: 13px; --title: 22px; --radius: 8px; --side-w: 228px; --pad: 20px;
+    }
+    body[data-dir="quiet"][data-theme="light"] {
+      --font: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      --bg: #f6f5f2; --side: #efeee9; --surface: #ffffff; --hover: #f3f1ec;
+      --line: #ddd9d0; --text: #1c1b18; --muted: #6f6b63; --soft: #4d4a44;
+      --accent: #9a6a28; --on: #fffaf2; --chip: #f3e6d0;
+      --ui: 13px; --title: 22px; --radius: 8px; --side-w: 228px; --pad: 20px;
+    }
+
+    /* Paper: Things-like warmth, more air, softer surfaces. */
+    body[data-dir="paper"][data-theme="dark"] {
+      --font: "Avenir Next", "Segoe UI", sans-serif;
+      --bg: #241c16; --side: #2c231c; --surface: #342920; --hover: #3e3228;
+      --line: #4a3c30; --text: #f6eee4; --muted: #c0b09e; --soft: #ddd0c0;
+      --accent: #e8a85c; --on: #2a1c0e; --chip: #4a3420;
+      --ui: 15px; --title: 30px; --radius: 16px; --side-w: 256px; --pad: 32px;
+    }
+    body[data-dir="paper"][data-theme="light"] {
+      --font: "Avenir Next", "Segoe UI", sans-serif;
+      --bg: #f4efe6; --side: #efe6d8; --surface: #fffaf3; --hover: #f7f0e4;
+      --line: #e2d5c3; --text: #2a241c; --muted: #7a6e60; --soft: #5c5348;
+      --accent: #b56a2b; --on: #fffaf3; --chip: #f3e0c8;
+      --ui: 14px; --title: 28px; --radius: 14px; --side-w: 248px; --pad: 28px;
+    }
+
+    /* Console: dense, cool, keyboard-first. */
+    body[data-dir="console"][data-theme="dark"] {
+      --font: "Segoe UI", -apple-system, sans-serif;
+      --mono: ui-monospace, "SF Mono", Menlo, monospace;
+      --bg: #0b0d10; --side: #0e1115; --surface: #13171c; --hover: #1a2027;
+      --line: #24303a; --text: #e6edf2; --muted: #7f8d99; --soft: #b7c3cc;
+      --accent: #7ec8d4; --on: #071014; --chip: #163038;
+      --ui: 12px; --title: 18px; --radius: 4px; --side-w: 212px; --pad: 16px;
+    }
+    body[data-dir="console"][data-theme="light"] {
+      --font: "Segoe UI", -apple-system, sans-serif;
+      --mono: ui-monospace, "SF Mono", Menlo, monospace;
+      --bg: #f3f6f8; --side: #e8eef2; --surface: #ffffff; --hover: #eef3f6;
+      --line: #d3dee6; --text: #152028; --muted: #5d6d78; --soft: #3d4c56;
+      --accent: #1f7f8c; --on: #f4fbfc; --chip: #d7eef1;
+      --ui: 12px; --title: 18px; --radius: 4px; --side-w: 212px; --pad: 16px;
+    }
+
+    .app { display: flex; height: 100vh; overflow: hidden; }
+    .side {
+      width: var(--side-w); flex: none; background: var(--side);
+      border-right: 1px solid var(--line); display: flex; flex-direction: column;
+      padding: 14px 10px 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px 16px; font-weight: 650; letter-spacing: -0.03em; }
+    .brand b { font-size: 16px; }
+    .sun { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+    .nav, .chats { display: flex; flex-direction: column; gap: 2px; }
+    .label { color: var(--muted); font-size: 11px; padding: 14px 8px 6px; letter-spacing: 0.04em; }
+    body[data-dir="console"] .label { font-family: var(--mono); text-transform: uppercase; font-size: 10px; }
+    .item, .chat {
+      display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
+      border-radius: var(--radius); color: var(--soft); text-align: left; width: 100%;
+    }
+    body[data-dir="paper"] .item, body[data-dir="paper"] .chat { min-height: 38px; }
+    body[data-dir="console"] .item, body[data-dir="console"] .chat { min-height: 28px; }
+    .item.on, .chat.on { background: var(--hover); color: var(--text); }
+    .item.sel { background: var(--chip); color: var(--text); }
+    .grow { flex: 1; }
+    .side-foot { margin-top: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-left: auto; }
+    .av {
+      width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+      font-size: 10px; font-weight: 700; color: #1a1a1a; flex: none;
+    }
+    body[data-dir="paper"] .av { width: 26px; height: 26px; }
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .top {
+      height: 48px; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 var(--pad); border-bottom: 1px solid var(--line); color: var(--muted);
+    }
+    .top strong { color: var(--text); font-weight: 600; }
+    .page { padding: var(--pad); overflow: auto; }
+    h1 { margin: 0; font-size: var(--title); letter-spacing: -0.03em; font-weight: 620; }
+    body[data-dir="paper"] h1 { font-weight: 560; }
+    .sub { color: var(--muted); margin: 6px 0 18px; }
+    .row-actions { display: flex; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px;
+      border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); color: var(--text);
+    }
+    .btn.primary { background: var(--accent); color: var(--on); border-color: transparent; font-weight: 600; }
+    .list { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
+    .orbit {
+      display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center;
+      padding: 12px 14px; border-top: 1px solid var(--line);
+    }
+    .orbit:first-child { border-top: 0; }
+    .orbit h3 { margin: 0; font-size: 14px; }
+    .orbit p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+    .orbit .acts { display: flex; gap: 10px; color: var(--soft); font-size: 12px; }
+    .chat-wrap { max-width: 760px; margin: 0 auto; width: 100%; height: 100%; display: flex; flex-direction: column; }
+    .chat-head { display: flex; align-items: center; gap: 10px; padding: 12px var(--pad); border-bottom: 1px solid var(--line); }
+    .chat-head h2 { margin: 0; font-size: 15px; }
+    .chat-head p { margin: 0; color: var(--muted); font-size: 12px; }
+    .msgs { flex: 1; overflow: auto; padding: 18px var(--pad); }
+    .msg { display: flex; gap: 10px; margin-bottom: 16px; }
+    .msg .who { font-weight: 620; font-size: 12px; }
+    .msg time { color: var(--muted); font-weight: 400; margin-left: 6px; }
+    .msg p, .msg li { margin: 4px 0 0; }
+    .composer {
+      margin: 0 var(--pad) 16px; border: 1px solid var(--line); border-radius: var(--radius);
+      background: var(--surface); padding: 12px;
+    }
+    .composer .ph { color: var(--muted); }
+    .composer .tools { display: flex; justify-content: space-between; margin-top: 18px; color: var(--muted); font-size: 12px; }
+    .send { width: 28px; height: 28px; border-radius: 6px; background: var(--accent); color: var(--on); display: grid; place-items: center; }
+    .settings { max-width: 680px; }
+    .group { margin-bottom: 22px; }
+    .group h2 { margin: 0 0 8px; font-size: 11px; color: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; }
+    .set {
+      display: flex; justify-content: space-between; gap: 16px; align-items: center;
+      background: var(--surface); border: 1px solid var(--line); padding: 14px 16px;
+    }
+    .set + .set { border-top: 0; }
+    .set:first-of-type { border-radius: var(--radius) var(--radius) 0 0; }
+    .set:last-of-type { border-radius: 0 0 var(--radius) var(--radius); }
+    .set h3 { margin: 0 0 4px; font-size: 13px; }
+    .set p { margin: 0; color: var(--muted); font-size: 12px; }
+    .switch { width: 34px; height: 20px; border-radius: 99px; background: var(--line); position: relative; }
+    .switch.on { background: var(--accent); }
+    .switch i { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--surface); }
+    .switch.on i { left: 17px; }
+    select { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; }
+    .home { display: grid; place-items: center; height: calc(100vh - 48px); text-align: center; }
+    .orbits-ring { position: relative; width: 280px; height: 180px; margin: 24px auto; }
+    .orbits-ring .sun { width: 54px; height: 54px; position: absolute; left: 113px; top: 63px; }
+    .orbits-ring .p { position: absolute; }
+    .phone .side, .phone .top .desk { display: none; }
+    .phone .menu { display: inline-flex; }
+    .menu { display: none; }
+    .hint { display: none; }
+    body[data-dir="console"] .top::after { content: "⌘K"; margin-left: auto; font-family: var(--mono); color: var(--muted); font-size: 11px; }
+    body[data-dir="console"] .msg time, body[data-dir="console"] .orbit p { font-family: var(--mono); }
+    body[data-dir="paper"] .composer { border-radius: 18px; padding: 16px; }
+    body[data-dir="paper"] .list, body[data-dir="paper"] .set { box-shadow: 0 8px 24px rgb(40 24 8 / 0.08); }
+  </style>
+</head>
+<body>
+  <div class="app" id="app"></div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const dir = q.get("dir") || "quiet";
+    const theme = q.get("theme") || "dark";
+    const screen = q.get("screen") || "chat";
+    const phone = q.get("phone") === "1";
+    document.body.dataset.dir = dir;
+    document.body.dataset.theme = theme;
+    if (phone) document.body.classList.add("phone");
+
+    const orbits = [
+      { name: "Polaris", role: "Research", color: "#7da9ce" },
+      { name: "Halo", role: "Writing", color: "#c9a36a" },
+      { name: "Vega", role: "Engineering", color: "#8fbbae" },
+    ];
+    const av = (o, size) => `<span class="av" style="background:${o.color};width:${size||22}px;height:${size||22}px">${o.name[0]}</span>`;
+    const nav = (label, on) => `<button class="item ${on ? "sel" : ""}">${label}</button>`;
+    const side = `
+      <aside class="side">
+        <div class="brand"><span class="sun"></span><b>solar</b></div>
+        <div class="nav">
+          ${nav("Solar system", screen === "home")}
+          ${nav("Orbits", screen === "orbits")}
+          ${nav("Projects")}
+          ${nav("Memory")}
+          ${nav("Routines")}
+        </div>
+        <div class="label">Chats</div>
+        <div class="chats">
+          ${orbits.map(o => `<button class="chat ${screen === "chat" && o.name === "Polaris" ? "on" : ""}">${av(o)}<span>${o.name}</span><span class="dot"></span></button>`).join("")}
+        </div>
+        <div class="side-foot">
+          ${nav("Connections")}
+          ${nav("Settings", screen === "settings")}
+        </div>
+      </aside>`;
+
+    const chat = `
+      <div class="chat-wrap">
+        <header class="chat-head">
+          ${phone ? "" : ""}
+          ${av(orbits[0], 28)}
+          <div><h2>Polaris</h2><p>Research</p></div>
+          <span class="grow"></span>
+          <button class="btn">Tasks</button>
+          <button class="btn">Threads</button>
+        </header>
+        <div class="msgs">
+          <div class="msg"><span class="av" style="background:#3a4141;color:#eee">Y</span><div><div class="who">You <time>2:02 PM</time></div><p>What changed in the last draft of the release notes?</p></div></div>
+          <div class="msg">${av(orbits[0])}<div><div class="who">Polaris <time>2:02 PM</time></div><p>The last draft added Relay pairing notes and shortened the install steps. Two items are still open: Windows signing, and the Android companion notes.</p></div></div>
+          <div class="msg"><span class="av" style="background:#3a4141;color:#eee">Y</span><div><div class="who">You <time>2:03 PM</time></div><p>List the open items as a short checklist.</p></div></div>
+          <div class="msg">${av(orbits[0])}<div><div class="who">Polaris <time>2:03 PM</time></div><ul><li>Confirm Windows installer signing</li><li>Add Android pairing notes</li><li>Recheck the Relay sharing paragraph</li></ul></div></div>
+        </div>
+        <div class="composer"><div class="ph">Message Polaris</div><div class="tools"><span>Attach files</span><span class="send">↑</span></div></div>
+      </div>`;
+
+    const orbitList = `
+      <div class="page">
+        <div style="display:flex;justify-content:space-between;gap:16px;align-items:flex-start">
+          <div><h1>Orbits</h1><p class="sub">Open a chat, or edit a role and access.</p></div>
+          <div class="row-actions"><button class="btn">Show on desktop</button><button class="btn primary">Create Orbit</button></div>
+        </div>
+        <div class="list">
+          ${orbits.map(o => `<div class="orbit">${av(o, 32)}<div><h3>${o.name}</h3><p>${o.role}</p></div><div class="acts"><span>Chat</span><span>Threads</span><span>···</span></div></div>`).join("")}
+        </div>
+      </div>`;
+
+    const settings = `
+      <div class="page settings">
+        <h1>Settings</h1>
+        <p class="sub">Appearance, companions, and work.</p>
+        <section class="group"><h2>Appearance</h2>
+          <div class="set"><div><h3>Theme</h3><p>Dark, light, or match this device.</p></div><select><option>${theme === "light" ? "Light" : "Dark"}</option></select></div>
+        </section>
+        <section class="group"><h2>Desktop companions</h2>
+          <div class="set"><div><h3>Show desktop companions</h3><p>Keep the sun within reach while Solar runs.</p></div><span class="switch"><i></i></span></div>
+          <div class="set"><div><h3>Orbit chimes</h3><p>A short melody when an Orbit needs you.</p></div><span class="switch"><i></i></span></div>
+          <div class="set"><div><h3>Reduce motion</h3><p>Use gentler transitions.</p></div><span class="switch on"><i></i></span></div>
+        </section>
+      </div>`;
+
+    const home = `
+      <div class="home">
+        <div>
+          <h1>Solar system</h1>
+          <p class="sub">Choose an Orbit to open its chat.</p>
+          <div class="orbits-ring">
+            <span class="sun"></span>
+            <span class="p" style="left:18px;top:78px">${av(orbits[2], 36)}</span>
+            <span class="p" style="left:128px;top:8px">${av(orbits[1], 28)}</span>
+            <span class="p" style="left:220px;top:120px">${av(orbits[0], 32)}</span>
+          </div>
+          <button class="btn primary">Create an Orbit</button>
+        </div>
+      </div>`;
+
+    const titles = { chat: "Polaris", orbits: "Orbits", settings: "Settings", home: "Solar system" };
+    const body = screen === "chat" ? chat : screen === "orbits" ? orbitList : screen === "settings" ? settings : home;
+    document.getElementById("app").innerHTML = `
+      ${side}
+      <main class="main">
+        <div class="top"><span>${phone ? "☰ &nbsp; " : ""}<strong>${titles[screen]}</strong></span><span class="desk hint">${dir} · ${theme}</span></div>
+        ${body}
+      </main>`;
+  </script>
+</body>
+</html>
