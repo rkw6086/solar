@@ -45,7 +45,6 @@ pub(crate) fn build_completion_request(
         })
         .collect::<Result<Vec<_>, AgentError>>()?;
     Ok(CompletionRequest::from(messages)
-        .model::<String>(Some(request.model.as_str().to_owned()))
         .additional_params(additional_params)
         .tools(tools)
         .max_tokens(request.max_output_tokens.or(configured_max_output_tokens))
@@ -271,7 +270,6 @@ mod tests {
             Some(serde_json::json!({"custom":"value"})),
         )
         .unwrap();
-        assert_eq!(built.model.as_deref(), Some("model"));
         assert_eq!(built.max_tokens, Some(25));
         assert_eq!(built.additional_params.unwrap()["custom"], "value");
         assert!(!built.record_telemetry_content);

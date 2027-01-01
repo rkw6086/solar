@@ -4,9 +4,7 @@ use std::fmt;
 
 use bytes::Bytes;
 use futures::TryStreamExt;
-use rig_core::http_client::{
-    self, HttpClientExt, LazyBody, MultipartForm, Request, Response, StreamingResponse,
-};
+use rig_core::http_client::{self, HttpClientExt, Request, RequestBody, Response, ResponseBody};
 use rig_core::wasm_compat::WasmCompatSend;
 use rig_reqwest::ReqwestClient;
 
@@ -85,43 +83,35 @@ fn normalize_system_content(body: &mut serde_json::Value) -> bool {
 impl<H: HttpClientExt + Clone + 'static> HttpClientExt for DiagnosticHttpClient<H> {
     fn send(
         &self,
-        request: Request<Bytes>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
-    {
-        let response = self.inner.send(self.prepare(request));
+        request: Request<RequestBody>,
+    ) -> impl Future<Output = Result<Response<ResponseBody>, http_client::Error>>
+    + WasmCompatSend
+    + 'static {
+        let (parts, body) = request.into_parts();
+        let body = match body {
+            RequestBody::Bytes(bytes) => {
+                let mut prepared = Request::from_parts(parts.clone(), bytes);
+                prepared = self.prepare(prepared);
+                RequestBody::Bytes(prepared.into_body())
+            }
+            other => other,
+        };
+        let response = self.inner.send(Request::from_parts(parts, body));
         async move {
             let response = response.await.map_err(diagnose_transport_error)?;
-            Ok(response.map(|body| {
-                Box::pin(async move { body.await.map_err(diagnose_transport_error) }) as LazyBody
-            }))
+            Ok(response.map(diagnose_response_body))
         }
     }
+}
 
-    fn send_multipart(
-        &self,
-        request: Request<MultipartForm>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
-    {
-        let response = self.inner.send_multipart(request);
-        async move {
-            let response = response.await.map_err(diagnose_transport_error)?;
-            Ok(response.map(|body| {
-                Box::pin(async move { body.await.map_err(diagnose_transport_error) }) as LazyBody
-            }))
+fn diagnose_response_body(body: ResponseBody) -> ResponseBody {
+    match body {
+        ResponseBody::Empty => ResponseBody::Empty,
+        ResponseBody::Complete(bytes) => ResponseBody::Complete(bytes),
+        ResponseBody::Streaming(stream) => {
+            ResponseBody::stream(stream.map_err(diagnose_transport_error))
         }
-    }
-
-    fn send_streaming(
-        &self,
-        request: Request<Bytes>,
-    ) -> impl Future<Output = http_client::Result<StreamingResponse>> + WasmCompatSend {
-        let response = self.inner.send_streaming(self.prepare(request));
-        async move {
-            let response = response.await.map_err(diagnose_transport_error)?;
-            Ok(response.map(|body| {
-                Box::pin(body.map_err(diagnose_transport_error)) as http_client::BoxedStream
-            }))
-        }
+        _ => body,
     }
 }
 

@@ -22,13 +22,16 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 rand = "0.8"
 rayon = "1"
 reqwest = { version = "0.13", features = ["json", "form", "query", "stream"] }
-rig-core = { version = "=0.47.2", default-features = false }
-rig-agent = { version = "=0.47.2", default-features = false }
-rig-memory = "=0.47.2"
-rig-reqwest = "=0.47.2"
+rig-core = { version = "=0.48.0", default-features = false }
+rig-agent = { version = "=0.48.0", default-features = false }
+rig-memory = "=0.48.0"
+rig-reqwest = "=0.48.0"
 # Read outstanding tool receipts from profiles last opened with Rig 0.41.
 rig-core-041 = { git = "https://github.com/0xPlaygrounds/rig.git", rev = "1f9547774edb4c269be991ac42eb043fd7b6e87f", package = "rig-core", default-features = false }
 rig-agent-041 = { git = "https://github.com/0xPlaygrounds/rig.git", rev = "1f9547774edb4c269be991ac42eb043fd7b6e87f", package = "rig-agent", default-features = false }
+# Read Rig 0.47 run checkpoints written by Solar 2.0 before this upgrade.
+rig-core-047 = { version = "=0.47.2", package = "rig-core", default-features = false }
+rig-agent-047 = { version = "=0.47.2", package = "rig-agent", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -40,4 +43,4 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-rig-core = { version = "=0.47.2", default-features = false, features = ["test-utils"] }
+rig-core = { version = "=0.48.0", default-features = false, features = ["test-utils"] }

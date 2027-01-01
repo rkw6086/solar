@@ -315,34 +315,28 @@ impl RecordingStreamingClient {
 impl HttpClientExt for RecordingStreamingClient {
     fn send(
         &self,
-        request: http_client::Request<bytes::Bytes>,
+        request: http_client::Request<http_client::RequestBody>,
     ) -> impl std::future::Future<
-        Output = http_client::Result<http_client::Response<http_client::LazyBody>>,
+        Output = Result<http_client::Response<http_client::ResponseBody>, http_client::Error>,
     > + rig_core::wasm_compat::WasmCompatSend
     + 'static {
-        self.recording.send(request)
-    }
-    fn send_multipart(
-        &self,
-        request: http_client::Request<http_client::MultipartForm>,
-    ) -> impl std::future::Future<
-        Output = http_client::Result<http_client::Response<http_client::LazyBody>>,
-    > + rig_core::wasm_compat::WasmCompatSend
-    + 'static {
-        self.recording.send_multipart(request)
-    }
-    fn send_streaming(
-        &self,
-        request: http_client::Request<bytes::Bytes>,
-    ) -> impl std::future::Future<Output = http_client::Result<http_client::StreamingResponse>>
-    + rig_core::wasm_compat::WasmCompatSend {
+        let streaming = matches!(
+            request.extensions().get::<rig_core::wire::Mode>(),
+            Some(rig_core::wire::Mode::Streaming)
+        );
         let recorded = self.recording.send(request);
-        let streaming = self.streaming.clone();
+        let stream = self.streaming.clone();
         async move {
-            recorded.await?;
-            streaming
-                .send_streaming(http_client::Request::new(bytes::Bytes::new()))
-                .await
+            let response = recorded.await?;
+            if streaming {
+                stream
+                    .send(http_client::Request::new(http_client::RequestBody::from(
+                        bytes::Bytes::new(),
+                    )))
+                    .await
+            } else {
+                Ok(response)
+            }
         }
     }
 }

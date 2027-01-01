@@ -2,6 +2,7 @@
 //! its own state. Recover old effects locally; no providers or tools are run.
 use super::*;
 use rig_agent_041::agent::run::{AgentRun as OldRun, AgentRunStep as OldStep};
+use rig_agent_047::run::AgentRun as Rig047Run;
 use rig_core_041::message::UserContent;
 use serde_json::Value;
 
@@ -39,6 +40,9 @@ impl TryFrom<Envelope> for RigOrbitRun {
     type Error = String;
     fn try_from(wire: Envelope) -> Result<Self, String> {
         match wire.format_version {
+            FORMAT_VERSION if wire.rig_run.get("format").and_then(Value::as_u64) == Some(7) => {
+                migrate_047(wire)
+            }
             FORMAT_VERSION => Ok(Self {
                 format_version: FORMAT_VERSION,
                 id: wire.id,
@@ -61,6 +65,54 @@ impl TryFrom<Envelope> for RigOrbitRun {
             )),
         }
     }
+}
+
+fn migrate_047(wire: Envelope) -> Result<RigOrbitRun, String> {
+    let max_turns = wire.rig_run["max_turns"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or("Missing Rig 0.47 run turn limit")?;
+    let ready = wire.rig_run["state"]
+        .as_object()
+        .is_some_and(|state| state.contains_key("PreparingRequest"))
+        && !wire.awaiting_model
+        && !wire.advance_pending
+        && wire.effects.is_empty()
+        && wire.interruption.is_none();
+    let run: Rig047Run = serde_json::from_value(wire.rig_run).map_err(|e| e.to_string())?;
+    let history_json = serde_json::to_value(run.full_history()).map_err(|e| e.to_string())?;
+    let history: Vec<Message> = serde_json::from_value(history_json).map_err(|e| e.to_string())?;
+    let converted = rig_messages_to_solar(&history).map_err(|e| e.to_string())?;
+    let mut messages = solar_messages_to_rig(converted).map_err(|e| e.to_string())?;
+    let tail = messages.pop().ok_or("Empty Rig 0.47 run history")?;
+    let remaining = max_turns.saturating_sub(run.turn());
+    let prior_turns = wire.prior_turns.saturating_add(run.turn());
+    let old = run.usage();
+    let usage = Usage {
+        input_tokens: old
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_sub(old.cached_input_tokens.unwrap_or(0))
+            .saturating_sub(old.cache_creation_input_tokens.unwrap_or(0)),
+        output_tokens: old.output_tokens.unwrap_or(0),
+        cached_input_tokens: old.cached_input_tokens.unwrap_or(0),
+        cache_creation_input_tokens: old.cache_creation_input_tokens.unwrap_or(0),
+    };
+    Ok(RigOrbitRun {
+        format_version: FORMAT_VERSION,
+        id: wire.id,
+        rig_run: AgentRun::new(tail)
+            .with_history(messages)
+            .max_turns(remaining),
+        prior_turns,
+        prior_usage: combined_usage(&wire.prior_usage, usage),
+        effects: Vec::new(),
+        awaiting_model: false,
+        advance_pending: false,
+        interruption: wire
+            .interruption
+            .or_else(|| (!ready).then(|| "Solar restarted during this run.".into())),
+    })
 }
 
 fn migrate(wire: Envelope) -> Result<RigOrbitRun, String> {

@@ -42,7 +42,7 @@ async fn discover_anthropic_models_with_http(
     let mut path = "/v1/models?limit=1000".to_string();
     loop {
         let mut request = http_client::Request::get(format!("https://api.anthropic.com{path}"))
-            .body(bytes::Bytes::new())
+            .body(http_client::RequestBody::from(bytes::Bytes::new()))
             .map_err(|_| "Could not build the Anthropic models request.".to_string())?;
         *request.headers_mut() = headers.clone();
         let response = client
@@ -57,6 +57,7 @@ async fn discover_anthropic_models_with_http(
         }
         let body = response
             .into_body()
+            .read_all()
             .await
             .map_err(|_| "Could not read the Anthropic models response.".to_string())?;
         let page: serde_json::Value = serde_json::from_slice(&body)

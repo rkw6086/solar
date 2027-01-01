@@ -945,6 +945,22 @@ mod tests {
     }
 
     #[test]
+    fn idle_rig_047_checkpoint_continues_without_replaying_tools() {
+        let mut recovered: RigOrbitRun =
+            serde_json::from_str(include_str!("orbit_run/fixtures/v2-rig047-idle.json")).unwrap();
+        assert_eq!(recovered.id(), "rig-047-run");
+        assert!(!recovered.is_terminal());
+        assert!(matches!(
+            recovered.next_step().unwrap(),
+            OrbitStep::Model { turn: 1, .. }
+        ));
+        let json = serde_json::to_value(&recovered).unwrap();
+        assert_eq!(json["rig_run"]["format"], 8);
+        let restored: RigOrbitRun = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.history().unwrap(), recovered.history().unwrap());
+    }
+
+    #[test]
     fn protocol_errors_are_not_reported_as_a_turn_limit() {
         let mut run = run(1);
         run.next_step().unwrap();
