@@ -1,0 +1,52 @@
+{
+  "format_version": 2,
+  "id": "rig-047-run",
+  "rig_run": {
+    "format": 7,
+    "max_turns": 3,
+    "max_invalid_tool_call_retries": 0,
+    "max_consecutive_malformed_tool_calls": null,
+    "unhandled_invalid_tool_call": "fail",
+    "output_tool_name": null,
+    "output_schema": null,
+    "max_output_retries": 0,
+    "output_retries": 0,
+    "chat_history": null,
+    "new_messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Read my notes"
+          }
+        ]
+      }
+    ],
+    "current_turn": 0,
+    "usage": {},
+    "completion_calls": [],
+    "completion_call_index": 0,
+    "invalid_tool_call_retries": 0,
+    "malformed_tool_call_retries": 0,
+    "previous_model": null,
+    "turn_tools": null,
+    "entries": [],
+    "state": {
+      "PreparingRequest": {
+        "rollback_owed": false
+      }
+    }
+  },
+  "prior_turns": 0,
+  "prior_usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_creation_input_tokens": 0
+  },
+  "effects": [],
+  "awaiting_model": false,
+  "advance_pending": false,
+  "interruption": null
+}

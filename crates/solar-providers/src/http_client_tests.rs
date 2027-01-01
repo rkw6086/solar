@@ -136,37 +136,25 @@ struct FakeHttpClient {
 impl HttpClientExt for FakeHttpClient {
     fn send(
         &self,
-        _request: Request<Bytes>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
-    {
+        request: Request<http_client::RequestBody>,
+    ) -> impl Future<Output = Result<Response<http_client::ResponseBody>, http_client::Error>>
+    + WasmCompatSend
+    + 'static {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        let streaming = matches!(
+            request.extensions().get::<rig_core::wire::Mode>(),
+            Some(rig_core::wire::Mode::Streaming)
+        );
+        if streaming {
+            assert_eq!(request.headers()["authorization"], "Bearer synthetic-key");
+            assert_eq!(
+                request_bytes(request.body()),
+                Bytes::from_static(b"approved request")
+            );
+        }
         future::ready(if self.fail_before_response {
             Err(transport_failure())
-        } else {
-            Ok(Response::new(
-                Box::pin(async { Err(transport_failure()) }) as LazyBody
-            ))
-        })
-    }
-
-    fn send_multipart(
-        &self,
-        request: Request<MultipartForm>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + WasmCompatSend + 'static
-    {
-        self.send(request.map(|_| Bytes::new()))
-    }
-
-    fn send_streaming(
-        &self,
-        request: Request<Bytes>,
-    ) -> impl Future<Output = http_client::Result<StreamingResponse>> + WasmCompatSend {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(request.headers()["authorization"], "Bearer synthetic-key");
-        assert_eq!(request.into_body(), Bytes::from_static(b"approved request"));
-        future::ready(if self.fail_before_response {
-            Err(transport_failure())
-        } else {
+        } else if streaming {
             let body = stream::iter([
                 Ok(Bytes::from_static(b"original SSE bytes")),
                 Err(transport_failure()),
@@ -174,18 +162,35 @@ impl HttpClientExt for FakeHttpClient {
             Ok(Response::builder()
                 .status(StatusCode::OK)
                 .header("x-request-id", "original-request-id")
-                .body(Box::pin(body) as http_client::BoxedStream)
+                .body(http_client::ResponseBody::stream(body))
                 .unwrap())
+        } else {
+            Ok(Response::new(http_client::ResponseBody::stream(
+                stream::once(async { Err(transport_failure()) }),
+            )))
         })
     }
 }
 
-fn request() -> Request<Bytes> {
-    Request::builder()
+fn request_bytes(body: &http_client::RequestBody) -> Bytes {
+    match body {
+        http_client::RequestBody::Bytes(bytes) => bytes.clone(),
+        http_client::RequestBody::Multipart(_) => Bytes::new(),
+    }
+}
+
+fn request() -> Request<http_client::RequestBody> {
+    let mut request = Request::builder()
         .uri("https://example.test/v1?secret=private")
         .header("authorization", "Bearer synthetic-key")
-        .body(Bytes::from_static(b"approved request"))
-        .unwrap()
+        .body(http_client::RequestBody::from(Bytes::from_static(
+            b"approved request",
+        )))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(rig_core::wire::Mode::Streaming);
+    request
 }
 
 #[test]
@@ -253,7 +258,7 @@ fn streaming_adapter_preserves_response_and_chunks_without_internal_retries() {
             },
             plain_system_content: false,
         };
-        let response = client.send_streaming(request()).await.unwrap();
+        let response = client.send(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-request-id"], "original-request-id");
         let mut body = response.into_body();
@@ -285,7 +290,7 @@ fn adapter_preserves_causes_before_headers_and_during_lazy_body_reads() {
             },
             plain_system_content: false,
         };
-        let error = client.send_streaming(request()).await.err().unwrap();
+        let error = client.send(request()).await.err().unwrap();
         assert!(error.to_string().contains("DNS resolution failed"));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
@@ -296,8 +301,10 @@ fn adapter_preserves_causes_before_headers_and_during_lazy_body_reads() {
             },
             plain_system_content: false,
         };
-        let response = client.send(request()).await.unwrap();
-        let error = response.into_body().await.unwrap_err();
+        let mut unary = request();
+        unary.extensions_mut().insert(rig_core::wire::Mode::Unary);
+        let response = client.send(unary).await.unwrap();
+        let error = response.into_body().next().await.unwrap().unwrap_err();
         assert!(error.to_string().contains("DNS resolution failed"));
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     });

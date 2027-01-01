@@ -74,7 +74,7 @@ impl HttpMiddleware for SubscriptionHeaders {
         &'a self,
         _exchange: Exchange<'a>,
         headers: &'a mut HeaderMap,
-    ) -> WasmBoxedFuture<'a, http_client::Result<()>> {
+    ) -> WasmBoxedFuture<'a, Result<(), http_client::Error>> {
         Box::pin(async move {
             // Keep any beta flags the native wire adds for the selected model.
             for (name, value) in &subscription_headers() {
@@ -159,12 +159,7 @@ pub(crate) fn restore_signed_reasoning_origin(
     request: &mut CompletionRequest,
     connected_model: &str,
 ) {
-    let model = request
-        .model
-        .as_deref()
-        .filter(|model| !model.is_empty())
-        .unwrap_or(connected_model)
-        .to_owned();
+    let model = connected_model.to_owned();
     for message in &mut request.chat_history {
         let Message::Assistant(turn) = message.as_ref() else {
             continue;

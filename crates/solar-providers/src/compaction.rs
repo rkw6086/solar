@@ -1,18 +1,180 @@
 //! Rig's context policy over Solar's saved model history.
+//!
+//! Rig 0.48 removed the split-turn and file-list compaction helpers Solar used
+//! in 0.47. The planning, summary prompts, and stored summary format stay here
+//! so existing checkpoints and long chats keep the same compaction behavior.
+
+use std::borrow::Borrow;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use rig_core::catalog::ModelSpec;
-use rig_core::completion::{CompletionRequest, ToolDefinition as RigToolDefinition};
-use rig_core::conversation::{Conversation, Entry};
-use rig_core::message::Message;
-use rig_core::providers::registry::ProviderId;
-use rig_memory::{
-    CompactionPreparation, CompactionSettings, SummaryState, find_cut_point, fit_to_model,
-    merge_split_turn, no_history, prepare_compaction_at, request_tokens, summarized_prefix,
-    summary_author, summary_request, turn_prefix_request,
+use rig_core::completion::{
+    CacheRetention, CompletionRequest, Reasoning, ToolDefinition as RigToolDefinition,
+    UnsupportedOption,
 };
+use rig_core::conversation::{Conversation, Entry};
+use rig_core::message::{AssistantContent, Message, ToolResultContent, UserContent};
+use rig_core::providers::registry::ProviderId;
+use rig_memory::{CompactionSettings, summarized_prefix, summary_author};
 use solar_agent_core::{ConversationMessage, ToolDefinition, TurnRequest};
 
 use crate::{ProviderKind, ProviderProfile, rig_messages_to_solar, solar_messages_to_rig};
+
+const OPENS: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+const CLOSES: &str = "\n</summary>";
+const ESTIMATED_IMAGE_CHARS: u64 = 4_800;
+const TOOL_RESULT_MAX_CHARS: usize = 2_000;
+
+/// The system prompt of every summary request.
+pub const SUMMARIZATION_SYSTEM_PROMPT: &str = "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+
+Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.";
+
+const SUMMARIZATION_PROMPT: &str = "The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+
+Use this EXACT format:
+
+## Goal
+[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+
+## Constraints & Preferences
+- [Any constraints, preferences, or requirements mentioned by user]
+- [Or \"(none)\" if none were mentioned]
+
+## Progress
+### Done
+- [x] [Completed tasks/changes]
+
+### In Progress
+- [ ] [Current work]
+
+### Blocked
+- [Issues preventing progress, if any]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale]
+
+## Next Steps
+1. [Ordered list of what should happen next]
+
+## Critical Context
+- [Any data, examples, or references needed to continue]
+- [Or \"(none)\" if not applicable]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages.";
+
+const UPDATE_SUMMARIZATION_PROMPT: &str = "The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
+
+Update the existing structured summary with new information. RULES:
+- PRESERVE all existing information from the previous summary
+- ADD new progress, decisions, and context from the new messages
+- UPDATE the Progress section: move items from \"In Progress\" to \"Done\" when completed
+- UPDATE \"Next Steps\" based on what was accomplished
+- PRESERVE exact file paths, function names, and error messages
+- If something is no longer relevant, you may remove it
+
+Use this EXACT format:
+
+## Goal
+[Preserve existing goals, add new ones if the task expanded]
+
+## Constraints & Preferences
+- [Preserve existing, add new ones discovered]
+
+## Progress
+### Done
+- [x] [Include previously done items AND newly completed items]
+
+### In Progress
+- [ ] [Current work - update based on progress]
+
+### Blocked
+- [Current blockers - remove if resolved]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale] (preserve all previous, add new)
+
+## Next Steps
+1. [Update based on current state]
+
+## Critical Context
+- [Preserve important context, add new if needed]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages.";
+
+const TURN_PREFIX_SUMMARIZATION_PROMPT: &str = "The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
+
+Create a concise checkpoint of the user's request and the progress shown above. This checkpoint will be placed before the later messages so the conversation can continue with the necessary context.
+
+## Original Request
+[What did the user ask for?]
+
+## Progress So Far
+- [Key decisions and work completed in these messages]
+
+## Context Needed to Continue
+- [Information from these messages needed to understand the later work]
+
+Only summarize information explicitly present above. Do not infer or recreate later messages.";
+
+/// A compaction's summary and the files listed after it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SummaryState {
+    pub summary: String,
+    pub read_files: Vec<String>,
+    pub modified_files: Vec<String>,
+}
+
+impl SummaryState {
+    pub fn previous_summary(&self) -> Option<String> {
+        Some(self.with_files()).filter(|text| !text.is_empty())
+    }
+
+    pub fn message(&self) -> Option<String> {
+        self.previous_summary().map(|_| self.wrapped())
+    }
+
+    pub fn read(text: &str) -> Self {
+        let framed = text.strip_prefix(OPENS);
+        let Some(body) = framed.and_then(|text| text.strip_suffix(CLOSES)) else {
+            return Self {
+                summary: text.to_owned(),
+                ..Self::default()
+            };
+        };
+        let (body, modified_files) = take_file_list(body, "modified-files");
+        let (summary, read_files) = take_file_list(body, "read-files");
+        Self {
+            summary: summary.to_owned(),
+            read_files,
+            modified_files,
+        }
+    }
+
+    fn with_files(&self) -> String {
+        let files = format_file_operations(&self.read_files, &self.modified_files);
+        format!("{}{files}", without_file_lists(&self.summary))
+    }
+
+    fn wrapped(&self) -> String {
+        format!("{OPENS}{}{CLOSES}", self.with_files())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FileLists {
+    read_files: Vec<String>,
+    modified_files: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CompactionPreparation {
+    to_summarize: Vec<Arc<Message>>,
+    turn_prefix: Vec<Arc<Message>>,
+    previous: Option<SummaryState>,
+    files: FileLists,
+}
 
 /// Convert a saved summary to the user message text Rig would put in the model history.
 pub fn render_context_summary(summary: &str) -> Option<String> {
@@ -239,8 +401,8 @@ impl RigCompactionPlan {
         let tighter = self.model.clone().with_max_input_tokens(limit as u32);
         let (prompt, _) = fit_to_model(prompt, &tighter, 4096);
         request.chat_history = vec![
-            Message::system(system).into(),
-            Message::user(prompt.into_owned()).into(),
+            Arc::new(Message::system(system)),
+            Arc::new(Message::user(prompt.into_owned())),
         ];
         if summary_tokens(&request) > limit {
             return Err("Rig could not fit the summary input in the model's context.".into());
@@ -298,11 +460,538 @@ fn summary_parts(request: &CompletionRequest) -> Result<(&str, &str), String> {
     if let [system, user] = request.chat_history.as_slice()
         && let Message::System { content: system } = system.as_ref()
         && let Message::User { content } = user.as_ref()
-        && let [rig_core::message::UserContent::Text(text)] = content.as_slice()
+        && let [UserContent::Text(text)] = content.as_slice()
     {
         return Ok((system, &text.text));
     }
     Err("Rig's summary did not have the expected system and text prompts.".into())
+}
+
+fn chars(text: &str) -> u64 {
+    text.encode_utf16().count() as u64
+}
+
+fn result_chars(content: &[ToolResultContent]) -> u64 {
+    content
+        .iter()
+        .map(|part| match part {
+            ToolResultContent::Text(text) => chars(&text.text),
+            ToolResultContent::Image(_) => ESTIMATED_IMAGE_CHARS,
+            ToolResultContent::Json { value } => chars(&value.to_string()),
+        })
+        .fold(0, u64::saturating_add)
+}
+
+fn message_chars(message: &Message) -> Vec<u64> {
+    match message {
+        Message::System { content } => vec![chars(content)],
+        Message::User { content } => {
+            let mut parts = Vec::new();
+            let mut rest = None::<u64>;
+            for item in content {
+                match item {
+                    UserContent::ToolResult(result) => parts.push(result_chars(&result.content)),
+                    UserContent::Text(text) => {
+                        rest = Some(rest.unwrap_or(0).saturating_add(chars(&text.text)));
+                    }
+                    UserContent::Image(_) => {
+                        rest = Some(rest.unwrap_or(0).saturating_add(ESTIMATED_IMAGE_CHARS));
+                    }
+                    _ => rest = Some(rest.unwrap_or(0)),
+                }
+            }
+            parts.extend(rest);
+            parts
+        }
+        Message::Assistant(reply) => vec![
+            reply
+                .content
+                .iter()
+                .map(|item| match item {
+                    AssistantContent::Text(text) => chars(&text.text),
+                    AssistantContent::Reasoning(reasoning) => chars(&reasoning.text),
+                    AssistantContent::ToolCall(call) => chars(call.function.name.as_str())
+                        .saturating_add(chars(
+                            &serde_json::to_string(&call.function.arguments).unwrap_or_default(),
+                        )),
+                    _ => 0,
+                })
+                .fold(0, u64::saturating_add),
+        ],
+    }
+}
+
+fn estimate_message_tokens(message: &Message) -> u64 {
+    message_chars(message)
+        .into_iter()
+        .map(|chars| chars.div_ceil(4))
+        .fold(0, u64::saturating_add)
+}
+
+fn provider_tokens(chars: u64) -> u64 {
+    chars.saturating_mul(2).div_ceil(7)
+}
+
+fn request_tokens(
+    (system, tools): (Option<&str>, Option<&str>),
+    messages: &[impl Borrow<Message>],
+    anchor: Option<(u64, usize)>,
+) -> u64 {
+    let estimate = |messages: &[_]| {
+        messages
+            .iter()
+            .flat_map(|message: &_| message_chars(Borrow::<Message>::borrow(message)))
+            .map(provider_tokens)
+            .fold(0, u64::saturating_add)
+    };
+    if let Some((tokens, at)) = anchor {
+        let after = messages.get(at.saturating_add(1)..).unwrap_or_default();
+        return tokens.saturating_add(estimate(after));
+    }
+    let system = system.map_or(0, |text| provider_tokens(chars(text)));
+    let tools = tools.map_or(0, |json| provider_tokens(chars(json)));
+    system
+        .saturating_add(tools)
+        .saturating_add(estimate(messages))
+}
+
+fn is_tool_result(message: &Message) -> bool {
+    matches!(message, Message::User { content } if content.iter().any(|item| matches!(item, UserContent::ToolResult(_))))
+}
+
+fn is_turn_start(message: &Message) -> bool {
+    !matches!(message, Message::Assistant(_)) && !is_tool_result(message)
+}
+
+fn cut_points(messages: &[Arc<Message>]) -> Vec<bool> {
+    let mut allowed: Vec<bool> = messages
+        .iter()
+        .map(|message| !is_tool_result(message))
+        .collect();
+    let mut calls: Vec<(usize, &rig_core::message::CallId)> = Vec::new();
+    for (at, message) in messages.iter().enumerate() {
+        match &**message {
+            Message::Assistant(reply) => {
+                calls.extend(reply.tool_calls().map(|call| (at, &call.id)))
+            }
+            Message::User { content } => {
+                for result in content.iter().filter_map(UserContent::as_tool_result) {
+                    let made = calls.iter().rev().find(|(_, id)| **id == result.call);
+                    if let Some(&(made, _)) = made {
+                        for inside in allowed.iter_mut().take(at.saturating_add(1)).skip(made + 1) {
+                            *inside = false;
+                        }
+                    }
+                }
+            }
+            Message::System { .. } => {}
+        }
+    }
+    allowed
+}
+
+fn may_keep_from(messages: &[Arc<Message>], at: usize) -> bool {
+    at == messages.len() || cut_points(messages).get(at) == Some(&true)
+}
+
+fn find_cut_point(
+    messages: &[Arc<Message>],
+    (start, end): (usize, usize),
+    keep_recent_tokens: u64,
+    overflowed: bool,
+) -> usize {
+    let end = end.min(messages.len());
+    let allowed = cut_points(messages);
+    let cut_points: Vec<usize> = (start..end)
+        .filter(|&at| allowed.get(at).copied().unwrap_or(false))
+        .collect();
+    let Some(&first) = cut_points.first() else {
+        return start;
+    };
+    let mut cut = first;
+    let mut accumulated = 0u64;
+    for at in (start..end).rev() {
+        let tokens = messages
+            .get(at)
+            .map_or(0, |message| estimate_message_tokens(message));
+        if tokens == 0 {
+            continue;
+        }
+        accumulated = accumulated.saturating_add(tokens);
+        if accumulated >= keep_recent_tokens {
+            cut = cut_points
+                .iter()
+                .copied()
+                .find(|&candidate| candidate >= at)
+                .or(cut_points.last().copied())
+                .unwrap_or(first);
+            if overflowed && cut.saturating_add(1) == end {
+                cut = end;
+            }
+            break;
+        }
+    }
+    cut
+}
+
+fn split_turn_start(messages: &[Arc<Message>], start: usize, first_kept: usize) -> Option<usize> {
+    let starts = |at: usize| messages.get(at).is_some_and(|it| is_turn_start(it));
+    let last = messages.len().checked_sub(1)?;
+    (!starts(first_kept)).then(|| (start..=first_kept.min(last)).rev().find(|&at| starts(at)))?
+}
+
+fn summary_state(conversation: &Conversation) -> SummaryState {
+    let at = summarized_prefix(conversation).saturating_sub(1);
+    conversation
+        .messages()
+        .get(at)
+        .and_then(|message| message.rag_text())
+        .map(|text| SummaryState::read(&text))
+        .unwrap_or_default()
+}
+
+fn prepare_compaction_at(
+    conversation: &Conversation,
+    first_kept: usize,
+) -> Option<CompactionPreparation> {
+    let messages = conversation.messages();
+    let start = summarized_prefix(conversation);
+    if first_kept <= start || !may_keep_from(messages, first_kept) {
+        return None;
+    }
+    let turn_start = split_turn_start(messages, start, first_kept);
+    let to_summarize = messages.get(start..turn_start.unwrap_or(first_kept))?;
+    let turn_prefix = turn_start.and_then(|turn_start| messages.get(turn_start..first_kept));
+    let turn_prefix = turn_prefix.unwrap_or_default();
+    let previous = (start > 0).then(|| summary_state(conversation));
+    let mut ops = FileOperations::default();
+    if let Some(state) = &previous {
+        ops.read.extend(state.read_files.iter().cloned());
+        ops.edited.extend(state.modified_files.iter().cloned());
+    }
+    for message in to_summarize.iter().chain(turn_prefix) {
+        ops.extract(message);
+    }
+    Some(CompactionPreparation {
+        to_summarize: to_summarize.to_vec(),
+        turn_prefix: turn_prefix.to_vec(),
+        previous,
+        files: ops.lists(),
+    })
+}
+
+#[derive(Default)]
+struct FileOperations {
+    read: BTreeSet<String>,
+    written: BTreeSet<String>,
+    edited: BTreeSet<String>,
+}
+
+impl FileOperations {
+    fn extract(&mut self, message: &Message) {
+        let Message::Assistant(reply) = message else {
+            return;
+        };
+        for call in reply.tool_calls() {
+            let Some(path) = call
+                .function
+                .arguments
+                .get("path")
+                .and_then(|path| path.as_str())
+                .filter(|path| is_listed(path))
+            else {
+                continue;
+            };
+            let set = match call.function.name.as_str() {
+                "read" => &mut self.read,
+                "write" => &mut self.written,
+                "edit" => &mut self.edited,
+                _ => continue,
+            };
+            set.insert(path.to_owned());
+        }
+    }
+
+    fn lists(&self) -> FileLists {
+        let modified: BTreeSet<&String> = self.edited.iter().chain(&self.written).collect();
+        FileLists {
+            read_files: self
+                .read
+                .iter()
+                .filter(|path| !modified.contains(path))
+                .cloned()
+                .collect(),
+            modified_files: modified.into_iter().cloned().collect(),
+        }
+    }
+}
+
+fn is_listed(path: &str) -> bool {
+    !path.is_empty() && !path.contains('\n')
+}
+
+fn format_file_operations(read_files: &[String], modified_files: &[String]) -> String {
+    let lists = [
+        ("read-files", read_files),
+        ("modified-files", modified_files),
+    ];
+    let mut text = String::new();
+    for (tag, files) in lists {
+        let files: Vec<&str> = files
+            .iter()
+            .map(String::as_str)
+            .filter(|path| is_listed(path))
+            .collect();
+        if !files.is_empty() {
+            text.push_str(&format!("\n\n<{tag}>\n{}\n</{tag}>", files.join("\n")));
+        }
+    }
+    text
+}
+
+fn take_file_list<'t>(body: &'t str, tag: &str) -> (&'t str, Vec<String>) {
+    let (open, close) = (format!("\n\n<{tag}>\n"), format!("\n</{tag}>"));
+    let listed = body.strip_suffix(close.as_str());
+    match listed.and_then(|listed| listed.rsplit_once(open.as_str())) {
+        Some((rest, files)) => (rest, files.split('\n').map(str::to_owned).collect()),
+        None => (body, Vec::new()),
+    }
+}
+
+fn without_file_lists(summary: &str) -> &str {
+    let mut text = summary;
+    loop {
+        let end = text.trim_end();
+        let tagged = ["read-files", "modified-files"]
+            .into_iter()
+            .find_map(|tag| {
+                let listed = end.strip_suffix(&format!("</{tag}>"))?;
+                listed.rfind(&format!("<{tag}>"))
+            });
+        match tagged.and_then(|at| end.get(..at)) {
+            Some(before) => text = before.trim_end(),
+            None => return text,
+        }
+    }
+}
+
+fn truncate_for_summary(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max_chars).collect();
+    format!("{kept}…")
+}
+
+fn serialize_conversation(messages: &[impl Borrow<Message>]) -> String {
+    let mut parts = Vec::new();
+    for message in messages {
+        match message.borrow() {
+            Message::System { content } if !content.is_empty() => {
+                parts.push(format!("[User]: {content}"));
+            }
+            Message::System { .. } => {}
+            Message::User { content } => {
+                for result in content.iter().filter_map(UserContent::as_tool_result) {
+                    let text: String = result.content.iter().map(|part| part.to_text("")).collect();
+                    if !text.is_empty() {
+                        parts.push(format!(
+                            "[Tool result]: {}",
+                            truncate_for_summary(&text, TOOL_RESULT_MAX_CHARS)
+                        ));
+                    }
+                }
+                let text: String = content
+                    .iter()
+                    .filter_map(|item| match item {
+                        UserContent::Text(text) => Some(text.text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if !text.is_empty() {
+                    parts.push(format!("[User]: {text}"));
+                }
+            }
+            Message::Assistant(reply) => {
+                let calls: Vec<String> = reply
+                    .tool_calls()
+                    .map(|call| {
+                        let arguments: Vec<String> = call
+                            .function
+                            .arguments
+                            .iter()
+                            .map(|(key, value)| format!("{key}={value}"))
+                            .collect();
+                        format!("{}({})", call.function.name.as_str(), arguments.join(", "))
+                    })
+                    .collect();
+                let texts: Vec<&str> = reply
+                    .content
+                    .iter()
+                    .filter_map(AssistantContent::as_text)
+                    .collect();
+                if !texts.is_empty() {
+                    parts.push(format!("[Assistant]: {}", texts.join("\n")));
+                }
+                if !calls.is_empty() {
+                    parts.push(format!("[Assistant tool calls]: {}", calls.join("; ")));
+                }
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+fn fit_to_model<'t>(
+    text: &'t str,
+    spec: &ModelSpec,
+    summary_tokens: u64,
+) -> (std::borrow::Cow<'t, str>, Option<u64>) {
+    let chars = |tokens: u64| usize::try_from(tokens.saturating_mul(3)).unwrap_or(usize::MAX);
+    let most = spec
+        .output_limit()
+        .map_or(summary_tokens, |limit| summary_tokens.min(u64::from(limit)));
+    let (most, budget) = match spec.input_limit().map(u64::from) {
+        None => (most, 400_000),
+        Some(limit) => {
+            let room = limit.saturating_sub(16_384).max(limit / 2);
+            let most = most.min(room / 2);
+            let least = chars(16_384u64.min(limit / 8));
+            (most, chars(room.saturating_sub(most)).max(least))
+        }
+    };
+    let known = spec.max_output_tokens.is_some() || spec.context_window.is_some();
+    let most = known.then_some(most);
+    let left_out = text.chars().count().saturating_sub(budget);
+    if left_out == 0 {
+        return (std::borrow::Cow::Borrowed(text), most);
+    }
+    let start = text
+        .char_indices()
+        .nth(left_out)
+        .map_or(text.len(), |(start, _)| start);
+    let rest = text.get(start..).unwrap_or_default();
+    let cut = format!("[\u{2026} {left_out} earlier characters left out]\n{rest}");
+    (std::borrow::Cow::Owned(cut), most)
+}
+
+const CONTEXT_SAFETY_TOKENS: u64 = 4_096;
+const CONTEXT_SAFETY_PERCENT: u64 = 15;
+const MIN_OUTPUT_WITH_RATIO_MARGIN: u64 = 32_768;
+
+fn clamp_max_tokens(spec: &ModelSpec, input_tokens: u64, max_tokens: u64) -> u64 {
+    let Some(window) = spec
+        .context_window
+        .map(u64::from)
+        .filter(|&window| window > 0)
+    else {
+        return max_tokens.max(1);
+    };
+    let ratio = input_tokens
+        .saturating_mul(CONTEXT_SAFETY_PERCENT)
+        .div_ceil(100);
+    let margin = CONTEXT_SAFETY_TOKENS.max(ratio);
+    let mut room = window.saturating_sub(input_tokens).saturating_sub(margin);
+    if room < MIN_OUTPUT_WITH_RATIO_MARGIN {
+        let fixed = window
+            .saturating_sub(input_tokens)
+            .saturating_sub(CONTEXT_SAFETY_TOKENS);
+        room = MIN_OUTPUT_WITH_RATIO_MARGIN.min(fixed);
+    }
+    max_tokens.min(room.max(1))
+}
+
+fn summarization_request(
+    (system, prompt): (&str, String),
+    spec: &ModelSpec,
+    reasoning: Option<Reasoning>,
+    max_output: Option<u64>,
+) -> Result<CompletionRequest, UnsupportedOption> {
+    let mut options = spec.default_options(reasoning);
+    options.cache = None;
+    if reasoning.is_some() && spec.validate(&options).is_err() {
+        options.reasoning = None;
+    }
+    spec.validate(&options)?;
+    if spec.default_options(None).cache.is_some() {
+        options.cache = Some(CacheRetention::None);
+    }
+    let input = request_tokens(
+        (Some(system), None),
+        &[Message::user(prompt.as_str())],
+        None,
+    );
+    let request = CompletionRequest::new(Message::user(prompt))
+        .preamble(system.to_owned())
+        .options(options);
+    let most = match max_output {
+        Some(exact) => Some(exact),
+        None => spec
+            .output_limit()
+            .map(|most| clamp_max_tokens(spec, input, u64::from(most))),
+    };
+    Ok(match most {
+        Some(most) => request.max_tokens(most),
+        None => request,
+    })
+}
+
+fn with_focus(prompt: &str, instructions: &str) -> String {
+    let instructions = instructions.trim();
+    if instructions.is_empty() {
+        prompt.to_owned()
+    } else {
+        format!("{prompt}\n\nAdditional focus: {instructions}")
+    }
+}
+
+fn summary_request(
+    messages: &[impl Borrow<Message>],
+    (previous, instructions): (Option<&SummaryState>, &str),
+    spec: &ModelSpec,
+    reasoning: Option<Reasoning>,
+) -> Result<CompletionRequest, UnsupportedOption> {
+    let previous = previous.and_then(SummaryState::previous_summary);
+    let base = match previous {
+        Some(_) => UPDATE_SUMMARIZATION_PROMPT,
+        None => SUMMARIZATION_PROMPT,
+    };
+    let mut prompt = format!(
+        "<conversation>\n{}\n</conversation>\n\n",
+        serialize_conversation(messages)
+    );
+    if let Some(previous) = previous {
+        prompt.push_str(&format!(
+            "<previous-summary>\n{previous}\n</previous-summary>\n\n"
+        ));
+    }
+    prompt.push_str(&with_focus(base, instructions));
+    summarization_request((SUMMARIZATION_SYSTEM_PROMPT, prompt), spec, reasoning, None)
+}
+
+fn turn_prefix_request(
+    messages: &[impl Borrow<Message>],
+    instructions: &str,
+    spec: &ModelSpec,
+    reasoning: Option<Reasoning>,
+) -> Result<CompletionRequest, UnsupportedOption> {
+    let prompt = format!(
+        "# Conversation\n{}\n\n# Instructions\n{TURN_PREFIX_SUMMARIZATION_PROMPT}",
+        serialize_conversation(messages)
+    );
+    let prompt = with_focus(&prompt, instructions);
+    summarization_request((SUMMARIZATION_SYSTEM_PROMPT, prompt), spec, reasoning, None)
+}
+
+fn no_history(previous: Option<&SummaryState>) -> String {
+    previous
+        .map_or("No prior history.", |state| &state.summary)
+        .to_owned()
+}
+
+fn merge_split_turn(history: &str, prefix: &str) -> String {
+    let history = without_file_lists(history);
+    format!("{history}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix}")
 }
 
 #[cfg(test)]
@@ -349,7 +1038,7 @@ mod tests {
         assert!(request.tools.is_empty());
         assert_eq!(
             request.system_prompt.as_deref(),
-            Some(rig_memory::SUMMARIZATION_SYSTEM_PROMPT)
+            Some(SUMMARIZATION_SYSTEM_PROMPT)
         );
         assert_eq!(request.max_output_tokens, None);
         let MessageContent::Text(text) = &request.messages[0].content else {
