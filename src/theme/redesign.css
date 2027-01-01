@@ -108,6 +108,16 @@ body { background: var(--background-wash, var(--background)); color: var(--text)
   .sidebar nav { margin-top: 0; width: auto; }
   .nav-item { width: auto; height: auto; padding: 8px 10px; justify-content: flex-start; }
   .sidebar-chat { justify-content: flex-start; padding: 6px 8px; }
+  .orbit-card {
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+  }
+  .orbit-card h3 { grid-column: 2; }
+  .orbit-card-top { grid-column: 3; grid-row: 1; }
+  .orbit-card-footer {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+  }
 }
 
 .onboarding { background: var(--background); color: var(--text); }

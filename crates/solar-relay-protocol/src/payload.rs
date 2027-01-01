@@ -289,6 +289,7 @@ pub struct HostedOrbit {
     pub avatar_seed: String,
 }
 
+/// Deprecated. Hosts return an empty team list for archived teams.
 /// A separately shared Team. It is published only to the Relay the owner selected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -560,6 +561,7 @@ pub enum Payload {
         orbit_id: String,
         payload: Box<Payload>,
     },
+    /// Deprecated. Older clients may still address a team chat.
     ForTeam {
         team_id: String,
         payload: Box<Payload>,

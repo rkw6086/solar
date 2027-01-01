@@ -100,6 +100,8 @@ pub struct Conversation {
     // Older routine threads can be identified even when the routine was renamed or deleted.
     #[serde(default)]
     pub routine_run: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 impl Conversation {
@@ -314,9 +316,10 @@ impl Memory {
         self.orbit_ids().is_empty() && self.project_ids().is_empty()
     }
     pub fn visible_to(&self, orbit_id: &str, project_ids: &[String]) -> bool {
-        self.is_system()
-            || self.orbit_ids().iter().any(|id| id == orbit_id)
-            || self.project_ids().iter().any(|id| project_ids.contains(id))
+        if !self.orbit_ids().is_empty() {
+            return self.orbit_ids().iter().any(|id| id == orbit_id);
+        }
+        self.is_system() || self.project_ids().iter().any(|id| project_ids.contains(id))
     }
 }
 

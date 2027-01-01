@@ -177,7 +177,14 @@ mod tests {
         assert_eq!(engine.memories(Some("other"), None).unwrap().len(), 1);
         let state = engine.bootstrap().unwrap();
         assert!(state.conversations.iter().all(|chat| chat.id != private.id));
-        assert!(state.conversations.iter().any(|chat| chat.id == shared.id));
+        assert!(state.conversations.iter().all(|chat| chat.id != shared.id));
+        assert!(
+            engine
+                .store
+                .get::<crate::model::Conversation>("conversations", &shared.id)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(engine.messages(&shared.id).unwrap().len(), 1);
         assert_eq!(engine.messages(&other_chat.id).unwrap().len(), 1);
         assert_eq!(

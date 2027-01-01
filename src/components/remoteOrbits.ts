@@ -70,7 +70,7 @@ export function useRemoteOrbitDirectory(enabled = true) {
       setLoading(true);
       try {
         const next = await api<RemoteOrbit[]>("relay_remote_orbits");
-        if (!disposed) { setOrbits(next); setError(""); }
+        if (!disposed) { setOrbits(next.filter(orbit => orbit.kind !== "team")); setError(""); }
       } catch (failure) {
         if (!disposed) {
           setOrbits(items => items.map(orbit => ({ ...orbit, online: false })));

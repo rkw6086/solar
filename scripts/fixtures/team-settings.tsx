@@ -98,43 +98,11 @@ async function check() {
   const root = createRoot(document.getElementById("root")!);
   flushSync(() => root.render(<App />));
   expect(!button("New team"), "New team should stay hidden");
-  click(await until(() => button("Open earlier chat Launch planning"), "The existing team chat was missing from Earlier chats"));
-  click(await until(() => button("Team settings"), "The existing team chat did not open"));
-  expect(conversation?.title === "Launch planning" && conversation.objective === "Plan the release.", "The team fields were not saved");
-  setField(document.querySelector<HTMLTextAreaElement>(".modal textarea")!, "Verify the release.");
-  click(button("Save team"));
-  await until(() => document.querySelector(".team-objective summary")?.textContent?.includes("Verify the release."), "The updated objective was missing from the team chat");
-  click(button("Team Relay sharing"));
-  click(await until(() => button("Share with Work Relay"), "Relay sharing did not show the available Relays"));
-  await until(() => document.querySelector(".team-share-permissions")?.textContent === "Halo", "Consent did not identify the private Orbit");
-  expect(changes.length === 0, "The team or Orbit was shared before consent");
-  click(button("Go back"));
-  expect(changes.length === 0, "Going back shared the team");
-  click(button("Share with Work Relay"));
-  click(await until(() => button("Share Orbits and team"), "Share confirmation did not reopen"));
-  await until(() => button("Stop sharing with Work Relay"), "The selected Relay did not show the team as shared");
-  const [change] = changes;
-  expect(change.conversationId === "team-one" && change.relayId === relays[0].id && change.shared === true
-    && JSON.stringify(change.approveOrbitIds) === '["halo"]', "Approval was not limited to Halo and Work Relay");
-  expect(button("Share with Home Relay"), "Sharing with Work Relay changed Home Relay");
-  click(button("Stop sharing with Work Relay"));
-  await until(() => button("Share with Work Relay"), "The UI could not unshare the team");
-  expect(changes[1]?.shared === false && JSON.stringify(changes[1].approveOrbitIds) === "[]", "Unsharing requested Orbit permission changes");
-  click(button("Close dialog"));
-  click(button("Team settings"));
-  click(button("Delete team chat"));
-  expect(document.querySelector(".modal-header h2")?.textContent === "Delete team chat?" && deletions.length === 0,
-    "The Team was deleted before confirmation");
-  click(button("Cancel"));
-  expect(button("Save team") && deletions.length === 0, "Cancel did not return to Team settings");
-  click(button("Delete team chat"));
-  click(button("Delete chat"));
-  await until(() => document.querySelector('[role="alert"]')?.textContent?.includes("active work"), "An active Team deletion error was not shown");
-  expect(button("Open earlier chat Launch planning"), "The Team disappeared after a failed deletion");
-  teamBusy = false;
-  click(button("Delete chat"));
-  await until(() => !button("Open earlier chat Launch planning") && !document.querySelector(".modal"), "Deletion did not remove the Team and close settings");
-  expect(deletions.join() === "team-one" && button("Chat with Nova") && button("Chat with Halo"), "Deleting the Team affected its Orbits");
+  await until(() => button("Chat with Nova"), "The Orbit list did not load");
+  expect(!button("Open earlier chat Launch planning") && !document.body.textContent?.includes("Earlier chats"),
+    "Team conversations should stay hidden");
+  expect(changes.length === 0 && deletions.length === 0 && conversation?.id === "team-one",
+    "Hiding the team chat changed stored team data");
 
   click(button("Your Orbits"));
   const novaActions = await until(() => document.querySelector<HTMLElement>('[aria-label="Actions for Nova"]'), "Nova’s card menu was missing");

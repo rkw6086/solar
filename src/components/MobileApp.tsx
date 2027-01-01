@@ -175,12 +175,12 @@ function Directory({ route, preferences, connection, notices }: {
   const detailsOpen = !!selectedKey && detailsKey === selectedKey;
   const closeDetails = useMobileDialogHistory(detailsOpen, () => setDetailsKey(undefined));
   const hasOrbits = paired && orbits.length > 0;
-  const { direct, teams } = useMemo(() => {
+    const { direct } = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
     const matches = orbits.filter(orbit => !search || [orbit.name, orbit.role, orbit.hostName, orbit.relayName]
       .some(value => value?.toLocaleLowerCase().includes(search)))
       .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
-    return { direct: matches.filter(orbit => orbit.kind !== "team"), teams: matches.filter(orbit => orbit.kind === "team") };
+    return { direct: matches.filter(orbit => orbit.kind !== "team") };
   }, [orbits, query]);
   const hostOrbits = useMemo(() => orbits.filter(item => item.hostId === selected?.hostId), [orbits, selected?.hostId]);
   const refresh = async () => {
@@ -230,12 +230,11 @@ function Directory({ route, preferences, connection, notices }: {
             {(directory.error || syncError) && <p className="mobile-alert" role="alert">{directory.error || syncError}</p>}
             {route.page === "chat" && directory.loaded && !selected && <p className="mobile-alert" role="status">This chat is no longer available on this device.</p>}
             {orbits.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Orbits and Teams" placeholder="Search chats" value={query} onChange={event => setQuery(event.target.value)} /></div>}
-            {!direct.length && !teams.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared chats…</div>
+            {!direct.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared chats…</div>
               : <Empty icon={connected ? <Radio /> : <WifiOff />} title={query.trim() ? "No matching chats" : connected ? "No shared chats yet" : "No chats available offline"}>
-                {query.trim() ? "Try another Orbit, Team, Relay or computer name." : connected ? "Share an Orbit or Team with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
+                {query.trim() ? "Try another Orbit, Relay or computer name." : connected ? "Share an Orbit with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
             {connected && !query.trim() && <MobileAttention orbits={orbits} notices={notices} />}
             <ChatList title="Direct messages" entries={direct} selected={selected} connected={connected} />
-            <ChatList title="Earlier chats" entries={teams} selected={selected} connected={connected} />
           </>}
       </div>
     </section>

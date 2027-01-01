@@ -244,11 +244,22 @@ impl Engine {
         if let Err(error) = engine.prune_routine_threads() {
             eprintln!("Solar routine history cleanup: {error}");
         }
+        if let Err(error) = engine.migrate_team_chats() {
+            eprintln!("Solar team memory migration will retry: {error}");
+        }
         Ok(engine)
     }
 
     pub fn start_background_services(self: &Arc<Self>) -> Result<(), String> {
         self.start_memory_index();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let engine = Arc::clone(self);
+            handle.spawn(async move {
+                if let Err(error) = engine.finish_team_summaries().await {
+                    eprintln!("Solar team memory summary will retry: {error}");
+                }
+            });
+        }
         self.resume_recovered_runs();
         self.start_routines()
     }
@@ -357,7 +368,8 @@ impl Engine {
             .list::<Conversation>("conversations")?
             .into_iter()
             .filter(|chat| {
-                chat.orbit_ids.len() != 1 || orbit_ids.contains(chat.orbit_ids[0].as_str())
+                !crate::team_memory::hidden_team_chat(chat)
+                    && (chat.orbit_ids.len() != 1 || orbit_ids.contains(chat.orbit_ids[0].as_str()))
             })
             .collect();
         self.store.attach_thread_activity(&mut conversations)?;
@@ -880,6 +892,7 @@ impl Engine {
             delegation_ancestry: Vec::new(),
             routine_id: None,
             routine_run: false,
+            archived: false,
         };
         self.store
             .put("conversations", &conversation.id, &conversation)?;
@@ -1138,6 +1151,7 @@ impl Engine {
             delegation_ancestry: Vec::new(),
             routine_run: routine_id.is_some(),
             routine_id,
+            archived: false,
         };
         self.store
             .put("conversations", &conversation.id, &conversation)?;
@@ -1218,8 +1232,12 @@ impl Engine {
                 if orbit_id.is_none() && project_id.is_none() {
                     return true;
                 }
+                if !m.orbit_ids().is_empty() {
+                    return orbit_id
+                        .is_some_and(|id| m.orbit_ids().iter().any(|owner| owner == id))
+                        || (orbit_id.is_none() && project_id.is_none());
+                }
                 m.is_system()
-                    || orbit_id.is_some_and(|id| m.orbit_ids().iter().any(|owner| owner == id))
                     || project_id
                         .is_some_and(|id| m.project_ids().iter().any(|project| project == id))
             })

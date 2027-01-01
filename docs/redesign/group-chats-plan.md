@@ -1,20 +1,20 @@
 # Group chats: removal plan
 
-This plan does not delete team data or backend code. The redesign hides **New team** and the **Teams** heading, and keeps existing team conversations under **Earlier chats** so nothing is stranded. `orbit_delegate` can ask any enabled Orbit; a team roster is no longer required.
+Team conversations are hidden everywhere in the UI. There is no **Earlier chats** section on desktop, phone width, the mobile companion, or remote views. `orbit_delegate` can ask any enabled Orbit; a team roster is no longer required.
 
-This plan covers the later removal, including Ryan’s request to turn useful team history into Orbit memories before archiving the original conversations.
+On startup, and again on later launches, Solar converts each team conversation and its child task threads into private Orbit memories, then archives the original rows. The migration is automatic. There is no review sheet.
 
 ## Where group chats exist today
 
 ### UI
 
-- Desktop sidebar: `src/App.tsx` lists Teams and New team. A later UI pass can show **Earlier chats** only when a team conversation already exists.
+- Desktop sidebar: `src/App.tsx` no longer lists Teams, New team, or Earlier chats.
 - Your Orbits: New team button can be removed in that later pass.
 - Team create/edit/share/delete: `src/components/TeamForm.tsx` (`create_team`, `update_team`, `delete_team_chat`, `relay_set_team_sharing`).
 - Team chat: `src/components/Chat.tsx`, `TeamObjective.tsx`, `TeamMentions.tsx`. Multiple Orbits speak in one transcript.
 - Threads browser labels some rows “Team chat”: `src/components/ThreadBrowser.tsx`.
 - Remote desktop: `remoteOrbits.ts` `kind: "team"`, `RemoteChat.tsx`.
-- Mobile companion: `src/components/MobileApp.tsx`. A later UI pass can list remaining teams under **Earlier chats**.
+- Mobile companion: `src/components/MobileApp.tsx` lists direct Orbit chats only.
 - Onboarding step “How you work together” is a demo only; it does not create a team.
 - Android notifications can open a team chat. Desktop widgets mostly ignore teams.
 
@@ -82,7 +82,7 @@ Use both, in this order:
 1. **Deterministic extraction** for facts that do not need a model: objective text, project name, member names, explicit user decisions (“we will ship Friday”), and checklist items with their final state. These become short memory lines with a stable source id.
 2. **Model summary** for the rest of the transcript, using the same local-or-connected model path as other Orbit work. The prompt asks for decisions, facts, open questions, and constraints, attributed to the team title and date. If no model is available, keep the deterministic extract and mark the conversation `needs_summary` so it can finish later.
 
-Each participating Orbit gets **its own private memories** (`scope: orbit`, audience = that Orbit only). Do not write system-wide memories from a private team chat. If the team had a project, also attach `projectIds` so the memory follows project access.
+Each participating Orbit gets **its own private memories** (`scope: orbit`, audience = that Orbit only). Do not write system-wide memories from a private team chat. If the team had a project, also attach `projectIds`. Those ids record the project; they do not share the memory with other Orbits.
 
 A memory line should be usable in that Orbit’s own chat through the existing `memory_search` path.
 
@@ -95,34 +95,27 @@ A memory line should be usable in that Orbit’s own chat through the existing `
 
 ### Archive, no data loss
 
-- After every participant has memories (or the user explicitly skips a failed Orbit), mark the team conversation and its child threads `archived`.
-- Keep the original messages, attachments, and metadata. Do not call `delete_team_chat`.
-- Hide archived teams from Earlier chats. Offer **Archived team chats** in Settings or Memory so the user can open the original transcript read-only.
-- Export remains available from that archive view.
+- After the deterministic memories are written, mark the team conversation and its child threads `archived` and hide them. Do this even when the model summary is still pending or a remote member was skipped.
+- Keep the original messages, attachments, and metadata in SQLite. Do not call `delete_team_chat`.
+- Team conversations do not appear in the sidebar, Threads, mobile inbox, or remote chat lists.
 
 ### Remote hosts
 
 - The desktop that owns the team runs the migration. The phone does not summarize.
-- If a member Orbit lives on another paired computer, write that Orbit’s memories on **its** host, using the transcript the host already stores for a shared team. If the remote host is offline, keep the team unarchived and retry when it reconnects.
+- If a member Orbit lives on another host, skip that Orbit, record it as pending, and retry on a later launch. Still hide the chat locally.
 - Do not copy another host’s private Orbit memory onto this computer.
-- Relay sharing for teams can stay until every paired client that still shows teams has been upgraded; then stop advertising `DiscoverTeams`.
+- If no model is available, write the deterministic memories, mark the migration `needs_summary`, and finish the summary when a model becomes available.
 
 ### How the user reviews it
 
-Before archive, show a review sheet per team:
-
-- The proposed memories, grouped by Orbit
-- Source excerpts
-- Edit, drop, or approve
-
-Nothing is archived until the user approves, or until a later setting “Approve remaining team imports” is turned on. After archive, Memory lists the new notes with a “From Launch planning” source, and the archived transcript stays readable.
+Memories are approved automatically. There is no review sheet. Memory lists the new notes with a source label of the team title and date, such as “From Launch planning (2026-12-11)”.
 
 ## Protocol and older clients
 
-- Older phones and desktops still send `DiscoverTeams` and open `ForTeam` chats. Hosts should keep answering for archived teams until those clients are gone, or return an empty team list and a clear “this team was archived” error rather than a protocol failure.
-- Do not remove `HostedTeam` / `ForTeam` from the protocol in the first removal release. Mark them deprecated.
+- Hosts return an empty team list for archived teams. Older phones still receive a normal `HostTeams` reply, not a protocol error.
+- `HostedTeam` and `ForTeam` stay in the protocol and are marked deprecated.
 - Direct Orbit sharing, chat, approvals, and MCP stay unchanged.
-- A new desktop talking to an old phone: the phone may still show Teams. That is acceptable until the phone updates.
+- An old phone may still show a team it cached before the upgrade. Updated clients hide teams.
 
 ## Project indexing
 
@@ -134,23 +127,22 @@ Solar does **not** keep a code or file vector index for projects.
   - Local `all-MiniLM-L6-v2` embedder in `crates/solar-providers/src/memory_embedding.rs` (Candle, not `rig-core`)
   - Background indexer in `src-tauri/src/memory_index.rs`
   - SQLite FTS5 keyword table plus `sqlite-vec` cosine ranking in `store.rs` and `store_memory_vectors.rs`
-- Rig (`rig-core`, `rig-agent`, `rig-memory` 0.47.2) is used for model providers and conversation compaction. `rig-memory` supplies a summarization prompt in `compaction.rs`. It is not the project index, and this branch does not bump Rig.
+- Rig (`rig-core`, `rig-agent`, `rig-memory` 0.48.0) is used for model providers and conversation compaction. `rig-memory` supplies a summarization prompt in `compaction.rs`. It is not the project index. Main already includes the Rig 0.48.0 upgrade.
 
 Group chats do not own a separate project index. A team may attach a `projectId`, and members use the same file tools and project memories as a direct chat. Removing group chats does not require a new indexer. The memory migration above **does** add rows to the existing memory index, so those notes become searchable in each Orbit’s chat.
 
 ## Risks
 
-- A model summary can drop a decision or invent one. The review sheet and the kept original transcript are the backstop.
-- Private facts from a team chat must not become system-wide memories.
-- Offline remote members can stall archive. Leave the team visible under Earlier chats until every participant is done.
-- Older clients may still expect Teams in the inbox.
-- `orbit_delegate` today requires a shared team roster. Collaboration will break if the UI hides teams before delegation is allowed across Orbits.
+- A model summary can drop a decision or invent one. The kept original transcript is the backstop.
+- Private facts from a team chat must not become system-wide memories. Orbit-owned memories stay visible only to that Orbit, even when `projectIds` is also set.
+- Offline remote members are retried later. The local chat stays hidden meanwhile.
+- Older clients may still expect Teams in the inbox. Hosts answer `DiscoverTeams` with an empty list for archived teams.
 - Recursive team delete currently wipes child threads. Archive must not reuse that path.
-- Users who relied on `@` mentions need the collapsible “Working with …” activity, or collaboration will feel invisible.
+- Users who relied on `@` mentions use the collapsible “Working with …” activity.
 
-## Decisions for Ryan
+## Decisions
 
-1. Approve memories automatically, or always show the review sheet first? Recommendation: review sheet first.
-2. Keep archived transcripts forever, or offer a later delete after export?
-3. After removal, may any enabled Orbit be asked for help, or only Orbits that share a project with the current one?
-4. How long should hosts keep answering `DiscoverTeams` for older phones?
+1. Memories are approved automatically. There is no review sheet.
+2. Archived transcripts stay in SQLite. This release does not delete them.
+3. Any enabled Orbit may be asked for help.
+4. Hosts return an empty team list for archived teams and keep `HostedTeam` / `ForTeam` deprecated.

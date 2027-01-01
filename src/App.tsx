@@ -29,7 +29,6 @@ import {
   Sun,
   Trash2,
   Unplug,
-  Users,
   X,
 } from "lucide-react";
 import { api, native } from "./api";
@@ -197,7 +196,6 @@ export function App() {
   const [selectedRemoteThread, setSelectedRemoteThread] = useState<string>();
   const remoteEntries = useRemoteOrbits();
   const remoteOrbits = useMemo(() => remoteEntries.filter(entry => entry.kind !== "team"), [remoteEntries]);
-  const remoteTeams = remoteEntries.filter(entry => entry.kind === "team");
   const remoteRoutines = useRemoteResources("routines", page === "routines" ? remoteOrbits : []);
   const projectOrbit = remoteDiffFocus && remoteOrbits.find(orbit => remoteOrbitKey(orbit) === remoteDiffFocus.orbitKey);
   const projectDirectory = page === "projects" && (!remoteDiffFocus || projectOrbit) ? remoteOrbits : [];
@@ -566,36 +564,6 @@ export function App() {
                 <span className="sidebar-chat-name">Create your first Orbit</span>
               </button>
             )}
-            {(sidebarChats.groups.length > 0 || remoteTeams.length > 0) && <>
-            <div className="sidebar-chat-divider" role="separator" />
-            <h2 className="sidebar-chat-heading">Earlier chats</h2>
-            <nav className="sidebar-chat-list" aria-label="Earlier chats">
-              {sidebarChats.groups.map(conversation => (
-                <button
-                  className={`sidebar-chat ${page === "chat" && conversation.id === conversationId ? "selected" : ""}`}
-                  aria-current={page === "chat" && conversation.id === conversationId ? "page" : undefined}
-                  aria-label={`Open earlier chat ${conversation.title || "Team chat"}`}
-                  title={conversation.title || "Team chat"}
-                  key={conversation.id}
-                  onClick={() => { setPage("chat"); setConversationId(conversation.id); setSearch(""); setPhoneNav(false); }}
-                >
-                  <span className="sidebar-group-avatar" aria-hidden="true"><Users size={16} /></span>
-                  <span className="sidebar-chat-name">{conversation.title || "Team chat"}</span>
-                  {running.some(task => task.conversationId === conversation.id) && <span aria-hidden="true" className="tiny-dot working" />}
-                </button>
-              ))}
-              {remoteTeams.map(team => {
-                const key = remoteOrbitKey(team);
-                const active = page === "remoteChat" && remote && remoteOrbitKey(remote) === key;
-                return <button className={`sidebar-chat ${active ? "selected" : ""}`} type="button" key={key}
-                  aria-current={active ? "page" : undefined} title={team.relayName} onClick={() => { openRemote(team); setPhoneNav(false); }}>
-                  <span className="sidebar-group-avatar" aria-hidden="true"><Users size={16} /></span>
-                  <span className="sidebar-chat-name">{team.name}</span>
-                  <span className="remote-orbit-badge" title={team.relayName}>{team.relayName || "Remote"}</span>
-                </button>;
-              })}
-            </nav>
-            </>}
           </section>
         </div>
         <div className="sidebar-bottom">
