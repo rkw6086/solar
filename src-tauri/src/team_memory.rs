@@ -199,12 +199,14 @@ impl Engine {
     }
 
     async fn summarize_team(&self, team: &Conversation) -> Option<String> {
-        let lead = self.orbit(&team.lead_orbit_id).ok()?;
-        if lead.provider_id.is_empty() || lead.model.is_empty() {
-            return None;
-        }
-        let profile = self.provider(&lead.provider_id).ok()?;
-        if !self.providers.status(&profile).unwrap_or(false) {
+        let _lead = self.orbit(&team.lead_orbit_id).ok()?;
+        let (choice, profile) = self.next_ladder_choice(&Default::default()).ok()??;
+        if !self.providers.status(&profile).unwrap_or(false)
+            && !matches!(
+                profile.kind,
+                solar_providers::ProviderKind::OpenAi | solar_providers::ProviderKind::LiteLlm
+            )
+        {
             return None;
         }
         let family = self.team_family(team).ok()?;
@@ -226,9 +228,9 @@ impl Engine {
         if transcript.trim().is_empty() {
             return None;
         }
-        let runtime = self.providers.runtime(&profile, &lead.model).await.ok()?;
+        let runtime = self.providers.runtime(&profile, &choice.model).await.ok()?;
         let mut request = TurnRequest::new(
-            lead.model.clone(),
+            choice.model.clone(),
             vec![ConversationMessage {
                 role: MessageRole::User,
                 content: MessageContent::Text(transcript),

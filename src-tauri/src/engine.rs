@@ -56,6 +56,7 @@ pub struct Engine {
     pub(crate) desktop_expanded: std::sync::atomic::AtomicBool,
     pub(crate) attention: Mutex<crate::attention::AttentionQueue>,
     pub(crate) settings_write: Mutex<()>,
+    pub(crate) model_ladder_write: Mutex<()>,
     pub(crate) workspace_write: Mutex<()>,
     pub(crate) sharing_write: Mutex<()>,
     pub(crate) routine_write: Mutex<()>,
@@ -221,6 +222,7 @@ impl Engine {
             desktop_expanded: std::sync::atomic::AtomicBool::new(false),
             attention: Mutex::new(crate::attention::AttentionQueue::default()),
             settings_write: Mutex::new(()),
+            model_ladder_write: Mutex::new(()),
             workspace_write: Mutex::new(()),
             sharing_write: Mutex::new(()),
             routine_write: Mutex::new(()),
@@ -427,6 +429,7 @@ impl Engine {
                 .map(|(a, _)| a.clone())
                 .collect(),
             settings: self.settings()?,
+            model_ladder: self.model_ladder_view()?,
             mcp_servers: self
                 .store
                 .list::<McpServer>("mcp")?
@@ -570,6 +573,9 @@ impl Engine {
         for project in &orbit.project_ids {
             self.project(project)?;
         }
+        if orbit.model.trim().is_empty() || orbit.provider_id.trim().is_empty() {
+            let _ = self.assign_primary_model(&mut orbit);
+        }
         if !orbit.provider_id.is_empty() {
             self.provider(&orbit.provider_id)?;
         }
@@ -594,8 +600,6 @@ impl Engine {
             }
             if previous.as_ref().is_some_and(|previous| {
                 !orbit.enabled
-                    || previous.provider_id != orbit.provider_id
-                    || previous.model != orbit.model
                     || (previous.autonomy == "trusted" && orbit.autonomy != "trusted")
                     || (previous.autonomy == "workspace" && orbit.autonomy == "ask")
             }) {
@@ -776,6 +780,9 @@ impl Engine {
         }
         self.store
             .put("providers", &draft.profile.id, &draft.profile)?;
+        if self.load_ladder().is_ok_and(|ladder| ladder.migrated) {
+            let _ = self.ensure_model_ladder();
+        }
         let connected = self.providers.status(&draft.profile)?;
         self.changed();
         Ok(ProviderView {
@@ -796,6 +803,9 @@ impl Engine {
         if !models.is_empty() {
             current.models = models.clone();
             self.store.put("providers", provider_id, &current)?;
+        }
+        if self.load_ladder().is_ok_and(|ladder| ladder.migrated) {
+            let _ = self.ensure_model_ladder();
         }
         self.changed();
         Ok(models)

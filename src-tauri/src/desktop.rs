@@ -383,6 +383,19 @@ async fn discover_models(engine: AppState<'_>, id: String) -> Result<Vec<String>
     engine.discover_models(&id).await
 }
 #[tauri::command]
+fn save_model_ladder(
+    engine: AppState<'_>,
+    entries: Vec<crate::model_ladder::ModelLadderEntry>,
+) -> Result<crate::model_ladder::ModelLadderView, String> {
+    engine.save_model_ladder(entries)
+}
+#[tauri::command]
+async fn refresh_model_health(
+    engine: AppState<'_>,
+) -> Result<crate::model_ladder::ModelLadderView, String> {
+    engine.refresh_model_health().await
+}
+#[tauri::command]
 async fn start_login(
     app: tauri::AppHandle,
     engine: AppState<'_>,
@@ -1733,6 +1746,14 @@ pub fn run() {
                             serde_json::json!({"error": error}),
                         );
                     }
+                    if let Err(error) = engine.start_model_health() {
+                        crate::remote_logging::event(
+                            "error",
+                            "model_health_failed",
+                            "Daily model health checks could not start",
+                            serde_json::json!({"error": error}),
+                        );
+                    }
                 }
             });
             let show = MenuItem::with_id(app, "show", "Open Solar", true, None::<&str>)?;
@@ -2059,6 +2080,8 @@ pub fn run() {
             delete_orbit,
             save_provider,
             discover_models,
+            save_model_ladder,
+            refresh_model_health,
             start_login,
             complete_login,
             login_status,

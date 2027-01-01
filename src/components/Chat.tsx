@@ -154,10 +154,12 @@ export function Chat({
   const sharingOrbitId = sharing
     ? data.sharingOrbitIds?.[0] ?? conversation.leadOrbitId
     : conversation.leadOrbitId;
-  const connected = data.providers.some(
-    (provider) =>
-      isProviderConfigured(provider) && (teamChat ? team.some(member => member.enabled && member.model?.trim()
-        && member.providerId === provider.id) : provider.id === orbit?.providerId),
+  const connected = (data.modelLadder?.entries ?? []).some(
+    (entry) =>
+      entry.enabled &&
+      data.providers.some(
+        (provider) => provider.id === entry.providerId && isProviderConfigured(provider),
+      ),
   );
 
   useEffect(() => {

@@ -223,14 +223,22 @@ impl Engine {
         validate_text(&orbit.name, "Name", 100)?;
         validate_text(&orbit.personality, "Personality", 8_000)?;
         validate_text(&orbit.tasks, "Tasks", 32_000)?;
+        Ok(())
+    }
+
+    fn assign_ladder_model(&self, orbit: &mut Orbit) -> Result<(), String> {
+        self.assign_primary_model(orbit)?;
         if orbit.provider_id.trim().is_empty() || orbit.model.trim().is_empty() {
-            return Err("Choose a model for this Orbit.".into());
+            return Err(crate::model_ladder::NO_MODEL_MESSAGE.into());
         }
         Ok(())
     }
 
     fn validate_creation(&self, orbit: &Orbit, token: &CancellationToken) -> Result<(), String> {
         self.validate_profile(orbit, token)?;
+        if orbit.provider_id.trim().is_empty() || orbit.model.trim().is_empty() {
+            return Err(crate::model_ladder::NO_MODEL_MESSAGE.into());
+        }
         if self.store.get::<Orbit>("orbits", &orbit.id)?.is_some() {
             return Err("This Orbit already exists. Open its profile to edit it.".into());
         }
@@ -261,6 +269,8 @@ impl Engine {
         token: CancellationToken,
     ) -> Result<Orbit, String> {
         let _reset_guard = self.reset_operations.read().await;
+        let mut orbit = orbit;
+        self.assign_ladder_model(&mut orbit)?;
         self.validate_creation(&orbit, &token)?;
         let runtime = self.profile_runtime(&orbit, &token).await?;
         self.create_orbit_using(orbit, runtime, &token).await
@@ -318,8 +328,11 @@ impl Engine {
         let (mut orbit, original, generation) = self.prepare_profile_update(orbit, &token)?;
         if !profile_inputs_changed(&orbit, &original) {
             orbit.instructions = original.instructions.clone();
+            orbit.provider_id = original.provider_id.clone();
+            orbit.model = original.model.clone();
             return self.save_expanded_orbit(orbit, &original, generation, &token);
         }
+        self.assign_ladder_model(&mut orbit)?;
         let runtime = self.profile_runtime(&orbit, &token).await?;
         self.update_orbit_profile_using(orbit, original, generation, runtime, &token)
             .await
@@ -704,7 +717,7 @@ mod tests {
                 .create_orbit(orbit, CancellationToken::new())
                 .await
                 .unwrap_err()
-                .contains("Choose a model")
+                .contains("Settings → Models")
         );
         assert!(engine.bootstrap().unwrap().orbits.is_empty());
         configure_provider(&engine);
@@ -828,15 +841,38 @@ mod tests {
         assert!(runtime.requests.lock().unwrap().is_empty());
         assert_same_profile(&engine.orbit("draft").unwrap(), &original);
         let mut edited = original.clone();
-        edited.model.clear();
         edited.personality = "New personality requires regeneration".into();
+        let disabled = engine
+            .model_ladder_view()
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| crate::model_ladder::ModelLadderEntry {
+                provider_id: entry.provider_id,
+                model: entry.model,
+                enabled: false,
+            })
+            .collect();
+        engine.save_model_ladder(disabled).unwrap();
         assert!(
             engine
                 .update_orbit_profile(edited, CancellationToken::new())
                 .await
                 .unwrap_err()
-                .contains("Choose a model")
+                .contains("Settings → Models")
         );
+        let enabled = engine
+            .model_ladder_view()
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| crate::model_ladder::ModelLadderEntry {
+                provider_id: entry.provider_id,
+                model: entry.model,
+                enabled: true,
+            })
+            .collect();
+        engine.save_model_ladder(enabled).unwrap();
         let mut edited = original.clone();
         edited.tasks.clear();
         assert!(
@@ -909,7 +945,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved.instructions, original.instructions);
-        assert_eq!(saved.model, edited.model);
+        assert_eq!(saved.model, original.model);
         assert_eq!(saved.autonomy, edited.autonomy);
         assert_eq!(saved.color, edited.color);
         assert_eq!(saved.avatar_seed, edited.avatar_seed);

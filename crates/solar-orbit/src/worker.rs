@@ -194,6 +194,7 @@ impl Worker {
         }
         let events = engine.subscribe();
         engine.start_background_services().map_err(as_error)?;
+        engine.start_model_health().map_err(as_error)?;
         let journal = Journal::open(&data.join("mailbox.sqlite3"))?;
         Ok(Self {
             engine,

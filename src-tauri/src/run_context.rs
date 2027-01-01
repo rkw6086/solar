@@ -43,6 +43,7 @@ impl ContextProgress {
 pub(super) enum CompactionAttempt {
     Threshold,
     Overflow { rejected_tokens: u64 },
+    FitWindow,
     Skip,
 }
 
@@ -50,6 +51,7 @@ pub(super) struct PreparedContext {
     pub(super) estimated_tokens: u64,
     pub(super) input_limit: Option<u32>,
     pub(super) compacted: bool,
+    pub(super) fits: bool,
 }
 
 impl Engine {
@@ -65,7 +67,7 @@ impl Engine {
         let mut messages = ctx.progress.tail(history)?;
         let model = request.model.as_str();
         let system = request.system_prompt.as_deref().unwrap_or_default();
-        let input_limit = self.providers.model_input_limit(profile, model).await;
+        let input_limit = Some(self.resolved_context_window(profile, model).await);
         let context = RigContext::with_input_limit(
             profile,
             model,
@@ -77,6 +79,7 @@ impl Engine {
             estimated_tokens: context.estimate(system, &request.tools)?,
             input_limit: context.input_limit(),
             compacted: false,
+            fits: true,
         };
         let recovery_limit = match attempt {
             CompactionAttempt::Overflow { rejected_tokens } => {
@@ -86,7 +89,11 @@ impl Engine {
             }
             _ => None,
         };
-        let overflow = recovery_limit.is_some();
+        let overflow = recovery_limit.is_some()
+            || (attempt == CompactionAttempt::FitWindow
+                && prepared
+                    .input_limit
+                    .is_some_and(|limit| prepared.estimated_tokens > u64::from(limit)));
         if attempt != CompactionAttempt::Skip
             && let Some(plan) = context.plan_with_recovery_limit(
                 prepared.estimated_tokens,
@@ -135,8 +142,14 @@ impl Engine {
                 );
             }
         }
-        if overflow && !prepared.compacted {
+        prepared.fits = prepared
+            .input_limit
+            .is_none_or(|limit| prepared.estimated_tokens <= u64::from(limit));
+        if overflow && !prepared.compacted && attempt != CompactionAttempt::FitWindow {
             return Err(OVERFLOW_MESSAGE.into());
+        }
+        if attempt == CompactionAttempt::FitWindow && !prepared.fits {
+            return Ok(prepared);
         }
 
         request.messages = render_context_summary(&ctx.progress.summary)

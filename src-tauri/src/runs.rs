@@ -9,7 +9,7 @@ use solar_agent_core::*;
 use solar_providers::{OrbitStep, ProviderKind, RigOrbitRun};
 use solar_tools::{ToolContext, ToolOutput, ToolProgress};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -991,21 +991,7 @@ impl Engine {
     }
 
     pub(crate) fn orbit_has_model(&self, orbit: &Orbit) -> bool {
-        orbit.enabled
-            && !orbit.model.trim().is_empty()
-            && self
-                .provider(&orbit.provider_id)
-                .is_ok_and(|profile| match profile.kind {
-                    ProviderKind::OpenAi | ProviderKind::LiteLlm => true,
-                    ProviderKind::Claude
-                        if !self
-                            .settings()
-                            .is_ok_and(|settings| settings.experimental_claude) =>
-                    {
-                        false
-                    }
-                    _ => self.providers.status(&profile).unwrap_or(false),
-                })
+        orbit.enabled && self.has_ladder_model()
     }
 
     pub(crate) fn team_responders(
@@ -1714,14 +1700,21 @@ impl Engine {
     }
 
     async fn drive_run(self: Arc<Self>, ctx: &mut RunContext) -> Result<String, String> {
-        let orbit = self.orbit(&ctx.task.orbit_id)?;
+        let Some((choice, _)) = self.next_ladder_choice(&Default::default())? else {
+            if self
+                .ensure_model_ladder()?
+                .entries
+                .iter()
+                .any(|entry| entry.enabled)
+            {
+                return Err(crate::model_ladder::ALL_DISABLED_MESSAGE.into());
+            }
+            return Err(crate::model_ladder::NO_MODEL_MESSAGE.into());
+        };
         ctx.model_origin = Some(HistoryOrigin {
-            provider_id: orbit.provider_id.clone(),
-            model: orbit.model.clone(),
+            provider_id: choice.provider_id,
+            model: choice.model,
         });
-        if orbit.model.trim().is_empty() {
-            return Err("Choose a model for this Orbit in its settings".into());
-        }
         let turn_limit = self.settings()?.model_turn_limit(ctx.ancestry.len() > 1);
         ctx.pending_prompt
             .get_or_insert(ctx.history.len().saturating_sub(1));
@@ -1778,6 +1771,17 @@ impl Engine {
                     let mut retry_attempt = 0u32;
                     let mut compaction = CompactionAttempt::Threshold;
                     let mut recovered_overflow = false;
+                    let mut skip = HashSet::new();
+                    let mut active =
+                        self.next_ladder_choice(&skip)?.ok_or_else(|| {
+                            if self.ensure_model_ladder().ok().is_some_and(|ladder| {
+                                ladder.entries.iter().any(|entry| entry.enabled)
+                            }) {
+                                crate::model_ladder::ALL_DISABLED_MESSAGE.to_string()
+                            } else {
+                                crate::model_ladder::NO_MODEL_MESSAGE.to_string()
+                            }
+                        })?;
                     loop {
                         self.scope_orbits(ctx)?;
                         if ctx.token.is_cancelled() {
@@ -1787,29 +1791,42 @@ impl Engine {
                         ctx.task.summary = format!("{} is thinking", orbit.name);
                         ctx.task.status = "running".into();
                         self.update_task(&ctx.task)?;
-                        let profile = self.provider(&orbit.provider_id)?;
+                        let profile = active.1.clone();
                         if profile.kind == ProviderKind::Claude
                             && !self.settings()?.experimental_claude
                         {
-                            return Err(
-                                "Experimental Claude subscription access is disabled".into()
-                            );
+                            skip.insert(crate::model_ladder::entry_key(
+                                &active.0.provider_id,
+                                &active.0.model,
+                            ));
+                            active = self.next_ladder_choice(&skip)?.ok_or_else(|| {
+                                "Experimental Claude subscription access is disabled".to_string()
+                            })?;
+                            continue;
                         }
-                        let runtime = self.providers.runtime(&profile, &orbit.model).await?;
+                        let runtime = self.providers.runtime(&profile, &active.0.model).await?;
                         let tools = self.available_tools(ctx).await?;
                         let mut system = self.system_prompt(&orbit, ctx)?;
                         self.append_team_context(ctx, &messages, &mut system)?;
                         if turn.is_multiple_of(24) {
                             system.push_str("\n\nReview progress before calling more tools. What has changed since your earlier checks, and what specific unresolved question or action would the next tool address? Stop unproductive research and record blockers. Keep working on other authorized steps and goals. Give a final answer when the request is complete or you cannot proceed.");
                         }
-                        let mut request = TurnRequest::new(orbit.model.clone(), Vec::new());
+                        let mut request = TurnRequest::new(active.0.model.clone(), Vec::new());
                         request.system_prompt = Some(system);
                         request.tools = tools;
                         request.conversation_id = Some(ctx.conversation.id.clone());
+                        ctx.model_origin = Some(HistoryOrigin {
+                            provider_id: active.0.provider_id.clone(),
+                            model: active.0.model.clone(),
+                        });
                         // A cancelled summary must leave a recoverable checkpoint of
                         // the pending step. Save a successful cut before the retry.
                         self.persist_history(ctx, run)?;
-                        let attempt = std::mem::replace(&mut compaction, CompactionAttempt::Skip);
+                        let mut attempt =
+                            std::mem::replace(&mut compaction, CompactionAttempt::Skip);
+                        if attempt == CompactionAttempt::Threshold {
+                            attempt = CompactionAttempt::FitWindow;
+                        }
                         let prepared = self
                             .prepare_model_context(
                                 ctx,
@@ -1823,6 +1840,18 @@ impl Engine {
                         if prepared.compacted {
                             self.persist_history(ctx, run)?;
                         }
+                        if !prepared.fits {
+                            skip.insert(crate::model_ladder::entry_key(
+                                &active.0.provider_id,
+                                &active.0.model,
+                            ));
+                            active = match self.next_ladder_choice(&skip)? {
+                                Some(next) => next,
+                                None => return Err(run_context::OVERFLOW_MESSAGE.into()),
+                            };
+                            compaction = CompactionAttempt::FitWindow;
+                            continue;
+                        }
                         let started = Instant::now();
                         task_event(
                             &ctx.task,
@@ -1831,10 +1860,10 @@ impl Engine {
                             "Model call started",
                             json!({
                                 "work_id": format!("{}:{turn}", run.id()),
-                                "provider_id": orbit.provider_id,
+                                "provider_id": active.0.provider_id,
                                 "provider_kind": profile.kind,
-                                "model": orbit.model,
-                                "catalog_context_window_tokens": profile.catalog_context_window(&orbit.model),
+                                "model": active.0.model,
+                                "catalog_context_window_tokens": profile.catalog_context_window(&active.0.model),
                                 "model_input_limit_tokens": prepared.input_limit,
                                 "estimated_input_tokens": prepared.estimated_tokens,
                                 "retry_attempt": retry_attempt,
@@ -1936,6 +1965,64 @@ impl Engine {
                                     || error.kind == AgentErrorKind::Cancelled
                                 {
                                     return Err("Cancelled".into());
+                                }
+                                match crate::model_ladder::classify_failure(&error) {
+                                    crate::model_ladder::FailureClass::Fallback { reason } => {
+                                        self.disable_model_today(
+                                            &active.0.provider_id,
+                                            &active.0.model,
+                                            &reason,
+                                        )?;
+                                        skip.insert(crate::model_ladder::entry_key(
+                                            &active.0.provider_id,
+                                            &active.0.model,
+                                        ));
+                                        let previous = active.0.model.clone();
+                                        match self.next_ladder_choice(&skip)? {
+                                            Some(next) => {
+                                                let notice = crate::model_ladder::switch_message(
+                                                    &next.0.model,
+                                                    &previous,
+                                                    &reason,
+                                                );
+                                                let _ = self.message(
+                                                    &ctx.conversation.id,
+                                                    Some(ctx.task.orbit_id.clone()),
+                                                    "system",
+                                                    notice,
+                                                );
+                                                active = next;
+                                                retry_attempt = 0;
+                                                compaction = CompactionAttempt::FitWindow;
+                                                recovered_overflow = false;
+                                                continue;
+                                            }
+                                            None => {
+                                                let _ = self.request_attention(AttentionItem {
+                                                    id: format!("models:{}", ctx.task.id),
+                                                    orbit_id: ctx.task.orbit_id.clone(),
+                                                    task_id: ctx.task.id.clone(),
+                                                    conversation_id: ctx.conversation.id.clone(),
+                                                    kind: "failed".into(),
+                                                    title:
+                                                        crate::model_ladder::ALL_DISABLED_MESSAGE
+                                                            .into(),
+                                                    created_at: now(),
+                                                });
+                                                return Err(
+                                                    crate::model_ladder::ALL_DISABLED_MESSAGE
+                                                        .into(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    crate::model_ladder::FailureClass::Content => {
+                                        return Err(error.message);
+                                    }
+                                    crate::model_ladder::FailureClass::Cancelled => {
+                                        return Err("Cancelled".into());
+                                    }
+                                    crate::model_ladder::FailureClass::Other => {}
                                 }
                                 if !error.recoverable {
                                     return Err(error.message);
@@ -5614,7 +5701,7 @@ mod tests {
             if saved.status == "failed" && !active {
                 assert_eq!(
                     saved.error.as_deref(),
-                    Some("Connect a model provider in Settings first")
+                    Some(crate::model_ladder::NO_MODEL_MESSAGE)
                 );
                 break;
             }

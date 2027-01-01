@@ -35,6 +35,8 @@ mod mcp_setup;
 mod memory_index;
 pub mod model;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod model_ladder;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod onboarding;
 #[cfg(any(feature = "desktop", test))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

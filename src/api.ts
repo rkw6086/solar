@@ -40,6 +40,43 @@ interface PreviewState extends Bootstrap {
 
 const now = () => new Date().toISOString();
 
+function previewLadder(state: PreviewState) {
+  const existing = state.modelLadder?.entries ?? [];
+  const seen = new Set(existing.map((entry) => `${entry.providerId}:${entry.model}`));
+  const entries = [...existing];
+  for (const orbit of state.orbits) {
+    const key = `${orbit.providerId}:${orbit.model}`;
+    if (orbit.providerId && orbit.model && !seen.has(key)) {
+      seen.add(key);
+      entries.push({
+        providerId: orbit.providerId,
+        providerName: state.providers.find((provider) => provider.id === orbit.providerId)?.name ?? "Unknown provider",
+        model: orbit.model,
+        enabled: true,
+        status: "unknown",
+        contextWindow: 128000,
+      });
+    }
+  }
+  for (const provider of state.providers) {
+    for (const model of provider.models) {
+      const key = `${provider.id}:${model}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        entries.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          model,
+          enabled: true,
+          status: "unknown",
+          contextWindow: 128000,
+        });
+      }
+    }
+  }
+  return { entries };
+}
+
 function initialPreview(): PreviewState {
   return {
     orbits: [],
@@ -55,6 +92,7 @@ function initialPreview(): PreviewState {
     messages: [],
     mcpServers: [],
     sharingOrbitIds: [],
+    modelLadder: { entries: [] },
     settings: {
       desktopEnabled: true,
       reducedMotion: false,
@@ -185,7 +223,9 @@ function previewOrbitProfile(draft: Orbit, existing?: Orbit): Orbit {
   }
   const tasks = (draft.tasks ?? "").trim();
   if (!draft.name.trim() || !draft.personality.trim() || !tasks) throw new Error("Name, personality, and tasks are required.");
-  if (!draft.model || !preview.providers.some((item) => item.id === draft.providerId)) throw new Error("Choose a model for your Orbit.");
+  const primary = (preview.modelLadder?.entries ?? []).find((entry) => entry.enabled);
+  if (!primary) throw new Error("Add a model in Settings → Models.");
+  draft = { ...draft, providerId: primary.providerId, model: primary.model };
   const name = draft.name.trim();
   const personality = draft.personality.trim();
   const role = existing ? draft.role.trim() : "Personal Orbit";
@@ -240,6 +280,7 @@ async function previewCommand(
     case "cancel_orbit_prompt_analysis":
       return;
     case "get_bootstrap": {
+      preview.modelLadder = previewLadder(preview);
       const { messages: _messages, memories: _memories, skills: _skills, threadTasks: _threadTasks, ...bootstrap } = preview;
       const tasks = bootstrap.tasks.map(task => task.canResume && !previewCanResume(task)
         ? { ...task, canResume: false } : task);
@@ -422,8 +463,43 @@ async function previewCommand(
         experimental: input.experimental,
       };
       preview.providers = replaceById(preview.providers, provider);
+      preview.modelLadder = previewLadder(preview);
       savePreview();
       return provider;
+    }
+    case "save_model_ladder": {
+      const incoming = args.entries as { providerId: string; model: string; enabled: boolean }[];
+      const current = previewLadder(preview);
+      preview.modelLadder = {
+        entries: incoming.map((entry) => {
+          const previous = current.entries.find((item) => item.providerId === entry.providerId && item.model === entry.model);
+          return {
+            providerId: entry.providerId,
+            providerName: previous?.providerName ?? preview.providers.find((provider) => provider.id === entry.providerId)?.name ?? "Unknown provider",
+            model: entry.model,
+            enabled: entry.enabled,
+            status: previous?.status ?? "unknown",
+            lastCheckedAt: previous?.lastCheckedAt,
+            reason: previous?.reason,
+            contextWindow: previous?.contextWindow ?? 128000,
+          };
+        }),
+      };
+      savePreview();
+      return preview.modelLadder;
+    }
+    case "refresh_model_health": {
+      const checkedAt = now();
+      preview.modelLadder = {
+        entries: previewLadder(preview).entries.map((entry) => ({
+          ...entry,
+          status: entry.enabled ? "healthy" : entry.status,
+          lastCheckedAt: checkedAt,
+          reason: entry.enabled ? "Healthy" : entry.reason,
+        })),
+      };
+      savePreview();
+      return preview.modelLadder;
     }
     case "discover_models":
     case "start_login":

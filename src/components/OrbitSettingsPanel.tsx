@@ -66,7 +66,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
   const cliRequest = useRef(0);
   const cliOpeningRef = useRef(false);
   useEffect(() => () => { cliRequest.current += 1; }, []);
-  const provider = data.providers.find((item) => item.id === orbit.providerId);
+  const primary = data.modelLadder?.entries.find((entry) => entry.enabled);
   function closeCli() {
     if (cliOpeningRef.current) return;
     cliRequest.current += 1;
@@ -178,7 +178,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
       </button>
     </footer>
   </Modal>;
-  return <Modal key="settings" title={`${orbit.name} settings`} subtitle="Manage this Orbit’s character, model, and saved data." onClose={onClose}>
+  return <Modal key="settings" title={`${orbit.name} settings`} subtitle="Manage this Orbit’s character and saved data." onClose={onClose}>
     <div className="form-body orbit-settings-body">
       <div className="orbit-settings-identity"><Planet identity={avatarSeed || orbit.id} name={orbit.name} color={orbit.color} size={76} /><div><h3>{orbit.name}</h3><p>{orbit.role}</p>
         <button type="button" className="button button-quiet orbit-settings-avatar" disabled={avatarBusy} onClick={() => void regenerateAvatar()}>
@@ -188,7 +188,7 @@ export function OrbitSettingsPanel({ orbit, data, onClose, onChanged, onConnecti
       </div></div>
       {avatarError && <p className="form-error" role="alert">{avatarError}</p>}
       <dl className="orbit-settings-summary">
-        <div><dt>Model</dt><dd>{orbit.model ? `${orbit.model} (${provider?.name ?? "Unknown provider"})` : "No model selected"}</dd></div>
+        <div><dt>Model</dt><dd>{primary ? `${primary.model} (${primary.providerName})` : "Set in Settings → Models"}</dd></div>
         <div><dt>Personality</dt><dd>{orbit.personality || "Not set"}</dd></div>
         <div><dt>Tasks</dt><dd>{orbit.tasks || "Not set"}</dd></div>
       </dl>
