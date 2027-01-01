@@ -80,7 +80,9 @@ where
                                 yield Ok(AgentEvent::UsageUpdated { usage: usage.clone() });
                             }
                             if let Some(error) = &response.error {
-                                yield Err(map_completion_error(CompletionError::Provider(error.clone())));
+                                yield Err(map_completion_error(CompletionError::provider(
+                                    std::io::Error::other(error.clone()),
+                                )));
                                 return;
                             }
                             let reason = match response.finish_reason() {
@@ -88,7 +90,9 @@ where
                                 Some(rig_core::completion::FinishReason::ContentFilter) => StopReason::Refusal,
                                 Some(rig_core::completion::FinishReason::Other(reason)) if text_indicates_context_window_exceeded(&reason) => StopReason::ContextWindowExceeded,
                                 Some(rig_core::completion::FinishReason::Other(reason)) if !response.accepts_unknown_finish_reasons() => {
-                                    yield Err(map_completion_error(CompletionError::Provider(format!("Provider finish_reason: {reason}"))));
+                                    yield Err(map_completion_error(CompletionError::provider(
+                                        std::io::Error::other(format!("Provider finish_reason: {reason}")),
+                                    )));
                                     return;
                                 }
                                 Some(rig_core::completion::FinishReason::Other(reason)) => StopReason::Other(reason),
@@ -230,7 +234,7 @@ pub(crate) fn completion_error_stop_reason(error: &CompletionError) -> Option<St
         // rig-bedrock 0.40 currently surfaces Bedrock's MaxTokens stop as a
         // provider error. Normalize it here so the UI sees the same semantic
         // stop reason as every other Rig-backed provider.
-        CompletionError::Provider(message) if message == "Exceeded max tokens" => {
+        CompletionError::Provider(message) if message.to_string() == "Exceeded max tokens" => {
             Some(StopReason::MaxTokens)
         }
         _ => None,
@@ -304,7 +308,7 @@ fn completion_error_indicates_recoverable_transport(error: &CompletionError) -> 
         // Preserve their transport semantics so the durable provider run can
         // retry a truncated or otherwise interrupted response stream.
         CompletionError::Provider(message) => {
-            let normalized = message.to_ascii_lowercase();
+            let normalized = message.to_string().to_ascii_lowercase();
             normalized.starts_with("http client error:")
                 || text_indicates_interrupted_stream(&normalized)
         }
@@ -378,15 +382,15 @@ fn map_completion_error(error: CompletionError) -> AgentError {
                 | rig_core::error::ErrorKind::Url
                 | rig_core::error::ErrorKind::Timeout => AgentErrorKind::Transport,
                 rig_core::error::ErrorKind::Request => AgentErrorKind::InvalidRequest,
-                rig_core::error::ErrorKind::Json | rig_core::error::ErrorKind::Response => {
-                    AgentErrorKind::Protocol
-                }
+                rig_core::error::ErrorKind::Json
+                | rig_core::error::ErrorKind::Response
+                | rig_core::error::ErrorKind::ProviderResponse => AgentErrorKind::Protocol,
                 rig_core::error::ErrorKind::Cancelled => AgentErrorKind::Cancelled,
                 _ => AgentErrorKind::Provider,
             },
         }
     };
-    let mut mapped = AgentError::new(kind, error.to_string());
+    let mut mapped = AgentError::new(kind, completion_error_message(&error));
     if kind == AgentErrorKind::Authentication {
         mapped.user_message = Some(
             "Provider authentication failed. Check the credentials and access permissions for this connection, then try again."
@@ -401,6 +405,19 @@ fn map_completion_error(error: CompletionError) -> AgentError {
         })
         || is_transient_provider_failure;
     mapped
+}
+
+fn completion_error_message(error: &CompletionError) -> String {
+    if let Some(body) = error
+        .provider_response_body()
+        .filter(|body| !body.is_empty())
+    {
+        return body.to_owned();
+    }
+    if let CompletionError::Provider(cause) = error {
+        return cause.to_string();
+    }
+    error.to_string()
 }
 
 fn completion_error_indicates_authentication_failure(error: &CompletionError) -> bool {
