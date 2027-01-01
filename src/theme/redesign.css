@@ -18,6 +18,11 @@ body { background: var(--background-wash, var(--background)); color: var(--text)
 .nav-item.selected, .sidebar-chat.selected { background: var(--chip); color: var(--text); }
 .sidebar-chat-heading { font-size: 11px; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
 .sidebar-bottom { border-top: 1px solid var(--border); padding-top: 8px; }
+.sidebar > .sidebar-scroll { scrollbar-width: thin; }
+.sidebar > .sidebar-scroll::-webkit-scrollbar { width: 6px; }
+.sidebar > .sidebar-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; }
+.sidebar > .sidebar-scroll:hover::-webkit-scrollbar-thumb,
+.sidebar > .sidebar-scroll:focus-within::-webkit-scrollbar-thumb { background: var(--border); }
 
 .topbar { background: var(--background); border-bottom: 1px solid var(--border); }
 .breadcrumb { color: var(--muted); }
@@ -104,7 +109,8 @@ body { background: var(--background-wash, var(--background)); color: var(--text)
     display: block; position: fixed; inset: 0; z-index: 20;
     background: var(--overlay); border: 0;
   }
-  .sidebar .nav-item > span, .sidebar-chat-name, .sidebar-chat-heading, .brand > span { display: initial; }
+  .sidebar .nav-item > span, .sidebar-chat-name, .sidebar-chat-heading, .sidebar-orbit-search, .brand > span { display: initial; }
+  .sidebar-orbit-search { display: flex; }
   .sidebar nav { margin-top: 0; width: auto; }
   .nav-item { width: auto; height: auto; padding: 8px 10px; justify-content: flex-start; }
   .sidebar-chat { justify-content: flex-start; padding: 6px 8px; }

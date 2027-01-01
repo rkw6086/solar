@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Bell, ChevronRight, Link2, LoaderCircle, MessageCircle, Radio, RefreshCw, Search, Settings2, Sun, Users, WifiOff } from "lucide-react";
+import { ArrowLeft, Bell, ChevronRight, Link2, LoaderCircle, MessageCircle, Plus, Radio, RefreshCw, Search, Settings2, Sun, Users, WifiOff } from "lucide-react";
 import { api, native } from "../api";
 import { errorText } from "../types";
 import { Planet } from "./Planet";
@@ -213,7 +213,7 @@ function Directory({ route, preferences, connection, notices }: {
     <section className="mobile-inbox" aria-label="Orbit inbox">
       <TopBar onBack={route.page === "chat" && !selected ? () => backToMobile(inbox) : undefined} />
       <div className="mobile-body">
-        <div className="mobile-title mobile-chat-title"><h1>Chats</h1>
+        <div className="mobile-title mobile-chat-title"><h1>Orbits</h1>
           {paired && <div className="mobile-connection">
             <span role="status"><span className={'mobile-light' + (connected ? ' on' : '')} />{connected ? "Connected" : "Offline"}</span>
             <button type="button" className="mobile-icon" onClick={refresh} disabled={connection.working || directory.loading || syncing} aria-label="Refresh chats">
@@ -229,12 +229,17 @@ function Directory({ route, preferences, connection, notices }: {
             {unavailable && <p className="mobile-alert" role="status">Check your connection. You can send messages when the Relay reconnects.</p>}
             {(directory.error || syncError) && <p className="mobile-alert" role="alert">{directory.error || syncError}</p>}
             {route.page === "chat" && directory.loaded && !selected && <p className="mobile-alert" role="status">This chat is no longer available on this device.</p>}
-            {orbits.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Orbits and Teams" placeholder="Search chats" value={query} onChange={event => setQuery(event.target.value)} /></div>}
+            {orbits.length > 0 && <div className="mobile-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search Orbits" placeholder="Search Orbits" value={query} onChange={event => setQuery(event.target.value)} /></div>}
             {!direct.length && (!directory.loaded && connected ? <div className="mobile-status" role="status"><LoaderCircle size={16} className="spin" /> Looking for shared chats…</div>
               : <Empty icon={connected ? <Radio /> : <WifiOff />} title={query.trim() ? "No matching chats" : connected ? "No shared chats yet" : "No chats available offline"}>
                 {query.trim() ? "Try another Orbit, Relay or computer name." : connected ? "Share an Orbit with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
             {connected && !query.trim() && <MobileAttention orbits={orbits} notices={notices} />}
-            <ChatList title="Direct messages" entries={direct} selected={selected} connected={connected} />
+            <ChatList title="Orbits" entries={direct} selected={selected} connected={connected} />
+            {paired && <button type="button" className="mobile-orbit mobile-orbit-add" aria-label="+ Orbit" onClick={() => openMobile(settings)}>
+              <span className="mobile-team-avatar" aria-hidden="true"><Plus size={21} /></span>
+              <span className="mobile-orbit-info"><strong>+ Orbit</strong><small>Create Orbits on the paired computer</small></span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>}
           </>}
       </div>
     </section>
@@ -248,7 +253,7 @@ function Directory({ route, preferences, connection, notices }: {
           }}
           onBack={() => backToMobile(route.threadId && !backToInbox ? mainChat : inbox)} />
         : <div className="mobile-conversation-empty">
-          <Empty icon={<MessageCircle />} title="Choose a chat">Select an Orbit or Team in your inbox.</Empty>
+          <Empty icon={<MessageCircle />} title="Choose an Orbit">Select an Orbit in your inbox.</Empty>
         </div>}
     </div>}
   </div>;

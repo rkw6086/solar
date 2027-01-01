@@ -153,11 +153,17 @@ async function verify() {
   press("AI connection");
   expect(field("Model ID").value === current.model && field("API key").value === "", "Reload retained outdated credentials or model");
   press("Cancel");
-  click(button("Your Orbits"));
-  const cards = [...document.querySelectorAll(".remote-orbit-card")];
-  expect(cards.length === 2 && cards.every(card =>
-    Boolean(card.querySelector(".container-settings-button")) === card.textContent.includes(container.relayName)),
-    "Orbit cards exposed the wrong host's settings");
+  const remoteRows = await until(() => {
+    const rows = [...document.querySelectorAll(".sidebar-orbit-row")].filter(row => row.querySelector(".remote-orbit-badge"));
+    return rows.length === 2 ? rows : null;
+  }, "Remote Orbits were missing from the sidebar");
+  for (const row of remoteRows) {
+    click(row.querySelector<HTMLElement>(".sidebar-orbit-more"));
+    const settings = document.querySelector(".sidebar-orbit-menu .container-settings-button");
+    expect(Boolean(settings) === Boolean(row.textContent?.includes(container.relayName)),
+      "The sidebar exposed the wrong host's settings");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }
   const settingsCalls = requests.filter(call => ["relay_remote_orbit_settings", "relay_remote_save_orbit_settings"].includes(call.command));
   expect(settingsCalls.length === 5 && settingsCalls.every(({ args }) => args.hostId === container.hostId && args.orbitId === container.orbitId)
     && !requests.some(({ command }) => ["save_provider", "save_orbit", "open_main_thread"].includes(command)),

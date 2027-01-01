@@ -1,8 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
-  ArrowDownToLine,
-  ArrowRight,
   Bell,
   BookOpen,
   Check,
@@ -10,8 +8,6 @@ import {
   CircleHelp,
   Clock3,
   Download,
-  Ellipsis,
-  FileJson,
   Folder,
   Globe2,
   History,
@@ -19,15 +15,11 @@ import {
   LoaderCircle,
   LockKeyhole,
   MessageCircle,
-  Orbit as OrbitIcon,
   Plus,
-  Power,
   Radio,
-  Search,
   Settings2,
   Sparkles,
   Sun,
-  Trash2,
   Unplug,
   X,
 } from "lucide-react";
@@ -70,8 +62,8 @@ import { Modal } from "./components/Modal";
 import { Chat } from "./components/Chat";
 import { RemoteChat } from "./components/RemoteChat";
 import { BrowserTunnelProvider, BrowserTunnelStatus } from "./components/BrowserTunnel";
-import { ContainerSettingsButton } from "./components/ContainerOrbitSettings";
 import { KubernetesOrbits, useOrbitUpgrades } from "./components/KubernetesOrbits";
+import { OrbitSidebar } from "./components/OrbitSidebar";
 import { remoteOrbitKey, useRemoteOrbits, type RemoteOrbit } from "./components/remoteOrbits";
 import { useThreadActivity } from "./components/threadUnread";
 import { useRemoteNotifications } from "./components/remoteNotifications";
@@ -101,7 +93,6 @@ import {
 
 type Page =
   | "home"
-  | "orbits"
   | "chat"
   | "remoteChat"
   | "projects"
@@ -115,6 +106,7 @@ type Page =
 const Onboarding = lazy(() => import("./onboarding/Onboarding").then(({ Onboarding }) => ({ default: Onboarding })));
 type Dialog =
   | { kind: "orbit"; value?: Orbit }
+  | { kind: "orbit-create" }
   | { kind: "orbit-settings"; orbitId: string }
   | { kind: "orbit-sharing"; orbitId: string }
   | { kind: "provider"; value?: Provider }
@@ -131,7 +123,6 @@ type Dialog =
 
 const navigation: { id: Page; label: string; icon: typeof Sun }[] = [
   { id: "home", label: "Solar system", icon: Sun },
-  { id: "orbits", label: "Your Orbits", icon: OrbitIcon },
   { id: "projects", label: "Projects", icon: Folder },
   { id: "secrets", label: "Secrets", icon: LockKeyhole },
   { id: "memory", label: "Memory", icon: Layers3 },
@@ -205,7 +196,6 @@ export function App() {
   const [remoteNavigation, setRemoteNavigation] = useState(0);
   const remote = selectedRemote && (remoteEntries.find(orbit => remoteOrbitKey(orbit) === remoteOrbitKey(selectedRemote))
     ?? { ...selectedRemote, online: false });
-  const orbitCount = data.orbits.length + remoteOrbits.length;
   // The inbox has one entry per sender. Pending approvals also live in
   // the original thread, independently of whether its alert was dismissed.
   const localNotices = (data.attentionItems ?? []).filter(item => !item.id.startsWith("preview:"));
@@ -348,8 +338,6 @@ export function App() {
   useEffect(() => {
     if (!requestedOrbitSettings) return;
     if (!data.orbits.some((orbit) => orbit.id === requestedOrbitSettings)) return;
-    setPage("orbits");
-    setConversationId(null);
     setDialog({ kind: "orbit-settings", orbitId: requestedOrbitSettings });
     setRequestedOrbitSettings(null);
   }, [requestedOrbitSettings, data.orbits]);
@@ -474,13 +462,6 @@ export function App() {
   }
   const orbitName = (id: string) =>
     data.orbits.find((orbit) => orbit.id === id)?.name ?? "Orbit";
-  const filteredOrbits = data.orbits.filter((orbit) =>
-    `${orbit.name} ${orbit.role}`.toLowerCase().includes(search.toLowerCase()),
-  );
-  const filteredRemote = remoteOrbits.filter(orbit =>
-    `${orbit.name} ${orbit.role} ${orbit.hostName ?? ""} ${orbit.relayName ?? ""}`.toLowerCase().includes(search.toLowerCase()),
-  );
-
   if (loading && !data.orbits.length) {
     return <div className="startup-black" aria-label="Starting Solar" aria-busy="true" />;
   }
@@ -520,51 +501,30 @@ export function App() {
               >
                 <Icon size={18} />
                 <span>{label}</span>
-                {id === "orbits" && (
-                  <span className="nav-count">{orbitCount}</span>
-                )}
-
               </button>
             ))}
           </nav>
-          <section className="sidebar-chats" aria-label="Chats">
-            <h2 className="sidebar-chat-heading">Chats</h2>
-            <nav className="sidebar-chat-list" aria-label="Direct messages">
-              {sidebarChats.directMessages.map(({ orbit }) => (
-                <button
-                  className={`sidebar-chat ${selectedDirectOrbit === orbit.id ? "selected" : ""}`}
-                  aria-label={`Chat with ${orbit.name}`}
-                  aria-current={selectedDirectOrbit === orbit.id ? "page" : undefined}
-                  title={orbit.name}
-                  key={orbit.id}
-                  onClick={() => void startChat(orbit)}
-                >
-                  <Planet identity={orbit.avatarSeed || orbit.id} color={orbit.color} name={orbit.name} size={32} />
-                  <span className="sidebar-chat-name">{orbit.name}</span>
-                  <span aria-hidden="true" className={`tiny-dot ${running.some(task => task.orbitId === orbit.id) ? "working" : ""}`} />
-                </button>
-              ))}
-              {remoteOrbits.map(orbit => {
-                const key = remoteOrbitKey(orbit);
-                const active = page === "remoteChat" && remote && remoteOrbitKey(remote) === key;
-                return <button className={`sidebar-chat ${active ? "selected" : ""}`} key={key}
-                  aria-label={`Chat with remote Orbit ${orbit.name} on ${orbit.relayName || orbit.hostName || "a paired computer"}`}
-                  aria-current={active ? "page" : undefined}
-                  title={`${orbit.name} · ${orbit.relayName || orbit.hostName || "Remote computer"}${orbit.online ? "" : " · Offline"}`}
-                  onClick={() => openRemote(orbit)}>
-                  <Planet identity={orbit.avatarSeed || orbit.orbitId} color={orbit.color} name={orbit.name} size={32} />
-                  <span className="sidebar-chat-name">{orbit.name}</span>
-                  <span className="remote-orbit-badge" title={orbit.relayName}>{orbit.relayName || "Remote"}</span>
-                </button>;
-              })}
-            </nav>
-            {!sidebarChats.directMessages.length && !remoteOrbits.length && (
-              <button className="sidebar-chat sidebar-chat-add" aria-label="Create your first Orbit" onClick={() => setDialog({ kind: "orbit" })}>
-                <Plus size={18} />
-                <span className="sidebar-chat-name">Create your first Orbit</span>
-              </button>
-            )}
-          </section>
+          <OrbitSidebar
+            orbits={sidebarChats.directMessages.map(item => item.orbit)}
+            remoteOrbits={remoteOrbits}
+            providers={data.providers}
+            tasks={running}
+            selectedOrbitId={selectedDirectOrbit}
+            selectedRemoteKey={page === "remoteChat" && remote ? remoteOrbitKey(remote) : undefined}
+            onOpen={orbit => void startChat(orbit)}
+            onOpenRemote={openRemote}
+            onCreate={() => setDialog({ kind: "orbit-create" })}
+            onEdit={orbit => setDialog({ kind: "orbit", value: orbit })}
+            onThreads={browseOrbitThreads}
+            onExport={orbit => void exportOrbit(orbit)}
+            onToggle={orbit => void action("save_orbit", { orbit: { ...orbit, enabled: !orbit.enabled } })}
+            onShare={orbit => setDialog({ kind: "orbit-sharing", orbitId: orbit.id })}
+            onRemove={orbit => setConfirm({
+              title: `Remove ${orbit.name}?`,
+              description: "Remove this Orbit from your team. Export its profile first if you want a copy.",
+              action: () => api("delete_orbit", { id: orbit.id }),
+            })}
+          />
         </div>
         <div className="sidebar-bottom">
           <button
@@ -653,214 +613,9 @@ export function App() {
                 remoteOrbits={remoteOrbits}
                 onSelectRemote={openRemote}
                 onSelectOrbit={(orbit) => void startChat(orbit)}
-                onCreateOrbit={() => setDialog({ kind: "orbit" })}
+                onCreateOrbit={() => setDialog({ kind: "orbit-create" })}
                 reducedMotion={data.settings.reducedMotion}
               />
-            )}
-            {page === "orbits" && (
-              <div className="page-content">
-                <PageHeading
-                  title="Orbits"
-                  description={orbitCount ? "Open a chat, or edit a role and access." : "Create your first Orbit."}
-                >
-                  <button
-                    className="button button-quiet"
-                    onClick={() =>
-                      void action(
-                        "set_desktop_expanded",
-                        { expanded: true },
-                        native
-                          ? "Your Orbits are on the desktop."
-                          : "Desktop characters are available in the native app.",
-                      )
-                    }
-                  >
-                    Show on desktop
-                  </button>
-                  <button
-                    className="button button-primary"
-                    onClick={() => setDialog({ kind: "orbit" })}
-                  >
-                    <Plus size={16} />
-                    Create Orbit
-                  </button>
-                </PageHeading>
-                <div className="section-heading">
-                  <h2>
-                    Orbits <span>{orbitCount}</span>
-                  </h2>
-                  <div className="section-actions">
-                    <div className="search-input">
-                      <Search size={15} />
-                      <input
-                        aria-label="Find an Orbit"
-                        placeholder="Find an Orbit…"
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                      />
-                    </div>
-                    <button
-                      className="icon-button"
-                      aria-label="Import an Orbit profile"
-                      title="Import Orbit"
-                      onClick={() => importFile.current?.click()}
-                    >
-                      <ArrowDownToLine size={17} />
-                    </button>
-                  </div>
-                </div>
-                <div className="orbit-grid">
-                  {filteredOrbits.map((orbit) => {
-                    const isWorking = running.some(
-                      (task) => task.orbitId === orbit.id,
-                    );
-                    const isConnected = data.providers.some(
-                      (provider) =>
-                        provider.id === orbit.providerId &&
-                        isProviderConfigured(provider),
-                    );
-                    return (
-                      <article
-                        className="orbit-card"
-                        key={orbit.id}
-                        style={
-                          { "--orbit-color": orbit.color } as CSSProperties
-                        }
-                      >
-                        <div className="orbit-card-top">
-                          <span
-                            className={`status-pill ${isWorking ? "working" : ""}`}
-                          >
-                            <span />
-                            {!orbit.enabled
-                              ? "Paused"
-                              : isWorking
-                                ? "Working"
-                                : isConnected
-                                  ? "Ready to help"
-                                  : "Needs a model"}
-                          </span>
-                          <details className="card-menu">
-                            <summary
-                              className="icon-button"
-                              aria-label={`Actions for ${orbit.name}`}
-                            >
-                              <Ellipsis size={18} />
-                            </summary>
-                            <div>
-                              <button
-                                onClick={() =>
-                                  setDialog({ kind: "orbit", value: orbit })
-                                }
-                              >
-                                <Settings2 size={14} />
-                                Edit Orbit
-                              </button>
-                              {native && <button type="button" onClick={() => setDialog({ kind: "orbit-sharing", orbitId: orbit.id })}>
-                                <Radio size={14} /> Relay sharing
-                              </button>}
-                              <button onClick={() => void exportOrbit(orbit)}>
-                                <FileJson size={14} />
-                                Export profile
-                              </button>
-                              <button
-                                onClick={() =>
-                                  void action("save_orbit", {
-                                    orbit: {
-                                      ...orbit,
-                                      enabled: !orbit.enabled,
-                                    },
-                                  })
-                                }
-                              >
-                                <Power size={14} />
-                                {orbit.enabled ? "Pause" : "Enable"}
-                              </button>
-                              <button
-                                className="danger-text"
-                                onClick={() =>
-                                  setConfirm({
-                                    title: `Remove ${orbit.name}?`,
-                                    description:
-                                      "Remove this Orbit from your team. Export its profile first if you want a copy.",
-                                    action: () =>
-                                      api("delete_orbit", { id: orbit.id }),
-                                  })
-                                }
-                              >
-                                <Trash2 size={14} />
-                                Remove
-                              </button>
-                            </div>
-                          </details>
-                        </div>
-                        <div className="card-planet">
-                          <Planet
-                            identity={orbit.avatarSeed || orbit.id}
-                            color={orbit.color}
-                            name={orbit.name}
-                            size={28}
-                            busy={isWorking}
-                          />
-                        </div>
-                        <h3>{orbit.name}</h3>
-                        <span className="orbit-role">{orbit.role}</span>
-                        <p className="orbit-personality">
-                          {orbit.personality || orbit.tasks || orbit.role}
-                        </p>
-                        <div className="tool-tags">
-                          <span>All tools</span>
-                          <span>{orbit.autonomy === "ask" ? "Ask first" : orbit.autonomy === "trusted" ? "Trusted" : "Balanced"}</span>
-                        </div>
-                        <div className="orbit-card-footer thread-card-actions">
-                          <button onClick={() => void startChat(orbit)}>
-                            <MessageCircle size={15} />
-                            Chat with {orbit.name}
-                            <ArrowRight size={14} />
-                          </button>
-                          <button onClick={() => browseOrbitThreads(orbit)} aria-label={`Browse ${orbit.name}’s threads`}>
-                            <History size={15} /> Threads
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                  {filteredRemote.map(orbit => <article className="orbit-card remote-orbit-card" key={remoteOrbitKey(orbit)}
-                    style={{ "--orbit-color": orbit.color } as CSSProperties}>
-                    <div className="orbit-card-top">
-                      <span className="status-pill"><span />{orbit.online ? "Host online" : "Host offline"}</span>
-                      <span className="remote-orbit-badge" title={orbit.relayName}>{orbit.relayName || "Remote"}</span>
-                    </div>
-                    <div className="card-planet">
-                      <Planet identity={orbit.avatarSeed || orbit.orbitId} color={orbit.color} name={orbit.name} size={28} />
-                    </div>
-                    <h3>{orbit.name}</h3>
-                    {orbit.role && <span className="orbit-role">{orbit.role}</span>}
-                    {orbit.hostName && <p className="orbit-personality">{orbit.hostName}</p>}
-                    <div className="orbit-card-footer">
-                      <button onClick={() => openRemote(orbit)}>
-                        <MessageCircle size={15} /> Chat with {orbit.name} <ArrowRight size={14} />
-                      </button>
-                      <ContainerSettingsButton orbit={orbit} />
-                    </div>
-                  </article>)}
-                  <button
-                    className="add-orbit-card"
-                    onClick={() => setDialog({ kind: "orbit" })}
-                  >
-                    <span>
-                      <Plus size={23} />
-                    </span>
-                    <strong>Create an Orbit</strong>
-                    <span className="add-orbit-link">
-                      Create an Orbit <ArrowRight size={13} />
-                    </span>
-                  </button>
-                </div>
-                {search && filteredOrbits.length === 0 && filteredRemote.length === 0 && (
-                  <p className="muted centered">No Orbits match “{search}”.</p>
-                )}
-              </div>
             )}
             {page === "chat" && (currentConversation ? (
               <Chat
@@ -1188,6 +943,26 @@ export function App() {
                     </button>
                   </SettingsRow>
                   <SettingsRow
+                    title="Show on desktop"
+                    description="Expand the sun and your Orbits on the desktop."
+                  >
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      onClick={() =>
+                        void action(
+                          "set_desktop_expanded",
+                          { expanded: true },
+                          native
+                            ? "Your Orbits are on the desktop."
+                            : "Desktop characters are available in the native app.",
+                        )
+                      }
+                    >
+                      Show on desktop
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow
                     title="Orbit chimes"
                     description="A short, distinct melody when an Orbit needs you while companions are collapsed."
                   >
@@ -1405,7 +1180,7 @@ export function App() {
                   if (!native) {
                     setConversationId(null);
                     setDialog(null);
-                    setPage("orbits");
+                    setPage("home");
                     await refresh();
                     setReplayWelcome(true);
                   }
@@ -1436,6 +1211,18 @@ export function App() {
             <X size={14} />
           </button>
         </div>
+      )}
+      {dialog?.kind === "orbit-create" && (
+        <Modal title="+ Orbit" subtitle="Create a new Orbit, or import a saved profile." onClose={() => setDialog(null)}>
+          <div className="form-body orbit-create-choices">
+            <button type="button" className="button button-primary" onClick={() => setDialog({ kind: "orbit" })}>
+              <Plus size={16} />Create Orbit
+            </button>
+            <button type="button" className="button button-secondary" onClick={() => { setDialog(null); importFile.current?.click(); }}>
+              Import an Orbit profile
+            </button>
+          </div>
+        </Modal>
       )}
       {dialog?.kind === "orbit" && (
         <OrbitForm

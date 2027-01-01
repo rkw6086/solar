@@ -195,7 +195,7 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate,
             <p className="onboarding-lead">Build a team of thoughtful specialists.<br />Give each a place in your day.</p>
             <p>Each Orbit has a name, a personality, and one or two things it does especially well. Talk to one on its own, or bring a few together.</p>
             <div className="onboarding-note"><Heart size={17} /><span>More than a role. A teammate you make your own.</span></div>
-            <Later>Rename and shape them any time in <strong>Your Orbits</strong>.</Later>
+            <Later>Rename and shape them any time from the <strong>Orbits</strong> list.</Later>
           </>}
           {step === "team" && <>
             <p className="onboarding-lead">Different perspectives.<br />One shared direction.</p>
@@ -222,13 +222,13 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate,
           {step === "orbit" && <>
             <p className="onboarding-lead">A familiar face.<br />Your kind of help.</p>
             <p>Solar starts with no Orbits. Give your first teammate a name, personality, and tasks, then search for a model. Solar uses that model to build their instructions automatically. Nothing is created until you finish the form.</p>
-            <Later>Edit profiles, add teammates, and change approval preferences in <strong>Your Orbits</strong>.</Later>
+            <Later>Edit profiles, add teammates, and change approval preferences from each Orbit’s menu.</Later>
           </>}
           {step === "workspace" && <>
             <p className="onboarding-lead">Make room for<br />something meaningful.</p>
             <p>Projects and shared folders appear as links inside each Orbit’s workspace. Choose project access in Orbit profiles, and decide which familiar configuration folders all Orbits can use.</p>
             <div className="onboarding-note"><ShieldCheck size={17} /><span>Nothing from your home is shared automatically. Select each item you want to include.</span></div>
-            <Later>Manage links and shared configuration in <strong>Projects → Shared folders</strong>, and project access in <strong>Your Orbits</strong>.</Later>
+            <Later>Manage links and shared configuration in <strong>Projects → Shared folders</strong>, and project access in Edit Orbit.</Later>
           </>}
           {step === "ready" && <>
             <p className="onboarding-lead">Start small.<br />Let good things grow.</p>

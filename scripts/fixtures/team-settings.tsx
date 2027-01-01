@@ -104,10 +104,9 @@ async function check() {
   expect(changes.length === 0 && deletions.length === 0 && conversation?.id === "team-one",
     "Hiding the team chat changed stored team data");
 
-  click(button("Your Orbits"));
-  const novaActions = await until(() => document.querySelector<HTMLElement>('[aria-label="Actions for Nova"]'), "Nova’s card menu was missing");
+  const novaActions = await until(() => document.querySelector<HTMLElement>('[aria-label="Actions for Nova"]'), "Nova’s Orbit menu was missing");
   click(novaActions);
-  click([...novaActions.parentElement!.querySelectorAll("button")].find(item => item.textContent?.trim() === "Relay sharing"));
+  click(await until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === "Relay sharing"), "Relay sharing was missing from Nova’s menu"));
   const workShare = await until(() => {
     const action = button("Share with Work Relay");
     return action && !action.disabled && action;

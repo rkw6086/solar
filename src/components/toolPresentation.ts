@@ -97,7 +97,7 @@ function memoryFailure(output: string): string | undefined {
     return "This Orbit couldn’t find the memory it tried to update. Search for an accessible memory first, or leave the memory ID blank to create one.";
   }
   if (/^(?:orbit|orbit) (?:not found|no longer exists)/i.test(detail)) {
-    return "Solar couldn’t find a selected Orbit. Check Your Orbits and choose an existing Orbit for this memory.";
+    return "Solar couldn’t find a selected Orbit. Check the Orbits list and choose an existing Orbit for this memory.";
   }
   if (/^project (?:not found|no longer exists)/i.test(detail)) {
     return "Solar couldn’t find a selected project. Choose a project this Orbit can access.";

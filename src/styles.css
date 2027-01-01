@@ -100,7 +100,8 @@ p {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: auto;
+  scrollbar-width: thin;
   margin-right: -8px;
   padding-right: 5px;
   padding-bottom: 12px;

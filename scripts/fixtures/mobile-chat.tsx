@@ -134,14 +134,14 @@ async function run() {
   click(button("Back to Orbit inbox")); await wait(()=>find(".mobile-orbit"),"Paired directory failed");
   const categories = () => [...document.querySelectorAll(".mobile-chat-list[aria-label]")].map(section =>
     [section.getAttribute("aria-label"), ...[...section.querySelectorAll("strong")].map(row => row.textContent)].join("/")).join(",");
-  expect(categories()==="Direct messages/Indigo/Nova/Zephyr","Team chats should stay out of the mobile inbox");
+  expect(categories()==="Orbits/Indigo/Nova/Zephyr","Team chats should stay out of the mobile inbox");
   expect(inboxRow("Nova")?.textContent?.includes("lab.example · Office") && inboxRow("Indigo")?.textContent?.includes("team.example · Studio"),
     "Removing host headings lost the source for an Orbit with the same ID on another host");
   expect(!inboxRow("Planning") && !inboxRow("Survey") && inboxRow("Nova")?.querySelector(".planet-art"),
     "Team rows should stay hidden while Orbit chats remain");
   const filter=document.querySelector<HTMLInputElement>(".mobile-search input")!;
   setInput(filter,"LAB.EXAMPLE");
-  expect(categories()==="Direct messages/Nova/Zephyr","Relay search should keep direct chats only");
+  expect(categories()==="Orbits/Nova/Zephyr","Relay search should keep direct chats only");
   setInput(filter,"survey");
   expect(!categories() && words().includes("No matching chats"),"A Team-only search should not reopen a hidden team");
   setInput(filter,"unknown");

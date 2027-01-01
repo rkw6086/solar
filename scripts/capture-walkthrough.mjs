@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertWalkthroughPngs } from "./walkthrough-pngs.mjs";
 
 const chrome = process.env.SOLAR_CHROME || "/usr/local/bin/google-chrome";
 const out = new URL("../docs/redesign/walkthrough/", import.meta.url);
@@ -139,8 +141,22 @@ async function evaluate(call, expression) {
   return result.result?.value;
 }
 
+async function waitFor(call, expression, label, timeout = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await evaluate(call, expression)) return;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error("timed out waiting for " + label);
+}
+
+async function settle(call) {
+  await evaluate(call, `Promise.all([...document.getAnimations()].filter(animation => Number.isFinite(animation.effect?.getComputedTiming?.().endTime ?? 0)).map(animation => animation.finished.catch(() => {}))).then(() => true)`);
+  await new Promise(r => setTimeout(r, 200));
+}
+
 async function shot(call, name) {
-  await new Promise(r => setTimeout(r, 250));
+  await settle(call);
   const image = await call("Page.captureScreenshot", { format: "png" });
   writeFileSync(new URL(name, out), Buffer.from(image.data, "base64"));
   console.log(name);
@@ -162,33 +178,55 @@ async function load(call, state, theme, mode, hash = "") {
   await call("Page.navigate", { url: "http://127.0.0.1:1420/" });
   await new Promise(r => setTimeout(r, 500));
   await evaluate(call, `localStorage.setItem("solar.preview.v1", ${JSON.stringify(JSON.stringify(state))}); localStorage.setItem("solar.theme.v1", JSON.stringify({ theme: ${JSON.stringify(theme)}, mode: ${JSON.stringify(mode)} })); location.hash = ${JSON.stringify(hash)}; location.reload();`);
-  await new Promise(r => setTimeout(r, 1400));
+  await waitFor(call, `document.readyState === "complete" && !document.querySelector(".startup-black") && Boolean(document.querySelector(".onboarding, .app-shell, .mobile-companion"))`, "app paint");
 }
 
 const page = await open();
 const steps = ["birth", "welcome", "team", "desktop", "connection", "orbit", "workspace", "ready"];
+const stepHeadings = {
+  birth: "Solar", welcome: "Meet your Orbits", team: "How you work together", desktop: "At home on your desktop",
+  connection: "Choose a connection", orbit: "Make an Orbit yours", workspace: "Give your work a home", ready: "Ready when you are",
+};
 for (const [index, step] of steps.entries()) {
   const state = { ...populated, settings: { ...populated.settings, onboardingComplete: false, onboardingStep: step, soundEffects: false, reducedMotion: true } };
   await load(page.call, state, "quiet", "dark");
+  await waitFor(page.call, `[...document.querySelectorAll("h1")].some(el => el.textContent.trim() === ${JSON.stringify(stepHeadings[step])} && getComputedStyle(el).opacity !== "0")`, step + " heading");
   await shot(page.call, `${String(index + 1).padStart(2, "0")}-onboarding-${step}.png`);
 }
 
 await load(page.call, populated, "quiet", "dark");
 await clickText(page.call, "Solar system");
 await shot(page.call, "09-home-dark.png");
-await clickText(page.call, "Your Orbits");
-await shot(page.call, "10-orbits-list-dark.png");
+await waitFor(page.call, `Boolean(document.querySelector('[aria-label="Chat with Polaris"]') && document.querySelector('[aria-label="+ Orbit"]'))`, "sidebar Orbits");
+await shot(page.call, "10-sidebar-orbits-dark.png");
+await evaluate(page.call, `document.querySelector('[aria-label="Actions for Polaris"]')?.click()`);
+await waitFor(page.call, `Boolean(document.querySelector('[role="menu"]'))`, "Orbit menu");
+await shot(page.call, "10-orbit-menu-dark.png");
+await evaluate(page.call, `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+await clickText(page.call, "+ Orbit");
+await waitFor(page.call, `Boolean([...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Import an Orbit profile")))`, "create sheet");
+await shot(page.call, "11-orbit-create-sheet-dark.png");
 await clickText(page.call, "Create Orbit");
+await waitFor(page.call, `Boolean(document.querySelector('[role="dialog"]'))`, "create form");
 await shot(page.call, "11-orbit-create-dark.png");
 await evaluate(page.call, `document.querySelector('[aria-label="Close dialog"]')?.click()`);
 await new Promise(r => setTimeout(r, 300));
 await evaluate(page.call, `document.querySelector('[aria-label="Actions for Polaris"]')?.click()`);
-await new Promise(r => setTimeout(r, 250));
 await clickText(page.call, "Edit Orbit");
 await shot(page.call, "12-orbit-edit-dark.png");
 await evaluate(page.call, `document.querySelector('[aria-label="Close dialog"]')?.click()`);
 await new Promise(r => setTimeout(r, 300));
+const manyOrbits = {
+  ...populated,
+  orbits: Array.from({ length: 24 }, (_, index) => orbit(`orbit-${index}`, `Orbit ${String(index + 1).padStart(2, "0")}`, "Research", "#7da9ce")),
+  conversations: Array.from({ length: 24 }, (_, index) => ({ id: `chat-orbit-${index}`, title: `Orbit ${index + 1}`, orbitIds: [`orbit-${index}`], leadOrbitId: `orbit-${index}`, mainThread: true, createdAt: now })),
+};
+await load(page.call, manyOrbits, "quiet", "dark");
+await waitFor(page.call, `document.querySelectorAll(".sidebar-orbit-row").length === 24`, "long Orbit list");
+await evaluate(page.call, `document.querySelector(".sidebar-scroll")?.scrollTo(0, 9999)`);
+await shot(page.call, "10-orbits-scrolled-dark.png");
 
+await load(page.call, populated, "quiet", "dark");
 await clickText(page.call, "Chat with Polaris");
 await shot(page.call, "13-chat-normal-dark.png");
 await shot(page.call, "14-chat-tool-collapsed-dark.png");
@@ -262,7 +300,7 @@ await shot(page.call, "40-notifications-dark.png");
 await load(page.call, empty, "quiet", "dark");
 await clickText(page.call, "Solar system");
 await shot(page.call, "41-empty-home-dark.png");
-await clickText(page.call, "Your Orbits");
+await waitFor(page.call, `Boolean(document.querySelector('[aria-label="+ Orbit"]'))`, "empty sidebar Orbits");
 await shot(page.call, "42-empty-orbits-dark.png");
 await clickText(page.call, "Projects");
 await shot(page.call, "43-empty-projects-dark.png");
@@ -301,8 +339,14 @@ await clickText(page.call, "Solar system");
 await shot(page.call, "53-phone-home-dark.png");
 await evaluate(page.call, `document.querySelector('[aria-label="Open navigation"]')?.click()`);
 await new Promise(r => setTimeout(r, 350));
-await clickText(page.call, "Your Orbits");
 await shot(page.call, "54-phone-orbits-dark.png");
+await evaluate(page.call, `document.querySelector('[aria-label="Actions for Polaris"]')?.click()`);
+await waitFor(page.call, `Boolean(document.querySelector('[role="menu"]'))`, "phone Orbit menu");
+await shot(page.call, "54-phone-orbit-menu-dark.png");
+await evaluate(page.call, `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+await clickText(page.call, "+ Orbit");
+await waitFor(page.call, `Boolean([...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Import an Orbit profile")))`, "phone create sheet");
+await shot(page.call, "54-phone-create-sheet-dark.png");
 
 page.ws.close();
 
@@ -343,4 +387,5 @@ await shot(mobile.call, "57-mobile-companion-settings-dark.png");
 
 mobile.ws.close();
 browser.kill();
+assertWalkthroughPngs(fileURLToPath(out));
 console.log("captured walkthrough");
