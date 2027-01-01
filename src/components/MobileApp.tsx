@@ -14,6 +14,8 @@ import { useRemoteNotifications } from "./remoteNotifications";
 import { remoteOrbitKey, useRemoteOrbitDirectory, type RemoteOrbit } from "./remoteOrbits";
 import { useRelayProfiles } from "./relayProfiles";
 import { backToMobile, openMobile, readMobileChatSettings, readMobileRoute, useMobileDialogHistory, writeMobileChatSettings, type MobileChatSettings, type MobileRoute } from "./mobileNavigation";
+import { ThemePicker } from "../theme/ThemePicker";
+import "../theme/redesign.css";
 import "./mobileApp.css";
 
 const inbox = { page: "inbox" } as const;
@@ -81,6 +83,9 @@ function MobileSettings({ preferences, change, onStatus, preferenceError }: {
       <div className="mobile-title"><h1>Settings</h1><p>Your Relay connection and how chat feels on this device.</p></div>
       <RelayPairingPanel mobile onStatusChange={onStatus} />
       <RelayMcpAgents orbits={[]} />
+      <section className="mobile-settings-card" aria-labelledby="mobile-appearance"><h2 id="mobile-appearance">Appearance</h2>
+        <ThemePicker />
+      </section>
       <section className="mobile-settings-card" aria-labelledby="mobile-chat-settings"><h2 id="mobile-chat-settings">Chat preferences</h2>
         <label className="mobile-setting"><span><strong>Larger message text</strong><small>Make conversations easier to read.</small></span>
           <input type="checkbox" role="switch" checked={preferences.largerText} onChange={e => change({ ...preferences, largerText: e.target.checked })} /></label>
@@ -230,7 +235,7 @@ function Directory({ route, preferences, connection, notices }: {
                 {query.trim() ? "Try another Orbit, Team, Relay or computer name." : connected ? "Share an Orbit or Team with this Relay from your paired computer." : "Reconnect to see which chats are available."}</Empty>)}
             {connected && !query.trim() && <MobileAttention orbits={orbits} notices={notices} />}
             <ChatList title="Direct messages" entries={direct} selected={selected} connected={connected} />
-            <ChatList title="Teams" entries={teams} selected={selected} connected={connected} />
+            <ChatList title="Earlier chats" entries={teams} selected={selected} connected={connected} />
           </>}
       </div>
     </section>

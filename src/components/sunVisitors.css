@@ -1,7 +1,7 @@
 /* Visitors stay inside the native 192px sun surface and never take clicks. */
 .sun-visitors { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 2; contain: layout paint; }
 .sun-visitor-orbit { position: absolute; width: 160px; height: 160px; left: calc(50% - 80px); top: calc(50% - 80px); opacity: 0; animation: sun-visitor-lap 5.2s cubic-bezier(.32,.05,.38,1) both; }
-.sun-visitor-rocket { display: block; position: absolute; width: 34px; height: 48px; left: 63px; top: -7px; transform: rotate(90deg); filter: drop-shadow(0 2px 2px #15273555); }
+.sun-visitor-rocket { display: block; position: absolute; width: 34px; height: 48px; left: 63px; top: -7px; transform: rotate(90deg); filter: drop-shadow(0 2px 2px color-mix(in srgb, var(--surface) 33%, transparent)); }
 .sun-rocket-flame { transform-origin: 10px 20px; animation: sun-visitor-thruster 260ms ease-in-out infinite alternate; }
 .sun-visitor-comet { position: absolute; left: 0; top: 0; width: 100px; height: 32px; opacity: 0; animation: sun-comet-pass 4.8s cubic-bezier(.3,.2,.45,1) both; }
 .sun-visitor-ufo { position: absolute; left: 0; top: 0; width: 60px; height: 70px; opacity: 0; animation: sun-ufo-hello 5.8s ease-in-out both; }

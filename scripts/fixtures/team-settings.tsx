@@ -40,7 +40,7 @@ async function check() {
   const terminalChanges: Record<string, unknown>[] = [];
   const deletions: string[] = [];
   let teamBusy = true;
-  let conversation: Conversation | undefined;
+  let conversation: Conversation | undefined = { id: "team-one", title: "Launch planning", objective: "Plan the release.", orbitIds: ["nova", "halo"], leadOrbitId: "nova", createdAt: "2026-12-11T12:00:00Z" };
   let serial = 0;
   Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, __TAURI_INTERNALS__: {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -97,15 +97,9 @@ async function check() {
   const { App } = await import("../../src/App");
   const root = createRoot(document.getElementById("root")!);
   flushSync(() => root.render(<App />));
-  click(await until(() => button("New team"), "New team was absent from the sidebar"));
-  await until(() => button("Create team"), "Team creation did not open");
-  const name = document.querySelector<HTMLInputElement>(".modal input[type=text], .modal .field input")!;
-  const objective = document.querySelector<HTMLTextAreaElement>(".modal textarea")!;
-  setField(name, "Launch planning");
-  expect(button("Create team")?.disabled, "The form accepted a team without an objective");
-  setField(objective, "Plan the release.");
-  click(button("Create team"));
-  click(await until(() => button("Team settings"), "The new team chat did not open"));
+  expect(!button("New team"), "New team should stay hidden");
+  click(await until(() => button("Open earlier chat Launch planning"), "The existing team chat was missing from Earlier chats"));
+  click(await until(() => button("Team settings"), "The existing team chat did not open"));
   expect(conversation?.title === "Launch planning" && conversation.objective === "Plan the release.", "The team fields were not saved");
   setField(document.querySelector<HTMLTextAreaElement>(".modal textarea")!, "Verify the release.");
   click(button("Save team"));
@@ -136,10 +130,10 @@ async function check() {
   click(button("Delete team chat"));
   click(button("Delete chat"));
   await until(() => document.querySelector('[role="alert"]')?.textContent?.includes("active work"), "An active Team deletion error was not shown");
-  expect(button("Open team Launch planning"), "The Team disappeared after a failed deletion");
+  expect(button("Open earlier chat Launch planning"), "The Team disappeared after a failed deletion");
   teamBusy = false;
   click(button("Delete chat"));
-  await until(() => !button("Open team Launch planning") && !document.querySelector(".modal"), "Deletion did not remove the Team and close settings");
+  await until(() => !button("Open earlier chat Launch planning") && !document.querySelector(".modal"), "Deletion did not remove the Team and close settings");
   expect(deletions.join() === "team-one" && button("Chat with Nova") && button("Chat with Halo"), "Deleting the Team affected its Orbits");
 
   click(button("Your Orbits"));

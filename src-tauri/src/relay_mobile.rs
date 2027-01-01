@@ -29,6 +29,7 @@ pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "android")]
     let builder = builder
+        .plugin(crate::system_bars::init())
         .plugin(crate::android_notifications::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init());
@@ -116,6 +117,7 @@ pub fn run() {
             crate::remote_attention::dismiss_remote_attention,
             crate::remote_attention::set_active_remote_chat,
             open_external_url,
+            crate::system_bars::set_system_bars,
         ])
         .run(tauri::generate_context!())
         .expect("run Solar Relay mobile companion");

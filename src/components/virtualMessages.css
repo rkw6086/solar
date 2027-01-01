@@ -27,4 +27,4 @@
   gap: 8px;
   margin-top: 8px;
 }
-.run-recovery-error { color: #f4baaa; }
+.run-recovery-error { color: var(--danger); }

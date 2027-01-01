@@ -3464,8 +3464,8 @@ impl Engine {
                 let target = argument(&call.arguments, "orbitId")?;
                 let prompt = argument(&call.arguments, "task")?;
                 validate_text(prompt, "Delegated task", 16_000)?;
-                if !ctx.conversation.orbit_ids.iter().any(|id| id == target) {
-                    return Err("Add that Orbit to this Team before delegating to it".into());
+                if target == ctx.task.orbit_id {
+                    return Err("Choose another Orbit to help with this task".into());
                 }
                 if ctx.ancestry.len() >= 3 || ctx.ancestry.iter().any(|id| id == target) {
                     return Err("Delegation would create a cycle or exceed the depth limit".into());

@@ -4,20 +4,20 @@
 }
 .container-summary > div { min-width: 0; flex: 1; }
 .container-summary strong, .container-summary small { display: block; overflow-wrap: anywhere; }
-.container-summary small, .container-config p { font-size: 12px; color: #a7b5bb; line-height: 1.5; }
-.container-summary > svg:last-child { color: #8bb8d6; }
+.container-summary small, .container-config p { font-size: 12px; color: var(--soft); line-height: 1.5; }
+.container-summary > svg:last-child { color: var(--soft); }
 .container-config .form-error { margin: 12px 24px; }
 .container-config .form-error button { display: block; margin-top: 8px; }
-.container-config .form-footer [role=status] { color: #98c9ac; font-size: 12px; }
+.container-config .form-footer [role=status] { color: var(--green); font-size: 12px; }
 .container-config p, .container-appearance, .container-check { margin-bottom: 18px; }
-.container-appearance input { width: 40px; height: 32px; background: transparent; border: 1px solid #43505a; border-radius: 6px; cursor: pointer; }
-.container-check { font-size: 12px; color: #bac6cd; }
-.container-tabs { display: flex; background: #141a1f; padding: 4px; border-radius: 9px; margin: 16px 0 20px; }
-.container-tabs button { flex: 1; padding: 9px; border-radius: 6px; font-size: 12px; background: none; color: #afbec7; }
-.container-tabs button[aria-pressed=true] { background: #34383a; color: #ffcf8a; }
+.container-appearance input { width: 40px; height: 32px; background: transparent; border: 1px solid var(--muted); border-radius: 6px; cursor: pointer; }
+.container-check { font-size: 12px; color: var(--soft); }
+.container-tabs { display: flex; background: var(--sidebar); padding: 4px; border-radius: 9px; margin: 16px 0 20px; }
+.container-tabs button { flex: 1; padding: 9px; border-radius: 6px; font-size: 12px; background: none; color: var(--soft); }
+.container-tabs button[aria-pressed=true] { background: var(--border); color: var(--accent); }
 .remote-orbit-card .orbit-card-footer { display: flex; }
 .remote-orbit-card .orbit-card-footer .container-settings-button {
-  width: 46px; height: auto; flex-shrink: 0; border-left: 1px solid #2d3438; border-radius: 0 0 10px;
+  width: 46px; height: auto; flex-shrink: 0; border-left: 1px solid var(--border); border-radius: 0 0 10px;
 }
 .remote-orbit-card .container-settings-button svg:last-child { margin: 0; color: inherit; }
 @media (max-width: 520px) {

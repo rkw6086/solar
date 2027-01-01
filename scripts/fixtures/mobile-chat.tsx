@@ -134,16 +134,16 @@ async function run() {
   click(button("Back to Orbit inbox")); await wait(()=>find(".mobile-orbit"),"Paired directory failed");
   const categories = () => [...document.querySelectorAll(".mobile-chat-list[aria-label]")].map(section =>
     [section.getAttribute("aria-label"), ...[...section.querySelectorAll("strong")].map(row => row.textContent)].join("/")).join(",");
-  expect(categories()==="Direct messages/Indigo/Nova/Zephyr,Teams/Planning/Survey","Chats should be separated by type across all Relays");
+  expect(categories()==="Direct messages/Indigo/Nova/Zephyr,Earlier chats/Planning/Survey","Chats should be separated by type across all Relays");
   expect(inboxRow("Nova")?.textContent?.includes("lab.example · Office") && inboxRow("Indigo")?.textContent?.includes("team.example · Studio"),
     "Removing host headings lost the source for an Orbit with the same ID on another host");
   expect(inboxRow("Planning")?.querySelector(".mobile-team-avatar") && inboxRow("Nova")?.querySelector(".planet-art"),
     "Team rows should be visually distinct from Orbit chats");
   const filter=document.querySelector<HTMLInputElement>(".mobile-search input")!;
   setInput(filter,"LAB.EXAMPLE");
-  expect(categories()==="Direct messages/Nova/Zephyr,Teams/Planning","Relay search should keep both categories");
+  expect(categories()==="Direct messages/Nova/Zephyr,Earlier chats/Planning","Relay search should keep both categories");
   setInput(filter,"survey");
-  expect(categories()==="Teams/Survey","A Team-only search showed an empty Orbit section");
+  expect(categories()==="Earlier chats/Survey","A Team-only search showed an empty Orbit section");
   setInput(filter,"unknown");
   expect(!categories() && words().includes("No matching chats"),"Missing empty chat search state");
   setInput(filter,"");

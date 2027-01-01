@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
-  Activity,
   ArrowDownToLine,
   ArrowRight,
   Bell,
@@ -26,7 +25,6 @@ import {
   Radio,
   Search,
   Settings2,
-  ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
@@ -89,6 +87,9 @@ import { AutoResumeSetting } from "./components/AutoResumeSetting";
 import { TaskAutonomySettings } from "./components/TaskAutonomySettings";
 import type { ThreadScope } from "./components/conversationSidebar";
 import { ResetSolar } from "./components/ResetSolar";
+import { ThemePicker } from "./theme/ThemePicker";
+import "./theme/redesign.css";
+import { Menu } from "lucide-react";
 import { TeamForm, TeamRelaySharing } from "./components/TeamForm";
 import {
   McpForm,
@@ -187,6 +188,7 @@ export function App() {
   const { data, loading, error: loadError, refresh } = useSolar();
   const appVersion = useAppVersion();
   const [page, setPage] = useState<Page>("home");
+  const [phoneNav, setPhoneNav] = useState(false);
   const [projectView, setProjectView] = useState<"projects" | "diffs">("projects");
   const [diffOrbitId, setDiffOrbitId] = useState<string>();
   const [remoteDiffFocus, setRemoteDiffFocus] = useState<RemoteProjectFocus>();
@@ -237,7 +239,6 @@ export function App() {
   );
   const running = data.tasks.filter(activeTask);
   const sidebarChats = useMemo(() => conversationSidebar(data.orbits, data.conversations), [data.orbits, data.conversations]);
-  const canCreateTeam = data.orbits.filter(orbit => orbit.enabled).length >= 2;
   const currentParticipants = [...new Set(currentConversation?.orbitIds ?? [])];
   const selectedDirectOrbit = page === "chat" && currentParticipants.length === 1 ? currentParticipants[0] : undefined;
   const showingDiffs = page === "projects" && projectView === "diffs";
@@ -381,6 +382,7 @@ export function App() {
     setPage(next);
     setConversationId(null);
     setSearch("");
+    setPhoneNav(false);
   }
   function showOrbitDiffs(orbitId: string) {
     setDiffOrbitId(orbitId);
@@ -407,6 +409,7 @@ export function App() {
     setPage("chat");
     setSearch("");
     setConversationId(conversation.id);
+    setPhoneNav(false);
   }
   function browseOrbitThreads(orbit: Orbit) {
     setThreadBrowserOrbitId(orbit.id);
@@ -429,6 +432,7 @@ export function App() {
     }
   }
   async function startChat(orbit: Orbit) {
+    setPhoneNav(false);
     try {
       setThreadBrowserOrbitId(orbit.id);
       const previous = sidebarChats.directMessages.find(item => item.orbit.id === orbit.id)?.conversation;
@@ -494,7 +498,8 @@ export function App() {
   }
 
   return (
-    <BrowserTunnelProvider><div className="app-shell">
+    <BrowserTunnelProvider><div className={`app-shell${phoneNav ? " phone-nav-open" : ""}`}>
+      {phoneNav && <button type="button" className="phone-nav-backdrop" aria-label="Close navigation" onClick={() => setPhoneNav(false)} />}
       <aside className="sidebar">
         <button
           className="brand"
@@ -507,14 +512,6 @@ export function App() {
           </span>
         </button>
         <div className="sidebar-scroll" role="region" tabIndex={0} aria-label="Workspace and chats">
-          <div className="workspace-chip">
-            <span className="workspace-avatar">Y</span>
-            <span>
-              Your workspace<small>Local · Personal</small>
-            </span>
-            <LockKeyhole size={13} />
-          </div>
-          <span className="nav-label">WORKSPACE</span>
           <nav aria-label="Workspace navigation">
             {navigation.map(({ id, label, icon: Icon }) => (
               <button
@@ -533,7 +530,7 @@ export function App() {
             ))}
           </nav>
           <section className="sidebar-chats" aria-label="Chats">
-            <h2 className="sidebar-chat-heading">Direct messages</h2>
+            <h2 className="sidebar-chat-heading">Chats</h2>
             <nav className="sidebar-chat-list" aria-label="Direct messages">
               {sidebarChats.directMessages.map(({ orbit }) => (
                 <button
@@ -569,17 +566,18 @@ export function App() {
                 <span className="sidebar-chat-name">Create your first Orbit</span>
               </button>
             )}
+            {(sidebarChats.groups.length > 0 || remoteTeams.length > 0) && <>
             <div className="sidebar-chat-divider" role="separator" />
-            <h2 className="sidebar-chat-heading">Teams</h2>
-            <nav className="sidebar-chat-list" aria-label="Teams">
+            <h2 className="sidebar-chat-heading">Earlier chats</h2>
+            <nav className="sidebar-chat-list" aria-label="Earlier chats">
               {sidebarChats.groups.map(conversation => (
                 <button
                   className={`sidebar-chat ${page === "chat" && conversation.id === conversationId ? "selected" : ""}`}
                   aria-current={page === "chat" && conversation.id === conversationId ? "page" : undefined}
-                  aria-label={`Open team ${conversation.title || "Team chat"}`}
+                  aria-label={`Open earlier chat ${conversation.title || "Team chat"}`}
                   title={conversation.title || "Team chat"}
                   key={conversation.id}
-                  onClick={() => { setPage("chat"); setConversationId(conversation.id); setSearch(""); }}
+                  onClick={() => { setPage("chat"); setConversationId(conversation.id); setSearch(""); setPhoneNav(false); }}
                 >
                   <span className="sidebar-group-avatar" aria-hidden="true"><Users size={16} /></span>
                   <span className="sidebar-chat-name">{conversation.title || "Team chat"}</span>
@@ -590,24 +588,14 @@ export function App() {
                 const key = remoteOrbitKey(team);
                 const active = page === "remoteChat" && remote && remoteOrbitKey(remote) === key;
                 return <button className={`sidebar-chat ${active ? "selected" : ""}`} type="button" key={key}
-                  aria-current={active ? "page" : undefined} title={team.relayName} onClick={() => openRemote(team)}>
+                  aria-current={active ? "page" : undefined} title={team.relayName} onClick={() => { openRemote(team); setPhoneNav(false); }}>
                   <span className="sidebar-group-avatar" aria-hidden="true"><Users size={16} /></span>
                   <span className="sidebar-chat-name">{team.name}</span>
                   <span className="remote-orbit-badge" title={team.relayName}>{team.relayName || "Remote"}</span>
                 </button>;
               })}
             </nav>
-            {!sidebarChats.groups.length && !remoteTeams.length && <p className="sidebar-chat-empty">No teams yet</p>}
-            <button
-              className="sidebar-chat sidebar-chat-add"
-              onClick={() => setDialog({ kind: "team" })}
-              disabled={!canCreateTeam}
-              aria-label="New team"
-              title={canCreateTeam ? "Create a team" : "Enable at least two Orbits to start a team"}
-            >
-              <Plus size={17} />
-              <span className="sidebar-chat-name">New team</span>
-            </button>
+            </>}
           </section>
         </div>
         <div className="sidebar-bottom">
@@ -627,21 +615,14 @@ export function App() {
             <Settings2 size={18} />
             <span>Settings</span>
           </button>
-          <div className="sidebar-footnote">
-            <span className="online-indicator" />
-            <span>Running on your computer</span>
-            <button
-              className="icon-button"
-              aria-label="About Solar"
-              onClick={() => setDialog({ kind: "help" })}
-            >
-              <CircleHelp size={14} />
-            </button>
-          </div>
+          <button className="icon-button" aria-label="About Solar" onClick={() => setDialog({ kind: "help" })}>
+            <CircleHelp size={14} />
+          </button>
         </div>
       </aside>
       <main className="main-area">
         <div className="topbar">
+          <button type="button" className="phone-menu" aria-label="Open navigation" onClick={() => setPhoneNav(true)}><Menu size={16} /></button>
           <div className="breadcrumb">
             Workspace
             <ChevronRight size={12} />
@@ -651,12 +632,7 @@ export function App() {
             </span>
           </div>
           <div className="topbar-actions">
-            {!native && <span className="preview-badge">Browser preview</span>}
             {native && <BrowserTunnelStatus orbits={remoteOrbits} />}
-            <span className="local-badge">
-              <LockKeyhole size={12} />
-              {page === "remoteChat" ? remote?.container ? "Docker Orbit" : "Paired computer" : "Local workspace"}
-            </span>
             <button
               className="notification-button"
               aria-label="View notifications"
@@ -716,17 +692,22 @@ export function App() {
             {page === "orbits" && (
               <div className="page-content">
                 <PageHeading
-                  eyebrow="YOUR PERSONAL TEAM"
-                  title="Your Orbits"
-                  description={orbitCount ? "Choose an Orbit to chat, or bring a team together." : "Create your first Orbit and make it your own."}
+                  title="Orbits"
+                  description={orbitCount ? "Open a chat, or edit a role and access." : "Create your first Orbit."}
                 >
                   <button
                     className="button button-quiet"
-                    onClick={() => setDialog({ kind: "team" })}
-                    disabled={!canCreateTeam}
+                    onClick={() =>
+                      void action(
+                        "set_desktop_expanded",
+                        { expanded: true },
+                        native
+                          ? "Your Orbits are on the desktop."
+                          : "Desktop characters are available in the native app.",
+                      )
+                    }
                   >
-                    <Users size={16} />
-                    New team
+                    Show on desktop
                   </button>
                   <button
                     className="button button-primary"
@@ -736,88 +717,9 @@ export function App() {
                     Create Orbit
                   </button>
                 </PageHeading>
-                <section className="universe-banner">
-                  <div className="universe-copy">
-                    <span className="banner-kicker">
-                      <span className="online-indicator" />A HOME FOR YOUR
-                      ORBITS
-                    </span>
-                    <h2>
-                      Your Orbits,
-                      <br />
-                      on your desktop.
-                    </h2>
-                    <p>
-                      Give each Orbit a specialty, a personality, and a place on
-                      your desktop.
-                    </p>
-                    <button
-                      className="banner-link"
-                      onClick={() =>
-                        void action(
-                          "set_desktop_expanded",
-                          { expanded: true },
-                          native
-                            ? "Your Orbits are on the desktop."
-                            : "Desktop characters are available in the native app.",
-                        )
-                      }
-                    >
-                      Bring Orbits to desktop <ArrowRight size={15} />
-                    </button>
-                  </div>
-                  <div className="universe-art" aria-hidden="true">
-                    <div className="orbital-path path-one" />
-                    <div className="orbital-path path-two" />
-                    <div className="orbital-path path-three" />
-                    <div className="banner-sun">
-                      <Planet sun color="#e8aa62" size={118} />
-                    </div>
-                    {data.orbits.slice(0, 3).map((orbit, index) => (
-                      <div
-                        className={`banner-planet banner-planet-${index}`}
-                        key={orbit.id}
-                      >
-                        <Planet
-                          identity={orbit.avatarSeed || orbit.id}
-                          color={orbit.color}
-                          size={index === 1 ? 69 : 55}
-                        />
-                      </div>
-                    ))}
-                    <span className="star star-one">✦</span>
-                    <span className="star star-two">✧</span>
-                    <span className="star star-three">·</span>
-                  </div>
-                </section>
-                <div className="workspace-stats">
-                  <div>
-                    <span className="stat-icon">
-                      <OrbitIcon size={17} />
-                    </span>
-                    <strong>{orbitCount}</strong>
-                    <span>{orbitCount === 1 ? "Orbit" : "Orbits"} in your team</span>
-                  </div>
-                  <div>
-                    <span className="stat-icon green">
-                      <Activity size={17} />
-                    </span>
-                    <strong>{running.length}</strong>
-                    <span>working right now</span>
-                  </div>
-                  <div>
-                    <span className="stat-icon purple">
-                      <Unplug size={17} />
-                    </span>
-                    <strong>
-                      {data.providers.filter(isProviderConfigured).length}
-                    </strong>
-                    <span>model connections</span>
-                  </div>
-                </div>
                 <div className="section-heading">
                   <h2>
-                    Meet your team <span>{orbitCount}</span>
+                    Orbits <span>{orbitCount}</span>
                   </h2>
                   <div className="section-actions">
                     <div className="search-input">
@@ -929,7 +831,7 @@ export function App() {
                             identity={orbit.avatarSeed || orbit.id}
                             color={orbit.color}
                             name={orbit.name}
-                            size={103}
+                            size={28}
                             busy={isWorking}
                           />
                         </div>
@@ -962,7 +864,7 @@ export function App() {
                       <span className="remote-orbit-badge" title={orbit.relayName}>{orbit.relayName || "Remote"}</span>
                     </div>
                     <div className="card-planet">
-                      <Planet identity={orbit.avatarSeed || orbit.orbitId} color={orbit.color} name={orbit.name} size={103} />
+                      <Planet identity={orbit.avatarSeed || orbit.orbitId} color={orbit.color} name={orbit.name} size={28} />
                     </div>
                     <h3>{orbit.name}</h3>
                     {orbit.role && <span className="orbit-role">{orbit.role}</span>}
@@ -981,11 +883,7 @@ export function App() {
                     <span>
                       <Plus size={23} />
                     </span>
-                    <strong>Meet your next Orbit</strong>
-                    <p>
-                      A new specialty.
-                      <br />A new perspective.
-                    </p>
+                    <strong>Create an Orbit</strong>
                     <span className="add-orbit-link">
                       Create an Orbit <ArrowRight size={13} />
                     </span>
@@ -994,13 +892,6 @@ export function App() {
                 {search && filteredOrbits.length === 0 && filteredRemote.length === 0 && (
                   <p className="muted centered">No Orbits match “{search}”.</p>
                 )}
-                <div className="bottom-note">
-                  <ShieldCheck size={15} />
-                  <span>
-                    Your Orbits have their own memories. Shared projects bring
-                    them together.
-                  </span>
-                </div>
               </div>
             )}
             {page === "chat" && (currentConversation ? (
@@ -1296,6 +1187,10 @@ export function App() {
                   title="Settings"
                   description="Make Solar comfortable on your desktop."
                 />
+                <section className="settings-section">
+                  <h2>Appearance</h2>
+                  <ThemePicker />
+                </section>
                 {native && <section className="settings-section">
                   <h2>Solar Relay</h2>
                   <RelaySyncControls onConnections={() => go("connections")} />

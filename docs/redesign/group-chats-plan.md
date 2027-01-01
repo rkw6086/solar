@@ -1,6 +1,6 @@
 # Group chats: removal plan
 
-This plan does not delete team data or backend code. The live UI is unchanged until a design direction is chosen. When the redesign lands, it can hide **New team** and the **Teams** heading, and keep existing team conversations under **Earlier chats** so nothing is stranded.
+This plan does not delete team data or backend code. The redesign hides **New team** and the **Teams** heading, and keeps existing team conversations under **Earlier chats** so nothing is stranded. `orbit_delegate` can ask any enabled Orbit; a team roster is no longer required.
 
 This plan covers the later removal, including Ryan’s request to turn useful team history into Orbit memories before archiving the original conversations.
 

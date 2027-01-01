@@ -6,16 +6,16 @@
   align-items: flex-start;
   overflow: hidden;
   user-select: none;
-  color: #f4f4f1;
+  color: var(--text);
 }
 .attention-capsule {
   width: calc(100% - 24px);
   max-width: 430px;
   border-radius: 0 0 32px 32px;
-  background: #08090b;
-  border: 1px solid #ffffff13;
+  background: var(--background);
+  border: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
   border-top: 0;
-  box-shadow: 0 10px 26px #0005, inset 0 -1px 0 #ffffff05;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--background) 33%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--text) 2%, transparent);
   transform-origin: top center;
   animation: attention-reveal 420ms cubic-bezier(.17,.8,.22,1) both;
   overflow: hidden;
@@ -26,7 +26,7 @@
   height: 4px;
   margin: 8px auto 0;
   border-radius: 4px;
-  background: #292b30;
+  background: var(--border);
 }
 .attention-content { position: relative; padding: 3px 27px 19px; text-align: center; }
 .attention-dismiss {
@@ -39,11 +39,11 @@
   display: grid;
   place-items: center;
   padding: 0;
-  color: #93959b;
-  background: #191b1f;
+  color: var(--muted);
+  background: var(--sidebar);
   z-index: 1;
 }
-.attention-dismiss:hover { color: white; background: #292b31; }
+.attention-dismiss:hover { color: white; background: var(--border); }
 .attention-open {
   display: flex;
   flex-direction: column;
@@ -74,13 +74,13 @@
 }
 .attention-spark-one { top: 22px; left: 0; transform: rotate(25deg); }
 .attention-spark-two { top: 17px; right: -1px; transform: rotate(-20deg); animation-delay: 280ms; }
-.attention-eyebrow { font-size: 10px; line-height: 1.5; color: #a9aab0; font-weight: 500; }
-.attention-eyebrow > span { padding: 0 4px; color: #52555b; }
+.attention-eyebrow { font-size: 10px; line-height: 1.5; color: var(--muted); font-weight: 500; }
+.attention-eyebrow > span { padding: 0 4px; color: var(--muted); }
 .attention-title {
   font-size: 14px;
   line-height: 1.4;
   font-weight: 600;
-  color: #efefed;
+  color: var(--text);
   margin: 5px 0 10px;
   max-width: 100%;
   display: -webkit-box;
@@ -91,15 +91,15 @@
 }
 .attention-action { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--attention-color); }
 .attention-open:hover .attention-action { text-decoration: underline; text-underline-offset: 3px; }
-.attention-queue { display: flex; align-items: center; justify-content: center; gap: 5px; margin-top: 10px; font-size: 9px; color: #85878e; }
+.attention-queue { display: flex; align-items: center; justify-content: center; gap: 5px; margin-top: 10px; font-size: 9px; color: var(--muted); }
 .attention-failure,
-.attention-load-error { margin-top: 9px; font-size: 10px; color: #edb3a8; overflow-wrap: anywhere; }
-.attention-load-error { background: #181b20; padding: 12px; border-radius: 0 0 15px 15px; }
+.attention-load-error { margin-top: 9px; font-size: 10px; color: var(--danger); overflow-wrap: anywhere; }
+.attention-load-error { background: var(--sidebar); padding: 12px; border-radius: 0 0 15px 15px; }
 .attention-capsule.is-leaving { animation: attention-retreat 180ms ease-in both; pointer-events: none; }
 .attention-preview-control { display: flex; align-items: center; gap: 8px; }
 .attention-volume { display: flex; align-items: center; gap: 9px; min-width: 140px; }
-.attention-volume input { width: 110px; accent-color: #d7b480; }
-.attention-volume output { color: #a2a5aa; font-size: 11px; min-width: 30px; }
+.attention-volume input { width: 110px; accent-color: var(--accent); }
+.attention-volume output { color: var(--muted); font-size: 11px; min-width: 30px; }
 @keyframes attention-reveal {
   from { opacity: 0; transform: translateY(-18px) scaleX(.7) scaleY(.55); }
   to { opacity: 1; transform: translateY(0) scaleX(1) scaleY(1); }

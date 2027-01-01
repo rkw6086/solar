@@ -14,9 +14,9 @@
 }
 
 .relay-sync h3, .relay-sync p { margin: 0; }
-.relay-sync-info p, .relay-sync-info small, .relay-sync-note { color: var(--muted, #9babb3); }
-.relay-sync-info .relay-sync-attention { color: var(--accent, #edbe7a); }
-.relay-sync progress { width: min(100%, 23rem); height: .45rem; accent-color: var(--accent, #edbe7a); }
+.relay-sync-info p, .relay-sync-info small, .relay-sync-note { color: var(--muted, var(--muted)); }
+.relay-sync-info .relay-sync-attention { color: var(--accent, var(--accent)); }
+.relay-sync progress { width: min(100%, 23rem); height: .45rem; accent-color: var(--accent, var(--accent)); }
 
 .relay-sync-actions {
   display: flex;
@@ -34,5 +34,5 @@
 
 .relay-sync-directions legend { padding: 0 0 .55rem; font-weight: 600; }
 .relay-sync-directions label { display: flex; align-items: center; gap: .55rem; }
-.relay-sync-directions input { accent-color: var(--accent, #edbe7a); }
+.relay-sync-directions input { accent-color: var(--accent, var(--accent)); }
 .relay-sync .relay-sync-note { margin: .8rem 0 0; font-size: .86rem; }

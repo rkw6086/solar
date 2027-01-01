@@ -5,13 +5,13 @@
   gap: 6px;
   min-height: 32px;
   padding: 0 9px;
-  border: 1px solid #363c40;
+  border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
   white-space: nowrap;
 }
 .chat-diff-button:hover {
-  border-color: #526069;
+  border-color: var(--muted);
   background: var(--surface-hover);
 }
 .chat-diff-partial { color: var(--muted); }
