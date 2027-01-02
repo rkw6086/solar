@@ -4,6 +4,7 @@ mod attention;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod chat_attachments;
 mod chat_upload;
+#[cfg(any(feature = "desktop", feature = "relay-mobile"))]
 mod system_bars;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod team_memory;

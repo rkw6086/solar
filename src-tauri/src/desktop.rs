@@ -2150,6 +2150,7 @@ pub fn run() {
             open_launcher,
             open_orbit_settings,
             open_external_url,
+            #[cfg(any(feature = "desktop", feature = "relay-mobile"))]
             crate::system_bars::set_system_bars,
             open_full_chat,
             desktop_interaction,
