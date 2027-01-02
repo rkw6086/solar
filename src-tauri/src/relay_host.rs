@@ -602,7 +602,7 @@ impl RelayHost {
 
     fn teams(&self, scope: &RelayShareScope) -> Result<Vec<Conversation>, String> {
         let mut teams = self.engine.store.list::<Conversation>("conversations")?;
-        teams.retain(|team| scope.permits_team(team));
+        teams.retain(|team| scope.permits_team(team) && !team.archived);
         teams.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
         Ok(teams)
     }

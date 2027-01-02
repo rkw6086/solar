@@ -1,7 +1,10 @@
 import { lazy, StrictMode, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { installDiagnostics, reportDiagnostic } from "./diagnostics";
+import { startTheme } from "./theme/apply";
+import "./theme/theme.css";
 import "./styles.css";
+import "./theme/redesign.css";
 
 const MobileApp = lazy(() => import("./components/MobileApp").then(module => ({ default: module.MobileApp })));
 // The phone distribution never bundles the desktop launcher, widgets, setup or desktop settings.
@@ -37,6 +40,7 @@ function Root() {
 }
 
 installDiagnostics();
+startTheme();
 
 createRoot(document.getElementById("root")!, {
   onUncaughtError: (error) => reportDiagnostic("react_error", error),

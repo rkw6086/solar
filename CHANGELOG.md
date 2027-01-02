@@ -5,6 +5,14 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+## [2.1.0]
+
+- Quiet redesign and 16 themes with light, dark, and system modes.
+- Group chats removed and converted into private Orbit memories.
+- Orbit-to-Orbit status rows.
+- Collapsed tool output, with approvals always expanded.
+- Orbits in the sidebar.
+- Rig 0.48.0 upgrade from PR #15.
 - Update the Rig model runtime from 0.47.2 to 0.48.0. Idle Rig 0.47 run checkpoints continue, and an interrupted 0.47 run keeps its history without replaying tool actions.
 - Restore secrets vault access after a Sprite-era upgrade. Existing `vault/vault.sqlite` entries sealed with `spriteIds` are re-sealed on startup, leftover Sprite grant names still decrypt, and one unreadable vault row no longer blocks Orbit tools, routines, reviews, or secret management.
 - Load remote Orbit history after a desktop host is updated in place from a Sprite-era profile. Goal focus and interrupted jobs keep working, leftover Sprite field names are accepted, and a host that now reports version 2.0 or the Orbit dialect is no longer treated as a pre-rename peer.

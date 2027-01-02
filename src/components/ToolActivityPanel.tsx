@@ -25,7 +25,7 @@ export const FileDiff = memo(function FileDiff({ diff, initiallyOpen = true }: {
 export function ToolActivityPanel({ message, servers = [], expansion }: { message: Message; servers?: McpServer[]; expansion?: Map<string, boolean> }) {
   const view = presentTool(message, servers);
   const running = view.status === "running";
-  const [open, setOpen] = useState(() => expansion?.get(message.id) ?? (view.category === "shell" || view.diffs.length > 0));
+  const [open, setOpen] = useState(() => expansion?.get(message.id) ?? false);
   const [following, setFollowing] = useState(true);
   const output = useRef<HTMLPreElement>(null);
   const follow = useRef(true);

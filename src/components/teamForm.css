@@ -1,5 +1,5 @@
 .team-relay-sharing { display: grid; gap: 14px; }
-.team-relay-sharing p { color: #adbcc0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.team-relay-sharing p { color: var(--soft); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .team-relay-sharing > button { justify-self: start; }
 .team-relay-choices { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .team-relay-choices li {
@@ -14,6 +14,6 @@
 }
 .team-relay-choices li div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .team-relay-choices li strong { font-size: 13px; }
-.team-relay-choices small, .team-share-permissions { color: #adbcc0; font-size: 12px; }
+.team-relay-choices small, .team-share-permissions { color: var(--soft); font-size: 12px; }
 .team-share-permissions { padding-inline-start: 20px; line-height: 1.7; }
 .team-delete { margin-inline-end: auto; }

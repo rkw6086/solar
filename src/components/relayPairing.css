@@ -50,14 +50,14 @@
 .relay-form input, .relay-form select {
   padding: .65rem .75rem;
   border-radius: .45rem;
-  border: 1px solid var(--border, #353d42);
-  background: var(--input, #151b20);
+  border: 1px solid var(--border, var(--border));
+  background: var(--input, var(--sidebar));
   color: inherit;
   font: inherit;
 }
 
 .relay-form input:focus-visible, .relay-form select:focus-visible {
-  outline: 2px solid var(--accent, #edb470);
+  outline: 2px solid var(--accent, var(--accent));
   outline-offset: 2px;
 }
 
@@ -74,7 +74,7 @@
 .relay-comparison {
   display: inline-block;
   margin-top: .45rem;
-  color: var(--accent, #edb470);
+  color: var(--accent, var(--accent));
   font-size: 1rem;
   letter-spacing: .07em;
   overflow-wrap: anywhere;
@@ -121,20 +121,20 @@
   width: 100%;
   height: 0;
   border: none;
-  border-top: 1px solid var(--border, #39444b);
+  border-top: 1px solid var(--border, var(--border));
   margin: clamp(1.5rem, 3vw, 2.25rem) 0;
 }
 .relay-device-prompt { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: center; justify-content: space-between; }
 .relay-device-prompt p { flex: 1 1 14rem; font-size: .82rem; line-height: 1.6; }
-.relay-device-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.4rem; border-top: 1px solid var(--border, #39444b); margin-top: 1rem; padding-top: 1.2rem; }
+.relay-device-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.4rem; border-top: 1px solid var(--border, var(--border)); margin-top: 1rem; padding-top: 1.2rem; }
 .relay-device-panel h3 { font-size: .94rem; }
 .relay-device-panel p { line-height: 1.6; font-size: .82rem; }
 .relay-invite { display: grid; gap: .7rem; align-content: start; min-width: 0; }
 .relay-invite > button { justify-self: start; }
 .relay-invite > label { font-size: .75rem; font-weight: 600; margin-bottom: -.45rem; }
-.relay-invite > input { min-width: 0; width: 100%; padding: .55rem .65rem; color: inherit; background: var(--input, #151b20); border: 1px solid var(--border, #39444b); border-radius: .4rem; font: .72rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.relay-invite > input { min-width: 0; width: 100%; padding: .55rem .65rem; color: inherit; background: var(--input, var(--sidebar)); border: 1px solid var(--border, var(--border)); border-radius: .4rem; font: .72rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .relay-request-list > p, .relay-request-list > .inline-error { margin-top: .45rem; }
 @media (max-width: 550px) {
   .relay-device-panel { grid-template-columns: 1fr; gap: 1rem; }
-  .relay-device-panel > .relay-request-list { border-top: 1px solid var(--border, #39444b); padding-top: 1rem; }
+  .relay-device-panel > .relay-request-list { border-top: 1px solid var(--border, var(--border)); padding-top: 1rem; }
 }

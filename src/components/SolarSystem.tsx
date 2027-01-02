@@ -166,7 +166,7 @@ export function SolarSystem({
 
       <footer className="solar-system-footer">
         <button type="button" className="button button-primary" onClick={onCreateOrbit}>
-          <Plus size={16} />{empty ? "Create your first Orbit" : "Create an Orbit"}
+          <Plus size={16} />{empty ? "Create your first Orbit" : "New Orbit"}
         </button>
         <span>{empty ? "You choose who joins your team." : "Moving together · each Orbit on its own path"}</span>
       </footer>

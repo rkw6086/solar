@@ -8,7 +8,7 @@
   padding: .16rem .42rem;
   border-radius: .33rem;
   background: rgba(130, 176, 219, .13);
-  color: #b2cce4;
+  color: var(--soft);
   font-size: .67rem;
   font-weight: 600;
   line-height: 1.15;

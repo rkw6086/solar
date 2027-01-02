@@ -9,6 +9,12 @@ fn main() {
             .flags(["-fobjc-arc", "-fblocks", "-fmodules"])
             .compile("solar_secret_download");
         println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+        println!("cargo:rerun-if-changed=mobile/ios/SystemBars.m");
+        cc::Build::new()
+            .file("mobile/ios/SystemBars.m")
+            .flags(["-fobjc-arc", "-fblocks", "-fmodules"])
+            .compile("solar_system_bars");
+        println!("cargo:rustc-link-lib=framework=UIKit");
     }
     println!("cargo:rerun-if-env-changed=SOLAR_BUILD_CHANNEL");
     let channel = std::env::var("SOLAR_BUILD_CHANNEL").unwrap_or_else(|_| "development".into());

@@ -228,6 +228,7 @@ impl Engine {
             delegation_ancestry: ancestry.clone(),
             routine_id: None,
             routine_run: false,
+            archived: false,
         };
         let message = Message {
             id: format!("brief-{child_id}"),

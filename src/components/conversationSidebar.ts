@@ -36,9 +36,9 @@ export function isTeamConversation(thread: Conversation): boolean {
 export type ThreadScope = { orbitId: string } | { routineId: string };
 
 export function associatedThreads(conversations: Conversation[], scope: ThreadScope): Conversation[] {
-  return conversations.filter(thread => "orbitId" in scope
+  return conversations.filter(thread => !thread.archived && new Set(thread.orbitIds).size < 2 && ("orbitId" in scope
     ? thread.orbitIds.includes(scope.orbitId)
-    : thread.routineId === scope.routineId
+    : thread.routineId === scope.routineId)
   ).sort((left, right) => Number(Boolean(right.mainThread)) - Number(Boolean(left.mainThread)) || newestFirst(left, right));
 }
 
@@ -53,7 +53,7 @@ export function conversationSidebar(orbits: Orbit[], conversations: Conversation
   const groups: Conversation[] = [];
   for (const conversation of uniqueConversations.values()) {
     const participants = [...new Set(conversation.orbitIds)];
-    if (isTeamConversation(conversation)) groups.push(conversation);
+    if (isTeamConversation(conversation) || conversation.archived) continue;
     else if (conversation.mainThread && participants.length === 1 && isDirectThread(conversation, participants[0])) {
       directByOrbit.set(participants[0], conversation);
     }

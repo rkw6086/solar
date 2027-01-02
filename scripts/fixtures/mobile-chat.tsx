@@ -134,16 +134,16 @@ async function run() {
   click(button("Back to Orbit inbox")); await wait(()=>find(".mobile-orbit"),"Paired directory failed");
   const categories = () => [...document.querySelectorAll(".mobile-chat-list[aria-label]")].map(section =>
     [section.getAttribute("aria-label"), ...[...section.querySelectorAll("strong")].map(row => row.textContent)].join("/")).join(",");
-  expect(categories()==="Direct messages/Indigo/Nova/Zephyr,Teams/Planning/Survey","Chats should be separated by type across all Relays");
+  expect(categories()==="Orbits/Indigo/Nova/Zephyr","Team chats should stay out of the mobile inbox");
   expect(inboxRow("Nova")?.textContent?.includes("lab.example · Office") && inboxRow("Indigo")?.textContent?.includes("team.example · Studio"),
     "Removing host headings lost the source for an Orbit with the same ID on another host");
-  expect(inboxRow("Planning")?.querySelector(".mobile-team-avatar") && inboxRow("Nova")?.querySelector(".planet-art"),
-    "Team rows should be visually distinct from Orbit chats");
+  expect(!inboxRow("Planning") && !inboxRow("Survey") && inboxRow("Nova")?.querySelector(".planet-art"),
+    "Team rows should stay hidden while Orbit chats remain");
   const filter=document.querySelector<HTMLInputElement>(".mobile-search input")!;
   setInput(filter,"LAB.EXAMPLE");
-  expect(categories()==="Direct messages/Nova/Zephyr,Teams/Planning","Relay search should keep both categories");
+  expect(categories()==="Orbits/Nova/Zephyr","Relay search should keep direct chats only");
   setInput(filter,"survey");
-  expect(categories()==="Teams/Survey","A Team-only search showed an empty Orbit section");
+  expect(!categories() && words().includes("No matching chats"),"A Team-only search should not reopen a hidden team");
   setInput(filter,"unknown");
   expect(!categories() && words().includes("No matching chats"),"Missing empty chat search state");
   setInput(filter,"");
@@ -327,7 +327,7 @@ async function run() {
     "The inbox and chat must fit side by side on the inner screen");
   expect(find('.mobile-orbit[aria-current="true"]')?.textContent?.includes("Nova"), "The active Orbit was not marked in the unfolded inbox");
   const sidebar = find(".mobile-inbox .mobile-body")!;
-  expect(sidebar.scrollWidth <= sidebar.clientWidth && !!inboxRow("Survey"),"Unfolded chat lists do not fit the sidebar");
+  expect(sidebar.scrollWidth <= sidebar.clientWidth && !!inboxRow("Nova") && !inboxRow("Survey"),"Unfolded chat lists do not fit the sidebar");
   expect(document.activeElement === multiline && multiline.value === "draft" && multiline.selectionStart === 2,
     "Unfolding lost the chat draft or caret");
   viewport.style.width = "320px";
@@ -356,10 +356,7 @@ async function run() {
   history.back();
   await wait(()=>!dialog(),"Back did not close the thread picker");
   click(button("Back to Orbit inbox"));await wait(()=>visible(find(".mobile-search")),"Back from an attention link did not return to the inbox");
-  click(inboxRow("Survey"));
-  await wait(() => visible(find(".remote-chat")) && words().includes("Review the survey results."), "The shared Team did not show its objective");
-  expect(find(".remote-chat .chat-heading")?.textContent?.includes("team.example"), "The shared Team did not identify its Relay");
-  await wait(() => calls.some(call => call.command === "relay_remote_history" && call.args.hostId === "work" && call.args.orbitId === "survey"), "The shared Team opened against the wrong Relay host");
+  expect(!inboxRow("Survey") && !inboxRow("Planning"), "A hidden team reappeared in the inbox");
   widgetTarget = {page:"chat",hostId:"office",orbitId:"same/id",threadId:"night"};
   window.dispatchEvent(new Event("solar-widget-open"));
   await wait(()=>location.hash.endsWith("office/same%2Fid/night") && words().includes("Routine history"),

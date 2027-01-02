@@ -12,6 +12,8 @@ import type { RecoveryState } from "./RunRecovery";
 import { ChatAttachments } from "./ChatAttachments";
 import { Planet } from "./Planet";
 import { ToolActivityPanel } from "./ToolActivityPanel";
+import { OrbitActivityRow } from "./OrbitActivityRow";
+import { groupOrbitActivity, isOrbitActivity } from "./orbitActivity";
 import "./virtualMessages.css";
 
 type ErrorHandler = (reason: string) => void;
@@ -73,10 +75,10 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
   );
 });
 
-export const VirtualMessages = memo(function VirtualMessages({ messages, keys, scrollPane, following, orbits, leadOrbit, servers, onError,
+export const VirtualMessages = memo(function VirtualMessages({ messages, scrollPane, following, orbits, leadOrbit, servers, onError,
   tasks, conversationId, noticeTaskIds, latestUserMessageId, dismissedRecoveryIds, recoveryPaused, loaded, onRemoteAttachment, remoteAttachmentDisabled, preservePrepend }: {
   messages: Message[];
-  keys: string[];
+  keys?: string[];
   scrollPane: RefObject<HTMLDivElement | null>;
   following: RefObject<boolean>;
   orbits: MessageAuthor[];
@@ -106,18 +108,20 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
   [conversationId, loaded, noticeTaskIds, records, tasks]);
   const toolExpansion = useRef(new Map<string, boolean>());
   const listElement = useRef<HTMLDivElement>(null);
-  const getItemKey = useCallback((index: number) => keys[index], [keys]);
+  const grouped = useMemo(() => groupOrbitActivity(messages, orbits, leadOrbit?.id), [messages, orbits, leadOrbit?.id]);
+  const groupedKeys = useMemo(() => grouped.map(item => isOrbitActivity(item) ? `orbit:${item.id}` : item.id), [grouped]);
+  const getItemKey = useCallback((index: number) => groupedKeys[index], [groupedKeys]);
   // Child layout effects run before React assigns the parent pane's ref. A
   // cached transcript can mount with all its rows on that very first render,
   // so waiting for another render leaves the virtualizer without a viewport.
   const getScrollElement = useCallback(() => scrollPane.current ??
     listElement.current?.closest<HTMLDivElement>(".chat-messages") ?? null, [scrollPane]);
-  const firstKey = keys[0];
+  const firstKey = groupedKeys[0];
   const previousFirstKey = useRef(firstKey);
   const anchorChanged = preservePrepend && previousFirstKey.current !== undefined && previousFirstKey.current !== firstKey;
   useLayoutEffect(() => { previousFirstKey.current = firstKey; }, [firstKey]);
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
-    count: keys.length,
+    count: groupedKeys.length,
     getItemKey,
     getScrollElement,
     // For a prepended page, let the virtualizer keep the reader's existing
@@ -138,7 +142,13 @@ export const VirtualMessages = memo(function VirtualMessages({ messages, keys, s
 
   return <><div ref={listElement} className="virtual-message-list" style={{ height: list.getTotalSize() }}>
     {list.getVirtualItems().map(item => {
-      const message = messages[item.index];
+      const entry = grouped[item.index];
+      if (isOrbitActivity(entry))
+        return <div key={item.key} ref={list.measureElement} data-index={item.index} data-message-id={entry.id}
+          className="virtual-message-row" style={{ top: item.start }}>
+          <OrbitActivityRow group={entry} servers={servers} />
+        </div>;
+      const message = entry;
       const noticeId = message.role === "system" ? message.taskId : undefined;
       return <div key={item.key} ref={list.measureElement} data-index={item.index} data-message-id={message.id}
         className="virtual-message-row" style={{ top: item.start }}>

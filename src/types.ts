@@ -78,6 +78,7 @@ export interface Conversation {
   mainThread?: boolean;
   parentConversationId?: string;
   parentItemId?: string;
+  archived?: boolean;
 }
 
 export interface ChatAttachment {

@@ -4,6 +4,9 @@ mod attention;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod chat_attachments;
 mod chat_upload;
+mod system_bars;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod team_memory;
 pub use chat_upload::AttachmentUpload;
 #[cfg_attr(feature = "desktop", allow(dead_code))]
 #[cfg(any(

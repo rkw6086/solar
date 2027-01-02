@@ -1,0 +1,41 @@
+.sidebar-orbits { margin-top: 18px; }
+.sidebar-orbit-search {
+  display: flex; align-items: center; gap: 6px; margin: 0 4px 8px; padding: 5px 8px;
+  border: 1px solid var(--border); border-radius: var(--radius, 6px); background: var(--surface); color: var(--muted);
+}
+.sidebar-orbit-search input {
+  width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text); font-size: 12px; outline: none;
+}
+.sidebar-orbit-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0; border-radius: 6px;
+}
+.sidebar-orbit-row.selected { background: var(--chip); }
+.sidebar-orbit-row .sidebar-chat { min-height: 34px; padding-right: 2px; }
+.sidebar-orbit-row .sidebar-chat.selected { background: transparent; }
+.sidebar-orbit-more {
+  width: 26px; height: 26px; display: grid; place-items: center; border-radius: 5px;
+  color: var(--muted); background: transparent; opacity: 0;
+}
+.sidebar-orbit-row:hover .sidebar-orbit-more,
+.sidebar-orbit-row:focus-within .sidebar-orbit-more,
+.sidebar-orbit-more[aria-expanded="true"] { opacity: 1; }
+.sidebar-orbit-more:hover, .sidebar-orbit-more:focus-visible { background: var(--surface); color: var(--text); }
+.tiny-dot.ready { background: var(--green); }
+.tiny-dot.paused { background: var(--muted); opacity: .55; }
+.sidebar-orbit-menu {
+  position: fixed; z-index: 40; min-width: 176px; padding: 5px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--background) 45%, transparent);
+}
+.sidebar-orbit-menu button, .sidebar-orbit-menu-settings .container-settings-button {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 9px;
+  border-radius: 5px; background: transparent; color: var(--text); text-align: left; font-size: 12px;
+}
+.sidebar-orbit-menu button:hover, .sidebar-orbit-menu-settings .container-settings-button:hover { background: var(--chip); }
+.sidebar-orbit-menu .danger-text { color: var(--danger); }
+.orbit-create-choices { display: grid; gap: 8px; padding: 4px 0 8px; }
+.orbit-create-choices .button { justify-content: flex-start; }
+
+@media (max-width: 700px) {
+  .sidebar-orbit-more { opacity: 1; }
+}

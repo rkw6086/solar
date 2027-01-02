@@ -17,7 +17,7 @@ test("direct messages list every Orbit and select its pinned main conversation",
   ];
   const result = conversationSidebar(orbits, conversations);
   assert.deepEqual(result.directMessages.map(item => [item.orbit.id, item.conversation?.id]), [["a", "old-a"], ["b", "b"], ["c", undefined]]);
-  assert.deepEqual(result.groups.map(item => item.id), ["group"]);
+  assert.deepEqual(result.groups.map(item => item.id), []);
   assert.equal(result.directMessages[0].orbit, orbits[2]);
   assert.equal(result.directMessages[0].conversation, conversations[0]);
   assert.deepEqual(orbits.map(item => item.id), ["c", "b", "a"]);
@@ -35,7 +35,7 @@ test("group ordering and direct selection have stable ties and invalid date fall
   ];
   const first = conversationSidebar([orbit("a")], conversations);
   const reversed = conversationSidebar([orbit("a")], [...conversations].reverse());
-  assert.deepEqual(first.groups.map(item => item.id), ["b", "c", "a", "z"]);
+  assert.deepEqual(first.groups.map(item => item.id), []);
   assert.equal(first.directMessages[0].conversation.id, "dm-a");
   assert.deepEqual(first, reversed);
 });
@@ -50,8 +50,7 @@ test("duplicate records and repeated participants never create duplicate or mist
   const result = conversationSidebar([orbit("a"), orbit("a")], rows);
   assert.equal(result.directMessages.length, 1);
   assert.equal(result.directMessages[0].conversation.id, "repeated-dm");
-  assert.equal(result.groups.length, 1);
-  assert.equal(result.groups[0], rows[1]);
+  assert.equal(result.groups.length, 0);
 });
 
 test("empty workspaces stay empty and large teams are never truncated", () => {
@@ -76,7 +75,7 @@ test("routine, project and group threads stay discoverable without replacing an 
   ];
   assert.equal(conversationSidebar([orbit("halo")], rows).directMessages[0].conversation.id, "direct");
   assert.deepEqual(associatedThreads(rows, { orbitId: "halo" }).map(row => row.id),
-    ["direct", "last-run", "first-run", "meeting", "unlinked-run", "project"]);
+    ["direct", "last-run", "first-run", "unlinked-run", "project"]);
   assert.deepEqual(associatedThreads(rows, { routineId: "deploy" }).map(row => row.id), ["last-run", "first-run"]);
 });
 
@@ -110,7 +109,7 @@ test("linked work threads appear in Threads without becoming main chats or sideb
   const rows = [child, groupChild, conversation("team", ["a", "b"]), conversation("dm", ["a"], "2026-01-01")];
   assert.equal(ensurePreviewMainThread(rows, orbit("a")).id, "dm");
   const sidebar = conversationSidebar([orbit("a"), orbit("b")], rows);
-  assert.deepEqual(sidebar.groups.map(thread => thread.id), ["team"]);
+  assert.deepEqual(sidebar.groups.map(thread => thread.id), []);
   assert.equal(sidebar.directMessages[0].conversation.id, "dm");
-  assert.deepEqual(associatedThreads(rows, { orbitId: "a" }).map(thread => thread.id), ["dm", "team", "team-work", "review-work"]);
+  assert.deepEqual(associatedThreads(rows, { orbitId: "a" }).map(thread => thread.id), ["dm", "review-work"]);
 });

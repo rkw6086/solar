@@ -387,6 +387,7 @@ mod tests {
             parent_conversation_id: None,
             parent_item_id: None,
             delegation_ancestry: Vec::new(),
+            archived: false,
         };
         let parts = vec![
             ContentPart::Text("Visible answer".into()),

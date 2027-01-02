@@ -153,6 +153,7 @@ impl Store {
                 delegation_ancestry: Vec::new(),
                 routine_run: false,
                 routine_id: None,
+                archived: false,
             };
             let data = serde_json::to_string(&thread).map_err(|e| e.to_string())?;
             tx.execute(

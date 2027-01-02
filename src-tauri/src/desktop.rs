@@ -2127,6 +2127,7 @@ pub fn run() {
             open_launcher,
             open_orbit_settings,
             open_external_url,
+            crate::system_bars::set_system_bars,
             open_full_chat,
             desktop_interaction,
             begin_desktop_sun_drag,
