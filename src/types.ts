@@ -37,6 +37,26 @@ export interface Provider {
   experimental: boolean;
 }
 
+export type ModelHealthStatus = "healthy" | "disabledToday" | "unknown";
+
+export interface ModelLadderEntry {
+  providerId: string;
+  model: string;
+  enabled: boolean;
+}
+
+export interface ModelLadderEntryView extends ModelLadderEntry {
+  providerName: string;
+  status: ModelHealthStatus;
+  lastCheckedAt?: string;
+  reason?: string;
+  contextWindow: number;
+}
+
+export interface ModelLadderView {
+  entries: ModelLadderEntryView[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -315,6 +335,7 @@ export interface Bootstrap {
   tasks: Task[];
   approvals: Approval[];
   settings: Settings;
+  modelLadder?: ModelLadderView;
   mcpServers?: McpServer[];
   sharingOrbitIds?: string[];
   sharingConversationId?: string;
@@ -332,6 +353,7 @@ export const emptyBootstrap: Bootstrap = {
   tasks: [],
   approvals: [],
   settings: {},
+  modelLadder: { entries: [] },
 };
 
 export const tools = [

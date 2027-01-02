@@ -1020,6 +1020,30 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_fallback_window_compacts_before_the_request_is_sent() {
+        let history = [user("Earlier request"), user("x".repeat(80_000))];
+        let wide = RigContext::with_input_limit(
+            &provider(ProviderKind::OpenAi),
+            "unknown-wide",
+            "",
+            &history,
+            Some(128_000),
+        )
+        .unwrap();
+        let narrow = RigContext::with_input_limit(
+            &provider(ProviderKind::OpenAi),
+            "unknown-narrow",
+            "",
+            &history,
+            Some(8_000),
+        )
+        .unwrap();
+        let tokens = wide.estimate("system", &[]).unwrap();
+        assert!(wide.plan(tokens, Some(1), false).is_none());
+        assert!(narrow.plan(tokens, Some(1), true).is_some());
+    }
+
+    #[test]
     fn known_models_compact_at_rigs_input_limit_and_preserve_the_pending_prompt() {
         let history = [user("Earlier request"), user("x".repeat(80_000))];
         let context = RigContext::new(

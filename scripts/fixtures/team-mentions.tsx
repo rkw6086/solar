@@ -30,6 +30,7 @@ const data: Bootstrap = {
     toolGrants: [], projectIds: [], autonomy: "ask", model: "fixture", enabled: true, avatarSeed: member.id,
   } as Orbit)),
   providers: [{ id: "available", name: "Fixture", kind: "openai", baseUrl: "http://localhost", models: ["fixture"], connected: true, experimental: false }],
+  modelLadder: { entries: [{ providerId: "available", providerName: "Fixture", model: "fixture", enabled: true, status: "unknown", contextWindow: 128000 }] },
   tasks: [task(responder.id), task(lead.id, dm.id)],
 };
 

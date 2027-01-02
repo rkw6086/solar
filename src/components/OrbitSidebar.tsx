@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Ellipsis, FileJson, History, Plus, Power, Radio, Search, Settings2, Trash2 } from "lucide-react";
 import { native } from "../api";
-import type { Orbit, Provider, Task } from "../types";
+import type { ModelLadderView, Orbit, Provider, Task } from "../types";
 import { Planet } from "./Planet";
 import { ContainerSettingsButton } from "./ContainerOrbitSettings";
 import { orbitStatus } from "./orbitStatus";
@@ -15,6 +15,7 @@ export function OrbitSidebar({
   orbits,
   remoteOrbits,
   providers,
+  modelLadder,
   tasks,
   selectedOrbitId,
   selectedRemoteKey,
@@ -31,6 +32,7 @@ export function OrbitSidebar({
   orbits: Orbit[];
   remoteOrbits: RemoteOrbit[];
   providers: Provider[];
+  modelLadder?: ModelLadderView;
   tasks: Task[];
   selectedOrbitId?: string;
   selectedRemoteKey?: string;
@@ -85,7 +87,7 @@ export function OrbitSidebar({
     </label>}
     <nav className="sidebar-chat-list" aria-label="Orbit chats">
       {visibleOrbits.map(orbit => {
-        const status = orbitStatus(orbit, tasks, providers);
+        const status = orbitStatus(orbit, tasks, providers, modelLadder);
         const working = status === "Working";
         return <div className={`sidebar-orbit-row ${selectedOrbitId === orbit.id ? "selected" : ""}`} key={orbit.id}
           onContextMenu={event => { event.preventDefault(); openMenu(orbit.id, event.clientX, event.clientY); }}>

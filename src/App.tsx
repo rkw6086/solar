@@ -73,6 +73,8 @@ import { RemoteResourceControls, useRemoteResources } from "./components/remoteR
 import { RemoteRoutineCard, RemoteRoutineHistory, remoteRoutineTitle } from "./components/RemoteRoutines";
 import { RoutineRetentionControl } from "./components/RoutineRetentionControl";
 import { ModelTurnSetting } from "./components/ModelTurnSetting";
+import { ModelLadderSettings } from "./components/ModelLadderSettings";
+import "./components/modelLadderSettings.css";
 import { BusyMessageSetting } from "./components/BusyMessageSetting";
 import { AutoResumeSetting } from "./components/AutoResumeSetting";
 import { TaskAutonomySettings } from "./components/TaskAutonomySettings";
@@ -508,6 +510,7 @@ export function App() {
             orbits={sidebarChats.directMessages.map(item => item.orbit)}
             remoteOrbits={remoteOrbits}
             providers={data.providers}
+            modelLadder={data.modelLadder}
             tasks={running}
             selectedOrbitId={selectedDirectOrbit}
             selectedRemoteKey={page === "remoteChat" && remote ? remoteOrbitKey(remote) : undefined}
@@ -914,6 +917,7 @@ export function App() {
                   <h2>Appearance</h2>
                   <ThemePicker />
                 </section>
+                <ModelLadderSettings data={data} onChanged={refresh} />
                 {native && <section className="settings-section">
                   <h2>Solar Relay</h2>
                   <RelaySyncControls onConnections={() => go("connections")} />

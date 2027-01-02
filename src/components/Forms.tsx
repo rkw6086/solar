@@ -22,7 +22,6 @@ import { Modal } from "./Modal";
 const CronEditor = lazy(() => import("./CronEditor").then(module => ({ default: module.CronEditor })));
 import { memoryOrbitIds, memoryProjectIds, memoryScope } from "./memoryScope";
 import { Planet } from "./Planet";
-import { ModelPicker } from "./ModelPicker";
 import { OrbitProgress } from "./OrbitProgress";
 import { orbitProfileNeedsGeneration } from "./orbitProfile";
 import { generateOrbitAvatarSeed, generateOrbitName, generateOrbitPersonality } from "./orbitIdentity";
@@ -144,8 +143,8 @@ export function OrbitForm({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
-    if (needsGeneration && (!orbit.providerId || !orbit.model)) {
-      setError("Choose a model for your Orbit.");
+    if (needsGeneration && !(data.modelLadder?.entries ?? []).some((entry) => entry.enabled)) {
+      setError("Add a model in Settings → Models.");
       return;
     }
     setBusy(true);
@@ -168,7 +167,7 @@ export function OrbitForm({
   }
   return (
     <><Modal title={existing ? `${existing.name}’s profile` : "Create your Orbit"}
-      subtitle={existing ? "Shape their personality, tasks, and model." : "Tell us who they are and what you’d like their help with."}
+      subtitle={existing ? "Shape their personality and tasks." : "Tell us who they are and what you’d like their help with."}
       onClose={close} wide dismissible={!busy}>
       <form onSubmit={(event) => void submit(event)} className="simple-orbit-form" inert={busy}>
         <div className="simple-orbit-heading">
@@ -198,10 +197,8 @@ export function OrbitForm({
           <label className="field"><span>Tasks</span><textarea required={needsGeneration} rows={3} maxLength={32000} disabled={busy}
             placeholder="What should they help you do? Include any important boundaries or preferences."
             value={orbit.tasks ?? ""} onChange={(event) => update("tasks", event.target.value)} /></label>
-          <ModelPicker providers={data.providers} providerId={orbit.providerId} model={orbit.model}
-            required={needsGeneration} disabled={busy} onChange={(selection) => setOrbit((current) => ({ ...current, ...selection }))} />
-          {needsGeneration && !data.providers.some((provider) => provider.models.length) && (
-            <p className="simple-orbit-note">Add a connection and discover its models in Connections before {existing ? "updating" : "creating"} an Orbit.</p>
+          {needsGeneration && !(data.modelLadder?.entries ?? []).some((entry) => entry.enabled) && (
+            <p className="simple-orbit-note">Add a connection and arrange models in Settings → Models before {existing ? "updating" : "creating"} an Orbit.</p>
           )}
           {existing ? <>
             <label className="field"><span>Role</span><input required maxLength={300} disabled={busy}

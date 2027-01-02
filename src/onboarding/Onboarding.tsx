@@ -280,7 +280,7 @@ export function Onboarding({ data, onComplete, refresh, initialStep, onNavigate,
               <h2>{selectedOrbit.name}</h2><p>{selectedOrbit.role}</p>
               <label className="field"><span>Your Orbits</span><select aria-label="Choose an Orbit to edit" value={selectedOrbit.id} onChange={(event) => setSelectedOrbitId(event.target.value)}>{enabledOrbits.map((orbit) => <option value={orbit.id} key={orbit.id}>{orbit.name} · {orbit.role}</option>)}</select></label>
               <button type="button" className="button button-primary" onClick={editFirstOrbit}><Settings2 size={15} />Shape this Orbit</button>
-              <small>{selectedOrbit.providerId && selectedOrbit.model ? `Assigned model: ${selectedOrbit.model}` : "Choose a connection and model in their profile."}</small>
+              <small>{(data.modelLadder?.entries ?? []).some((entry) => entry.enabled) ? "Every Orbit uses the model ladder in Settings → Models." : "Add models in Settings → Models after connecting a provider."}</small>
             </> : <><Planet sun color="#edb56d" name="Solar" size={100} /><h2>A teammate of your own</h2><p>Choose who joins your Solar system. No Orbits are created for you.</p><button type="button" className="button button-primary" onClick={() => setEditor({ kind: "orbit" })}><Plus size={15} />{data.orbits.length ? "Create an Orbit" : "Create your first Orbit"}</button></>}
           </div>}
           {step === "workspace" && <div className="onboarding-setup-card">

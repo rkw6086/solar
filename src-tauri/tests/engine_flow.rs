@@ -385,7 +385,6 @@ async fn selected_model_expands_raw_profile_on_create_and_edit_before_chat() {
     edit.role = "Science editor".into();
     edit.personality = "Warm, skeptical, and precise".into();
     edit.tasks = "Review laboratory evidence and cite reproducible findings.".into();
-    edit.model = "edited-model".into();
     edit.instructions = "CLIENT_SUPPLIED_STALE_INSTRUCTIONS".into();
     let updated = engine
         .update_orbit_profile(edit.clone(), CancellationToken::new())
@@ -395,7 +394,7 @@ async fn selected_model_expands_raw_profile_on_create_and_edit_before_chat() {
     assert_eq!(updated.personality, edit.personality);
     assert_eq!(updated.role, edit.role);
     assert_eq!(updated.tasks, edit.tasks);
-    assert_eq!(updated.model, edit.model);
+    assert_eq!(updated.model, "test-model");
     assert_eq!(updated.instructions, updated_instructions);
     let stored = engine.orbit(&edit.id).unwrap();
     assert_eq!(stored.instructions, updated_instructions);
@@ -422,8 +421,8 @@ async fn selected_model_expands_raw_profile_on_create_and_edit_before_chat() {
         .unwrap();
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[0]["model"], "test-model");
-    assert_eq!(requests[1]["model"], "edited-model");
-    assert_eq!(requests[2]["model"], "edited-model");
+    assert_eq!(requests[1]["model"], "test-model");
+    assert_eq!(requests[2]["model"], "test-model");
     for request in &requests[..2] {
         assert!(
             request.get("tools").is_none_or(|tools| {
@@ -765,6 +764,28 @@ async fn rig_retries_a_transient_model_failure_without_duplicating_the_request()
     let engine = Engine::open(directory.path().into()).unwrap();
     common::add_assistant(&engine);
     configure(&engine, url, false).await;
+    let mut provider = engine.provider("fixture").unwrap();
+    provider.models = vec!["test-model".into(), "fallback-model".into()];
+    engine
+        .save_provider(ProviderDraft {
+            profile: provider,
+            api_key: None,
+        })
+        .unwrap();
+    let ladder = engine.model_ladder_view().unwrap();
+    engine
+        .save_model_ladder(
+            ladder
+                .entries
+                .into_iter()
+                .map(|entry| solar_lib::model_ladder::ModelLadderEntry {
+                    provider_id: entry.provider_id,
+                    model: entry.model,
+                    enabled: entry.enabled,
+                })
+                .collect(),
+        )
+        .unwrap();
     let chat = engine
         .create_conversation(
             vec!["assistant".into()],
@@ -782,9 +803,15 @@ async fn rig_retries_a_transient_model_failure_without_duplicating_the_request()
         .unwrap()
         .unwrap();
     assert_eq!(requests.len(), 2);
-    assert_eq!(
-        requests[0], requests[1],
-        "a transport retry must reuse the pending model request"
+    assert_eq!(requests[0]["model"], "test-model");
+    assert_eq!(requests[1]["model"], "fallback-model");
+    assert!(
+        engine.messages(&chat.id).unwrap().iter().any(|message| {
+            message.role == "system"
+                && message.content.contains("Switched to fallback-model")
+                && message.content.contains("test-model")
+        }),
+        "fallback should leave a chat status row"
     );
     assert_eq!(
         requests[1]["messages"]
@@ -3105,7 +3132,6 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
     let mut specialist = engine.orbit("assistant").unwrap();
     specialist.id = "reviewer".into();
     specialist.name = "Reviewer".into();
-    specialist.model.clear();
     engine.save_orbit(specialist).unwrap();
     let parent = engine
         .create_conversation(
@@ -3163,14 +3189,17 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
         ),
     )
     .await;
+    let (socket, _) = next().await.unwrap();
+    send_response(socket, 400, "invalid request").await;
     let (socket, request) = next().await.unwrap();
     let first: Value = serde_json::from_str(tool_result(&request, "first")).unwrap();
     assert_eq!(first["existing"], false);
     assert_eq!(first["status"], "failed");
     assert_eq!(first["orbitId"], "reviewer");
-    assert_eq!(
-        first["error"],
-        "Choose a model for this Orbit in its settings"
+    assert!(
+        first["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
     );
     assert!(first.get("result").is_none());
     send_response(
@@ -3222,9 +3251,9 @@ async fn repeated_delegation_reports_the_original_child_failure_without_relaunch
     assert_eq!(child_runs[0].error.as_deref(), repeated["error"].as_str());
     assert!(engine.messages(&parent.id).unwrap().iter().any(|message| {
         message.role == "system"
-            && message
-                .content
-                .contains("Choose a model in the delegated Orbit’s settings")
+            && message.content.contains(
+                "Open its linked thread to review which actions finished before continuing.",
+            )
     }));
     engine.shutdown().await;
 }
@@ -3639,6 +3668,153 @@ async fn autonomous_job_requires_both_the_setting_and_permission_to_execute() {
         finish_checklist_run(&listener, socket, &engine, &job.id).await;
         engine.shutdown().await;
     }
+}
+
+fn enable_fallback_model(engine: &Engine) {
+    let mut provider = engine.provider("fixture").unwrap();
+    if !provider
+        .models
+        .iter()
+        .any(|model| model == "fallback-model")
+    {
+        provider.models.push("fallback-model".into());
+    }
+    engine
+        .save_provider(ProviderDraft {
+            profile: provider,
+            api_key: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn ladder_falls_back_on_unhealthy_provider_signals() {
+    for (status, body) in [
+        (429, "rate limited"),
+        (401, "unauthorized"),
+        (500, "internal server error"),
+        (503, "over capacity"),
+        (529, "overloaded"),
+    ] {
+        let (url, server) = fixture_with_status(vec![
+            (status, body.into()),
+            (
+                200,
+                response(json!({"content":"Recovered on the next model."}), "stop"),
+            ),
+        ])
+        .await;
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open(directory.path().into()).unwrap();
+        common::add_assistant(&engine);
+        configure(&engine, url, false).await;
+        enable_fallback_model(&engine);
+        let chat = engine
+            .create_conversation(
+                vec!["assistant".into()],
+                "assistant".into(),
+                "Fallback".into(),
+                None,
+            )
+            .unwrap();
+        let task = engine.send_message(&chat.id, "Keep going".into()).unwrap();
+        finished(&engine, &task.id).await;
+        let requests = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.len(), 2, "status {status}");
+        assert_eq!(requests[0]["model"], "test-model", "status {status}");
+        assert_eq!(requests[1]["model"], "fallback-model", "status {status}");
+        engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn ladder_does_not_fall_back_on_content_errors() {
+    let (url, server) = fixture_with_status(vec![(400, "invalid request".into())]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(directory.path().into()).unwrap();
+    common::add_assistant(&engine);
+    configure(&engine, url, false).await;
+    enable_fallback_model(&engine);
+    let chat = engine
+        .create_conversation(
+            vec!["assistant".into()],
+            "assistant".into(),
+            "Content error".into(),
+            None,
+        )
+        .unwrap();
+    let task = engine
+        .send_message(&chat.id, "Bad request path".into())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let saved = engine.task(&task.id).unwrap().unwrap();
+            if saved.status == "failed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let requests = tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], "test-model");
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn refresh_health_restores_the_preferred_model() {
+    let (url, server) = fixture_with_status(vec![
+        (429, "rate limited".into()),
+        (
+            200,
+            response(json!({"content":"Used the fallback."}), "stop"),
+        ),
+        (200, response(json!({"content":"OK"}), "stop")),
+        (200, response(json!({"content":"OK"}), "stop")),
+        (
+            200,
+            response(json!({"content":"Back on the preferred model."}), "stop"),
+        ),
+    ])
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(directory.path().into()).unwrap();
+    common::add_assistant(&engine);
+    configure(&engine, url, false).await;
+    enable_fallback_model(&engine);
+    let chat = engine
+        .create_conversation(
+            vec!["assistant".into()],
+            "assistant".into(),
+            "Refresh".into(),
+            None,
+        )
+        .unwrap();
+    let first = engine
+        .send_message(&chat.id, "First request".into())
+        .unwrap();
+    finished(&engine, &first.id).await;
+    engine.refresh_model_health().await.unwrap();
+    let second = engine
+        .send_message(&chat.id, "Second request".into())
+        .unwrap();
+    finished(&engine, &second.id).await;
+    let requests = tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(requests[0]["model"], "test-model");
+    assert_eq!(requests[1]["model"], "fallback-model");
+    assert_eq!(requests.last().unwrap()["model"], "test-model");
+    engine.shutdown().await;
 }
 
 #[path = "common/autonomy_controls.rs"]

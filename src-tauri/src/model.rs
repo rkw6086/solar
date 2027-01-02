@@ -485,6 +485,7 @@ pub struct Bootstrap {
     pub tasks: Vec<Task>,
     pub approvals: Vec<Approval>,
     pub settings: Settings,
+    pub model_ladder: crate::model_ladder::ModelLadderView,
     pub mcp_servers: Vec<McpServer>,
     pub sharing_orbit_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -37,6 +37,8 @@ const MessageRow = memo(function MessageRow({ message, author, servers, toolExpa
   useEffect(() => { if (noticeId && lookup) lookup(noticeId); }, [noticeId, lookup]);
   if (message.role === "tool")
     return <ToolActivityPanel message={message} servers={servers} expansion={toolExpansion} />;
+  if (message.role === "system" && message.content.startsWith("Switched to "))
+    return <div className="model-switch-row">{message.content}</div>;
   if (message.role === "system")
     return <div className="system-message">{message.content}
       {message.taskId && recovery && <RunRecoveryAction taskId={message.taskId} state={recovery} onResume={onResume} />}

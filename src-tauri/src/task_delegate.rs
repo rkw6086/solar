@@ -369,8 +369,11 @@ impl Engine {
             .block_checklist_thread(&parent, owner, &item, &child.id)?
         {
             let guidance = match task.error.as_deref() {
-                Some("Choose a model for this Orbit in its settings") => {
-                    "Choose a model in the delegated Orbit’s settings. Open the linked thread and send a follow-up to continue."
+                Some(error)
+                    if error == crate::model_ladder::NO_MODEL_MESSAGE
+                        || error == crate::model_ladder::ALL_DISABLED_MESSAGE =>
+                {
+                    "Add or refresh a model in Settings → Models. Open the linked thread and send a follow-up to continue."
                 }
                 Some("Connect a model provider in Settings first") => {
                     "Connect a model provider in Settings. Open the linked thread and send a follow-up to continue."
