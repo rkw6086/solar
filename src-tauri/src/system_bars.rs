@@ -1,3 +1,5 @@
+#![cfg(any(feature = "desktop", feature = "relay-mobile"))]
+
 #[tauri::command]
 pub fn set_system_bars(
     window: tauri::WebviewWindow,
