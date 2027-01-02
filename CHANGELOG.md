@@ -5,6 +5,8 @@ Numbered Git tags are immutable. Downloads retain one stable release and one rol
 
 ## [Unreleased]
 
+- Use one ordered model ladder for every Orbit. Settings → Models lists connected models with drag-to-reorder, enable/disable, context windows, and daily health. Unhealthy models fall back automatically, compact when the next window is smaller, and show a chat status row when Solar switches models.
+
 ## [2.1.0]
 
 - Quiet redesign and 16 themes with light, dark, and system modes.
